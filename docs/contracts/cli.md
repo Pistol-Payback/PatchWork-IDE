@@ -22,10 +22,10 @@ Every invocation prints **exactly one** JSON object on stdout
 
 | Command | Status | Purpose |
 |---|---|---|
-| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules plus `contracts` ids. |
+| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules, `contracts` ids and, when blocks declare `paths`, code membership (`code`: files, unowned, crates, crossings, undeclared, symbols, planned, externals, unmappedExternals, `emptyGlobs`; rules in [systems-and-stitches](systems-and-stitches.md#code-membership)). |
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
-| `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005). |
+| `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005), and per island its `code` (files, crates, undeclared crossings, unmapped members, external crossings with tier; `analysis: "syntax"`). |
 | `workspace` | ✅ | The Work Space: name, definition file, roots with role (`primary` / `reference`), path, read-only, exists; problems as violations (ADR 0007). |
 | `search <text…> [--role primary\|reference] [--root a,b] [--paths-only\|--content-only] [--max n]` | ✅ | Bounded path and content search across the project and its reference roots in one query; hits carry `root`, `path`, `line`, `text`; reports `truncated` and `rootsMissing`. |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |

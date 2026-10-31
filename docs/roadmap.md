@@ -70,10 +70,24 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - [Isolated verification](design/isolated-verification.md) (accepted, ADR 0005; V1 ✅ selection & boundary, V2 sessions next): select Systems, set
   Stitch policies (block/stub/fault/observe), run tests, fuzzers, scanners, scripts and Lean
   proofs against the isolated island; plugins adapt third-party tools. Phases V1–V9 inside.
+- [Verified optimization](design/verified-optimization.md) (proposed): replace a System's
+  implementation with a compacted one proven to refine a Lean model of its boundary behaviour;
+  fuzzing (plain and structured templates) recovers the specification and checks the model's
+  assumptions, benchmarks show the gain.
+- [Code identity and externals](design/code-identity-and-externals.md) (proposed; X1 manifest
+  externals ✅): external Systems and evidence tiers (manifest, FFI, dynamic, memory) so every
+  interaction with code outside the Work Space is visible; identity derived from code (SCIP
+  monikers + fingerprints, optional in-file pins); `patchwork map` drafts an ACF without
+  overwriting curation.
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
 ## Known gaps
+
+- Code membership (`system.code-owned`, `system.paths-partition`, `stitch.symbol-resolves`,
+  `stitch.crossing-declared`) has a Rust check only; no Lean model of file ownership yet.
+  It is syntax tier: Cargo manifests and Rust item definitions, no call sites or other
+  languages' dependencies until language packs land.
 
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
   acyclicity). The Lean `SystemGraph` treats `systems` as a list without a uniqueness invariant.

@@ -216,6 +216,67 @@ fn content_hits(path: &Path, m: &Matcher, mut hit: impl FnMut(usize, String)) {
     }
 }
 
+/// A file in a Work Space root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRef {
+    pub root: String,
+    /// Root-relative, `/`-separated.
+    pub rel: String,
+    pub abs: PathBuf,
+}
+
+/// Every file in the roots of `role` (all roots when `None`), in root then path order. Skips the
+/// same folders as search plus each root's excludes; stops at `max` files (`true` = truncated).
+pub fn list_files(ws: &Workspace, role: Option<Role>, max: usize) -> (Vec<FileRef>, bool) {
+    let mut out = Vec::new();
+    for root in ws
+        .roots
+        .iter()
+        .filter(|r| r.exists && role.is_none_or(|role| r.role == role))
+    {
+        let mut stack = vec![root.path.clone()];
+        let mut files = Vec::new();
+        while let Some(dir) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                let Ok(ft) = e.file_type() else { continue };
+                if root.excludes(&p) {
+                    continue;
+                }
+                let name = e.file_name();
+                if ft.is_dir() {
+                    if !SKIP_DIRS.contains(&name.to_string_lossy().as_ref()) {
+                        stack.push(p);
+                    }
+                } else if ft.is_file() {
+                    let rel = p
+                        .strip_prefix(&root.path)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    files.push(FileRef {
+                        root: root.id.clone(),
+                        rel,
+                        abs: p,
+                    });
+                    if out.len() + files.len() >= max {
+                        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+                        out.extend(files);
+                        return (out, true);
+                    }
+                }
+            }
+        }
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        out.extend(files);
+    }
+    (out, false)
+}
+
 /// Search the Work Space. Roots are searched in parallel; hits come back in root order, then
 /// path order, then line order.
 pub fn search(ws: &Workspace, q: &Query) -> Results {
@@ -310,6 +371,21 @@ mod tests {
             "{:?}",
             r.hits
         );
+    }
+
+    #[test]
+    fn list_files_covers_primary_code_but_not_excluded_or_skipped_folders() {
+        let ws = ws();
+        let (files, truncated) = list_files(&ws, Some(Role::Primary), 100_000);
+        assert!(!truncated);
+        let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+        assert!(rels.contains(&"crates/pw-store/src/search.rs"));
+        assert!(rels
+            .iter()
+            .all(|r| !r.starts_with("references/") && !r.starts_with("target/")));
+        let (few, truncated) = list_files(&ws, Some(Role::Primary), 3);
+        assert_eq!(few.len(), 3);
+        assert!(truncated);
     }
 
     #[test]

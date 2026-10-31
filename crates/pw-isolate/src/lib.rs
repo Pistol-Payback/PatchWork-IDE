@@ -7,6 +7,8 @@
 //! duality theorems). Nothing here knows a concept type by name: endpoints and containment are
 //! block-pack data.
 
+pub mod code;
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use pw_core::acf::{Block, ConceptFile};
@@ -122,7 +124,7 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
 }
 
 /// Every crossing in the ACF with its provider and consumer ids.
-fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<(String, String, String)> {
+pub(crate) fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<(String, String, String)> {
     acf.blocks
         .iter()
         .filter_map(|b| {
@@ -290,8 +292,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            10,
-            "the Workspace Store owns ten Stitches, all called from outside"
+            12,
+            "the Workspace Store owns twelve Stitches, all called from outside"
         );
         assert!(ws.outbound.is_empty());
     }

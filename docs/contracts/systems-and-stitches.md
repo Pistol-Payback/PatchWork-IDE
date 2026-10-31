@@ -45,6 +45,36 @@ Every invariant is plain pack data enforced by the generic ACF rules
 | Removing a System is safe only when no Stitch names it | — (operation rule) | — | Lean `removeSystem_wellFormed` |
 | Adding a Stitch whose ends exist keeps the graph valid | — (operation rule) | — | Lean `addStitch_wellFormed` |
 
+## Code membership
+
+Systems encapsulate real code; isolation is only as honest as that mapping. `patchwork check`
+(when the ACF declares any `paths`) and every island plan (`patchwork session plan`, the desktop
+Isolation panel) map the ACF onto the Work Space's **primary** roots (ADR 0007). Implementation:
+`pw_isolate::code` — generic over types: a block owns code through its `paths` field, a crossing
+block names its implementation in `symbol` and may be `status: "planned"`.
+
+| Rule id | Statement |
+|---|---|
+| `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in a primary root is owned by a System. |
+| `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
+| `stitch.symbol-resolves` | A Stitch's `symbol` is defined in its owner's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
+| `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch owned by A (or a sub-System) and called by B (or a sub-System). |
+| `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. |
+
+- Globs: `*` and `?` within a segment, `**` across segments; relative to the primary root.
+  Globs matching nothing are reported as `emptyGlobs` (Systems not built yet), not violations.
+- **Analysis tier `syntax`:** dependencies come from Cargo manifests (`[dependencies]` and
+  `[target.*.dependencies]`; dev and build dependencies are not runtime crossings) and symbols
+  from Rust item definitions at the start of a line. The Rust language pack (ADR 0006) replaces
+  both with `semantic` facts; call-site Stitches then follow *Derivation* below.
+- An island plan reports, per island, its file count, crates, **undeclared crossings on its
+  boundary** (coupling an isolated run cannot cut — unknowns, never hidden), members with
+  no code mapped, and its **external crossings** (package, consumer, claiming System, evidence
+  tier). External crossings are always outbound from the code that depends on them.
+- External crossings are found at evidence tiers `manifest` → `ffi` → `dynamic` → `memory` →
+  `unknown`; only `manifest` (Cargo) is built. Design:
+  [code identity and externals](../design/code-identity-and-externals.md).
+
 ## Visibility across levels
 
 When viewing System *P*, a Stitch whose owner is inside sub-tree *A* and whose caller is
@@ -57,5 +87,6 @@ appear when the child is entered. (Lean lemma: planned, `liftStitch`.)
 Stitches can be **declared** (written in an ACF such as `architecture/patchwork.acf`) or **derived** by
 the indexer: any resolved call site whose callee's file maps to a different System than the
 caller's file. Derived Stitches that are not declared are reported as `stitch.undeclared`
+(the call-site refinement of `stitch.crossing-declared`)
 (warning), and declared Stitches with no supporting call site as `stitch.unused` (warning),
 once `sys.index` exists.

@@ -43,6 +43,10 @@ observe), and run tests, fuzzers, scanners, scripts and Lean proofs against that
 PatchWork owns the isolation; plugins and PatchScript adapt third-party tools (ZAP, cargo-fuzz,
 Lean, …) to it. Design: [`design/isolated-verification.md`](design/isolated-verification.md).
 
+The same boundaries enable **system-level verified optimization**: recover a System's behaviour
+at its Stitches (fuzzing), prove it in Lean, and swap in a faster implementation only while the
+proof still holds. Design: [`design/verified-optimization.md`](design/verified-optimization.md).
+
 ## Lineage
 
 | PatchWork concept | Borrowed from |

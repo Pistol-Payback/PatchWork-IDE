@@ -19,6 +19,11 @@
           "name": "paths",
           "type": "stringList",
           "description": "Globs of code that belongs to this System."
+        },
+        {
+          "name": "packages",
+          "type": "stringList",
+          "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
         }
       ],
       "links": [
@@ -69,6 +74,11 @@
           "name": "contracts",
           "type": "stringList",
           "description": "Ids of architecture contracts on this Stitch."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned Stitch's symbol is not expected to exist yet."
         }
       ],
       "links": [

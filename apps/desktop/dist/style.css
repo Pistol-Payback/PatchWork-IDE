@@ -248,3 +248,4 @@ body[data-tab="workspace"] .tab-page { display: none; }
   background: var(--surface-dark); border-top: 1px solid var(--hairline); font-size: 12px;
 }
 .status-right { color: var(--text-dim); }
+.iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }

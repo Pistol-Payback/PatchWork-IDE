@@ -14,3 +14,4 @@ schemars.workspace = true
 
 [dev-dependencies]
 pw-plugins.workspace = true
+pw-store.workspace = true

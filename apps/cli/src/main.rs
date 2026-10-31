@@ -37,6 +37,28 @@ struct Cli {
     command: Command,
 }
 
+/// Files in the Work Space's primary roots mapped onto the ACF's Systems.
+fn code_membership(
+    acf: &ConceptFile,
+    reg: &pw_core::registry::Registry,
+    ws_arg: &Option<PathBuf>,
+) -> Result<pw_isolate::code::Membership, String> {
+    let ws = workspace(ws_arg)?;
+    let (files, truncated) = pw_store::search::list_files(
+        &ws,
+        Some(pw_store::workspace::Role::Primary),
+        pw_store::search::MAX_FILES_PER_ROOT,
+    );
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|f| pw_isolate::code::SourceFile {
+            rel: f.rel,
+            abs: f.abs,
+        })
+        .collect();
+    Ok(pw_isolate::code::membership(acf, reg, &files, truncated))
+}
+
 fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, String> {
     use pw_store::workspace::Workspace;
     match arg {
@@ -237,8 +259,28 @@ fn run(
             for b in &file.blocks {
                 *types.entry(b.ty.as_str()).or_default() += 1;
             }
-            let data =
-                json!({ "blocks": types, "contracts": known.len(), "violations": violations });
+            // Code membership, when the ACF maps blocks to code (`paths`).
+            let code = if file.blocks.iter().any(|b| b.fields.contains_key("paths")) {
+                let m = code_membership(&file, &loaded.registry, ws_arg)?;
+                violations.extend(pw_isolate::code::diagnostics(&m));
+                Some(json!({
+                    "analysis": m.analysis,
+                    "files": m.files.values().map(Vec::len).sum::<usize>(),
+                    "unowned": m.unowned.len(),
+                    "crates": m.crates.len(),
+                    "crossings": m.crossings.len(),
+                    "undeclared": m.crossings.iter().filter(|c| c.declared_by.is_empty()).count(),
+                    "symbols": m.symbols.len(),
+                    "externals": m.externals.len(),
+                    "unmappedExternals": m.externals.iter().filter(|e| e.mapped_by.is_none()).count(),
+                    "planned": m.symbols.iter().filter(|s| s.status == pw_isolate::code::SymbolStatus::Planned).count(),
+                    "emptyGlobs": m.empty_globs,
+                    "truncated": m.truncated,
+                }))
+            } else {
+                None
+            };
+            let data = json!({ "blocks": types, "contracts": known.len(), "code": code, "violations": violations });
             Ok((violations.is_empty(), data))
         }
         Command::Schema { name } => match name.as_str() {
@@ -423,7 +465,17 @@ fn run(
                     plan.ignored.join(", ")
                 ));
             }
-            Ok((true, json!(plan)))
+            // What each island stands for in code; undeclared crossings are its unknowns.
+            let m = code_membership(&acf, &reg, ws_arg)?;
+            let code: Vec<_> = plan
+                .islands
+                .iter()
+                .map(|i| pw_isolate::code::island_code(&m, &i.members))
+                .collect();
+            let mut data = json!(plan);
+            data["code"] = json!(code);
+            data["analysis"] = json!(m.analysis);
+            Ok((true, data))
         }
         Command::Links { block, file } => {
             let acf: ConceptFile = load(&file)?;

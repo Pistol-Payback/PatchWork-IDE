@@ -86,6 +86,10 @@ pub struct Session {
     pub iso_mode: pw_isolate::Mode,
     pub island_plan: Option<pw_isolate::Plan>,
     pub island_view: Option<pw_render::view::IslandView>,
+    /// The open ACF's Systems mapped onto the primary roots' files (when it declares `paths`).
+    pub membership: Option<pw_isolate::code::Membership>,
+    /// Per island of `island_plan`: its files, crates and undeclared crossings.
+    pub island_code: Vec<pw_isolate::code::IslandCode>,
     pub last_error: Option<String>,
 }
 
@@ -143,6 +147,8 @@ impl Session {
             iso_mode: pw_isolate::Mode::Together,
             island_plan: None,
             island_view: None,
+            membership: None,
+            island_code: vec![],
             last_error,
         }
     }
@@ -163,7 +169,11 @@ impl Session {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let acf: ConceptFile =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let problems = acf.validate(&self.loaded.registry);
+        let mut problems = acf.validate(&self.loaded.registry);
+        self.membership = self.code_membership(&acf);
+        if let Some(m) = &self.membership {
+            problems.extend(pw_isolate::code::diagnostics(m));
+        }
         let profile = self.loaded.admissions(&acf).1;
         let mut doc = Doc {
             path: path.to_path_buf(),
@@ -188,6 +198,31 @@ impl Session {
         self.last_error = None;
         self.notice = None;
         Ok(self.patch_all())
+    }
+
+    /// Map the ACF's Systems onto the primary roots' files (the same check as `patchwork check`).
+    fn code_membership(&self, acf: &ConceptFile) -> Option<pw_isolate::code::Membership> {
+        if !acf.blocks.iter().any(|b| b.fields.contains_key("paths")) {
+            return None;
+        }
+        let (files, truncated) = pw_store::search::list_files(
+            &self.ws,
+            Some(Role::Primary),
+            pw_store::search::MAX_FILES_PER_ROOT,
+        );
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|f| pw_isolate::code::SourceFile {
+                rel: f.rel,
+                abs: f.abs,
+            })
+            .collect();
+        Some(pw_isolate::code::membership(
+            acf,
+            &self.loaded.registry,
+            &files,
+            truncated,
+        ))
     }
 
     fn profile(&self) -> Option<&pw_plugins::RegisteredProfile> {
@@ -285,6 +320,14 @@ impl Session {
             .as_ref()
             .map(|d| pw_isolate::plan(&d.acf, &self.loaded.registry, &d.selection, self.iso_mode));
         self.island_plan = plan.filter(|p| !p.islands.is_empty());
+        self.island_code = match (&self.island_plan, &self.membership) {
+            (Some(p), Some(m)) => p
+                .islands
+                .iter()
+                .map(|i| pw_isolate::code::island_code(m, &i.members))
+                .collect(),
+            _ => vec![],
+        };
         self.island_view = self.island_plan.as_ref().map(|p| {
             let mut v = pw_render::view::IslandView::default();
             for i in &p.islands {
@@ -677,6 +720,7 @@ impl Session {
                 self.doc.as_ref().map(|d| &d.acf),
                 self.island_plan.as_ref(),
                 self.iso_mode,
+                &self.island_code,
             ),
             LeftPanel::Concepts => pw_ui::files::render(
                 &self.files,
@@ -858,7 +902,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("12 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
@@ -872,6 +916,13 @@ mod tests {
         assert!(
             p["left"].contains("Inbound · entry points") && p["left"].contains("Workspace Store")
         );
+        // Each island shows its code: files and crates, no undeclared crossings in PatchWork.
+        assert!(
+            p["left"].contains("Code · undeclared crossings") && p["left"].contains("pw-store")
+        );
+        assert!(!p["left"].contains("Undeclared:"));
+        assert!(s.island_code.iter().all(|c| c.undeclared.is_empty()));
+        assert!(p["left"].contains("External: Workspace Store → <b>Serde &amp; JSON Schema</b>"));
 
         // Ctrl-click again removes; a plain click on empty space clears everything.
         s.select_with("sys.index", true);
@@ -969,7 +1020,7 @@ mod tests {
         assert_eq!(d.scene.nodes.len(), 1);
 
         s.enter("sys.patchwork");
-        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 11);
+        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 14);
 
         // A System's Stitches are a Block Details tab, not a render-window card.
         s.select("sys.cli");
@@ -989,7 +1040,7 @@ mod tests {
 
         // Tree search narrows to matching blocks.
         let p = s.tree_search("type:stitch name:projectscene");
-        assert_eq!(p["tree"].matches("tree-row").count(), 2);
+        assert_eq!(p["tree"].matches("tree-row").count(), 3);
         s.tree_search("");
 
         // Picking a deeper System from the tree navigates the graph to its level.
