@@ -18,6 +18,10 @@ Systems and Stitches are the default `patchwork-architecture` plugin's block typ
   one **owner** (the System that defines/exports the callable) and one **caller** (the
   System that invokes it). The same callable used by two callers is two Stitches with the
   same `name` and `symbol`; this keeps "who depends on whom" explicit per edge.
+- **Two-way boundaries** (A calls B and B calls A: callbacks, mutual recursion, events) are two
+  Stitches, one owned by each System. Direction matters for isolation: isolating A makes the
+  first an outbound dependency and the second an inbound entry point, each with its own policy.
+  The desktop's Calls tab shows both directions together.
 
 ```
    ┌──────────┐      Stitch       ┌──────────┐

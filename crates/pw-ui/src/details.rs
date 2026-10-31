@@ -19,6 +19,8 @@ pub enum Tab {
     Related,
     /// Run findings and statistics (ADR 0008).
     Errors,
+    /// A Stitch's calls in code, both directions between its two Systems (View Definition).
+    Calls,
     Scripts,
 }
 
@@ -29,6 +31,7 @@ impl Tab {
             "details" => Some(Tab::Details),
             "related" => Some(Tab::Related),
             "errors" => Some(Tab::Errors),
+            "calls" => Some(Tab::Calls),
             "scripts" => Some(Tab::Scripts),
             _ => None,
         }
@@ -40,6 +43,7 @@ impl Tab {
             Tab::Details => "details",
             Tab::Related => "related",
             Tab::Errors => "errors",
+            Tab::Calls => "calls",
             Tab::Scripts => "scripts",
         }
     }
@@ -138,21 +142,27 @@ pub fn render(
     tab: Tab,
     related: Option<&Related>,
     errors: Option<&(usize, String)>,
-    code: Option<&str>,
+    calls: Option<&str>,
 ) -> String {
     let Some(b) = selected.and_then(|id| find(acf, id)) else {
         return r#"<div class="panel-empty">Select a block to inspect its details.</div>"#.into();
     };
-    let tab =
-        if (tab == Tab::Related && related.is_none()) || (tab == Tab::Errors && errors.is_none()) {
-            Tab::Details
-        } else {
-            tab
-        };
-    let mut tabs = vec![
+    let tab = if (tab == Tab::Related && related.is_none())
+        || (tab == Tab::Errors && errors.is_none())
+        || (tab == Tab::Calls && calls.is_none())
+    {
+        Tab::Details
+    } else {
+        tab
+    };
+    let mut tabs = vec![];
+    if calls.is_some() {
+        tabs.push((Tab::Calls, "Calls".to_owned()));
+    }
+    tabs.extend([
         (Tab::Connections, "Connections".to_owned()),
         (Tab::Details, "Details".to_owned()),
-    ];
+    ]);
     if let Some(r) = related {
         tabs.push((Tab::Related, r.title.clone()));
     }
@@ -179,7 +189,8 @@ pub fn render(
         })
         .collect();
     let body = match tab {
-        Tab::Details => format!("{}{}", code.unwrap_or_default(), details_tab(acf, reg, b)),
+        Tab::Details => details_tab(acf, reg, b),
+        Tab::Calls => calls.unwrap_or_default().to_owned(),
         Tab::Related => related_tab(acf, reg, b, related.expect("checked above")),
         Tab::Connections => connections_tab(acf, reg, b),
         Tab::Errors => errors.map(|(_, body)| body.clone()).unwrap_or_default(),

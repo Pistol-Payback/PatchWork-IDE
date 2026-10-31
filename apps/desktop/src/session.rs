@@ -273,6 +273,47 @@ impl Session {
         ))
     }
 
+    /// The Calls tab for a Stitch: this one, its siblings in the same direction, and the
+    /// Stitches going back between the same two Systems.
+    fn calls_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
+        let this = self.code_html(acf, id)?;
+        let reg = &self.loaded.registry;
+        let ends = |b: &pw_core::acf::Block| {
+            let (p, c) = reg.endpoints(&b.ty)?;
+            let end = |l: &str| b.links.get(l).and_then(|t| t.first()).cloned();
+            Some((end(&p.label)?, end(&c.label)?))
+        };
+        let b = acf.blocks.iter().find(|b| b.id == id)?;
+        let (owner, caller) = ends(b)?;
+        let name = |i: &str| {
+            acf.blocks
+                .iter()
+                .find(|b| b.id == i)
+                .map_or(i, pw_ui::label)
+                .to_owned()
+        };
+        let entry = |b: &pw_core::acf::Block| pw_ui::code_nav::CallEntry {
+            id: b.id.clone(),
+            name: pw_ui::label(b).to_owned(),
+            code: self.code_html(acf, &b.id).unwrap_or_default(),
+        };
+        let (mut same, mut reverse) = (vec![], vec![]);
+        for o in acf.blocks.iter().filter(|o| o.id != id) {
+            match ends(o) {
+                Some((ow, ca)) if ow == owner && ca == caller => same.push(entry(o)),
+                Some((ow, ca)) if ow == caller && ca == owner => reverse.push(entry(o)),
+                _ => {}
+            }
+        }
+        Some(pw_ui::code_nav::calls_tab(
+            &this,
+            &name(&caller),
+            &name(&owner),
+            &same,
+            &reverse,
+        ))
+    }
+
     /// View Definition: open `path` (a code tab, or the render window for an ACF), jump to
     /// `line`, and reveal the file in the Explorer.
     pub fn open_location(&mut self, path: &Path, line: Option<u32>) -> Patch {
@@ -549,6 +590,14 @@ impl Session {
             return Patch::new();
         }
         d.selected = Some(id.to_owned());
+        // A Stitch opens on its Calls (its functions in code).
+        if d.acf
+            .blocks
+            .iter()
+            .any(|b| b.id == id && b.fields.contains_key("symbol"))
+        {
+            self.details_tab = Tab::Calls;
+        }
         if additive {
             d.selection.push(id.to_owned());
         } else {
@@ -1217,10 +1266,10 @@ impl Session {
                             .unwrap_or_default();
                         pw_ui::runs::errors_tab(&d.acf, run, id, &ids, &root)
                     });
-                let code = d
+                let calls = d
                     .selected
                     .as_deref()
-                    .and_then(|id| self.code_html(&d.acf, id));
+                    .and_then(|id| self.calls_html(&d.acf, id));
                 pw_ui::details::render(
                     &d.acf,
                     &self.loaded.registry,
@@ -1228,7 +1277,7 @@ impl Session {
                     self.details_tab,
                     related.as_ref(),
                     errors.as_ref(),
-                    code.as_deref(),
+                    calls.as_deref(),
                 )
             }
         }
@@ -1361,6 +1410,47 @@ mod tests {
         // A planned Stitch has no definition to view.
         let p = s.select("stitch.index.query.cli");
         assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
+    }
+
+    #[test]
+    fn calls_tab_shows_both_directions_between_two_systems() {
+        let mut s = session();
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/patchwork.acf")).unwrap();
+        // Selecting a Stitch opens its Calls: this direction, siblings, the way back.
+        let p = s.select("stitch.workspace.search.cli");
+        assert_eq!(s.details_tab, Tab::Calls);
+        let d = &p["details"];
+        assert!(d.contains(r#"details-tab active" data-cmd="details_tab" data-args="{&quot;tab&quot;:&quot;calls&quot;}"#), "{d}");
+        assert!(d.contains("CLI → Workspace Store") && d.contains("more in this direction"));
+        assert!(
+            d.contains("Stitch_LoadWorkspace")
+                && d.contains("No Stitch declared from Workspace Store back to CLI.")
+        );
+        // A System has no Calls tab; the panel falls back to Details.
+        let p = s.select("sys.cli");
+        assert!(!p["details"].contains(">Calls<"));
+
+        // A two-way boundary: add a Stitch from the Workspace Store back to the CLI.
+        let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
+        let back = r#"{"id": "stitch.cli.callback.workspace", "type": "architecture.stitch", "name": "Stitch_Callback", "fields": {"symbol": "main"}, "links": {"owner": ["sys.cli"], "caller": ["sys.workspace"]}},
+    {"id": "stitch.workspace.load.cli""#;
+        let two_way = text.replacen(r#"{"id": "stitch.workspace.load.cli""#, back, 1);
+        let dir = std::env::temp_dir().join(format!("pw-desktop-calls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two-way.acf");
+        std::fs::write(&path, two_way).unwrap();
+        s.open(&path).unwrap();
+        let p = s.select("stitch.workspace.search.cli");
+        let d = &p["details"];
+        assert!(
+            d.contains("Workspace Store → CLI") && d.contains("Stitch_Callback"),
+            "{d}"
+        );
+        assert!(!d.contains("No Stitch declared from"));
+        // The way back links to the CLI's `main` definition.
+        assert!(d.contains("apps/cli/src/main.rs:"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1663,6 +1753,11 @@ mod tests {
             !p["details"].contains("&quot;related&quot;"),
             "Stitches have no related tab"
         );
+        assert!(
+            p["details"].contains("View Definition"),
+            "a Stitch opens on its Calls"
+        );
+        let p = s.set_details_tab(Tab::Details);
         assert!(p["details"].contains(">Endpoints<"));
 
         // Tree search narrows to matching blocks.

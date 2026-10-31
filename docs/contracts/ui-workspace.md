@@ -83,10 +83,15 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 
 ## View Definition
 
-- A block that names a `symbol` (a Stitch) shows a **Code** section at the top of its Details
-  tab: where the symbol is defined in the owner's code, with **View Definition**, and the lines
-  of the caller's code that mention it (syntax tier: matching identifiers, not resolved calls;
-  at most 30). Planned Stitches say so; unresolved ones say where they were looked for.
+- A block that names a `symbol` (a Stitch) has a **Calls** tab in Block Details, opened when
+  the Stitch is selected. Each Stitch in it shows where its symbol is defined in the owner's
+  code, with **View Definition**, and the lines of the caller's code that mention it (syntax
+  tier: matching identifiers, not resolved calls; at most 30). Planned Stitches say so;
+  unresolved ones say where they were looked for.
+- The Calls tab covers the whole boundary between the two Systems: **this Stitch** (caller →
+  owner), the **other Stitches in the same direction** (a boundary is often a group of
+  functions), and **the other direction** (owner → caller: callbacks and mutual calls), or a
+  note that no Stitch goes back.
 - Every code location (definitions, references, run findings) opens the file in a code tab with
   the cursor on that line, scrolled to the middle, and reveals it in the Explorer: the Explorer
   panel opens, every folder above the file expands, and the row is selected and scrolled into

@@ -85,6 +85,64 @@ pub fn section(c: &CodeLinks, root: &Path) -> String {
     )
 }
 
+/// One Stitch in the Calls tab: its id, name and Code section.
+pub struct CallEntry {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+}
+
+/// The Calls tab of a Stitch: this Stitch, the other Stitches in the same direction between
+/// the same two Systems (a boundary is often a group of functions), and the Stitches going
+/// back the other way (two-way boundaries: callbacks, mutual calls).
+pub fn calls_tab(
+    this: &str,
+    caller: &str,
+    owner: &str,
+    same: &[CallEntry],
+    reverse: &[CallEntry],
+) -> String {
+    let entries = |es: &[CallEntry]| -> String {
+        es.iter()
+            .map(|e| {
+                format!(
+                    r#"<div class="call-entry"><button class="link call-name" {}><span class="link-ic">⇢</span><span class="link-name">{}</span></button>{}</div>"#,
+                    cmd("select_block", json!({ "id": e.id })),
+                    esc(&e.name),
+                    e.code
+                )
+            })
+            .collect()
+    };
+    let dir = |from: &str, to: &str| format!("{} → {}", esc(from), esc(to));
+    let mut html = format!(
+        r#"<div class="calls-dir">{}<span class="dim"> · this Stitch</span></div>{this}"#,
+        dir(caller, owner)
+    );
+    if !same.is_empty() {
+        html.push_str(&format!(
+            r#"<div class="calls-dir">{}<span class="dim"> · {} more in this direction</span></div>{}"#,
+            dir(caller, owner),
+            same.len(),
+            entries(same)
+        ));
+    }
+    html.push_str(&format!(
+        r#"<div class="calls-dir">{}<span class="dim"> · the other direction</span></div>"#,
+        dir(owner, caller)
+    ));
+    if reverse.is_empty() {
+        html.push_str(&format!(
+            r#"<div class="rel-row"><span class="none">No Stitch declared from {} back to {}.</span></div>"#,
+            esc(owner),
+            esc(caller)
+        ));
+    } else {
+        html.push_str(&entries(reverse));
+    }
+    html
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +171,16 @@ mod tests {
             html.contains(r#"&quot;line&quot;:171"#) && html.contains(r#"&quot;line&quot;:42"#)
         );
         assert!(html.contains("Used in CLI") && html.contains("pw_isolate::plan(&amp;acf"));
+        let entry = |id: &str| CallEntry {
+            id: id.into(),
+            name: id.into(),
+            code: "<i>code</i>".into(),
+        };
+        let tab = calls_tab("<b>this</b>", "CLI", "Isolation", &[entry("s2")], &[]);
+        assert!(tab.contains("CLI → Isolation") && tab.contains("1 more in this direction"));
+        assert!(tab.contains("No Stitch declared from Isolation back to CLI."));
+        let tab = calls_tab("x", "A", "B", &[], &[entry("back")]);
+        assert!(tab.contains("B → A") && tab.contains(r#"&quot;id&quot;:&quot;back&quot;"#));
         let planned = CodeLinks {
             status: "planned",
             definition: None,
