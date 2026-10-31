@@ -26,6 +26,8 @@ Every invocation prints **exactly one** JSON object on stdout
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
 | `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005). |
+| `workspace` | ✅ | The Work Space: name, definition file, roots with role (`primary` / `reference`), path, read-only, exists; problems as violations (ADR 0007). |
+| `search <text…> [--role primary\|reference] [--root a,b] [--paths-only\|--content-only] [--max n]` | ✅ | Bounded path and content search across the project and its reference roots in one query; hits carry `root`, `path`, `line`, `text`; reports `truncated` and `rootsMissing`. |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
@@ -42,7 +44,9 @@ Every invocation prints **exactly one** JSON object on stdout
 | `script run <file.pws>` | planned | Run PatchScript against a candidate revision. |
 | `prove` | planned | Run `lake build` in `proofs/` and record evidence. |
 
-Global option: `--plugins <dir>` (repeatable, default `plugins`) — folders of plugin folders.
+Global options: `--plugins <dir>` (repeatable, default `plugins`) — folders of plugin folders;
+`--workspace <file|dir>` — the Work Space definition, or a folder holding
+`patchwork.workspace.json` (default: the current folder).
 
 ## Rules
 

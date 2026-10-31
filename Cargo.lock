@@ -2637,6 +2637,7 @@ dependencies = [
  "pw-isolate",
  "pw-plugins",
  "pw-render",
+ "pw-store",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2650,6 +2651,7 @@ dependencies = [
  "pw-isolate",
  "pw-plugins",
  "pw-render",
+ "pw-store",
  "pw-ui",
  "raw-window-handle",
  "serde_json",
@@ -2908,6 +2910,15 @@ dependencies = [
  "serde_json",
  "wgpu",
  "wgpu_text",
+]
+
+[[package]]
+name = "pw-store"
+version = "0.1.0"
+dependencies = [
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

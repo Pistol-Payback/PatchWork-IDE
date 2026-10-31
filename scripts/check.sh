@@ -17,6 +17,7 @@ step "example documents"; cargo run -q --locked -p patchwork-cli -- validate exa
 step "architecture scene"; cargo run -q --locked -p patchwork-cli -- scene architecture/patchwork.acf --focus sys.patchwork > /dev/null
 step "render scene"; cargo run -q --locked -p patchwork-cli -- scene examples/aws-shop.acf --focus sys.shop --plugins plugins --plugins examples/plugins > /dev/null
 step "isolation plan"; cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index > /dev/null
+step "work space"; cargo run -q --locked -p patchwork-cli -- workspace > /dev/null
 step "render profiles"; cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins plugins --plugins examples/plugins
 step "reference index"; python3 -I scripts/check_reference_index.py
 step "lean (lake build)"; (cd proofs && "$LAKE" build)

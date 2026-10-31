@@ -13,11 +13,8 @@ pub const MAX_ROWS: usize = 5000;
 pub const MAX_DIR_ENTRIES: usize = 2000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_HITS: usize = 500;
-const MAX_VISITED: usize = 100_000;
 /// Never listed (VS Code's default `files.exclude`).
 const HIDDEN: &[&str] = &[".git"];
-/// Listed, but not descended into by search (build output and dependency caches).
-const SEARCH_SKIP: &[&str] = &["target", "node_modules", ".lake", "dist", ".patchwork"];
 
 pub fn is_acf(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf"))
@@ -84,12 +81,46 @@ fn row(
     )
 }
 
-/// The tree under every root. Roots and folders in `expanded` show their children.
-pub fn render(roots: &[PathBuf], expanded: &HashSet<PathBuf>, active: Option<&Path>) -> String {
+/// A Work Space root as the Explorer shows it (ADR 0007).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerRoot {
+    pub path: PathBuf,
+    pub label: String,
+    /// Read-only reference material (shown in the References group).
+    pub reference: bool,
+    pub description: String,
+    /// Root-relative paths hidden in this root (e.g. `references`, mounted as their own roots).
+    pub exclude: Vec<String>,
+}
+
+impl ExplorerRoot {
+    fn hides(&self, p: &Path) -> bool {
+        let Ok(rel) = p.strip_prefix(&self.path) else {
+            return false;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        self.exclude
+            .iter()
+            .any(|e| rel == *e || rel.starts_with(&format!("{e}/")))
+    }
+}
+
+/// The toggle id for the References group in `expanded`.
+pub const REFERENCES_GROUP: &str = "<references>";
+
+/// Primary roots first, then a collapsible **References** group of read-only roots. Roots and
+/// folders in `expanded` show their children; excluded paths are hidden.
+pub fn render(
+    roots: &[ExplorerRoot],
+    expanded: &HashSet<PathBuf>,
+    active: Option<&Path>,
+) -> String {
     let mut html = String::from(r#"<div class="explorer">"#);
     let mut rows = 0usize;
     let mut truncated = false;
+    #[allow(clippy::too_many_arguments)]
     fn walk(
+        root: &ExplorerRoot,
         dir: &Path,
         depth: usize,
         expanded: &HashSet<PathBuf>,
@@ -101,6 +132,9 @@ pub fn render(roots: &[PathBuf], expanded: &HashSet<PathBuf>, active: Option<&Pa
         let (kids, cut) = entries(dir);
         *truncated |= cut;
         for (p, is_dir) in kids {
+            if root.hides(&p) {
+                continue;
+            }
             if *rows >= MAX_ROWS {
                 *truncated = true;
                 return;
@@ -116,26 +150,78 @@ pub fn render(roots: &[PathBuf], expanded: &HashSet<PathBuf>, active: Option<&Pa
             ));
             *rows += 1;
             if open {
-                walk(&p, depth + 1, expanded, active, html, rows, truncated);
+                walk(root, &p, depth + 1, expanded, active, html, rows, truncated);
             }
         }
     }
-    for root in roots {
-        let open = expanded.contains(root);
-        html.push_str(
-            &row(root, true, 0, open, false, &name(root)).replace("ex-row dir", "ex-row dir root"),
+    let root_row = |r: &ExplorerRoot, depth: usize, open: bool| {
+        let mut h = row(&r.path, true, depth, open, false, &r.label);
+        h = h.replacen(
+            "ex-row dir",
+            if r.reference {
+                "ex-row dir root reference"
+            } else {
+                "ex-row dir root"
+            },
+            1,
         );
-        rows += 1;
+        if r.reference {
+            h = h.replacen(
+                "</div>",
+                r#"<span class="ex-ro" title="Read-only reference">REF</span></div>"#,
+                1,
+            );
+        }
+        if !r.description.is_empty() {
+            h = h.replacen(
+                &format!(r#"title="{}""#, esc(&r.path.to_string_lossy())),
+                &format!(
+                    r#"title="{}&#10;{}""#,
+                    esc(&r.path.to_string_lossy()),
+                    esc(&r.description)
+                ),
+                1,
+            );
+        }
+        h
+    };
+    let draw = |r: &ExplorerRoot,
+                depth: usize,
+                html: &mut String,
+                rows: &mut usize,
+                truncated: &mut bool| {
+        let open = expanded.contains(&r.path);
+        html.push_str(&root_row(r, depth, open));
+        *rows += 1;
         if open {
             walk(
-                root,
-                1,
+                r,
+                &r.path,
+                depth + 1,
                 expanded,
                 active,
-                &mut html,
-                &mut rows,
-                &mut truncated,
+                html,
+                rows,
+                truncated,
             );
+        }
+    };
+    for r in roots.iter().filter(|r| !r.reference) {
+        draw(r, 0, &mut html, &mut rows, &mut truncated);
+    }
+    let refs: Vec<&ExplorerRoot> = roots.iter().filter(|r| r.reference).collect();
+    if !refs.is_empty() {
+        let open = expanded.contains(Path::new(REFERENCES_GROUP));
+        html.push_str(&format!(
+            r#"<div class="ex-row dir root group" style="--depth:0" title="Read-only reference roots (references/manifest.json)" {}><span class="ex-toggle">{}</span><span class="ex-name">References</span><span class="ex-count">{}</span></div>"#,
+            cmd("toggle_dir", json!({ "path": REFERENCES_GROUP })),
+            if open { "▾" } else { "▸" },
+            refs.len()
+        ));
+        if open {
+            for r in refs {
+                draw(r, 1, &mut html, &mut rows, &mut truncated);
+            }
         }
     }
     html.push_str("</div>");
@@ -145,40 +231,6 @@ pub fn render(roots: &[PathBuf], expanded: &HashSet<PathBuf>, active: Option<&Pa
         ));
     }
     html
-}
-
-/// Files and folders whose path (relative to its root) contains every term, case-insensitive.
-/// Bounded: stops after [`MAX_HITS`] hits or a fixed number of visited entries.
-pub fn search(roots: &[PathBuf], query: &str) -> (Vec<(PathBuf, String)>, bool) {
-    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut hits = Vec::new();
-    let mut visited = 0usize;
-    for root in roots {
-        let mut stack = vec![(root.clone(), 0usize)];
-        while let Some((dir, depth)) = stack.pop() {
-            let (kids, _) = entries(&dir);
-            for (p, is_dir) in kids.into_iter().rev() {
-                visited += 1;
-                if visited > MAX_VISITED || hits.len() >= MAX_HITS {
-                    return (hits, true);
-                }
-                let rel = p
-                    .strip_prefix(root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let hay = rel.to_lowercase();
-                if !terms.is_empty() && terms.iter().all(|t| hay.contains(t)) {
-                    hits.push((p.clone(), rel));
-                }
-                if is_dir && depth < MAX_DEPTH && !SEARCH_SKIP.contains(&name(&p).as_str()) {
-                    stack.push((p, depth + 1));
-                }
-            }
-        }
-    }
-    hits.sort_by(|a, b| a.1.cmp(&b.1));
-    (hits, false)
 }
 
 pub fn render_search(hits: &[(PathBuf, String)], truncated: bool, active: Option<&Path>) -> String {
@@ -196,7 +248,7 @@ pub fn render_search(hits: &[(PathBuf, String)], truncated: bool, active: Option
     } else {
         String::new()
     };
-    html.push_str(&format!(r#"<div class="panel-footer">{} matches{more} · build output folders are not searched</div>"#, hits.len()));
+    html.push_str(&format!(r#"<div class="panel-footer">{} matches{more} across the Work Space · build output is not searched</div>"#, hits.len()));
     html
 }
 
@@ -225,32 +277,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn expanding_shows_children_and_marks_acf_files() {
+    fn roots() -> Vec<ExplorerRoot> {
         let r = root();
-        let mut open = HashSet::from([r.clone()]);
-        let collapsed = render(std::slice::from_ref(&r), &open, None);
-        assert!(collapsed.contains("README.md") && !collapsed.contains("patchwork.acf"));
-        open.insert(r.join("architecture"));
-        let html = render(
-            std::slice::from_ref(&r),
-            &open,
-            Some(&r.join("architecture/patchwork.acf")),
-        );
-        assert!(html.contains("patchwork.acf") && html.contains("ex-badge"));
-        assert!(html.contains("ex-row acf active"));
+        vec![
+            ExplorerRoot {
+                path: r.clone(),
+                label: "PatchWork".into(),
+                reference: false,
+                description: String::new(),
+                exclude: vec!["references".into()],
+            },
+            ExplorerRoot {
+                path: r.join("docs"),
+                label: "docs-as-reference".into(),
+                reference: true,
+                description: "test".into(),
+                exclude: vec![],
+            },
+        ]
     }
 
     #[test]
-    fn search_finds_any_file_but_skips_build_output() {
+    fn expanding_shows_children_marks_acf_files_and_hides_excluded() {
         let r = root();
-        let (hits, _) = search(std::slice::from_ref(&r), "session.rs");
+        let mut open = HashSet::from([r.clone()]);
+        let collapsed = render(&roots(), &open, None);
+        assert!(collapsed.contains("README.md") && !collapsed.contains("patchwork.acf"));
         assert!(
-            hits.iter()
-                .any(|(_, rel)| rel == "apps/desktop/src/session.rs"),
-            "{hits:?}"
+            !collapsed.contains(r#"ex-name">references<"#),
+            "excluded folder hidden"
         );
-        assert!(!hits.iter().any(|(_, rel)| rel.starts_with("target/")));
-        assert!(search(std::slice::from_ref(&r), "").0.is_empty());
+        assert!(
+            collapsed.contains(">References<") && !collapsed.contains("docs-as-reference"),
+            "group collapsed"
+        );
+        open.insert(r.join("architecture"));
+        let html = render(&roots(), &open, Some(&r.join("architecture/patchwork.acf")));
+        assert!(html.contains("patchwork.acf") && html.contains("ex-badge"));
+        assert!(html.contains("ex-row acf active"));
+        open.insert(PathBuf::from(REFERENCES_GROUP));
+        let html = render(&roots(), &open, None);
+        assert!(html.contains("docs-as-reference") && html.contains(r#"class="ex-ro""#));
     }
 }

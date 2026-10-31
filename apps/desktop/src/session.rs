@@ -10,6 +10,7 @@ use pw_core::registry::Diagnostic;
 use pw_plugins::Loaded;
 use pw_render::scene::{self, Point, Scene, SceneInput};
 use pw_render::view::{self, Hit, Rect, ViewState};
+use pw_store::workspace::{Role, Workspace};
 use pw_ui::details::Tab;
 use pw_ui::files::FileEntry;
 use pw_ui::{cmd, esc, Patch};
@@ -52,7 +53,12 @@ pub struct Doc {
 }
 
 pub struct Session {
+    /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
+    /// read-only material shown in the Explorer's References group.
+    pub ws: Workspace,
+    /// Primary root folders (ACF and plugin discovery happen only here).
     pub roots: Vec<PathBuf>,
+    pub explorer_roots: Vec<pw_ui::explorer::ExplorerRoot>,
     pub plugin_dirs: Vec<PathBuf>,
     pub loaded: Loaded,
     pub files: Vec<FileEntry>,
@@ -83,45 +89,39 @@ pub struct Session {
     pub last_error: Option<String>,
 }
 
-/// Plugin folders in a Work Space: every directory named `plugins` within two levels of a root.
-pub fn find_plugin_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for root in roots {
-        let mut level = vec![root.clone()];
-        for _ in 0..3 {
-            let mut next = Vec::new();
-            for dir in level {
-                let Ok(rd) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                let mut subs: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect();
-                subs.sort();
-                for p in subs {
-                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                    if name == "plugins" {
-                        out.push(p);
-                    } else if !name.starts_with('.')
-                        && !matches!(name, "target" | "node_modules" | "dist")
-                    {
-                        next.push(p);
-                    }
-                }
-            }
-            level = next;
-        }
-    }
-    out
+/// The Explorer's view of every Work Space root (primary first, then references).
+fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
+    ws.roots
+        .iter()
+        .filter(|r| r.exists)
+        .map(|r| pw_ui::explorer::ExplorerRoot {
+            path: r.path.clone(),
+            label: r.name.clone(),
+            reference: r.role == Role::Reference,
+            description: r.description.clone(),
+            exclude: r.exclude.clone(),
+        })
+        .collect()
+}
+
+/// Excluded folders of primary roots, as absolute paths (not scanned for ACF files).
+fn hidden_dirs(ws: &Workspace) -> Vec<PathBuf> {
+    ws.primary()
+        .flat_map(|r| r.exclude.iter().map(|e| r.path.join(e)))
+        .collect()
 }
 
 impl Session {
-    pub fn new(roots: Vec<PathBuf>, plugin_dirs: Vec<PathBuf>) -> Self {
+    pub fn new(ws: Workspace) -> Self {
+        let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
+        let plugin_dirs = ws.plugin_dirs();
         let loaded = pw_plugins::load(&plugin_dirs);
-        let (files, files_truncated) = pw_ui::files::discover(&roots);
+        let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
+        let mut problems = ws.problems.clone();
+        let last_error = (!problems.is_empty()).then(|| problems.remove(0));
         Session {
+            explorer_roots: explorer_roots(&ws),
+            ws,
             roots: roots.clone(),
             plugin_dirs,
             loaded,
@@ -143,14 +143,14 @@ impl Session {
             iso_mode: pw_isolate::Mode::Together,
             island_plan: None,
             island_view: None,
-            last_error: None,
+            last_error,
         }
     }
 
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
         self.loaded = pw_plugins::load(&self.plugin_dirs);
-        let (files, truncated) = pw_ui::files::discover(&self.roots);
+        let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
         if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
@@ -435,7 +435,13 @@ impl Session {
         let name = path
             .file_name()
             .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
-        self.notice = Some(format!("{name}: code tabs (the shared text editor) are not built yet; ACF files open in the render window."));
+        let reference = self
+            .ws
+            .owner_of(path)
+            .filter(|r| r.role == Role::Reference)
+            .map(|r| format!(" (read-only reference: {})", r.name))
+            .unwrap_or_default();
+        self.notice = Some(format!("{name}{reference}: code tabs (the shared text editor) are not built yet; ACF files open in the render window."));
         let mut p = Patch::new();
         p.insert("left", self.left_body());
         p.insert("status", self.status_html());
@@ -562,22 +568,17 @@ impl Session {
     }
 
     fn workspace_html(&self) -> String {
-        let name = self
-            .roots
-            .first()
-            .and_then(|r| r.file_name())
-            .map_or("Work Space".to_owned(), |n| {
-                n.to_string_lossy().into_owned()
-            });
+        let name = &self.ws.name;
         let roots: Vec<_> = self
+            .ws
             .roots
             .iter()
-            .map(|r| esc(&r.to_string_lossy()))
+            .map(|r| esc(&format!("{} ({:?}) {}", r.name, r.role, r.path.display())))
             .collect();
         format!(
             r#"<span class="ws-name" title="{}">{}</span>"#,
             roots.join("\n"),
-            esc(&name)
+            esc(name)
         )
     }
 
@@ -650,11 +651,26 @@ impl Session {
                     .as_deref()
                     .or(self.doc.as_ref().map(|d| d.path.as_path()));
                 if self.explorer_query.trim().is_empty() {
-                    pw_ui::explorer::render(&self.roots, &self.explorer_open, active)
+                    pw_ui::explorer::render(&self.explorer_roots, &self.explorer_open, active)
                 } else {
-                    let (hits, truncated) =
-                        pw_ui::explorer::search(&self.roots, &self.explorer_query);
-                    pw_ui::explorer::render_search(&hits, truncated, active)
+                    // The same bounded Work Space search as `patchwork search --paths-only`.
+                    let mut q = pw_store::search::Query::new(&self.explorer_query);
+                    q.content = false;
+                    q.max_hits = pw_ui::explorer::MAX_HITS;
+                    let r = pw_store::search::search(&self.ws, &q);
+                    let hits: Vec<(PathBuf, String)> = r
+                        .hits
+                        .iter()
+                        .filter_map(|h| {
+                            let root = self.ws.root(&h.root)?;
+                            let label = match root.role {
+                                Role::Primary => h.path.clone(),
+                                Role::Reference => format!("{}/{}", root.id, h.path),
+                            };
+                            Some((root.path.join(&h.path), label))
+                        })
+                        .collect();
+                    pw_ui::explorer::render_search(&hits, r.truncated, active)
                 }
             }
             LeftPanel::Isolation => pw_ui::isolation::render(
@@ -686,8 +702,9 @@ impl Session {
             MainTab::Scripts => r#"<div class="page"><h2>Scripts</h2><div class="panel-notice">PatchScript (Nif Script for ACF block trees) runs here once <code>pw-script</code> lands: actions from plugins, scoped to block types, against a candidate revision.</div></div>"#.into(),
             MainTab::Settings => {
                 let dirs: String = self.plugin_dirs.iter().map(|p| format!("<li><code>{}</code></li>", esc(&p.to_string_lossy()))).collect();
-                let roots: String = self.roots.iter().map(|p| format!("<li><code>{}</code></li>", esc(&p.to_string_lossy()))).collect();
-                format!(r#"<div class="page"><h2>Settings</h2><h3>Work Space roots</h3><ul>{roots}</ul><h3>Plugin folders</h3><ul>{dirs}</ul><div class="panel-notice">Roots come from the command line (<code>patchwork-desktop [folder|file.acf]…</code>); editing them here is not built yet.</div></div>"#)
+                let roots: String = self.ws.roots.iter().map(|r| format!("<li><b>{}</b> · {:?}{}{} <code>{}</code></li>", esc(&r.name), r.role, if r.read_only { " · read-only" } else { "" }, if r.exists { "" } else { " · missing" }, esc(&r.path.to_string_lossy()))).collect();
+                let file = self.ws.file.as_ref().map_or("none (one implicit primary root)".to_owned(), |f| format!("<code>{}</code>", esc(&f.to_string_lossy())));
+                format!(r#"<div class="page"><h2>Settings</h2><h3>Work Space · {}</h3><p>Definition: {file}</p><ul>{roots}</ul><h3>Plugin folders</h3><ul>{dirs}</ul><div class="panel-notice">Roots come from <code>patchwork.workspace.json</code> (reference roots from <code>references/manifest.json</code>); <code>patchwork workspace</code> prints the same. Editing them here is not built yet.</div></div>"#, esc(&self.ws.name))
             }
         }
     }
@@ -819,8 +836,7 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let dirs = find_plugin_dirs(std::slice::from_ref(&root));
-        Session::new(vec![root], dirs)
+        Session::new(Workspace::discover(&root))
     }
 
     #[test]
@@ -842,7 +858,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("8 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("12 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
@@ -911,6 +927,35 @@ mod tests {
             .files
             .iter()
             .any(|f| f.rel == "architecture/patchwork.acf"));
+        // Reference clones are roots of their own, never scanned as part of the primary repo.
+        assert!(s.files.iter().all(|f| !f.rel.starts_with("references/")));
+        assert!(
+            names.iter().all(|n| !n.contains("/references/")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn references_are_a_collapsible_read_only_group_reached_by_search() {
+        let mut s = session();
+        assert_eq!(s.ws.name, "PatchWork");
+        let refs = s.explorer_roots.iter().filter(|r| r.reference).count();
+        let p = s.set_left(LeftPanel::Explorer);
+        assert!(
+            !p["left"].contains(r#"ex-name">references<"#),
+            "clones folder hidden"
+        );
+        if refs == 0 {
+            return; // reference library not cloned here
+        }
+        assert!(p["left"].contains(">References<") && !p["left"].contains(r#"class="ex-ro""#));
+        let p = s.toggle_dir(Path::new(pw_ui::explorer::REFERENCES_GROUP));
+        assert!(p["left"].contains(r#"class="ex-ro""#));
+        if s.ws.root("scip").is_some_and(|r| r.exists) {
+            assert!(s.explorer_search("scip.proto")["left"].contains("scip/scip.proto"));
+            let path = s.ws.root("scip").unwrap().path.join("scip.proto");
+            assert!(s.open_path(&path)["status"].contains("read-only reference"));
+        }
     }
 
     #[test]

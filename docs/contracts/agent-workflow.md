@@ -4,6 +4,9 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
 
 ## Before changing code
 
+0. Orient in the Work Space (ADR 0007): `patchwork workspace` lists the project's primary roots
+   and the read-only reference roots; `patchwork search <text>` finds paths and lines across all
+   of them (`--role primary` for the project only, `--role reference` for prior art).
 1. Find the owning System: `patchwork children` → `patchwork children <id>` until the file's
    System is found (match its `paths` field), or read `architecture/patchwork.acf`.
 2. List its Stitches: `patchwork links <system>` (`ownedStitches` out; `owner`/`caller` in). A change to an **owned** Stitch's

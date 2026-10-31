@@ -12,14 +12,14 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
 | Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md) | `blast-radius` |
-| Workspace store | [workspace-store](docs/contracts/workspace-store.md) | — |
+| Work Space roots (primary / reference), cross-root search, workspace store | [workspace-store](docs/contracts/workspace-store.md), ADR 0007 | `reference-library` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
 | PatchScript, plugins | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
 | Language support: symbols, control flow, isolated builds | [language-packs](docs/design/language-packs.md) | `reference-library` |
-| Looking up how a researched project does something | `references/manifest.json` | `reference-library` |
+| Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | — |
 
 ## Hard rules

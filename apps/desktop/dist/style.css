@@ -136,6 +136,9 @@ body[data-tab="workspace"] .tab-page { display: none; }
 .ex-row.dir .ex-name { color: var(--color-cream); }
 .ex-row:not(.dir) .ex-name { color: color-mix(in srgb, var(--color-white) 85%, transparent); }
 .ex-row.acf .ex-name { color: var(--color-blue); }
+.ex-row.group { margin-top: 6px; border-top: 1px solid var(--hairline); }
+.ex-row.reference .ex-name { color: color-mix(in srgb, var(--color-cream) 70%, transparent); }
+.ex-count, .ex-ro { margin-left: 6px; padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 400; letter-spacing: 0; color: var(--text-dim); border: 1px solid var(--hairline); }
 .ex-badge { margin-left: 6px; padding: 0 5px; border-radius: 3px; font-size: 10px; color: var(--color-blue); border: 1px solid color-mix(in srgb, var(--color-blue) 45%, transparent); }
 
 /* Isolation panel (ADR 0005) */

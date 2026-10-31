@@ -14,6 +14,10 @@ The source of every researched project is cloned locally so you can read real co
 - **Missing or stale?** `powershell -ExecutionPolicy Bypass -File scripts/references.ps1`
   (add `-Update` to refresh, `-Only id1,id2` for a subset, `-Root E:\…` to keep clones elsewhere).
 - **Never build or execute anything inside `references/`.** Read only.
+- **Search across all of them at once** (ADR 0007 — every clone is a read-only Work Space root):
+  `cargo run -q -p patchwork-cli -- search "message Occurrence" --role reference` (add
+  `--root scip,glean` to narrow, `--paths-only` for file names). `patchwork workspace` lists the
+  root ids and whether each clone exists. Then read the files the hits point at.
 
 ## Pick the index for the task
 

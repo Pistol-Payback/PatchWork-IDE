@@ -22,6 +22,7 @@ Step 'example documents' { cargo run -q --locked -p patchwork-cli -- validate ex
 Step 'architecture scene' { cargo run -q --locked -p patchwork-cli -- scene architecture/patchwork.acf --focus sys.patchwork | Out-Null }
 Step 'render scene' { cargo run -q --locked -p patchwork-cli -- scene examples/aws-shop.acf --focus sys.shop --plugins plugins --plugins examples/plugins | Out-Null }
 Step 'isolation plan' { cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index | Out-Null }
+Step 'work space' { cargo run -q --locked -p patchwork-cli -- workspace | Out-Null }
 Step 'render profiles' { cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins plugins --plugins examples/plugins }
 Step 'reference index' { python -I scripts/check_reference_index.py }
 Step 'lean (lake build)' { Push-Location proofs; & $lake build; $code = $LASTEXITCODE; Pop-Location; $global:LASTEXITCODE = $code }

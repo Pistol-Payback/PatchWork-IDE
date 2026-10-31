@@ -1,0 +1,327 @@
+//! Bounded search across a Work Space's roots: one query over a project and its reference
+//! material. Paths match when every whitespace-separated term appears in the root-relative path;
+//! content matches the whole query per line. Smart case: case-insensitive unless the query has
+//! an uppercase letter. Binary and large files, VCS folders and build output are skipped; every
+//! limit that cuts results is reported (`truncated`), never silent.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::workspace::{Role, Root, Workspace};
+
+pub const DEFAULT_MAX_HITS: usize = 200;
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_FILES_PER_ROOT: usize = 200_000;
+pub const MAX_HITS_PER_FILE: usize = 20;
+const MAX_LINE_CHARS: usize = 240;
+const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".lake", ".patchwork"];
+
+#[derive(Debug, Clone)]
+pub struct Query {
+    pub text: String,
+    pub paths: bool,
+    pub content: bool,
+    /// Only roots of this role (`None`: all).
+    pub role: Option<Role>,
+    /// Only these root ids (empty: all).
+    pub roots: Vec<String>,
+    pub max_hits: usize,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Query {
+        Query {
+            text: text.to_owned(),
+            paths: true,
+            content: true,
+            role: None,
+            roots: vec![],
+            max_hits: DEFAULT_MAX_HITS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Hit {
+    pub root: String,
+    /// Root-relative, `/`-separated.
+    pub path: String,
+    /// 1-based line for content hits; `None` for path hits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Results {
+    pub query: String,
+    pub hits: Vec<Hit>,
+    /// Some limit stopped the search; more matches may exist.
+    pub truncated: bool,
+    pub files_scanned: usize,
+    pub roots_searched: Vec<String>,
+    /// Requested roots that do not exist on disk (e.g. references not cloned).
+    pub roots_missing: Vec<String>,
+}
+
+struct Matcher {
+    terms: Vec<String>,
+    whole: String,
+    fold: bool,
+}
+
+impl Matcher {
+    fn new(q: &str) -> Matcher {
+        let fold = !q.chars().any(char::is_uppercase);
+        let norm = |s: &str| if fold { s.to_lowercase() } else { s.to_owned() };
+        Matcher {
+            terms: q.split_whitespace().map(norm).collect(),
+            whole: norm(q.trim()),
+            fold,
+        }
+    }
+    fn path(&self, rel: &str) -> bool {
+        let hay = if self.fold {
+            rel.to_lowercase()
+        } else {
+            rel.to_owned()
+        };
+        !self.terms.is_empty() && self.terms.iter().all(|t| hay.contains(t.as_str()))
+    }
+    fn line(&self, line: &str) -> bool {
+        if self.fold {
+            line.to_lowercase().contains(&self.whole)
+        } else {
+            line.contains(&self.whole)
+        }
+    }
+}
+
+fn clip(line: &str) -> String {
+    let t = line.trim();
+    if t.chars().count() <= MAX_LINE_CHARS {
+        t.to_owned()
+    } else {
+        format!("{}…", t.chars().take(MAX_LINE_CHARS).collect::<String>())
+    }
+}
+
+fn search_root(
+    root: &Root,
+    m: &Matcher,
+    q: &Query,
+    budget: &AtomicUsize,
+    out: &Mutex<Vec<Hit>>,
+    truncated: &Mutex<bool>,
+) -> usize {
+    let mut files = 0usize;
+    let mut stack: Vec<PathBuf> = vec![root.path.clone()];
+    let full = |budget: &AtomicUsize| budget.load(Ordering::Relaxed) >= q.max_hits;
+    while let Some(dir) = stack.pop() {
+        if full(budget) {
+            *truncated.lock().unwrap() = true;
+            return files;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            if root.excludes(&p) {
+                continue;
+            }
+            if ft.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            files += 1;
+            if files > MAX_FILES_PER_ROOT {
+                *truncated.lock().unwrap() = true;
+                return files;
+            }
+            let rel = p
+                .strip_prefix(&root.path)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let push = |h: Hit| {
+                if budget.fetch_add(1, Ordering::Relaxed) < q.max_hits {
+                    out.lock().unwrap().push(h);
+                } else {
+                    *truncated.lock().unwrap() = true;
+                }
+            };
+            if q.paths && m.path(&rel) {
+                push(Hit {
+                    root: root.id.clone(),
+                    path: rel.clone(),
+                    line: None,
+                    text: None,
+                });
+            }
+            if q.content {
+                content_hits(&p, m, |line, text| {
+                    push(Hit {
+                        root: root.id.clone(),
+                        path: rel.clone(),
+                        line: Some(line),
+                        text: Some(text),
+                    })
+                });
+            }
+        }
+    }
+    files
+}
+
+fn content_hits(path: &Path, m: &Matcher, mut hit: impl FnMut(usize, String)) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() > MAX_FILE_BYTES {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return; // binary
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut n = 0;
+    for (i, line) in text.lines().enumerate() {
+        if m.line(line) {
+            hit(i + 1, clip(line));
+            n += 1;
+            if n >= MAX_HITS_PER_FILE {
+                return;
+            }
+        }
+    }
+}
+
+/// Search the Work Space. Roots are searched in parallel; hits come back in root order, then
+/// path order, then line order.
+pub fn search(ws: &Workspace, q: &Query) -> Results {
+    let m = Matcher::new(&q.text);
+    let selected: Vec<&Root> = ws
+        .roots
+        .iter()
+        .filter(|r| q.role.is_none_or(|role| r.role == role))
+        .filter(|r| q.roots.is_empty() || q.roots.contains(&r.id))
+        .collect();
+    let (present, missing): (Vec<&Root>, Vec<&Root>) = selected.into_iter().partition(|r| r.exists);
+    let budget = AtomicUsize::new(0);
+    let out = Mutex::new(Vec::new());
+    let truncated = Mutex::new(false);
+    let files = AtomicUsize::new(0);
+    if !m.whole.is_empty() {
+        std::thread::scope(|s| {
+            for root in &present {
+                let (m, budget, out, truncated, files) = (&m, &budget, &out, &truncated, &files);
+                s.spawn(move || {
+                    let n = search_root(root, m, q, budget, out, truncated);
+                    files.fetch_add(n, Ordering::Relaxed);
+                });
+            }
+        });
+    }
+    let order: Vec<&str> = present.iter().map(|r| r.id.as_str()).collect();
+    let mut hits = out.into_inner().unwrap();
+    hits.sort_by(|a, b| {
+        let ra = order.iter().position(|r| *r == a.root);
+        let rb = order.iter().position(|r| *r == b.root);
+        (ra, &a.path, a.line).cmp(&(rb, &b.path, b.line))
+    });
+    let truncated = truncated.into_inner().unwrap();
+    Results {
+        query: q.text.clone(),
+        hits,
+        truncated,
+        files_scanned: files.into_inner(),
+        roots_searched: order.iter().map(|s| (*s).to_owned()).collect(),
+        roots_missing: missing.iter().map(|r| r.id.clone()).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws() -> Workspace {
+        Workspace::discover(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    }
+
+    #[test]
+    fn finds_primary_content_and_path_hits_but_not_excluded_folders() {
+        let ws = ws();
+        let mut q = Query::new("pub fn is_endpoint_target");
+        q.role = Some(Role::Primary);
+        let r = search(&ws, &q);
+        assert!(
+            r.hits
+                .iter()
+                .any(|h| h.path == "crates/pw-core/src/registry.rs" && h.line.is_some()),
+            "{:?}",
+            r.hits
+        );
+        assert!(r
+            .hits
+            .iter()
+            .all(|h| h.root == "patchwork" && !h.path.starts_with("references/")));
+
+        let mut q = Query::new("isolation.lean");
+        q.content = false;
+        q.role = Some(Role::Primary);
+        let r = search(&ws, &q);
+        assert_eq!(r.hits.len(), 1);
+        assert_eq!(r.hits[0].path, "proofs/PatchWorkProofs/Isolation.lean");
+    }
+
+    #[test]
+    fn one_query_reaches_reference_roots_with_their_ids() {
+        let ws = ws();
+        let Some(scip) = ws.root("scip").filter(|r| r.exists) else {
+            return;
+        }; // not cloned here
+        let mut q = Query::new("message Occurrence");
+        q.roots = vec![scip.id.clone()];
+        let r = search(&ws, &q);
+        assert!(
+            r.hits
+                .iter()
+                .any(|h| h.root == "scip" && h.path == "scip.proto"),
+            "{:?}",
+            r.hits
+        );
+    }
+
+    #[test]
+    fn limits_are_reported_and_smart_case_applies() {
+        let ws = ws();
+        let mut q = Query::new("fn");
+        q.role = Some(Role::Primary);
+        q.max_hits = 5;
+        let r = search(&ws, &q);
+        assert_eq!(r.hits.len(), 5);
+        assert!(r.truncated);
+        assert!(Matcher::new("occurrence").line("message Occurrence {"));
+        assert!(!Matcher::new("OCCURRENCE").line("message Occurrence {"));
+    }
+}

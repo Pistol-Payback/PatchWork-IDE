@@ -4,8 +4,9 @@
 //! HTML fragment through `pw-ui`; the render window is a Rust-owned child window drawn with
 //! wgpu (`render.rs`, `win.rs`). `dist/glue.js` only swaps fragments and forwards clicks.
 //!
-//! Usage: `patchwork-desktop [folder | file.acf]...` — folders become Work Space roots (default:
-//! the current directory); the first `.acf` opens. `PW_DESKTOP_SELFTEST=<dir>` runs a scripted
+//! Usage: `patchwork-desktop [folder | patchwork.workspace.json | file.acf]` — opens the Work
+//! Space (ADR 0007) defined at or above the folder (default: the current directory; without a
+//! definition the folder is one primary root); an `.acf` argument also opens that file. `PW_DESKTOP_SELFTEST=<dir>` runs a scripted
 //! walkthrough with screenshots and a `report.json`, then exits.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -15,10 +16,11 @@ mod session;
 #[cfg(windows)]
 mod win;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use pw_store::workspace::Workspace;
 use pw_ui::details::Tab;
 use pw_ui::Patch;
 use session::{LeftPanel, MainTab, Session};
@@ -164,33 +166,50 @@ fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
     });
 }
 
-fn parse_args() -> (Vec<PathBuf>, Option<PathBuf>) {
-    let mut roots = Vec::new();
+/// The nearest folder at or above `dir` holding a Work Space definition, else `dir`.
+fn workspace_dir(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find(|d| d.join(pw_store::workspace::FILE_NAME).is_file())
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
+fn parse_args() -> (Workspace, Option<PathBuf>) {
+    let mut ws = None;
     let mut open = None;
     for a in std::env::args().skip(1) {
         let p = PathBuf::from(&a);
         let p = p.canonicalize().unwrap_or(p);
         if p.is_dir() {
-            roots.push(p);
+            ws.get_or_insert_with(|| Workspace::discover(&workspace_dir(&p)));
+        } else if p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            ws.get_or_insert_with(|| {
+                Workspace::load(&p).unwrap_or_else(|e| {
+                    let mut w = Workspace::implicit(p.parent().unwrap_or(Path::new(".")));
+                    w.problems.push(e);
+                    w
+                })
+            });
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")) {
-            if roots.is_empty() {
-                if let Some(parent) = p.parent() {
-                    roots.push(parent.to_path_buf());
-                }
+            if let Some(parent) = p.parent() {
+                ws.get_or_insert_with(|| Workspace::discover(&workspace_dir(parent)));
             }
             open.get_or_insert(p);
         }
     }
-    if roots.is_empty() {
-        roots.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    }
-    (roots, open)
+    let ws = ws.unwrap_or_else(|| {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Workspace::discover(&workspace_dir(&cwd))
+    });
+    (ws, open)
 }
 
 fn main() {
-    let (roots, open) = parse_args();
-    let plugin_dirs = session::find_plugin_dirs(&roots);
-    let mut session = Session::new(roots, plugin_dirs);
+    let (ws, open) = parse_args();
+    let mut session = Session::new(ws);
     if let Some(p) = &open {
         if let Err(e) = session.open(p) {
             session.last_error = Some(e);

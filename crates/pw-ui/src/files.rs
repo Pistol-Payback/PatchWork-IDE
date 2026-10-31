@@ -28,7 +28,8 @@ pub struct FileEntry {
 }
 
 /// Every `.acf` under `roots`, sorted by root then path. Returns `(files, truncated)`.
-pub fn discover(roots: &[PathBuf]) -> (Vec<FileEntry>, bool) {
+/// `hidden`: absolute folders not to descend into (Work Space excludes, e.g. `references/`).
+pub fn discover(roots: &[PathBuf], hidden: &[PathBuf]) -> (Vec<FileEntry>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
     for root in roots {
@@ -42,7 +43,7 @@ pub fn discover(roots: &[PathBuf]) -> (Vec<FileEntry>, bool) {
             for p in entries {
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
                 if p.is_dir() {
-                    if depth < MAX_DEPTH && !SKIP.contains(&name) {
+                    if depth < MAX_DEPTH && !SKIP.contains(&name) && !hidden.contains(&p) {
                         stack.push((p, depth + 1));
                     }
                 } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")) {
@@ -126,7 +127,7 @@ mod tests {
     #[test]
     fn discovers_acf_files_and_filters_by_terms() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (files, _) = discover(&[root]);
+        let (files, _) = discover(&[root], &[]);
         let rels: Vec<_> = files.iter().map(|f| f.rel.as_str()).collect();
         assert!(rels.contains(&"architecture/patchwork.acf"), "{rels:?}");
         assert!(rels.contains(&"examples/aws-shop.acf"));

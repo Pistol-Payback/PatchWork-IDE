@@ -67,6 +67,30 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     wait(400);
     step("00-empty", &mut steps);
 
+    // 0b. The Work Space: expand the References group (read-only roots), then search across
+    //     the project and its references with the shared pw-store search.
+    {
+        let p = session
+            .lock()
+            .unwrap()
+            .toggle_dir(std::path::Path::new(pw_ui::explorer::REFERENCES_GROUP));
+        let _ = app.emit("patch", p);
+    }
+    wait(600);
+    step("00b-references", &mut steps);
+    {
+        let p = session.lock().unwrap().explorer_search("scip.proto");
+        let _ = app.emit("patch", p);
+    }
+    wait(1500);
+    step("00c-search", &mut steps);
+    {
+        let mut s = session.lock().unwrap();
+        s.toggle_dir(std::path::Path::new(pw_ui::explorer::REFERENCES_GROUP));
+        let p = s.explorer_search("");
+        let _ = app.emit("patch", p);
+    }
+
     // 1. Open PatchWork's own architecture from the explorer's Work Space.
     let path = session.lock().unwrap().roots[0].join("architecture/patchwork.acf");
     let patch = session.lock().unwrap().open(&path);

@@ -29,8 +29,23 @@ struct Cli {
     /// Folders of plugin folders to load block types from. Repeatable.
     #[arg(long = "plugins", global = true, default_value = "plugins")]
     plugin_dirs: Vec<PathBuf>,
+    /// Work Space definition file, or a folder holding `patchwork.workspace.json`
+    /// (default: the current folder; without a definition it is one primary root).
+    #[arg(long, global = true)]
+    workspace: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, String> {
+    use pw_store::workspace::Workspace;
+    match arg {
+        Some(p) if p.is_file() => Workspace::load(p),
+        Some(p) => Ok(Workspace::discover(p)),
+        None => Ok(Workspace::discover(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+        )),
+    }
 }
 
 #[derive(Subcommand)]
@@ -80,6 +95,30 @@ enum Command {
         #[command(subcommand)]
         action: SessionCommand,
     },
+    /// The Work Space: its roots (primary: the code being built; reference: read-only material
+    /// such as the reference library), with paths, roles and whether each exists.
+    Workspace,
+    /// Search file paths and contents across the Work Space's roots — the project and its
+    /// reference material in one query. Smart case; bounded; reports truncation.
+    Search {
+        /// Text to find (path: every word must appear; content: the whole text per line).
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// Only `primary` or `reference` roots.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only these root ids (repeatable or comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        root: Vec<String>,
+        /// Match file paths only.
+        #[arg(long, conflicts_with = "content_only")]
+        paths_only: bool,
+        /// Match file contents only.
+        #[arg(long)]
+        content_only: bool,
+        #[arg(long, default_value_t = pw_store::search::DEFAULT_MAX_HITS)]
+        max: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -99,7 +138,7 @@ enum SessionCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command, &cli.plugin_dirs) {
+    match run(cli.command, &cli.plugin_dirs, &cli.workspace) {
         Ok((true, data)) => {
             emit("ok", data);
             ExitCode::SUCCESS
@@ -166,7 +205,11 @@ fn is_forward(reg: &Registry, ty: &str, label: &str) -> bool {
     reg.link(ty, label).is_some_and(|l| l.role == Role::Forward)
 }
 
-fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
+fn run(
+    cmd: Command,
+    plugin_dirs: &[PathBuf],
+    ws_arg: &Option<PathBuf>,
+) -> Result<(bool, Value), String> {
     match cmd {
         Command::Check { path } => {
             let file: ConceptFile = load(&path)?;
@@ -319,6 +362,51 @@ fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
                 }
             }
             Ok((true, json!({ "block": id, "children": children })))
+        }
+        Command::Workspace => {
+            let ws = workspace(ws_arg)?;
+            let ok = ws.problems.is_empty();
+            let data = json!({
+                "name": ws.name,
+                "file": ws.file,
+                "primary": ws.primary().count(),
+                "references": ws.references().count(),
+                "roots": ws.roots,
+                "violations": ws.problems,
+            });
+            Ok((ok, data))
+        }
+        Command::Search {
+            text,
+            role,
+            root,
+            paths_only,
+            content_only,
+            max,
+        } => {
+            use pw_store::workspace::Role;
+            let ws = workspace(ws_arg)?;
+            let mut q = pw_store::search::Query::new(&text.join(" "));
+            q.paths = !content_only;
+            q.content = !paths_only;
+            q.roots = root;
+            q.max_hits = max;
+            q.role = match role.as_deref() {
+                None => None,
+                Some("primary") => Some(Role::Primary),
+                Some("reference") => Some(Role::Reference),
+                Some(other) => {
+                    return Err(format!(
+                        "unknown role `{other}` (expected `primary` or `reference`)"
+                    ))
+                }
+            };
+            if let Some(unknown) = q.roots.iter().find(|r| ws.root(r).is_none()) {
+                return Err(format!(
+                    "unknown root `{unknown}`; see `patchwork workspace`"
+                ));
+            }
+            Ok((true, json!(pw_store::search::search(&ws, &q))))
         }
         Command::Session {
             action: SessionCommand::Plan { select, mode, file },
