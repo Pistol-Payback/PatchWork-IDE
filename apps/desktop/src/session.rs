@@ -2,7 +2,7 @@
 //! expansion, view. Every user action is a method here that returns the [`Patch`] of HTML
 //! fragments to swap; the render thread reads the same state to draw.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pw_core::acf::ConceptFile;
@@ -136,6 +136,10 @@ pub struct Session {
     pub facts: std::cell::RefCell<Option<pw_index::Facts>>,
     /// Per island of `island_plan`: its files, crates and undeclared crossings.
     pub island_code: Vec<pw_isolate::code::IslandCode>,
+    /// Sessions (ADR 0010): the session loaded in the Isolation panel and the policy drafted
+    /// for each boundary Stitch (stitch → pass / stub / block / fault), saved with the session.
+    pub active_session: Option<String>,
+    pub draft_policies: BTreeMap<String, String>,
     /// Code tabs in the center lane, and the active one (`None`: the render window).
     pub code_tabs: Vec<CodeTab>,
     pub active_code: Option<PathBuf>,
@@ -204,6 +208,8 @@ impl Session {
             region: [0.0, 0.0, 1.0, 1.0],
             hovered: None,
             iso_mode: pw_isolate::Mode::Together,
+            active_session: None,
+            draft_policies: BTreeMap::new(),
             island_plan: None,
             island_view: None,
             membership: None,
@@ -775,6 +781,167 @@ impl Session {
         });
     }
 
+    /// Draft `stitch`'s policy for the session (saved with "Save session").
+    pub fn set_policy(&mut self, stitch: &str, policy: &str) -> Result<Patch, String> {
+        if !pw_isolate::session::POLICIES.contains(&policy) {
+            return Err(format!("unknown policy `{policy}`"));
+        }
+        self.draft_policies
+            .insert(stitch.to_owned(), policy.to_owned());
+        let mut p = Patch::new();
+        p.insert("left", self.left_body());
+        Ok(p)
+    }
+
+    /// Load a session: its Systems become the selection, its mode, suites and policies the
+    /// panel's. `None` detaches (the next save makes a new session).
+    pub fn load_session(&mut self, id: Option<&str>) -> Patch {
+        let Some(id) = id else {
+            self.active_session = None;
+            self.draft_policies.clear();
+            return self.patch_selection();
+        };
+        let Some(s) = self
+            .doc
+            .as_ref()
+            .and_then(|d| pw_isolate::session::session(&d.acf, id))
+        else {
+            self.last_error = Some(format!("no session `{id}`"));
+            return self.patch_selection();
+        };
+        self.draft_policies = s
+            .policies
+            .iter()
+            .map(|p| (p.stitch.clone(), p.policy.clone()))
+            .collect();
+        self.iso_mode = s.mode;
+        let suites: Vec<pw_run::Suite> = s
+            .suites
+            .iter()
+            .filter_map(|x| pw_run::Suite::parse(x))
+            .collect();
+        self.run_suites = if suites.is_empty() {
+            vec![pw_run::Suite::Tests, pw_run::Suite::Proofs]
+        } else {
+            suites
+        };
+        if let Some(d) = self.doc.as_mut() {
+            d.selection = s.selects.clone();
+            d.selected = s.selects.last().cloned();
+        }
+        self.active_session = Some(s.id);
+        self.reproject();
+        self.replan();
+        self.patch_selection()
+    }
+
+    /// A free session id for the selection: `session.<last id segment>[-<n>]`.
+    fn new_session_id(&self, acf: &ConceptFile, selects: &[String]) -> String {
+        let base = format!(
+            "session.{}",
+            selects
+                .iter()
+                .map(|s| s.rsplit('.').next().unwrap_or(s))
+                .collect::<Vec<_>>()
+                .join("-")
+        );
+        (1..)
+            .map(|n| {
+                if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}-{n}")
+                }
+            })
+            .find(|id| !acf.blocks.iter().any(|b| &b.id == id))
+            .unwrap_or(base)
+    }
+
+    /// Write the selection, mode, suites and drafted policies as a session into the open ACF
+    /// (line-preserving, through `pw_core::edit`), then reload the ACF. Returns the session id.
+    pub fn save_session(&mut self) -> Result<String, String> {
+        use pw_isolate::session::{policy_blocks, session_block};
+        let selects = self.run_scope();
+        let d = self.doc.as_ref().ok_or("no ACF is open")?;
+        if selects.is_empty() {
+            return Err("select one or more Systems to save a session".into());
+        }
+        let reg = &self.loaded.registry;
+        let id = self
+            .active_session
+            .clone()
+            .unwrap_or_else(|| self.new_session_id(&d.acf, &selects));
+        let names: Vec<&str> = selects
+            .iter()
+            .filter_map(|s| d.acf.blocks.iter().find(|b| &b.id == s))
+            .map(pw_ui::label)
+            .collect();
+        let name = pw_isolate::session::session(&d.acf, &id)
+            .map(|s| s.name)
+            .unwrap_or_else(|| names.join(" + "));
+        let suites: Vec<String> = self
+            .run_suites
+            .iter()
+            .map(|s| s.name().to_owned())
+            .collect();
+        let path = d.path.clone();
+        let mut text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let block = session_block(
+            &d.acf,
+            reg,
+            &id,
+            Some(&name),
+            &selects,
+            self.iso_mode,
+            &suites,
+        )?;
+        let roots = if d.acf.roots.contains(&id) {
+            vec![]
+        } else {
+            vec![id.clone()]
+        };
+        text = pw_core::edit::upsert(&text, &[block], &roots)?;
+        for (stitch, policy) in &self.draft_policies {
+            let acf: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let blocks = policy_blocks(&acf, reg, &id, stitch, policy, None)?;
+            text = pw_core::edit::upsert(&text, &blocks, &[])?;
+        }
+        let acf: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let problems = acf.validate(reg);
+        if let Some(p) = problems.first() {
+            return Err(format!(
+                "the session would make the ACF invalid: {}",
+                p.message
+            ));
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Reload in place: the selection, focus and layout stay.
+        let membership = self.code_membership(&acf);
+        let d = self.doc.as_mut().expect("checked above");
+        d.problems = problems;
+        if let Some(m) = &membership {
+            d.problems.extend(pw_isolate::code::diagnostics(m));
+        }
+        d.acf = acf;
+        self.membership = membership;
+        self.active_session = Some(id.clone());
+        self.reproject();
+        self.replan();
+        Ok(id)
+    }
+
+    pub fn save_session_patch(&mut self) -> Patch {
+        match self.save_session() {
+            Ok(id) => {
+                self.notice = Some(format!("Saved session {id}"));
+                self.last_error = None;
+            }
+            Err(e) => self.last_error = Some(e),
+        }
+        self.patch_all()
+    }
+
     pub fn set_iso_mode(&mut self, mode: pw_isolate::Mode) -> Patch {
         self.iso_mode = mode;
         self.replan();
@@ -1279,7 +1446,7 @@ impl Session {
         }
     }
 
-    fn left_body(&self) -> String {
+    pub fn left_body(&self) -> String {
         match self.left {
             LeftPanel::Explorer => {
                 let active = self
@@ -1310,12 +1477,25 @@ impl Session {
                 }
             }
             LeftPanel::Runs => self.runs_html(),
-            LeftPanel::Isolation => pw_ui::isolation::render(
-                self.doc.as_ref().map(|d| &d.acf),
-                self.island_plan.as_ref(),
-                self.iso_mode,
-                &self.island_code,
-            ),
+            LeftPanel::Isolation => {
+                let sessions = self
+                    .doc
+                    .as_ref()
+                    .map(|d| pw_isolate::session::sessions(&d.acf))
+                    .unwrap_or_default();
+                pw_ui::isolation::render(
+                    self.doc.as_ref().map(|d| &d.acf),
+                    self.island_plan.as_ref(),
+                    self.iso_mode,
+                    &self.island_code,
+                    &pw_ui::isolation::SessionPanel {
+                        sessions: &sessions,
+                        active: self.active_session.as_deref(),
+                        policies: &self.draft_policies,
+                        running: self.running,
+                    },
+                )
+            }
             LeftPanel::Concepts => pw_ui::files::render(
                 &self.files,
                 self.files_truncated,
@@ -1707,6 +1887,9 @@ mod tests {
                 rollup("sys.core", 0),
             ],
             rollup_engine: "bend (checked by the Rust mirror)".into(),
+            session: None,
+            islands: vec![],
+            proofs: vec![],
             seconds: 1.0,
         };
         s.set_run(Some(run));
@@ -1793,6 +1976,46 @@ mod tests {
         assert_eq!(s.doc.as_ref().unwrap().selection, ["sys.workspace"]);
         s.click(None);
         assert!(s.island_plan.is_none() && s.doc.as_ref().unwrap().selection.is_empty());
+    }
+
+    #[test]
+    fn a_session_saves_into_the_acf_and_loads_back_with_its_policies() {
+        let mut s = session();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-sessions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("patchwork.acf");
+        let before =
+            std::fs::read_to_string(s.roots[0].join("architecture/patchwork.acf")).unwrap();
+        std::fs::write(&path, &before).unwrap();
+        s.open(&path).unwrap();
+        s.set_left(LeftPanel::Isolation);
+        s.select("sys.workspace");
+        let p = s.set_policy("stitch.workspace.search.cli", "stub").unwrap();
+        assert!(p["left"].contains("Sessions") && p["left"].contains("Save session"));
+        assert!(s.set_policy("stitch.workspace.search.cli", "nope").is_err());
+
+        assert_eq!(s.save_session().unwrap(), "session.workspace");
+        let after = std::fs::read_to_string(&path).unwrap();
+        // Line-preserving: the old lines stay, the session and its policy are new lines.
+        let old: HashSet<&str> = before.lines().map(|l| l.trim_end_matches(',')).collect();
+        let added: Vec<&str> = after
+            .lines()
+            .filter(|l| !old.contains(l.trim_end_matches(',')))
+            .collect();
+        assert_eq!(added.len(), 3, "roots, session, policy: {added:#?}");
+        assert!(added.iter().any(|l| l.contains(r#""policy": "stub""#)));
+
+        s.load_session(None);
+        s.click(None);
+        assert!(s.active_session.is_none() && s.draft_policies.is_empty());
+        let p = s.load_session(Some("session.workspace"));
+        assert_eq!(s.doc.as_ref().unwrap().selection, ["sys.workspace"]);
+        assert_eq!(s.draft_policies["stitch.workspace.search.cli"], "stub");
+        assert!(p["left"].contains("Session <code>session.workspace</code>"));
+        assert!(p["left"].contains(r#"seg active" title="stub""#));
+        // Saving again updates the same session; a new id is only for a new session.
+        assert_eq!(s.save_session().unwrap(), "session.workspace");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! block-pack data.
 
 pub mod code;
+pub mod session;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 

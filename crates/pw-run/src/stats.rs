@@ -45,6 +45,13 @@ pub struct ZapRaw {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ProofRaw {
+    pub checked: u32,
+    pub passed: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct FaultRaw {
     pub scenarios: u32,
     pub survived: u32,
@@ -58,6 +65,7 @@ pub struct Raw {
     pub fuzz: BTreeMap<String, FuzzRaw>,
     pub zap: BTreeMap<String, ZapRaw>,
     pub faults: BTreeMap<String, FaultRaw>,
+    pub proofs: BTreeMap<String, ProofRaw>,
 }
 
 /// 95 % Wilson score interval for `k` successes in `n` trials.
@@ -126,6 +134,8 @@ pub struct SystemStats {
     pub zap: Option<ZapRaw>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faults: Option<FaultRaw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<ProofRaw>,
     pub findings: Counts,
 }
 
@@ -166,12 +176,14 @@ pub fn per_system(ctx: &Context, raw: &Raw, findings: &[Finding]) -> Vec<SystemS
             fuzz: raw.fuzz.get(sys).cloned(),
             zap: raw.zap.get(sys).cloned(),
             faults: raw.faults.get(sys).cloned(),
+            proofs: raw.proofs.get(sys).cloned(),
             findings: counts,
         };
         if s.tests.is_some()
             || s.fuzz.is_some()
             || s.zap.is_some()
             || s.faults.is_some()
+            || s.proofs.is_some()
             || s.findings.error + s.findings.warning + s.findings.info > 0
         {
             out.push(s);
@@ -235,7 +247,8 @@ fn own(s: Option<&SystemStats>) -> [u32; FIELDS] {
         t.map_or(0, |t| t.runs)
             + fz.map_or(0, |f| f.targets)
             + z.map_or(0, |z| z.high + z.medium + z.low + z.info)
-            + f.map_or(0, |f| f.scenarios),
+            + f.map_or(0, |f| f.scenarios)
+            + s.proofs.as_ref().map_or(0, |p| p.checked),
     ]
 }
 

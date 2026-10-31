@@ -106,6 +106,11 @@ fn suite_toggles(state: &PanelState) -> String {
                     "Faults",
                     "Error / panic / stall injected at serve's Stitches".to_owned(),
                 ),
+                Suite::Proofs => (
+                    "Proofs",
+                    "Lean proofs named by contracts on the selected Systems and Stitches"
+                        .to_owned(),
+                ),
             };
             format!(
                 r#"<button class="seg{}" title="{}" {}>{title}</button>"#,
@@ -196,6 +201,7 @@ Snapshot {}
         run.seconds,
         esc(&run.rollup_engine),
     ));
+    html.push_str(&session_evidence(acf, run));
     let mut findings: Vec<&Finding> = run.findings.iter().collect();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.system.cmp(&b.system)));
     if findings.is_empty() {
@@ -205,6 +211,62 @@ Snapshot {}
         html.push_str(&finding_row(acf, f, root, true));
     }
     html
+}
+
+/// A session run's islands (each crate's isolated build, the policy on each boundary Stitch)
+/// and the Lean proofs its contracts name (ADR 0010).
+fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
+    let Some(id) = &run.session else {
+        return String::new();
+    };
+    let mut body = String::new();
+    for i in &run.islands {
+        let roots: Vec<String> = i.roots.iter().map(|r| esc(name(acf, r))).collect();
+        body.push_str(&format!(
+            r#"<div class="rel-row"><b>{}</b></div>"#,
+            roots.join(" + ")
+        ));
+        for c in &i.crates {
+            body.push_str(&format!(
+                r#"<div class="rel-row"><span class="suite-badge">{}</span> <code>{}</code> {}{}</div>"#,
+                esc(&c.tier),
+                esc(&c.package),
+                if c.built {
+                    format!(
+                        "{} passed · {} failed ({} at a stub) · {} blocked",
+                        c.passed, c.failed, c.stub_failures, c.blocked
+                    )
+                } else {
+                    "not built".to_owned()
+                },
+                if c.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#"<div class="dim small">{}</div>"#, esc(&c.note))
+                }
+            ));
+        }
+        for (stitch, policy, tier) in i.boundary.iter().filter(|b| b.1 != "pass") {
+            body.push_str(&format!(
+                r#"<div class="rel-row"><span class="end">{} · <b>{}</b> · {}</span></div>"#,
+                esc(name(acf, stitch)),
+                esc(policy),
+                esc(tier)
+            ));
+        }
+    }
+    for p in &run.proofs {
+        body.push_str(&format!(
+            r#"<div class="rel-row"><span class="suite-badge">proof</span> <code>{}</code> {} <span class="dim">{}</span></div>"#,
+            esc(&p.theorem),
+            esc(&p.status),
+            esc(&p.contract)
+        ));
+    }
+    format!(
+        r#"<div class="run-summary"><div class="iso-title">Session {}</div>{body}</div>"#,
+        esc(id)
+    )
 }
 
 /// The Errors tab for block `id` and the blocks it contains (`ids`): `None` when the last run
@@ -388,6 +450,9 @@ mod tests {
                 },
             ],
             rollup_engine: "bend".into(),
+            session: None,
+            islands: vec![],
+            proofs: vec![],
             seconds: 1.0,
         }
     }
@@ -435,6 +500,40 @@ mod tests {
             html.contains("Running…") && html.contains("disabled") && html.contains("run-log live")
         );
         assert!(html.contains("every System with code") && html.contains("1 errors"));
+        assert!(!html.contains("Session "));
+        // A session run adds its islands and proofs.
+        let mut s = run();
+        s.session = Some("session.p".into());
+        s.islands = vec![pw_run::session::IslandEvidence {
+            roots: vec!["p".into()],
+            boundary: vec![("c".into(), "stub".into(), "E1".into())],
+            crates: vec![pw_run::session::CrateEvidence {
+                system: "p".into(),
+                package: "pw-p".into(),
+                tier: "E1".into(),
+                built: true,
+                passed: 3,
+                failed: 1,
+                stub_failures: 1,
+                stub_hits: vec!["c".into()],
+                blocked: 0,
+                note: String::new(),
+            }],
+        }];
+        s.proofs = vec![pw_run::proofs::ProofResult {
+            contract: "contract.p".into(),
+            reference: "proofs/P/M.lean#t".into(),
+            module: "P.M".into(),
+            theorem: "t".into(),
+            status: "passing".into(),
+            systems: vec!["p".into()],
+        }];
+        let html = panel(Some(&a), Some(&s), &state, Path::new("/w"));
+        assert!(
+            html.contains("Session session.p")
+                && html.contains("<code>pw-p</code> 3 passed · 1 failed (1 at a stub)")
+        );
+        assert!(html.contains("<b>stub</b> · E1") && html.contains("<code>t</code> passing"));
         let html = panel(
             None,
             None,

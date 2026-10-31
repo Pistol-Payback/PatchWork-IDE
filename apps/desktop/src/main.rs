@@ -67,6 +67,21 @@ fn iso_mode(app: Cmd, mode: String) -> Out {
 }
 
 #[tauri::command]
+fn iso_policy(app: Cmd, stitch: String, policy: String) -> Out {
+    with(&app, |s| s.set_policy(&stitch, &policy))
+}
+
+#[tauri::command]
+fn load_session(app: Cmd, id: Option<String>) -> Out {
+    Ok(with(&app, |s| s.load_session(id.as_deref())))
+}
+
+#[tauri::command]
+fn save_session(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.save_session_patch()))
+}
+
+#[tauri::command]
 fn toggle_row(app: Cmd, key: String) -> Out {
     Ok(with(&app, |s| s.toggle_row(&key)))
 }
@@ -164,6 +179,31 @@ fn run_toggle_suite(app: Cmd, suite: String) -> Out {
 /// Start a run in the background; progress and the result arrive as `patch` events.
 #[tauri::command]
 fn start_run(app: Cmd, handle: tauri::AppHandle) -> Out {
+    spawn_run(&app, handle, None)
+}
+
+/// Save the Isolation panel's session (selection, mode, suites, policies), then run it in the
+/// background: its suites inside its islands (ADR 0010).
+#[tauri::command]
+fn run_session(app: Cmd, handle: tauri::AppHandle) -> Out {
+    let id = with(&app, |s| {
+        if s.running {
+            return Ok(None);
+        }
+        s.save_session().map(Some)
+    });
+    match id {
+        Ok(Some(id)) => spawn_run(&app, handle, Some(id)),
+        Ok(None) => Ok(Patch::new()),
+        Err(e) => Ok(with(&app, |s| {
+            s.last_error = Some(e);
+            s.patch_all()
+        })),
+    }
+}
+
+/// A run (`session`: `None`) or a session run, on a background thread.
+fn spawn_run(app: &App, handle: tauri::AppHandle, session_id: Option<String>) -> Out {
     let session = app.session.clone();
     let (opts, ws) = {
         let mut s = session.lock().unwrap();
@@ -174,25 +214,32 @@ fn start_run(app: Cmd, handle: tauri::AppHandle) -> Out {
             return Err("no primary root to run in".into());
         };
         s.running = true;
-        s.run_log = vec![format!(
-            "starting: {}",
-            opts.suites
-                .iter()
-                .map(|x| x.name())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )];
+        s.run_log = vec![match &session_id {
+            Some(id) => format!("starting session {id}"),
+            None => format!(
+                "starting: {}",
+                opts.suites
+                    .iter()
+                    .map(|x| x.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }];
         (opts, s.ws.clone())
     };
     std::thread::spawn(move || {
-        let result = pw_run::run(&opts, &ws, &mut |line| {
+        let mut progress = |line: &str| {
             let p = {
                 let mut s = session.lock().unwrap();
                 s.run_log.push(line.to_owned());
                 s.patch_run_progress()
             };
             let _ = handle.emit("patch", p);
-        });
+        };
+        let result = match &session_id {
+            Some(id) => pw_run::run_session(&opts, &ws, id, &mut progress),
+            None => pw_run::run(&opts, &ws, &mut progress),
+        };
         let p = {
             let mut s = session.lock().unwrap();
             s.running = false;
@@ -211,7 +258,11 @@ fn start_run(app: Cmd, handle: tauri::AppHandle) -> Out {
         };
         let _ = handle.emit("patch", p);
     });
-    Ok(with(&app, |s| s.patch_run_progress()))
+    Ok(with(app, |s| {
+        let mut p = s.patch_run_progress();
+        p.insert("left", s.left_body());
+        p
+    }))
 }
 
 #[tauri::command]
@@ -318,6 +369,10 @@ fn main() {
             refresh,
             select_block,
             iso_mode,
+            iso_policy,
+            load_session,
+            save_session,
+            run_session,
             toggle_row,
             tree_search,
             tree_mode,

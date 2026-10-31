@@ -10,4 +10,5 @@
 //! are modelled in `proofs/PatchWorkProofs/SystemGraph.lean`.
 
 pub mod acf;
+pub mod edit;
 pub mod registry;

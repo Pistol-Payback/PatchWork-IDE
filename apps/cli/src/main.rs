@@ -234,6 +234,72 @@ enum SessionCommand {
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
+    /// Sessions in the ACF: selection, mode, suites and Stitch policies (ADR 0010).
+    List {
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Create or update a session (a `testing.session` block, one line in the ACF).
+    New {
+        id: String,
+        /// Comma-separated Systems.
+        #[arg(long, value_delimiter = ',', required = true)]
+        select: Vec<String>,
+        #[arg(long, default_value = "together")]
+        mode: String,
+        /// tests, fuzz, faults, proofs, zap (default: tests,proofs).
+        #[arg(long, value_delimiter = ',', default_value = "tests,proofs")]
+        suites: Vec<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Set the policy on one boundary Stitch: pass, stub, block or fault (`--fault error@0.5`).
+    Policy {
+        session: String,
+        stitch: String,
+        policy: String,
+        /// For `fault`: error | panic | delay:<ms>, optionally @<rate>.
+        #[arg(long)]
+        fault: Option<String>,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Run a session: each suite inside its islands (tests in E1 projections, faults by
+    /// policy, proofs from contracts). Stores the run; exit 1 when a finding is an error.
+    Run {
+        session: String,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+}
+
+/// Load the ACF at `file` and the registry, apply `blocks` (and roots) with the line-preserving
+/// editor, validate, and write it back.
+fn edit_acf(
+    file: &Path,
+    plugin_dirs: &[PathBuf],
+    blocks: &[pw_core::acf::Block],
+    roots: &[String],
+) -> Result<Value, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let out = pw_core::edit::upsert(&text, blocks, roots)?;
+    let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    let reg = pw_plugins::load(plugin_dirs).registry;
+    let problems = acf.validate(&reg);
+    if !problems.is_empty() {
+        return Err(format!(
+            "the edit would make the ACF invalid: {}",
+            problems
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    std::fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(json!({ "file": file, "blocks": blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>() }))
 }
 
 fn main() -> ExitCode {
@@ -581,7 +647,15 @@ fn run(
             );
             let rels: Vec<String> = files.into_iter().map(|f| f.rel).collect();
             eprintln!("[island] building {select} in isolation");
-            let r = pw_run::island::run(&opts, &ctx, &rels, &select, &map, &default)?;
+            let r = pw_run::island::run(
+                &opts,
+                &ctx,
+                &rels,
+                &select,
+                &map,
+                &default,
+                &Default::default(),
+            )?;
             let ok = r.blocked.is_empty() && r.built && r.failed == r.stub_failures;
             Ok((
                 ok,
@@ -653,6 +727,90 @@ fn run(
                 ));
             }
             Ok((true, json!(pw_store::search::search(&ws, &q))))
+        }
+        Command::Session {
+            action: SessionCommand::List { file },
+        } => {
+            let acf: ConceptFile = load(&file)?;
+            Ok((
+                true,
+                json!({ "sessions": pw_isolate::session::sessions(&acf) }),
+            ))
+        }
+        Command::Session {
+            action:
+                SessionCommand::New {
+                    id,
+                    select,
+                    mode,
+                    suites,
+                    name,
+                    file,
+                },
+        } => {
+            let acf: ConceptFile = load(&file)?;
+            let reg = pw_plugins::load(plugin_dirs).registry;
+            let mode =
+                pw_isolate::Mode::parse(&mode).ok_or_else(|| format!("unknown mode `{mode}`"))?;
+            let block = pw_isolate::session::session_block(
+                &acf,
+                &reg,
+                &id,
+                name.as_deref(),
+                &select,
+                mode,
+                &suites,
+            )?;
+            Ok((
+                true,
+                edit_acf(&file, plugin_dirs, &[block], std::slice::from_ref(&id))?,
+            ))
+        }
+        Command::Session {
+            action:
+                SessionCommand::Policy {
+                    session,
+                    stitch,
+                    policy,
+                    fault,
+                    file,
+                },
+        } => {
+            let acf: ConceptFile = load(&file)?;
+            let reg = pw_plugins::load(plugin_dirs).registry;
+            let blocks = pw_isolate::session::policy_blocks(
+                &acf,
+                &reg,
+                &session,
+                &stitch,
+                &policy,
+                fault.as_deref(),
+            )?;
+            Ok((true, edit_acf(&file, plugin_dirs, &blocks, &[])?))
+        }
+        Command::Session {
+            action: SessionCommand::Run { session, file },
+        } => {
+            let ws = workspace(ws_arg)?;
+            let root = ws
+                .primary()
+                .next()
+                .ok_or("the Work Space has no primary root")?
+                .path
+                .clone();
+            let opts = pw_run::Options::new(
+                &root,
+                &file.canonicalize().unwrap_or(file.clone()),
+                plugin_dirs.to_vec(),
+            );
+            let run = pw_run::run_session(&opts, &ws, &session, &mut |line| {
+                eprintln!("[session] {line}")
+            })?;
+            let ok = !run
+                .findings
+                .iter()
+                .any(|f| f.severity == pw_run::Severity::Error);
+            Ok((ok, json!(run)))
         }
         Command::Session {
             action: SessionCommand::Plan { select, mode, file },

@@ -289,6 +289,13 @@ body[data-center="render"] .editor-root { display: none; }
 }
 .status-right { color: var(--text-dim); }
 .iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }
+.iso-policy { display: inline-flex; height: 20px; margin: 2px 0 2px 22px; }
+.iso-policy .seg { padding: 0 7px; font-size: 11px; }
+.iso-active .link-name { color: var(--color-cream); font-weight: 700; }
+.iso-actions { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--hairline); }
+.iso-buttons { display: flex; gap: 6px; }
+.iso-buttons .btn { height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid var(--hairline); background: transparent; color: inherit; cursor: pointer; }
+.iso-buttons .btn:hover:not([disabled]) { background: var(--surface-raised); }
 
 /* Runs (ADR 0008): the Runs panel and each System's Errors tab. */
 .run-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--hairline); }

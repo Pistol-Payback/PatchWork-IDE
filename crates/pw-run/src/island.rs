@@ -99,6 +99,7 @@ pub fn run(
     system: &str,
     policies: &BTreeMap<String, String>,
     default: &str,
+    inside: &std::collections::BTreeSet<String>,
 ) -> Result<IslandRun, String> {
     let crates: Vec<&pw_isolate::code::Crate> = ctx
         .membership
@@ -123,6 +124,10 @@ pub fn run(
     let mut facades: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut skipped = Vec::new();
     for c in &island.outbound {
+        // A Stitch to a System inside the session's island stays real.
+        if inside.contains(&c.provider) {
+            continue;
+        }
         let Some(b) = ctx.acf.blocks.iter().find(|b| b.id == c.block) else {
             continue;
         };
@@ -353,7 +358,16 @@ mod qualification {
             .iter()
             .map(|s| (*s).into())
             .collect();
-        run(&opts, &ctx, &files, "sys.a", &BTreeMap::new(), policy).unwrap()
+        run(
+            &opts,
+            &ctx,
+            &files,
+            "sys.a",
+            &BTreeMap::new(),
+            policy,
+            &Default::default(),
+        )
+        .unwrap()
     }
 
     const TEST: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn writes() {\n        assert_eq!(super::run(), 2);\n    }\n}\n";

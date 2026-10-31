@@ -1318,7 +1318,13 @@ mod tests {
             .iter()
             .find(|c| c.from_crate == "pw-isolate" && c.to_crate == "pw-core")
             .unwrap();
-        assert_eq!(c.declared_by, ["stitch.core.endpoints.isolate"]);
+        assert!(
+            c.declared_by
+                .iter()
+                .any(|s| s == "stitch.core.endpoints.isolate"),
+            "{:?}",
+            c.declared_by
+        );
         assert!(m.symbols.iter().any(|s| s.block == "stitch.isolate.plan.cli"
             && matches!(&s.status, SymbolStatus::Resolved { file, .. } if file == "crates/pw-isolate/src/lib.rs")));
     }
@@ -1347,8 +1353,15 @@ mod tests {
     #[test]
     fn a_missing_stitch_is_an_undeclared_crossing_on_the_island_boundary() {
         let (mut acf, reg, files) = patchwork();
-        acf.blocks
-            .retain(|b| b.id != "stitch.core.endpoints.isolate");
+        // Every Stitch from sys.core to sys.isolate goes, so the crossing is undeclared.
+        acf.blocks.retain(|b| {
+            !(b.links
+                .get("owner")
+                .is_some_and(|o| o.iter().any(|x| x == "sys.core"))
+                && b.links
+                    .get("caller")
+                    .is_some_and(|c| c.iter().any(|x| x == "sys.isolate")))
+        });
         let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let d = diagnostics(&m);
         assert!(

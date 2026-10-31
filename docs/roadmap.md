@@ -67,7 +67,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 - [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
   behind one plugin protocol wrapping tree-sitter, SCIP indexers, Charon, Clang, Joern. Phases L1–L6.
-- [Isolated verification](design/isolated-verification.md) (accepted, ADR 0005; V1 ✅ selection & boundary, V2 sessions next): select Systems, set
+- [Isolated verification](design/isolated-verification.md) (accepted, ADR 0005; V1 ✅ selection & boundary, V2 ✅ sessions as ACF, V3 ✅ session runs and proofs (ADR 0010), V4 PatchScript next): select Systems, set
   Stitch policies (block/stub/fault/observe), run tests, fuzzers, scanners, scripts and Lean
   proofs against the isolated island; plugins adapt third-party tools. Phases V1–V9 inside.
 - [Verified optimization](design/verified-optimization.md) (proposed): replace a System's
@@ -94,8 +94,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   `packs/rust/QUALIFICATION.md`.
 
 - Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
-  results are attributed per crate, not per Stitch; ZAP scans only `serve`; runs are not yet
-  ACF blocks (isolation V2) and do not stub an island's outbound Stitches (V4). Bend numbers are
+  results are attributed per crate, not per Stitch; ZAP scans only `serve`. Session runs
+  (ADR 0010) stub outbound Stitches at E1 only (functions, not methods); inbound policies are
+  advisory; `fault` acts as `pass` in E1 builds; runs are stored as `run.json`, not as
+  `evidence.record` blocks; the proofs suite checks that a theorem builds and is declared, not
+  that the model matches the code. Bend numbers are
   24-bit, so the roll-up carries counts, not execution totals.
 
 - Code membership (`system.code-owned`, `system.paths-partition`, `stitch.symbol-resolves`,

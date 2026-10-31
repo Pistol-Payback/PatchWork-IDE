@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "patchwork-testing",
+  "title": "Isolated verification sessions",
+  "version": "0.1.0",
+  "description": "Sessions (a selection of Systems, an isolation mode and suites) and the policy on each boundary Stitch (ADR 0005, ADR 0010).",
+  "context": ["README.md"],
+  "components": [
+    { "kind": "blocks", "id": "types", "title": "Sessions and Stitch policies", "source": "blocks.json" }
+  ]
+}

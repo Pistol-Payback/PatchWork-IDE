@@ -71,7 +71,9 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 
 - **Runs** rail panel (▶): suite toggles (Tests, Fuzz, ZAP, Faults), the scope (the selected
   Systems, or every System with code), **Run** (in the background; progress in the panel and
-  status bar), and the latest run: suites with status and time, findings by severity.
+  status bar), and the latest run: suites with status and time, findings by severity. A
+  session run also lists its islands (each crate's E1 build: passed, failed, at a stub,
+  blocked), non-pass boundary policies with their tier, and its proofs with status.
 - The render window draws the latest run on Systems: a **red** halo and "n errors" for errors,
   **yellow** for warnings, a thin **green** ring for evidence without problems. A parent shows
   its subtree's totals, so a problem is visible from the top level down.
@@ -121,6 +123,11 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - **Isolation** (ADR 0005) — the island planned from the selection: a Together / Separately
   toggle, then per island its blocks and three sections — **Inbound · entry points**,
   **Outbound · dependencies**, **Internal** — one Stitch per row with `caller → owner`.
+  Sessions (ADR 0010): the ACF's sessions at the top (click to load: selection, mode, suites,
+  policies); a pass / stub / block / fault control on every inbound and outbound row; **Save
+  session** (writes the session and its policies into the ACF, line-preserving) and **Run
+  session** (saves, then runs in the background; the result appears in the Runs panel, the
+  halos and the Errors tab). **Detach** starts a new session from the next save.
 
 Filtering the Explorer by the selected concept is an open design:
 [`docs/design/concept-file-linking.md`](../design/concept-file-linking.md).

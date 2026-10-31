@@ -14,6 +14,8 @@
 pub mod faults;
 pub mod fuzz;
 pub mod island;
+pub mod proofs;
+pub mod session;
 pub mod stats;
 pub mod tests;
 pub mod zap;
@@ -46,16 +48,24 @@ pub enum Suite {
     Fuzz,
     Zap,
     Faults,
+    Proofs,
 }
 
 impl Suite {
-    pub const ALL: [Suite; 4] = [Suite::Tests, Suite::Fuzz, Suite::Zap, Suite::Faults];
+    pub const ALL: [Suite; 5] = [
+        Suite::Tests,
+        Suite::Fuzz,
+        Suite::Zap,
+        Suite::Faults,
+        Suite::Proofs,
+    ];
     pub fn parse(s: &str) -> Option<Suite> {
         match s {
             "tests" => Some(Suite::Tests),
             "fuzz" => Some(Suite::Fuzz),
             "zap" => Some(Suite::Zap),
             "faults" => Some(Suite::Faults),
+            "proofs" => Some(Suite::Proofs),
             _ => None,
         }
     }
@@ -65,6 +75,7 @@ impl Suite {
             Suite::Fuzz => "fuzz",
             Suite::Zap => "zap",
             Suite::Faults => "faults",
+            Suite::Proofs => "proofs",
         }
     }
 }
@@ -174,6 +185,15 @@ pub struct Run {
     pub rollup: Vec<stats::Rollup>,
     /// `bend` when the Bend kernel produced the roll-up and the Rust mirror agreed.
     pub rollup_engine: String,
+    /// The session this run executed (ADR 0010), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Per island of the session: boundary policies and what each crate's isolated build did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub islands: Vec<session::IslandEvidence>,
+    /// Lean proofs graded for the run's Systems and Stitches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<proofs::ProofResult>,
     pub seconds: f64,
 }
 
@@ -491,6 +511,41 @@ pub fn run(
     ws: &pw_store::workspace::Workspace,
     progress: Progress,
 ) -> Result<Run, String> {
+    run_inner(opts, ws, None, progress)
+}
+
+/// Run a session (ADR 0010): its selection, mode, policies and suites, each suite inside the
+/// session's islands. Suites default to `tests` and `proofs` when the session names none.
+pub fn run_session(
+    opts: &Options,
+    ws: &pw_store::workspace::Workspace,
+    id: &str,
+    progress: Progress,
+) -> Result<Run, String> {
+    let text = std::fs::read_to_string(&opts.acf_path)
+        .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+    let acf: ConceptFile =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+    let s = pw_isolate::session::session(&acf, id).ok_or_else(|| format!("no session `{id}`"))?;
+    let mut o = opts.clone();
+    o.systems = s.selects.clone();
+    o.suites = if s.suites.is_empty() {
+        vec![Suite::Tests, Suite::Proofs]
+    } else {
+        s.suites
+            .iter()
+            .map(|x| Suite::parse(x).ok_or_else(|| format!("unknown suite `{x}`")))
+            .collect::<Result<_, _>>()?
+    };
+    run_inner(&o, ws, Some(&s), progress)
+}
+
+fn run_inner(
+    opts: &Options,
+    ws: &pw_store::workspace::Workspace,
+    session: Option<&pw_isolate::session::Session>,
+    progress: Progress,
+) -> Result<Run, String> {
     let started = Instant::now();
     let id = run_id();
     let dir = opts.runs_dir.join(&id);
@@ -500,14 +555,65 @@ pub fn run(
     let mut findings = Vec::new();
     let mut suites = Vec::new();
     let mut raw = stats::Raw::default();
+    let mut islands = Vec::new();
+    let mut proof_results = Vec::new();
+    let files: Vec<String> = pw_store::search::list_files(
+        ws,
+        Some(pw_store::workspace::Role::Primary),
+        pw_store::search::MAX_FILES_PER_ROOT,
+    )
+    .0
+    .into_iter()
+    .map(|f| f.rel)
+    .collect();
+    // What contracts may constrain: the islands' members and Stitches, or the selection.
+    let proof_blocks: BTreeSet<String> = match session {
+        Some(s) => s
+            .plan(&ctx.acf, &ctx.registry)
+            .islands
+            .iter()
+            .flat_map(session::island_blocks)
+            .collect(),
+        None => pw_isolate::plan(
+            &ctx.acf,
+            &ctx.registry,
+            &ctx.selected.iter().cloned().collect::<Vec<_>>(),
+            pw_isolate::Mode::Together,
+        )
+        .islands
+        .iter()
+        .flat_map(session::island_blocks)
+        .collect(),
+    };
     for suite in &opts.suites {
         let t = Instant::now();
         progress(&format!("{}: starting", suite.name()));
-        let result = match suite {
-            Suite::Tests => tests::run(opts, &ctx, &mut raw, progress),
-            Suite::Fuzz => fuzz::run(opts, &ctx, &dir, &mut raw, progress),
-            Suite::Zap => zap::run(opts, &ctx, &dir, &mut raw, progress),
-            Suite::Faults => faults::run(opts, &ctx, &mut raw, progress),
+        let result = match (suite, session) {
+            (Suite::Tests, Some(s)) => {
+                session::tests(opts, &ctx, &files, s, &mut raw, &mut islands, progress)
+            }
+            (Suite::Tests, None) => tests::run(opts, &ctx, &mut raw, progress),
+            (Suite::Fuzz, _) => fuzz::run(opts, &ctx, &dir, &mut raw, progress),
+            (Suite::Zap, _) => zap::run(opts, &ctx, &dir, &mut raw, progress),
+            (Suite::Faults, Some(s)) => {
+                let rules = session::fault_rules(s);
+                if rules.is_empty() {
+                    Ok(Outcome::Skipped(
+                        "no Stitch in this session has a fault policy".into(),
+                    ))
+                } else {
+                    faults::run(opts, &ctx, &mut raw, progress, Some(&rules))
+                }
+            }
+            (Suite::Faults, None) => faults::run(opts, &ctx, &mut raw, progress, None),
+            (Suite::Proofs, _) => proofs::run(
+                opts,
+                &ctx,
+                &proof_blocks,
+                &mut raw,
+                &mut proof_results,
+                progress,
+            ),
         };
         let (status, note) = match result {
             Ok(Outcome::Ran(mut f)) => {
@@ -545,6 +651,9 @@ pub fn run(
         stats,
         rollup,
         rollup_engine: engine,
+        session: session.map(|s| s.id.clone()),
+        islands,
+        proofs: proof_results,
         seconds: started.elapsed().as_secs_f64(),
     };
     let json = serde_json::to_string_pretty(&run).map_err(|e| e.to_string())?;

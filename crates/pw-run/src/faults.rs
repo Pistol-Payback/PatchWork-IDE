@@ -130,11 +130,14 @@ const KINDS: [(&str, &str); 3] = [
 const REQUESTS: usize = 6;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `only`: run just these Stitches with these rules (a session's `fault` policies); `None`
+/// runs every fault point with every kind.
 pub fn run(
     opts: &Options,
     ctx: &Context,
     raw: &mut Raw,
     progress: Progress,
+    only: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Outcome, String> {
     let Some(system) = ctx
         .membership
@@ -160,8 +163,27 @@ pub fn run(
     }
     build_cli(opts, progress)?;
     let mut findings = Vec::new();
+    if let Some(only) = only {
+        points.retain(|(s, _)| only.contains_key(*s));
+    }
     for (stitch, route) in points {
-        for (kind, rule) in KINDS {
+        let kinds: Vec<(String, String)> = match only.and_then(|o| o.get(stitch)) {
+            Some(rule) => {
+                let rule = if rule.contains('@') {
+                    rule.clone()
+                } else {
+                    format!("{rule}@0.5")
+                };
+                let kind = rule.split(['@', ':']).next().unwrap_or("error").to_owned();
+                vec![(kind, rule)]
+            }
+            None => KINDS
+                .iter()
+                .map(|(k, r)| ((*k).to_owned(), (*r).to_owned()))
+                .collect(),
+        };
+        for (kind, rule) in kinds {
+            let (kind, rule) = (kind.as_str(), rule.as_str());
             progress(&format!("faults: {kind} at {stitch}"));
             let mut served = Served::start(opts, Some(&format!("{stitch}={rule}")))?;
             let f = raw.faults.entry(system.clone()).or_default();

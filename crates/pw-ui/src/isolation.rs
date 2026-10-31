@@ -1,9 +1,13 @@
 //! Isolation panel (left rail, ADR 0005 V1): the island planned from the current selection and
 //! its boundary — inbound crossings (entry points), outbound (dependencies), internal.
-//! Policies, sessions and runs arrive in V2/V3; this panel is their precursor.
+//! Sessions (ADR 0010): the ACF's sessions, a policy (pass / stub / block / fault) on each
+//! boundary Stitch, and saving and running the selection as a session.
+
+use std::collections::BTreeMap;
 
 use pw_core::acf::ConceptFile;
 use pw_isolate::code::IslandCode;
+use pw_isolate::session::{Session, POLICIES};
 use pw_isolate::{Crossing, IslandPlan, Mode, Plan};
 use serde_json::json;
 
@@ -28,18 +32,76 @@ fn mode_toggle(mode: Mode) -> String {
     )
 }
 
-fn crossing_rows(acf: &ConceptFile, cs: &[Crossing], arrow: &str) -> String {
+/// Sessions in the panel: those in the ACF, the loaded one and the policies drafted for its
+/// boundary Stitches (saved with the session).
+pub struct SessionPanel<'a> {
+    pub sessions: &'a [Session],
+    pub active: Option<&'a str>,
+    pub policies: &'a BTreeMap<String, String>,
+    pub running: bool,
+}
+
+fn sessions_section(acf: &ConceptFile, s: &SessionPanel) -> String {
+    let mut body: String = s
+        .sessions
+        .iter()
+        .map(|x| {
+            let systems: Vec<String> = x.selects.iter().map(|id| esc(name(acf, id))).collect();
+            format!(
+                r#"<div class="rel-row{}"><button class="link" {}><span class="link-ic">▶</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} · {} polic{} · {}</span></div></div>"#,
+                if s.active == Some(x.id.as_str()) { " iso-active" } else { "" },
+                cmd("load_session", json!({ "id": x.id })),
+                esc(&x.name),
+                systems.join(" + "),
+                x.policies.len(),
+                if x.policies.len() == 1 { "y" } else { "ies" },
+                esc(&x.suites.join(", ")),
+            )
+        })
+        .collect();
+    if body.is_empty() {
+        body = r#"<div class="rel-row"><span class="none">None yet: select Systems, set policies, then Save session.</span></div>"#.into();
+    }
+    section("Sessions", "iso-sessions", s.sessions.len(), &body)
+}
+
+fn policy_control(stitch: &str, current: &str) -> String {
+    let segs: String = POLICIES
+        .iter()
+        .map(|p| {
+            format!(
+                r#"<button class="seg{}" title="{p}" {}>{p}</button>"#,
+                if *p == current { " active" } else { "" },
+                cmd("iso_policy", json!({ "stitch": stitch, "policy": p }))
+            )
+        })
+        .collect();
+    format!(r#"<div class="segmented iso-policy">{segs}</div>"#)
+}
+
+fn crossing_rows(
+    acf: &ConceptFile,
+    cs: &[Crossing],
+    arrow: &str,
+    policies: Option<&BTreeMap<String, String>>,
+) -> String {
     if cs.is_empty() {
         return r#"<div class="rel-row"><span class="none">None</span></div>"#.into();
     }
     cs.iter()
         .map(|c| {
             format!(
-                r#"<div class="rel-row"><button class="link" {}><span class="link-ic">{arrow}</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} → <b>{}</b></span></div></div>"#,
+                r#"<div class="rel-row"><button class="link" {}><span class="link-ic">{arrow}</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} → <b>{}</b></span></div>{}</div>"#,
                 cmd("select_block", json!({ "id": c.block })),
                 esc(name(acf, &c.block)),
                 esc(name(acf, &c.consumer)),
                 esc(name(acf, &c.provider)),
+                policies
+                    .map(|p| policy_control(
+                        &c.block,
+                        p.get(&c.block).map_or("pass", String::as_str)
+                    ))
+                    .unwrap_or_default(),
             )
         })
         .collect()
@@ -114,7 +176,12 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
     )
 }
 
-fn island(acf: &ConceptFile, i: &IslandPlan, code: Option<&IslandCode>) -> String {
+fn island(
+    acf: &ConceptFile,
+    i: &IslandPlan,
+    code: Option<&IslandCode>,
+    policies: &BTreeMap<String, String>,
+) -> String {
     let roots: Vec<String> = i.roots.iter().map(|r| esc(name(acf, r))).collect();
     format!(
         r#"<div class="iso-island"><div class="iso-title">{}</div><div class="iso-meta">{} blocks · {} external crossings</div>{}{}{}{}</div>"#,
@@ -126,20 +193,44 @@ fn island(acf: &ConceptFile, i: &IslandPlan, code: Option<&IslandCode>) -> Strin
             "Inbound · entry points",
             "iso-in",
             i.inbound.len(),
-            &crossing_rows(acf, &i.inbound, "⇥")
+            &crossing_rows(acf, &i.inbound, "⇥", Some(policies))
         ),
         section(
             "Outbound · dependencies",
             "iso-out",
             i.outbound.len(),
-            &crossing_rows(acf, &i.outbound, "⇤")
+            &crossing_rows(acf, &i.outbound, "⇤", Some(policies))
         ),
         section(
             "Internal",
             "",
             i.internal.len(),
-            &crossing_rows(acf, &i.internal, "⇄")
+            &crossing_rows(acf, &i.internal, "⇄", None)
         ),
+    )
+}
+
+fn session_actions(s: &SessionPanel) -> String {
+    let (label, detach) = match s.active {
+        Some(id) => (
+            format!("Session <code>{}</code>", esc(id)),
+            format!(
+                r#"<button class="btn" {}>Detach</button>"#,
+                cmd("load_session", json!({ "id": null }))
+            ),
+        ),
+        None => ("New session from this selection".to_owned(), String::new()),
+    };
+    format!(
+        r#"<div class="iso-actions"><span class="dim">{label}</span><div class="iso-buttons">{detach}<button class="btn" {}>Save session</button><button class="btn primary run-btn"{} {}>{}</button></div></div>"#,
+        cmd("save_session", json!({})),
+        if s.running { " disabled" } else { "" },
+        cmd("run_session", json!({})),
+        if s.running {
+            "Running…"
+        } else {
+            "Run session"
+        },
     )
 }
 
@@ -149,15 +240,20 @@ pub fn render(
     plan: Option<&Plan>,
     mode: Mode,
     code: &[IslandCode],
+    sessions: &SessionPanel,
 ) -> String {
     let mut html = mode_toggle(mode);
+    if let Some(acf) = acf {
+        html.push_str(&sessions_section(acf, sessions));
+    }
     let (Some(acf), Some(plan)) = (acf, plan.filter(|p| !p.islands.is_empty())) else {
         html.push_str(r#"<div class="panel-notice">Select a System to plan an island; Ctrl-click to add more. Entry points (inbound) and dependencies (outbound) of the selection appear here and in the graph.</div>"#);
         return html;
     };
     for (n, i) in plan.islands.iter().enumerate() {
-        html.push_str(&island(acf, i, code.get(n)));
+        html.push_str(&island(acf, i, code.get(n), sessions.policies));
     }
+    html.push_str(&session_actions(sessions));
     if !plan.ignored.is_empty() {
         let names: Vec<String> = plan.ignored.iter().map(|id| esc(name(acf, id))).collect();
         html.push_str(&format!(
@@ -173,6 +269,16 @@ mod tests {
     use super::*;
     use pw_isolate::Side;
 
+    fn none() -> SessionPanel<'static> {
+        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
+        SessionPanel {
+            sessions: &[],
+            active: None,
+            policies: &EMPTY,
+            running: false,
+        }
+    }
+
     #[test]
     fn renders_boundary_sections_and_empty_state() {
         let acf: ConceptFile = serde_json::from_value(json!({
@@ -184,7 +290,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert!(render(Some(&acf), None, Mode::Together, &[]).contains("Select a System"));
+        assert!(render(Some(&acf), None, Mode::Together, &[], &none()).contains("Select a System"));
         let c = Crossing {
             block: "s".into(),
             provider: "a".into(),
@@ -204,7 +310,7 @@ mod tests {
                 external: 0,
             }],
         };
-        let html = render(Some(&acf), Some(&plan), Mode::Together, &[]);
+        let html = render(Some(&acf), Some(&plan), Mode::Together, &[], &none());
         assert!(html.contains("Inbound · entry points") && html.contains("Stitch_S"));
         assert!(
             !html.contains("Code · "),
@@ -229,7 +335,7 @@ mod tests {
                 mapped_by: Some("b".into()),
             }],
         };
-        let html = render(Some(&acf), Some(&plan), Mode::Together, &[code]);
+        let html = render(Some(&acf), Some(&plan), Mode::Together, &[code], &none());
         assert!(
             html.contains("3 files · pw-a · syntax tier")
                 && html.contains("Undeclared: <code>pw-a</code>")
@@ -237,5 +343,26 @@ mod tests {
         assert!(html.contains("External: A → <b>B</b> · <code>cargo:serde</code>"));
         assert!(html.contains("B → <b>A</b>"), "consumer → provider");
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
+        // Each boundary row carries its policy; the default is pass.
+        assert!(html.contains(r#"seg active" title="pass" data-cmd="iso_policy""#));
+        let policies: BTreeMap<String, String> = [("s".to_owned(), "stub".to_owned())].into();
+        let session = Session {
+            id: "session.a".into(),
+            name: "A alone".into(),
+            mode: Mode::Together,
+            suites: vec!["tests".into()],
+            selects: vec!["a".into()],
+            policies: vec![],
+        };
+        let panel = SessionPanel {
+            sessions: std::slice::from_ref(&session),
+            active: Some("session.a"),
+            policies: &policies,
+            running: true,
+        };
+        let html = render(Some(&acf), Some(&plan), Mode::Together, &[], &panel);
+        assert!(html.contains(r#"seg active" title="stub""#));
+        assert!(html.contains("iso-active") && html.contains("A alone"));
+        assert!(html.contains("Session <code>session.a</code>") && html.contains("Running…"));
     }
 }
