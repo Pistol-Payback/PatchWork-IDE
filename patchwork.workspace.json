@@ -8,7 +8,7 @@
       "role": "primary",
       "name": "PatchWork",
       "description": "The PatchWork repository: crates, apps, plugins, proofs, docs.",
-      "exclude": ["references", "target"]
+      "exclude": ["references", "target", "node_modules"]
     }
   ],
   "referenceManifest": {

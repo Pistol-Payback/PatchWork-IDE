@@ -1,0 +1,183 @@
+//! Reading and saving text files of a Work Space for the editor (`Stitch_ReadFile`,
+//! `Stitch_WriteFile`). Bytes are returned and written exactly (`workspace.bytes-canonical`);
+//! a save names the content it was based on and is refused if the file changed on disk since
+//! (`workspace.optimistic-concurrency`); reference roots are never written
+//! (`workspace.references-read-only`). The revisioned store will sit behind the same calls.
+
+use std::path::{Path, PathBuf};
+
+use crate::workspace::{Role, Workspace};
+
+/// Files larger than this are not opened as text.
+pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextFile {
+    pub path: PathBuf,
+    /// Id of the owning root.
+    pub root: String,
+    /// Root-relative, `/`-separated.
+    pub rel: String,
+    pub text: String,
+    /// In a reference root (or a root marked read-only): never written.
+    pub read_only: bool,
+    /// Fingerprint of the bytes read; a save must name it.
+    pub base: u64,
+}
+
+/// FNV-1a 64 over the exact bytes: identifies a file's content between read and save.
+pub fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn owner<'a>(ws: &'a Workspace, path: &Path) -> Result<&'a crate::workspace::Root, String> {
+    ws.owner_of(path)
+        .or_else(|| path.canonicalize().ok().and_then(|p| ws.owner_of(&p)))
+        .ok_or_else(|| format!("{} is outside the Work Space", path.display()))
+}
+
+/// Read a UTF-8 text file in some root of the Work Space.
+pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
+    let root = owner(ws, path)?;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if meta.len() > MAX_TEXT_BYTES {
+        return Err(format!(
+            "{} is {} bytes; the editor opens text files up to {MAX_TEXT_BYTES} bytes",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return Err(format!("{} is a binary file", path.display()));
+    }
+    let base = fingerprint(&bytes);
+    let text = String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "{} is not UTF-8 text; it is not opened so it cannot be re-encoded on save",
+            path.display()
+        )
+    })?;
+    let rel = path
+        .strip_prefix(&root.path)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    Ok(TextFile {
+        path: path.to_path_buf(),
+        root: root.id.clone(),
+        rel,
+        text,
+        read_only: root.read_only || root.role == Role::Reference,
+        base,
+    })
+}
+
+/// Save `text` over a file read with fingerprint `base`. Refused for read-only roots and when
+/// the file on disk no longer has fingerprint `base` (changed elsewhere). Written to a sibling
+/// temporary file and renamed into place. Returns the new fingerprint.
+pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<u64, String> {
+    let root = owner(ws, path)?;
+    if root.read_only || root.role == Role::Reference {
+        return Err(format!(
+            "{} is in the read-only reference root `{}`",
+            path.display(),
+            root.id
+        ));
+    }
+    let current = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if fingerprint(&current) != base {
+        return Err(format!(
+            "conflict: {} changed on disk since it was opened; reopen it to see the change",
+            path.display()
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} has no file name", path.display()))?;
+    let tmp = path.with_file_name(format!(".{}.patchwork-save", name.to_string_lossy()));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })?;
+    Ok(fingerprint(text.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A throwaway Work Space: primary root `.` and a reference root `ref`.
+    fn scratch(name: &str) -> (PathBuf, Workspace) {
+        let dir =
+            std::env::temp_dir().join(format!("pw-store-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ref")).unwrap();
+        std::fs::write(
+            dir.join(crate::workspace::FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "roots": [
+                { "id": "main", "path": ".", "role": "primary", "exclude": ["ref"] },
+                { "id": "ref", "path": "ref", "role": "reference" } ] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::discover(&dir);
+        assert!(ws.problems.is_empty(), "{:?}", ws.problems);
+        let dir = ws.primary().next().unwrap().path.clone();
+        (dir, ws)
+    }
+
+    #[test]
+    fn save_round_trips_exact_bytes_and_refuses_stale_bases() {
+        let (dir, ws) = scratch("save");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        let f = read_file(&ws, &path).unwrap();
+        assert_eq!((f.rel.as_str(), f.read_only), ("a.txt", false));
+        assert_eq!(f.text, "one\r\ntwo\r\n", "line endings preserved");
+        let next = write_file(&ws, &path, "one\r\nTWO\r\n", f.base).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nTWO\r\n");
+        // Saving again on the old base is a conflict; on the new one it succeeds.
+        assert!(write_file(&ws, &path, "x", f.base)
+            .unwrap_err()
+            .contains("conflict"));
+        std::fs::write(&path, "changed elsewhere").unwrap();
+        assert!(write_file(&ws, &path, "x", next)
+            .unwrap_err()
+            .contains("conflict"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed elsewhere");
+        assert!(!dir.join(".a.txt.patchwork-save").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn references_are_read_only_and_binary_or_foreign_files_are_refused() {
+        let (dir, ws) = scratch("ro");
+        let r = dir.join("ref/b.txt");
+        std::fs::write(&r, "reference").unwrap();
+        let f = read_file(&ws, &r).unwrap();
+        assert!(f.read_only && f.root == "ref");
+        assert!(write_file(&ws, &r, "x", f.base)
+            .unwrap_err()
+            .contains("read-only"));
+        assert_eq!(std::fs::read_to_string(&r).unwrap(), "reference");
+
+        std::fs::write(dir.join("bin"), [0u8, 1, 2]).unwrap();
+        assert!(read_file(&ws, &dir.join("bin"))
+            .unwrap_err()
+            .contains("binary"));
+        std::fs::write(dir.join("latin1"), [b'a', 0xe9, b'b']).unwrap();
+        assert!(read_file(&ws, &dir.join("latin1"))
+            .unwrap_err()
+            .contains("not UTF-8"));
+        let outside = std::env::temp_dir().join("pw-store-outside.txt");
+        std::fs::write(&outside, "x").unwrap();
+        assert!(read_file(&ws, &outside).unwrap_err().contains("outside"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

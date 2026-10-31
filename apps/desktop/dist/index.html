@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PatchWork</title>
+<link rel="stylesheet" href="editor.css">
 <link rel="stylesheet" href="style.css">
 </head>
-<body data-tab="workspace">
+<body data-tab="workspace" data-center="render">
 <header class="app-header">
   <button class="icon-btn" title="Rescan the Work Space and reload plugins" data-cmd="refresh" data-args="{}">⟳</button>
   <div class="workspace-select" id="workspace"></div>
@@ -25,6 +26,9 @@
     <div class="lane-body" id="left"></div>
   </section>
   <section class="center-lane">
+    <nav class="doc-tabs" id="doc-tabs"></nav>
+    <div class="editor-bar" id="editor-bar"></div>
+    <div class="editor-root" id="editor-root"></div>
     <div class="render-host" id="render"></div>
     <div class="render-toolbar" id="toolbar"></div>
     <div class="info" id="info"></div>
@@ -39,6 +43,7 @@
 <main class="tab-page" id="tab-page"></main>
 
 <footer class="status-bar"><span id="status"></span><span class="status-right">Desktop</span></footer>
+<script src="editor.js"></script>
 <script src="glue.js"></script>
 </body>
 </html>

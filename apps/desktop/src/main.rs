@@ -41,7 +41,12 @@ fn with<R>(app: &App, f: impl FnOnce(&mut Session) -> R) -> R {
 
 #[tauri::command]
 fn ui_init(app: Cmd) -> Out {
-    Ok(with(&app, |s| s.patch_all()))
+    // A (re)loaded page has no editors: code tabs start closed.
+    Ok(with(&app, |s| {
+        s.code_tabs.clear();
+        s.active_code = None;
+        s.patch_all()
+    }))
 }
 
 #[tauri::command]
@@ -150,6 +155,26 @@ fn main_tab(app: Cmd, tab: String) -> Out {
 
 /// The render lane's rectangle in CSS px; the child window follows it (hidden at zero size).
 #[tauri::command]
+fn activate_tab(app: Cmd, path: Option<PathBuf>) -> Out {
+    Ok(with(&app, |s| s.activate_tab(path.as_deref())))
+}
+
+#[tauri::command]
+fn close_tab(app: Cmd, path: PathBuf) -> Out {
+    Ok(with(&app, |s| s.close_tab(&path)))
+}
+
+#[tauri::command]
+fn editor_dirty(app: Cmd, path: PathBuf, dirty: bool) -> Out {
+    Ok(with(&app, |s| s.editor_dirty(&path, dirty)))
+}
+
+#[tauri::command]
+fn save_file(app: Cmd, path: PathBuf, source: String) -> Out {
+    Ok(with(&app, |s| s.save_file(&path, &source)))
+}
+
+#[tauri::command]
 fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
     let f = *app.scale.lock().unwrap();
     let (px, py, pw, ph) = (
@@ -242,6 +267,10 @@ fn main() {
             open_path,
             left_panel,
             main_tab,
+            activate_tab,
+            close_tab,
+            editor_dirty,
+            save_file,
             region
         ])
         .on_window_event(|window, event| match event {

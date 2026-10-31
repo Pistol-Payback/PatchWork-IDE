@@ -16,8 +16,9 @@ Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
 Block Details (Connections, Details, the profile's related tab such as Stitches, Scripts),
-Plugins and Settings pages, status bar. Windows only. Not yet: editing, lane divider, custom window
-chrome, code tabs (shared text editor), PatchScript, Linux/macOS surfaces. Self-test:
+Plugins and Settings pages, status bar, code tabs (shared text editor: open, edit, save with
+conflict detection; references read-only). Windows only. Not yet: ACF editing, lane divider,
+custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlighting. Self-test:
 `PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).
 
 ## Framework
@@ -31,6 +32,9 @@ chrome, code tabs (shared text editor), PatchScript, Linux/macOS surfaces. Self-
 - Code tabs use Nif Kit's shared text editor (a DOM library, so it stays JavaScript) (`vendor/shared-text-editor`,
   `@mods-in-exile/text-editor`, CodeMirror 6) as a hash-checked vendor snapshot. Its
   documents read and write through the workspace store's Stitches, never the disk.
+  `apps/desktop/editor/main.ts` hosts one editor per open tab and is bundled with esbuild to
+  `apps/desktop/dist/editor.{js,css}` (`npm install && npm run build:editor`); the bundle is
+  committed so building PatchWork needs no Node. The gate verifies the snapshot hashes.
 - Package direction: `apps/*` → `@patchwork/ui` → `@patchwork/render` → `@patchwork/host-contracts`.
   Only `apps/desktop` imports `@tauri-apps/*`.
 - **Authority split:** Rust owns the ACF, selection, undo, view state that affects output
@@ -61,7 +65,27 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - **Explorer** — the whole Work Space as a file tree, like any IDE: every root, folders first,
   lazily expanded, `.git` hidden, bounded listings. Search matches any file or folder path (build
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
-  other files are selected (code tabs on the shared text editor are not built yet).
+  every other file opens in a **code tab**.
+
+## Code tabs (center lane)
+
+- The center lane has a document tab strip: the **render window** tab first (labelled with the
+  open ACF), then one tab per open file. Selecting a tab swaps the lane; the native render
+  window hides behind code tabs and resumes when its tab returns. Opening an ACF switches back
+  to the render tab; code tabs stay open.
+- Opening an already-open file switches to its tab. Each tab keeps its own editor, so undo
+  history and unsaved text survive switching.
+- The bar above the editor shows the path and Find / Undo / Redo / Save (Ctrl+F, Ctrl+Z,
+  Ctrl+Y, Ctrl+S) and the cursor position. A tab with unsaved changes shows ●.
+- **Saving** goes through `pw_store::files::write_file`: exact text (line endings preserved),
+  written atomically, and refused with a conflict if the file changed on disk since it was
+  opened or saved. Files in reference roots open **read-only** (`REF`) and are never written.
+- Closing a tab with unsaved changes asks once (status bar); closing again discards them.
+  Closing the active tab activates its left neighbour, else the render window.
+- Binary files, non-UTF-8 files and files over 4 MiB are refused with a message, never
+  opened lossily.
+- Highlighting is presentation only: JSON (`.json`, `.acf`), HTML, Nif Script / PatchScript;
+  everything else is plain text until the shared editor gains more languages.
 - **Concepts** — just the Work Space's ACF files, filterable, one click from the render window.
 - **Block types**, **Render profiles** — as before.
 - **Isolation** (ADR 0005) — the island planned from the selection: a Together / Separately

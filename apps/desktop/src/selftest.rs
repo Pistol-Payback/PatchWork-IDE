@@ -84,6 +84,16 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     }
     wait(1500);
     step("00c-search", &mut steps);
+    // 0d. A non-ACF file opens in a code tab (Nif Kit's shared text editor); the render window
+    //     hides behind its own tab.
+    {
+        let mut s = session.lock().unwrap();
+        let path = s.roots[0].join("crates/pw-core/src/lib.rs");
+        let p = s.open_path(&path);
+        let _ = app.emit("patch", p);
+    }
+    wait(1500);
+    step("00d-code-tab", &mut steps);
     {
         let mut s = session.lock().unwrap();
         s.toggle_dir(std::path::Path::new(pw_ui::explorer::REFERENCES_GROUP));

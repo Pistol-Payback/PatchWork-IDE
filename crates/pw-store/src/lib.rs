@@ -5,8 +5,11 @@
 //!   material, e.g. the cloned research projects). ADR 0007.
 //! - [`search`]: bounded path and content search across a Work Space's roots — one query over a
 //!   project and all its reference material, for people and agents.
+//! - [`files`]: read and save text files for the editor, with a content base so a save never
+//!   overwrites a change made elsewhere; reference roots are read-only.
 //!
 //! The revisioned, content-addressed source store (Phase 1) builds on these.
 
+pub mod files;
 pub mod search;
 pub mod workspace;

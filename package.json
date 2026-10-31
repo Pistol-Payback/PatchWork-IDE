@@ -1,0 +1,14 @@
+{
+  "name": "patchwork-desktop-editor",
+  "private": true,
+  "description": "Builds the desktop's text editor bundle (apps/desktop/dist/editor.js) from Nif Kit's shared editor snapshot. Not needed to build or run PatchWork; the bundle is committed.",
+  "type": "module",
+  "scripts": {
+    "build:editor": "node scripts/build-editor.mjs",
+    "check:shared-editor": "node vendor/shared-text-editor/scripts/verify-snapshot.mjs"
+  },
+  "devDependencies": {
+    "@mods-in-exile/text-editor": "file:vendor/shared-text-editor",
+    "esbuild": "0.25.12"
+  }
+}

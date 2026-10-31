@@ -19,6 +19,7 @@ step "render scene"; cargo run -q --locked -p patchwork-cli -- scene examples/aw
 step "isolation plan"; cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index > /dev/null
 step "work space"; cargo run -q --locked -p patchwork-cli -- workspace > /dev/null
 step "render profiles"; cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins plugins --plugins examples/plugins
+step "shared editor snapshot"; node vendor/shared-text-editor/scripts/verify-snapshot.mjs
 step "reference index"; python3 -I scripts/check_reference_index.py
 step "lean (lake build)"; (cd proofs && "$LAKE" build)
 step "bend kernels"

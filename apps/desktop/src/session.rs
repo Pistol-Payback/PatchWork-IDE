@@ -52,6 +52,40 @@ pub struct Doc {
     pub view: ViewState,
 }
 
+/// A file open in a code tab (the shared text editor). The text lives in the editor; Rust keeps
+/// what a save needs.
+#[derive(Debug, Clone)]
+pub struct CodeTab {
+    pub path: PathBuf,
+    pub root: String,
+    pub rel: String,
+    pub read_only: bool,
+    /// Fingerprint of the content the editor was loaded from or last saved as.
+    pub base: u64,
+    pub dirty: bool,
+}
+
+impl CodeTab {
+    fn view(&self, ws: &Workspace) -> pw_ui::editor::TabView {
+        let name = self
+            .path
+            .file_name()
+            .map_or_else(|| self.rel.clone(), |n| n.to_string_lossy().into_owned());
+        let primary = ws.root(&self.root).is_some_and(|r| r.role == Role::Primary);
+        pw_ui::editor::TabView {
+            path: self.path.clone(),
+            name,
+            title: if primary {
+                self.rel.clone()
+            } else {
+                format!("{}/{}", self.root, self.rel)
+            },
+            dirty: self.dirty,
+            read_only: self.read_only,
+        }
+    }
+}
+
 pub struct Session {
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
     /// read-only material shown in the Explorer's References group.
@@ -90,6 +124,11 @@ pub struct Session {
     pub membership: Option<pw_isolate::code::Membership>,
     /// Per island of `island_plan`: its files, crates and undeclared crossings.
     pub island_code: Vec<pw_isolate::code::IslandCode>,
+    /// Code tabs in the center lane, and the active one (`None`: the render window).
+    pub code_tabs: Vec<CodeTab>,
+    pub active_code: Option<PathBuf>,
+    /// A dirty tab whose close was asked once; asking again discards its changes.
+    pub close_pending: Option<PathBuf>,
     pub last_error: Option<String>,
 }
 
@@ -149,6 +188,9 @@ impl Session {
             island_view: None,
             membership: None,
             island_code: vec![],
+            code_tabs: vec![],
+            active_code: None,
+            close_pending: None,
             last_error,
         }
     }
@@ -193,6 +235,7 @@ impl Session {
             doc.expanded.insert(r);
         }
         self.doc = Some(doc);
+        self.active_code = None;
         self.reproject();
         self.replan();
         self.last_error = None;
@@ -460,8 +503,8 @@ impl Session {
         p
     }
 
-    /// Open a file from the Explorer or Concepts: ACF files render; anything else is selected
-    /// in the Explorer until code tabs (Nif Kit's shared text editor) exist.
+    /// Open a file from the Explorer or Concepts: ACF files render; anything else opens in a
+    /// code tab (Nif Kit's shared text editor).
     pub fn open_path(&mut self, path: &Path) -> Patch {
         if pw_ui::explorer::is_acf(path) {
             self.explorer_selected = None;
@@ -474,19 +517,168 @@ impl Session {
                 }
             };
         }
+        self.open_code(path)
+    }
+
+    /// Open (or switch to) a code tab for a non-ACF file.
+    pub fn open_code(&mut self, path: &Path) -> Patch {
         self.explorer_selected = Some(path.to_path_buf());
-        let name = path
-            .file_name()
-            .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
-        let reference = self
-            .ws
-            .owner_of(path)
-            .filter(|r| r.role == Role::Reference)
-            .map(|r| format!(" (read-only reference: {})", r.name))
-            .unwrap_or_default();
-        self.notice = Some(format!("{name}{reference}: code tabs (the shared text editor) are not built yet; ACF files open in the render window."));
-        let mut p = Patch::new();
+        if self.code_tabs.iter().any(|t| t.path == path) {
+            return self.activate_tab(Some(path));
+        }
+        let file = match pw_store::files::read_file(&self.ws, path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.last_error = Some(e);
+                let mut p = Patch::new();
+                p.insert("left", self.left_body());
+                p.insert("status", self.status_html());
+                return p;
+            }
+        };
+        let open = json!({
+            "action": "open",
+            "id": path,
+            "source": file.text,
+            "language": pw_ui::editor::language(path),
+            "readOnly": file.read_only,
+        });
+        self.code_tabs.push(CodeTab {
+            path: path.to_path_buf(),
+            root: file.root,
+            rel: file.rel,
+            read_only: file.read_only,
+            base: file.base,
+            dirty: false,
+        });
+        self.active_code = Some(path.to_path_buf());
+        self.last_error = None;
+        self.notice = None;
+        let mut p = self.patch_center(vec![open, json!({ "action": "show", "id": path })]);
         p.insert("left", self.left_body());
+        p
+    }
+
+    /// Switch the center lane to a code tab, or to the render window (`None`).
+    pub fn activate_tab(&mut self, path: Option<&Path>) -> Patch {
+        let path = path.filter(|p| self.code_tabs.iter().any(|t| t.path == *p));
+        self.active_code = path.map(Path::to_path_buf);
+        self.close_pending = None;
+        if let Some(p) = path {
+            self.explorer_selected = Some(p.to_path_buf());
+        }
+        let msg = match path {
+            Some(p) => json!({ "action": "show", "id": p }),
+            None => json!({ "action": "hide" }),
+        };
+        let mut p = self.patch_center(vec![msg]);
+        p.insert("left", self.left_body());
+        p
+    }
+
+    /// Close a code tab. A tab with unsaved changes needs a second close to discard them.
+    pub fn close_tab(&mut self, path: &Path) -> Patch {
+        let Some(i) = self.code_tabs.iter().position(|t| t.path == path) else {
+            return Patch::new();
+        };
+        if self.code_tabs[i].dirty && self.close_pending.as_deref() != Some(path) {
+            self.close_pending = Some(path.to_path_buf());
+            self.notice = Some(format!(
+                "{} has unsaved changes: save it, or close it again to discard them.",
+                self.code_tabs[i].rel
+            ));
+            let mut p = Patch::new();
+            p.insert("status", self.status_html());
+            return p;
+        }
+        self.close_pending = None;
+        self.notice = None;
+        self.code_tabs.remove(i);
+        let mut msgs = vec![json!({ "action": "close", "id": path })];
+        if self.active_code.as_deref() == Some(path) {
+            // Nif Kit tab behaviour: the neighbour to the left takes over, else the render window.
+            self.active_code = i
+                .checked_sub(1)
+                .or((!self.code_tabs.is_empty()).then_some(0))
+                .map(|j| self.code_tabs[j].path.clone());
+            msgs.push(match &self.active_code {
+                Some(a) => json!({ "action": "show", "id": a }),
+                None => json!({ "action": "hide" }),
+            });
+            self.explorer_selected = self.active_code.clone();
+        }
+        let mut p = self.patch_center(msgs);
+        p.insert("left", self.left_body());
+        p
+    }
+
+    /// The editor's text changed relative to the last load or save (or changed back).
+    pub fn editor_dirty(&mut self, path: &Path, dirty: bool) -> Patch {
+        match self.code_tabs.iter_mut().find(|t| t.path == path) {
+            Some(t) if t.dirty != dirty => {
+                t.dirty = dirty;
+                self.patch_center(vec![])
+            }
+            _ => Patch::new(),
+        }
+    }
+
+    /// Save a code tab's text (the shared editor's `getSource()`, line endings preserved).
+    pub fn save_file(&mut self, path: &Path, source: &str) -> Patch {
+        let Some(i) = self.code_tabs.iter().position(|t| t.path == path) else {
+            self.last_error = Some(format!("{} is not open", path.display()));
+            let mut p = Patch::new();
+            p.insert("status", self.status_html());
+            return p;
+        };
+        match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base) {
+            Ok(base) => {
+                let t = &mut self.code_tabs[i];
+                t.base = base;
+                t.dirty = false;
+                self.last_error = None;
+                self.notice = Some(format!("Saved {}", t.rel));
+                if self.close_pending.as_deref() == Some(path) {
+                    self.close_pending = None;
+                }
+                self.patch_center(vec![json!({ "action": "saved", "id": path })])
+            }
+            Err(e) => {
+                self.last_error = Some(e);
+                let mut p = Patch::new();
+                p.insert("status", self.status_html());
+                p
+            }
+        }
+    }
+
+    /// Tab strip, editor bar and center mode, plus editor messages for the DOM glue.
+    fn patch_center(&self, editor: Vec<serde_json::Value>) -> Patch {
+        let mut p = Patch::new();
+        let views: Vec<_> = self.code_tabs.iter().map(|t| t.view(&self.ws)).collect();
+        let render = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        p.insert(
+            "doc-tabs",
+            pw_ui::editor::tabs(render.as_deref(), &views, self.active_code.as_deref()),
+        );
+        let active = views
+            .iter()
+            .find(|v| Some(v.path.as_path()) == self.active_code.as_deref());
+        p.insert(
+            "editor-bar",
+            active.map(pw_ui::editor::bar).unwrap_or_default(),
+        );
+        p.insert(
+            "@center",
+            if active.is_some() { "code" } else { "render" }.into(),
+        );
+        if !editor.is_empty() {
+            p.insert("@editor", serde_json::Value::Array(editor).to_string());
+        }
         p.insert("status", self.status_html());
         p
     }
@@ -573,6 +765,7 @@ impl Session {
 
     pub fn patch_all(&self) -> Patch {
         let mut p = self.patch_selection();
+        p.extend(self.patch_center(vec![]));
         p.insert("workspace", self.workspace_html());
         p.insert("tabs", self.tabs_html());
         p.insert("rail", self.rail_html());
@@ -945,15 +1138,79 @@ mod tests {
         let p = s.open_path(&root.join("architecture/patchwork.acf"));
         assert!(p["status"].contains("patchwork.acf") && s.doc.is_some());
 
-        // Other files are selected in the Explorer, with a note until code tabs exist.
+        // Other files open in a code tab; the ACF stays open behind the render tab.
         let p = s.open_path(&root.join("Cargo.toml"));
-        assert!(p["status"].contains("code tabs") && p["left"].contains("ex-row active"));
+        assert_eq!(p["@center"], "code");
+        assert!(p["doc-tabs"].contains("Cargo.toml") && p["left"].contains("ex-row active"));
+        assert!(
+            p["@editor"].contains(r#""action":"open""#) && p["@editor"].contains("[workspace]")
+        );
         assert!(s.doc.is_some(), "the open ACF stays open");
+        // Opening an ACF switches the center lane back to the render window.
+        let p = s.open_path(&root.join("architecture/patchwork.acf"));
+        assert_eq!(p["@center"], "render");
+        assert!(
+            p["doc-tabs"].contains("Cargo.toml"),
+            "the code tab stays open"
+        );
 
         // Explorer search reaches any file; the Concepts panel lists only ACF files.
         assert!(s.explorer_search("session.rs")["left"].contains("apps/desktop/src/session.rs"));
         let p = s.set_left(LeftPanel::Concepts);
         assert!(p["left"].contains("aws-shop.acf") && !p["left"].contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn code_tabs_track_dirty_state_save_and_refuse_conflicts() {
+        let dir = std::env::temp_dir().join(format!("pw-desktop-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha\r\n").unwrap();
+        std::fs::write(dir.join("b.md"), "beta").unwrap();
+        let mut s = Session::new(Workspace::implicit(&dir));
+        let a = s.roots[0].join("a.txt");
+        let b = s.roots[0].join("b.md");
+
+        let p = s.open_path(&a);
+        assert!(
+            p["@editor"].contains(r#""source":"alpha\r\n""#),
+            "exact text, CRLF kept"
+        );
+        s.open_path(&b);
+        assert_eq!(s.code_tabs.len(), 2);
+        // Re-opening switches instead of opening twice.
+        let p = s.open_path(&a);
+        assert_eq!(s.code_tabs.len(), 2);
+        assert!(p["@editor"].contains(r#""action":"show""#) && !p["@editor"].contains("open"));
+
+        // Dirty, then a first close only warns; saving clears it and writes the bytes.
+        assert!(s.editor_dirty(&a, true)["doc-tabs"].contains("doc-dirty"));
+        assert!(s.close_tab(&a)["status"].contains("unsaved changes"));
+        assert_eq!(s.code_tabs.len(), 2);
+        let p = s.save_file(&a, "ALPHA\r\n");
+        assert!(
+            p["@editor"].contains(r#""action":"saved""#) && !p["doc-tabs"].contains("doc-dirty")
+        );
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "ALPHA\r\n");
+
+        // A change made elsewhere is never overwritten.
+        std::fs::write(&a, "changed elsewhere").unwrap();
+        assert!(s.save_file(&a, "mine")["status"].contains("conflict"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "changed elsewhere");
+
+        // Closing the active tab hands over to its left neighbour, then to the render window.
+        s.activate_tab(Some(&b));
+        let p = s.close_tab(&b);
+        assert_eq!(s.active_code.as_deref(), Some(a.as_path()));
+        assert!(p["@editor"].contains(r#""action":"close""#));
+        let p = s.close_tab(&a);
+        assert_eq!(p["@center"], "render");
+        assert!(s.code_tabs.is_empty());
+
+        // Binary files are refused with a message, not opened.
+        std::fs::write(dir.join("c.bin"), [0u8, 1]).unwrap();
+        assert!(s.open_path(&s.roots[0].join("c.bin"))["status"].contains("binary"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1005,7 +1262,9 @@ mod tests {
         if s.ws.root("scip").is_some_and(|r| r.exists) {
             assert!(s.explorer_search("scip.proto")["left"].contains("scip/scip.proto"));
             let path = s.ws.root("scip").unwrap().path.join("scip.proto");
-            assert!(s.open_path(&path)["status"].contains("read-only reference"));
+            let p = s.open_path(&path);
+            assert!(p["@editor"].contains(r#""readOnly":true"#) && p["doc-tabs"].contains("REF"));
+            assert!(p["editor-bar"].contains("Read-only reference"));
         }
     }
 

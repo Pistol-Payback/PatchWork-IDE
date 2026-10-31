@@ -104,7 +104,47 @@ body[data-tab="workspace"] .tab-page { display: none; }
   font: inherit; user-select: text;
 }
 
-.center-lane { display: grid; grid-template-rows: 1fr 40px 64px; min-width: 0; min-height: 0; background: var(--color-black); }
+.center-lane { display: grid; grid-template-rows: 32px 1fr 40px 64px; min-width: 0; min-height: 0; background: var(--color-black); }
+body[data-center="code"] .center-lane { grid-template-rows: 32px 34px 1fr; }
+body[data-center="code"] .render-host,
+body[data-center="code"] .render-toolbar,
+body[data-center="code"] .info,
+body[data-center="render"] .editor-bar,
+body[data-center="render"] .editor-root { display: none; }
+
+/* Document tabs: the render window, then one tab per open file (Nif Kit code tabs). */
+.doc-tabs { display: flex; align-items: stretch; overflow-x: auto; background: var(--surface-dark); border-bottom: 1px solid var(--hairline); }
+.doc-tab { display: flex; align-items: center; max-width: 220px; border: 0; border-right: 1px solid var(--hairline); background: transparent; color: var(--text-dim); cursor: pointer; font-size: 12px; }
+.doc-tab.render { gap: 6px; padding: 0 12px; }
+.doc-tab.active { background: var(--surface); color: var(--color-cream); box-shadow: inset 0 2px 0 var(--color-cream); }
+.doc-open { display: flex; align-items: center; gap: 4px; height: 100%; padding: 0 4px 0 12px; border: 0; background: transparent; cursor: pointer; min-width: 0; }
+.doc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-ic { color: var(--color-blue); }
+.doc-dirty { color: var(--color-yellow); font-size: 10px; }
+.doc-close { width: 22px; height: 22px; margin-right: 4px; border: 0; border-radius: 3px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.doc-close:hover { background: var(--surface-raised); color: var(--color-cream); }
+.editor-bar { display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--hairline); font-size: 12px; min-width: 0; }
+.editor-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--text-dim); }
+.editor-actions { display: flex; align-items: center; gap: 4px; }
+.editor-actions .btn { height: 24px; padding: 0 10px; border-radius: 4px; border: 1px solid var(--hairline); background: transparent; cursor: pointer; }
+.editor-actions .btn:hover { background: var(--surface-raised); }
+.editor-actions .btn.primary { border-color: var(--color-cream); color: var(--color-cream); }
+.editor-pos { color: var(--text-dim); min-width: 90px; text-align: right; }
+.editor-root { position: relative; min-height: 0; background: var(--surface-dark); }
+.editor-pane { position: absolute; inset: 0; }
+.editor-pane[hidden] { display: none; }
+.editor-pane .mie-editor-host { height: 100%; }
+.editor-root {
+  --editor-bg: var(--surface-dark); --editor-fg: var(--color-cream); --editor-panel-bg: var(--surface);
+  --editor-gutter-bg: var(--surface-dark); --editor-gutter-fg: color-mix(in srgb, var(--color-cream) 40%, transparent);
+  --editor-caret: var(--color-cream); --editor-focus: var(--color-blue);
+  --editor-selection: color-mix(in srgb, var(--color-blue) 30%, transparent);
+  --editor-match: color-mix(in srgb, var(--color-yellow) 30%, transparent);
+  --editor-font: var(--font-mono); --editor-error: var(--color-red); --editor-warning: var(--color-yellow);
+  --editor-keyword: var(--color-blue); --editor-string: var(--color-green); --editor-number: var(--color-yellow);
+  --editor-comment: color-mix(in srgb, var(--color-cream) 45%, transparent); --editor-tag: var(--color-blue);
+  --editor-attribute: var(--color-yellow); --editor-meta: var(--text-dim);
+}
 .render-host { background: var(--color-black); min-height: 0; }
 .render-toolbar {
   display: flex; align-items: center; gap: 4px; padding: 0 8px;

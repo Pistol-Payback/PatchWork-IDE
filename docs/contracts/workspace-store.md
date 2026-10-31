@@ -53,7 +53,10 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 `Stitch_ReadFile(path, revision?) → bytes`, `Stitch_WriteFile(path, bytes, baseRevision) →
 revision`, `Stitch_DeleteFile(path, baseRevision) → revision`, `Stitch_Snapshot(revision) →
 read handle`. Built: `Stitch_LoadWorkspace(dir | file) → Workspace` and
-`Stitch_Search(Workspace, Query) → Results`, called by `sys.cli` and `sys.ui`.
+`Stitch_Search(Workspace, Query) → Results`, called by `sys.cli` and `sys.ui`; and, for code
+tabs at file level until revisions exist, `Stitch_ReadFile(path) → (text, base)` and
+`Stitch_WriteFile(path, text, base) → base` (`pw_store::files`): UTF-8 text only, `base` a
+content fingerprint (a stale base is a `conflict`), atomic replace, reference roots refused.
 
 ## Open questions
 

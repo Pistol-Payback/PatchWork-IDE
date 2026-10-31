@@ -1,7 +1,8 @@
 // Thin DOM glue (ADR 0004). Rust owns state and generates every fragment; this file only:
 //  - swaps patches ({elementId: html}) into the page,
 //  - turns clicks on [data-cmd] / input on [data-input-cmd] into Tauri commands,
-//  - reports the render lane's rectangle so the native render window can follow it.
+//  - reports the render lane's rectangle so the native render window can follow it,
+//  - hands `@editor` messages to the code-tab editor (editor.js, Nif Kit's shared editor).
 'use strict';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -9,9 +10,13 @@ const { listen } = window.__TAURI__.event;
 function apply(patch) {
   for (const [id, html] of Object.entries(patch || {})) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
+    if (id === '@center') { document.body.dataset.center = html; continue; }
+    if (id === '@editor') continue;
     const el = document.getElementById(id);
     if (el && el !== document.activeElement) el.innerHTML = html;
   }
+  // After the bar is in place: editor messages may focus an editor and show its position.
+  if (patch && patch['@editor']) PatchWorkEditor.apply(JSON.parse(patch['@editor']));
   const sel = document.querySelector('#tree .tree-row.selected');
   if (sel) sel.scrollIntoView({ block: 'nearest' });
   reportRegion();
@@ -57,6 +62,8 @@ function reportRegion() {
 }
 new ResizeObserver(reportRegion).observe(host);
 window.addEventListener('resize', reportRegion);
+
+PatchWorkEditor.init(document.getElementById('editor-root'), document.getElementById('editor-bar'), { run });
 
 listen('patch', (e) => apply(e.payload));
 run('ui_init');

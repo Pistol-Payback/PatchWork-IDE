@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 1,
+  "package": "@mods-in-exile/text-editor",
+  "version": "0.1.6",
+  "commit": "1400ce5ec01211011286d3273dd0eb2418284e5f",
+  "files": {
+    "NOTICE.md": "fb414bf3b5090197e1e0a7624bd1703d08918f75720a73e3dcaaf7b522c5ff75",
+    "README.md": "ddb09f24ef68e01f0526132efd9dfd8ac5a36e266026cd01a31c6eec06a32f6e",
+    "package.json": "d0a62b9280bdf5243d5e33106ae2abde4ee964295ceed9224d234bab644b2755",
+    "scripts/verify-snapshot.mjs": "51d5427a1a6e131bed3cafb800aff98e40cdcc8bfe973a642a2e9fc35701974e",
+    "src/rich-text.ts": "a439780153de4581e2fbd696c926248fe5e2faf7aa08ae4bd5aa21243ad83cdc",
+    "src/source.ts": "47ab668e96a299879793eb62180d2b623761e361def7985ad2a40e8d8c6bc751",
+    "src/styles.css": "db39eca626b7f931a55423b80fa054d3c33bb256c9167720304b780bd6c4a8f2",
+    "src/toolbar.ts": "f6b0caf35f06963e95de01d51deec17f67cd2cf3d0108ae72d0c377c15c14c38",
+    "src/types.ts": "74756185d4cca2e9f718b8517ac8c166c275daf9c82657ab0b4cff364e72fee4"
+  }
+}
