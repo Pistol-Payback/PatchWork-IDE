@@ -6,9 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# wgpu drawing (desktop app). Off for the CLI and tests of the pure core.
+gpu = ["dep:wgpu", "dep:wgpu_text", "dep:bytemuck"]
+
 [dependencies]
 pw-core.workspace = true
 pw-plugins.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+wgpu = { version = "30", optional = true }
+wgpu_text = { version = "30", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }

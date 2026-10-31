@@ -23,8 +23,8 @@ Schema: `schemas/architecture-contract.schema.json`. Rules: `docs/contracts/evid
 ```
 
 File name = `<id>.json` in `architecture/contracts/`. Reference it from every Stitch it
-constrains (`contracts: [id]` in `architecture/systems.json`); `patchwork check` fails with
-`stitch.contract-exists` if the file is missing.
+constrains (the `contracts` field of its block in `architecture/patchwork.acf`); `patchwork check`
+fails with `block.contract-exists` if the file is missing.
 
 ## Rules of thumb
 

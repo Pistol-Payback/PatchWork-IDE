@@ -4,20 +4,20 @@
 //! (`schemas/cli-envelope.schema.json`) to stdout; human-oriented logs go to stderr.
 //! Exit codes: 0 ok, 1 command ran and found violations, 2 usage or I/O error.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use pw_core::acf::Block;
 use pw_core::acf::ConceptFile;
-use pw_core::registry::BlockPack;
-use pw_core::{SystemGraph, Violation};
+use pw_core::registry::{BlockPack, Diagnostic, Registry, Role};
 use pw_plugins::render::RenderProfile;
 use pw_plugins::Manifest;
 use serde_json::{json, Value};
 
-const DEFAULT_ARCHITECTURE: &str = "architecture/systems.json";
-const SCHEMAS: &str = "`architecture`, `block-pack`, `acf`, `render-profile` or `plugin-manifest`";
+const DEFAULT_ARCHITECTURE: &str = "architecture/patchwork.acf";
+const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile` or `plugin-manifest`";
 
 #[derive(Parser)]
 #[command(
@@ -35,12 +35,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Validate an architecture document (System tree + Stitches).
+    /// Validate an architecture ACF (PatchWork's own by default): every block rule, plus each
+    /// `contracts` field id resolving to a file in the sibling `contracts/` folder.
     Check {
         #[arg(default_value = DEFAULT_ARCHITECTURE)]
         path: PathBuf,
     },
-    /// Print a JSON Schema: architecture, block-pack, acf, render-profile or plugin-manifest.
+    /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
     /// Load plugins and report each one with its block types and any diagnostics.
     Plugins,
@@ -64,16 +65,16 @@ enum Command {
         #[arg(long)]
         select: Option<String>,
     },
-    /// List Systems under a parent (roots when `--parent` is omitted).
-    Systems {
-        #[arg(long)]
-        parent: Option<String>,
+    /// List a block's tree children (forward links), or the ACF's roots.
+    Children {
+        block: Option<String>,
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
-    /// List the Stitches a System owns and the ones it calls.
-    Stitches {
-        system: String,
+    /// A block's outgoing links and its derived incoming links, grouped by label
+    /// (for a System: sub-Systems, owned Stitches, and Stitches naming it owner or caller).
+    Links {
+        block: String,
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
@@ -130,35 +131,57 @@ fn contract_ids(dir: &Path) -> Result<HashSet<String>, String> {
     Ok(ids)
 }
 
+fn find<'a>(acf: &'a ConceptFile, id: &str) -> Result<&'a Block, String> {
+    acf.blocks
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| format!("unknown block `{id}`"))
+}
+
+fn summary(acf: &ConceptFile, id: &str) -> Value {
+    match acf.blocks.iter().find(|b| b.id == id) {
+        Some(b) => json!({ "id": b.id, "type": b.ty, "name": b.name }),
+        None => json!({ "id": id, "missing": true }),
+    }
+}
+
+fn is_forward(reg: &Registry, ty: &str, label: &str) -> bool {
+    reg.link(ty, label).is_some_and(|l| l.role == Role::Forward)
+}
+
 fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
     match cmd {
         Command::Check { path } => {
-            let g: SystemGraph = load(&path)?;
-            let mut violations = g.check();
+            let file: ConceptFile = load(&path)?;
+            let loaded = pw_plugins::load(plugin_dirs);
+            let mut violations = loaded.diagnostics.clone();
+            violations.extend(file.validate(&loaded.registry));
             let contracts_dir = path.parent().unwrap_or(Path::new(".")).join("contracts");
             let known = contract_ids(&contracts_dir)?;
-            for st in &g.stitches {
-                for c in st.contracts.iter().filter(|c| !known.contains(*c)) {
-                    violations.push(Violation {
-                        rule: "stitch.contract-exists",
-                        subject: st.id.clone(),
-                        message: format!(
-                            "contract `{c}` has no file in {}",
-                            contracts_dir.display()
-                        ),
-                    });
+            for b in &file.blocks {
+                let ids = b.fields.get("contracts").and_then(Value::as_array);
+                for c in ids.into_iter().flatten().filter_map(Value::as_str) {
+                    if !known.contains(c) {
+                        violations.push(Diagnostic {
+                            rule: "block.contract-exists",
+                            subject: b.id.clone(),
+                            message: format!(
+                                "contract `{c}` has no file in {}",
+                                contracts_dir.display()
+                            ),
+                        });
+                    }
                 }
             }
-            let data = json!({
-                "systems": g.systems.len(),
-                "stitches": g.stitches.len(),
-                "contracts": known.len(),
-                "violations": violations,
-            });
+            let mut types: BTreeMap<&str, usize> = BTreeMap::new();
+            for b in &file.blocks {
+                *types.entry(b.ty.as_str()).or_default() += 1;
+            }
+            let data =
+                json!({ "blocks": types, "contracts": known.len(), "violations": violations });
             Ok((violations.is_empty(), data))
         }
         Command::Schema { name } => match name.as_str() {
-            "architecture" => Ok((true, json!(schemars::schema_for!(SystemGraph)))),
             "block-pack" => Ok((true, json!(schemars::schema_for!(BlockPack)))),
             "acf" => Ok((true, json!(schemars::schema_for!(ConceptFile)))),
             "plugin-manifest" => Ok((true, json!(schemars::schema_for!(Manifest)))),
@@ -264,22 +287,44 @@ fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
             let positions = plugin.layout(&scene);
             Ok((true, json!({ "scene": scene, "positions": positions })))
         }
-        Command::Systems { parent, file } => {
-            let g: SystemGraph = load(&file)?;
-            let systems: Vec<_> = g.systems.iter().filter(|s| s.parent == parent).collect();
-            Ok((true, json!({ "parent": parent, "systems": systems })))
-        }
-        Command::Stitches { system, file } => {
-            let g: SystemGraph = load(&file)?;
-            if g.system(&system).is_none() {
-                return Err(format!("unknown System `{system}`"));
+        Command::Children { block, file } => {
+            let acf: ConceptFile = load(&file)?;
+            let reg = pw_plugins::load(plugin_dirs).registry;
+            let Some(id) = block else {
+                let roots: Vec<_> = acf.roots.iter().map(|r| summary(&acf, r)).collect();
+                return Ok((true, json!({ "block": null, "children": roots })));
+            };
+            let b = find(&acf, &id)?;
+            let mut children = Vec::new();
+            for (label, targets) in &b.links {
+                if is_forward(&reg, &b.ty, label) {
+                    for t in targets {
+                        children.push(json!({ "via": label, "block": summary(&acf, t) }));
+                    }
+                }
             }
-            let owned: Vec<_> = g.stitches.iter().filter(|s| s.owner == system).collect();
-            let called: Vec<_> = g.stitches.iter().filter(|s| s.caller == system).collect();
-            Ok((
-                true,
-                json!({ "system": system, "owned": owned, "called": called }),
-            ))
+            Ok((true, json!({ "block": id, "children": children })))
+        }
+        Command::Links { block, file } => {
+            let acf: ConceptFile = load(&file)?;
+            let b = find(&acf, &block)?;
+            let mut outgoing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+            for (label, targets) in &b.links {
+                outgoing.insert(label, targets.iter().map(|t| summary(&acf, t)).collect());
+            }
+            let mut incoming: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+            for o in &acf.blocks {
+                for (label, targets) in &o.links {
+                    if targets.contains(&block) {
+                        incoming
+                            .entry(label)
+                            .or_default()
+                            .push(summary(&acf, &o.id));
+                    }
+                }
+            }
+            let data = json!({ "block": summary(&acf, &block), "outgoing": outgoing, "incoming": incoming });
+            Ok((true, data))
         }
     }
 }

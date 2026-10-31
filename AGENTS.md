@@ -7,7 +7,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 
 | Work | Owning contract / spec | Skill |
 |---|---|---|
-| Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/systems.json` | `patchwork-architecture` |
+| Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/patchwork.acf` | `patchwork-architecture` |
 | Mapping a concept into blocks; new block types or plugins | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
@@ -29,7 +29,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
-   `architecture/systems.json`; `patchwork check` must pass.
+   `architecture/patchwork.acf`; `patchwork check` must pass.
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
    their unknowns; stale evidence is marked stale.
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.

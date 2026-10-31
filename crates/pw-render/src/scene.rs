@@ -272,6 +272,28 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     })
 }
 
+/// The block whose `enter` link contains `id` under `profile`: the level at which `id` is
+/// drawn as a node. `None` for top-level nodes and for blocks that are never nodes.
+pub fn enter_parent(
+    acf: &ConceptFile,
+    reg: &Registry,
+    profile: &RenderProfile,
+    id: &str,
+) -> Option<String> {
+    acf.blocks
+        .iter()
+        .find(|b| {
+            profile
+                .nodes
+                .iter()
+                .find(|r| reg.is_a(&b.ty, &r.ty))
+                .and_then(|r| r.enter.as_deref())
+                .and_then(|l| b.links.get(l))
+                .is_some_and(|ts| ts.iter().any(|t| t == id))
+        })
+        .map(|b| b.id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,8 +1,8 @@
 # Architecture
 
-PatchWork's own System tree is declared in [`architecture/systems.json`](../architecture/systems.json)
-and validated by `patchwork check`. This page is the prose companion; when they disagree,
-the JSON wins and this page is wrong.
+PatchWork's own System tree is the ACF [`architecture/patchwork.acf`](../architecture/patchwork.acf),
+validated by `patchwork check` and drawable with `patchwork scene`. This page is the prose companion; when they disagree,
+the ACF wins and this page is wrong.
 
 ```
                          ┌──────────────────────── sys.ui (Tauri + TS, presentation only) ─────────────────────┐
@@ -33,7 +33,7 @@ the JSON wins and this page is wrong.
 | `sys.verify` | `proofs/`, `architecture/contracts/` | Lean model, contracts, evidence ledger | — |
 | `sys.render` | `crates/pw-render` | Scene projection, layout, render plugins, picking; wgpu drawing (next) | Touch the DOM |
 | `sys.cli` | `apps/cli` | `patchwork` binary | Hold state between calls |
-| `sys.ui` | `apps/desktop` *(planned)* | Tauri shell; Rust-generated HTML fragments; thin TS DOM glue | Compute anything Rust can |
+| `sys.ui` | `apps/desktop`, `crates/pw-ui` | Tauri shell, session state, Rust-generated HTML fragments; thin JS DOM glue | Compute anything Rust can |
 
 ## Core principles (inherited from Nif Kit)
 

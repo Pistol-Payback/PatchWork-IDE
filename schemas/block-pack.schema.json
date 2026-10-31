@@ -8,6 +8,16 @@
         "description": {
           "type": "string"
         },
+        "distinctLinks": {
+          "description": "Groups of `one`-cardinality links whose targets must all differ on a block (e.g. a Stitch's `owner` and `caller`). Inherited by subtypes.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
         "extends": {
           "description": "Qualified id of the parent type. Defaults to `core.abstract`.",
           "type": [
@@ -114,6 +124,10 @@
         },
         "label": {
           "type": "string"
+        },
+        "required": {
+          "description": "Every block of the type must set this link to at least one target.",
+          "type": "boolean"
         },
         "role": {
           "$ref": "#/definitions/Role"

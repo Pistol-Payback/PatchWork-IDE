@@ -22,15 +22,15 @@ Every invocation prints **exactly one** JSON object on stdout
 
 | Command | Status | Purpose |
 |---|---|---|
-| `check [path]` | ✅ | Validate an architecture document; violations use contract rule ids. |
-| `systems [--parent id]` | ✅ | List Systems at one level of the tree. |
-| `stitches <system>` | ✅ | Stitches a System owns and calls. |
+| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules plus `contracts` ids. |
+| `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
+| `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
 | `render-profiles [file.acf]` | ✅ | List render profiles; with an ACF, each profile's admission and the default. |
 | `scene <file.acf> [--profile] [--focus] [--select]` | ✅ | The scene the render window draws: nodes with positions, lifted edges, breadcrumb, card. |
-| `schema <architecture\|block-pack\|acf\|render-profile\|plugin-manifest>` | ✅ | Emit a JSON Schema. |
+| `schema <block-pack\|acf\|render-profile\|plugin-manifest>` | ✅ | Emit a JSON Schema. |
 | `build <root>` | planned | Import a folder into the workspace store and index it. |
 | `sync` / `publish` | planned | Import external edits / project the workspace store to disk. |
 | `read <path>` / `write <path>` | planned | Read / write a file through the workspace store (optimistic concurrency). |

@@ -25,3 +25,4 @@ analysis/bend/*.cu
 
 # Tauri build output (generated ACL schemas)
 spikes/*/gen/
+apps/*/gen/

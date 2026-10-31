@@ -52,7 +52,9 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
   `targets` (a target may be any subtype); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
-  `cardinality` (`one | many`, default `many`).
+  `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
+- `distinctLinks`: groups of `one` links whose targets must differ on a block (a Stitch's
+  `owner` and `caller`). Inherited.
 - Packs may reference other packs' types in any order; the registry resolves them as a set.
 
 ### Pack rules (`patchwork plugins`)
@@ -68,6 +70,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `type.link-label-unique`, `type.field-name-unique` | No redeclaration, including inherited ones. |
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |
 | `link.has-targets` | Every link names at least one target type. |
+| `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.
@@ -98,6 +101,8 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). |
 | `block.link-declared`, `block.link-cardinality` | Link labels exist on the type; `one` links have ≤ 1 target. |
 | `block.link-target-exists`, `block.link-target-type` | Targets exist and are a subtype of an allowed target. |
+| `block.required-link` | Every `required` link is set. |
+| `block.links-distinct` | Links in a `distinctLinks` group point at different blocks. |
 | `block.single-owner` | A block has at most one `owned` parent. |
 | `block.tree-acyclic` | Forward links never form a cycle. |
 

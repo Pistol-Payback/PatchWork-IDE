@@ -5,6 +5,18 @@ workspace (`packages/ui/src/workspace.ts`; Nif Kit `docs/contracts/ui-workspace.
 `docs/specs/workspace-navigation-documents.md`) with an ACF where Nif Kit has a NIF. Editor
 behaviour takes VS Code as the reference.
 
+## Status
+
+Implemented as an MVP in `apps/desktop` (state and fragments in Rust: `apps/desktop/src/session.rs`,
+`crates/pw-ui`; render window: `crates/pw-render` `view` + `gpu`, child window in
+`apps/desktop/src/win.rs`; DOM glue: `apps/desktop/dist/glue.js`). Built: header (Work Space,
+tabs, FPS, problems), tool rail (explorer, block types, render profiles), explorer with search,
+render window (knowledge graph / block graph, enter, breadcrumb, cards, zoom, pan, fit, hover),
+Concept Tree (occurrence rows, reveal on select), Block Details (block, scripts, connections),
+Plugins and Settings pages, status bar. Windows only. Not yet: editing, lane divider, custom window
+chrome, code tabs (shared text editor), PatchScript, Linux/macOS surfaces. Self-test:
+`PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).
+
 ## Framework
 
 - Tauri 2 desktop shell; same UI mountable in a browser build later.

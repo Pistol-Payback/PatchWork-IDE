@@ -34,4 +34,4 @@ graphs and verification (summarised in `docs/references/design-conversations.md`
 ## Consequences
 
 - Porting from Nif Kit is the default; divergences must be justified in an ADR.
-- Every planned crate starts by stating its Stitches in `architecture/systems.json`.
+- Every planned crate starts by stating its Stitches in `architecture/patchwork.acf`.

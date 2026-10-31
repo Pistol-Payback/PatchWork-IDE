@@ -9,7 +9,7 @@ Rules: `docs/contracts/evidence.md` (impact reports), `docs/verification.md`.
 
 ## Today (before `patchwork impact` exists)
 
-1. `patchwork stitches <system>` for the System you are changing. Every **owned** Stitch whose
+1. `patchwork links <system>` for the System you are changing. Every **owned** Stitch whose
    symbol you touch reaches its `caller` System.
 2. Repeat for each caller System (depth ≤ 3) to build the potential reach by hand.
 3. Read the `contracts` on those Stitches — they set criticality, not call frequency.

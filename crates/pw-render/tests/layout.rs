@@ -53,11 +53,35 @@ fn min_distance(scene: &Scene) -> f32 {
 fn knowledge_graph_keeps_nodes_apart() {
     for (n, m) in [(10, 15), (40, 80), (120, 240)] {
         let d = min_distance(&graph(n, m));
-        // Ideal spacing is 120 scene units. Plain Fruchterman–Reingold leaves some pairs at
-        // ~0.45× that on denser graphs; an overlap-removal pass is on the roadmap. Never on top.
+        // Ideal spacing is 120 scene units; the overlap-removal pass guarantees half of it.
         assert!(
-            d > 48.0,
+            d > 59.0,
             "{n} nodes / {m} edges: two nodes only {d:.1} apart"
         );
     }
+}
+
+#[test]
+fn disconnected_nodes_stay_near_the_rest() {
+    // 40 connected nodes plus one with no edges at all (like a System with no Stitches).
+    let mut s = graph(40, 80);
+    s.nodes.push(SceneNode {
+        id: "lonely".into(),
+        ty: "t".into(),
+        label: String::new(),
+        shape: NodeShape::Circle,
+        enterable: false,
+    });
+    let p = KnowledgeGraph::default().layout(&s);
+    let n = p.len() as f32;
+    let (cx, cy) = p
+        .iter()
+        .fold((0.0, 0.0), |a, q| (a.0 + q.x / n, a.1 + q.y / n));
+    let dist = |q: &pw_render::scene::Point| ((q.x - cx).powi(2) + (q.y - cy).powi(2)).sqrt();
+    let spread = p[..40].iter().map(dist).fold(0.0f32, f32::max);
+    let lonely = dist(&p[40]);
+    assert!(
+        lonely <= 1.6 * spread,
+        "isolated node at {lonely:.0} vs cluster radius {spread:.0}"
+    );
 }

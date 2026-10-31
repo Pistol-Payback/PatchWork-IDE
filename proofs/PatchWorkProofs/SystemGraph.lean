@@ -1,7 +1,7 @@
 /-!
 # System graph — formal model
 
-The Lean mirror of `contracts/schemas/system.schema.json` and `stitch.schema.json`.
+The Lean model of the `patchwork-architecture` plugin (`architecture.system`, `architecture.stitch`).
 Systems form a tree (via `parent`); Stitches connect two Systems, are owned by one of them
 and called by the other. Every mutating operation the CLI exposes on the System tree gets a
 preservation theorem here, and every `check` function gets a soundness theorem so the Rust
@@ -27,7 +27,7 @@ structure SystemGraph where
 
 namespace Stitch
 
-/-- Contract `stitch.endpoints-exist`: both ends of a Stitch are declared Systems. -/
+/-- Both ends of a Stitch are declared Systems (`block.required-link` + `block.link-target-*`). -/
 def WellFormed (g : SystemGraph) (s : Stitch) : Prop :=
   s.owner ∈ g.systems ∧ s.caller ∈ g.systems
 

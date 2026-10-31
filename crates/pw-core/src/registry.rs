@@ -44,6 +44,10 @@ pub struct BlockTypeDecl {
     pub fields: Vec<FieldDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkDecl>,
+    /// Groups of `one`-cardinality links whose targets must all differ on a block (e.g. a
+    /// Stitch's `owner` and `caller`). Inherited by subtypes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distinct_links: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -82,6 +86,9 @@ pub struct LinkDecl {
     pub delete: DeletePolicy,
     #[serde(default)]
     pub cardinality: Cardinality,
+    /// Every block of the type must set this link to at least one target.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
 }
 
 /// Forward links build the tree; back links are navigational only.
@@ -239,6 +246,14 @@ impl Registry {
         self.links(id).into_iter().find(|l| l.label == label)
     }
 
+    /// `distinctLinks` groups declared on `id` and its ancestors.
+    pub fn distinct_links(&self, id: &str) -> Vec<&Vec<String>> {
+        self.ancestry(id)
+            .iter()
+            .flat_map(|t| self.types[*t].decl.distinct_links.iter())
+            .collect()
+    }
+
     /// Fields declared on `id` and its ancestors.
     pub fn fields(&self, id: &str) -> Vec<&FieldDecl> {
         let mut chain = self.ancestry(id);
@@ -392,6 +407,23 @@ impl Registry {
                 ));
             }
         }
+        for group in self.distinct_links(id) {
+            for label in group {
+                match self.link(id, label) {
+                    Some(l) if l.cardinality == Cardinality::One => {}
+                    Some(_) => d.push(diag(
+                        "type.distinct-links-single",
+                        plugin,
+                        format!("`{id}.{label}` in distinctLinks must have cardinality `one`"),
+                    )),
+                    None => d.push(diag(
+                        "type.distinct-links-declared",
+                        plugin,
+                        format!("`{id}` lists unknown link `{label}` in distinctLinks"),
+                    )),
+                }
+            }
+        }
         let mut names = HashSet::new();
         for f in self.fields(id) {
             if !names.insert(f.name.as_str()) {
@@ -450,6 +482,19 @@ mod tests {
         assert_eq!(diags[0].rule, "link.owned-is-forward");
         assert!(reg.get("bad.x").is_none());
         assert!(reg.get("good.y").is_some());
+    }
+
+    #[test]
+    fn distinct_links_must_name_single_links() {
+        let p = pack(
+            r#"{"namespace":"d","types":[{"id":"x","title":"X","distinctLinks":[["children","nope"]]}]}"#,
+        );
+        let (_, diags) = Registry::build([("p".into(), p)]);
+        let rules: Vec<_> = diags.iter().map(|d| d.rule).collect();
+        assert_eq!(
+            rules,
+            ["type.distinct-links-single", "type.distinct-links-declared"]
+        );
     }
 
     #[test]

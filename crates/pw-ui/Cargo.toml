@@ -1,0 +1,13 @@
+[package]
+name = "pw-ui"
+description = "PatchWork panels as Rust-generated HTML fragments (ADR 0004): Concept Tree, Block Details, explorer, panes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-core.workspace = true
+pw-plugins.workspace = true
+pw-render.workspace = true
+serde_json.workspace = true

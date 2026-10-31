@@ -79,6 +79,7 @@ impl ConceptFile {
             }
             check_fields(reg, b, &mut d);
             check_links(reg, b, &by_id, &mut d);
+            check_link_constraints(reg, b, &mut d);
         }
         check_ownership(reg, self, &mut d);
         d
@@ -169,6 +170,31 @@ fn check_links(reg: &Registry, b: &Block, by_id: &HashMap<&str, &Block>, d: &mut
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+/// `block.required-link` and `block.links-distinct`.
+fn check_link_constraints(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
+    let set = |label: &str| b.links.get(label).filter(|ts| !ts.is_empty());
+    for l in reg.links(&b.ty).into_iter().filter(|l| l.required) {
+        if set(&l.label).is_none() {
+            d.push(diag(
+                "block.required-link",
+                &b.id,
+                format!("`{}` requires link `{}`", b.ty, l.label),
+            ));
+        }
+    }
+    for group in reg.distinct_links(&b.ty) {
+        let targets: Vec<&String> = group.iter().filter_map(|l| set(l)?.first()).collect();
+        let unique: HashSet<&&String> = targets.iter().collect();
+        if unique.len() < targets.len() {
+            d.push(diag(
+                "block.links-distinct",
+                &b.id,
+                format!("links {group:?} must point at different blocks"),
+            ));
         }
     }
 }
@@ -278,6 +304,47 @@ mod tests {
                 {"id":"f","type":"core.file","fields":{"path":"x"}}]}"#,
         );
         assert_eq!(r, vec!["block.link-target-type"]);
+    }
+
+    fn stitch_registry() -> Registry {
+        let pack: crate::registry::BlockPack = serde_json::from_str(
+            r#"{"namespace":"a","types":[
+                {"id":"sys","title":"S"},
+                {"id":"st","title":"T","distinctLinks":[["owner","caller"]],"links":[
+                  {"label":"owner","kind":"stitch","targets":["a.sys"],"role":"back","delete":"back","cardinality":"one","required":true},
+                  {"label":"caller","kind":"stitch","targets":["a.sys"],"role":"back","delete":"back","cardinality":"one","required":true}]}]}"#,
+        )
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        reg
+    }
+
+    #[test]
+    fn required_and_distinct_links_are_enforced() {
+        let reg = stitch_registry();
+        let rules = |json: &str| -> Vec<&'static str> {
+            doc(json)
+                .validate(&reg)
+                .into_iter()
+                .map(|d| d.rule)
+                .collect()
+        };
+        let ok = rules(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"a.sys"},{"id":"y","type":"a.sys"},
+                {"id":"s","type":"a.st","links":{"owner":["x"],"caller":["y"]}}]}"#,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let missing = rules(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"a.sys"},
+                {"id":"s","type":"a.st","links":{"owner":["x"]}}]}"#,
+        );
+        assert_eq!(missing, ["block.required-link"]);
+        let same = rules(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"a.sys"},
+                {"id":"s","type":"a.st","links":{"owner":["x"],"caller":["x"]}}]}"#,
+        );
+        assert_eq!(same, ["block.links-distinct"]);
     }
 
     #[test]

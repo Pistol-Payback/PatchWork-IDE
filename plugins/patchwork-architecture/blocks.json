@@ -6,14 +6,49 @@
       "title": "System",
       "description": "A declared boundary: crate, service, module, package or a purely conceptual grouping.",
       "fields": [
-        { "name": "kind", "type": "string", "description": "crate | service | module | package | abstract | ..." },
-        { "name": "summary", "type": "string" },
-        { "name": "paths", "type": "stringList", "description": "Globs of code that belongs to this System." }
+        {
+          "name": "kind",
+          "type": "string",
+          "description": "crate | service | module | package | abstract | ..."
+        },
+        {
+          "name": "summary",
+          "type": "string"
+        },
+        {
+          "name": "paths",
+          "type": "stringList",
+          "description": "Globs of code that belongs to this System."
+        }
       ],
       "links": [
-        { "label": "subsystems", "kind": "child", "targets": ["architecture.system"], "role": "forward", "delete": "owned" },
-        { "label": "members", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back" },
-        { "label": "ownedStitches", "kind": "stitch", "targets": ["architecture.stitch"], "role": "forward", "delete": "owned" }
+        {
+          "label": "subsystems",
+          "kind": "child",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        },
+        {
+          "label": "members",
+          "kind": "child",
+          "targets": [
+            "core.abstract"
+          ],
+          "role": "forward",
+          "delete": "back"
+        },
+        {
+          "label": "ownedStitches",
+          "kind": "stitch",
+          "targets": [
+            "architecture.stitch"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        }
       ]
     },
     {
@@ -21,13 +56,60 @@
       "title": "Stitch",
       "description": "A function/API call across a System boundary, owned by one System and called by another.",
       "fields": [
-        { "name": "signature", "type": "string" },
-        { "name": "contracts", "type": "stringList", "description": "Ids of architecture contracts on this Stitch." }
+        {
+          "name": "signature",
+          "type": "string"
+        },
+        {
+          "name": "symbol",
+          "type": "string",
+          "description": "Fully qualified callable in the owner that implements the Stitch."
+        },
+        {
+          "name": "contracts",
+          "type": "stringList",
+          "description": "Ids of architecture contracts on this Stitch."
+        }
       ],
       "links": [
-        { "label": "owner", "kind": "stitch", "targets": ["architecture.system"], "role": "back", "delete": "back", "cardinality": "one" },
-        { "label": "caller", "kind": "stitch", "targets": ["architecture.system"], "role": "back", "delete": "back", "cardinality": "one" },
-        { "label": "implementation", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "cardinality": "one" }
+        {
+          "label": "owner",
+          "kind": "stitch",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true
+        },
+        {
+          "label": "caller",
+          "kind": "stitch",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true
+        },
+        {
+          "label": "implementation",
+          "kind": "reference",
+          "targets": [
+            "core.abstract"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one"
+        }
+      ],
+      "distinctLinks": [
+        [
+          "owner",
+          "caller"
+        ]
       ]
     }
   ]

@@ -1,0 +1,270 @@
+//! PatchWork desktop: Nif Kit's Block Tree workspace with an ACF where Nif Kit has a NIF.
+//!
+//! Native Rust first (ADR 0004): the session (`session.rs`) owns all state and produces every
+//! HTML fragment through `pw-ui`; the render window is a Rust-owned child window drawn with
+//! wgpu (`render.rs`, `win.rs`). `dist/glue.js` only swaps fragments and forwards clicks.
+//!
+//! Usage: `patchwork-desktop [folder | file.acf]...` — folders become Work Space roots (default:
+//! the current directory); the first `.acf` opens. `PW_DESKTOP_SELFTEST=<dir>` runs a scripted
+//! walkthrough with screenshots and a `report.json`, then exits.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod render;
+mod session;
+#[cfg(windows)]
+mod win;
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use pw_ui::details::Tab;
+use pw_ui::Patch;
+use session::{LeftPanel, MainTab, Session};
+use tauri::{Manager, State};
+
+struct App {
+    session: Arc<Mutex<Session>>,
+    child: Mutex<isize>,
+    scale: Mutex<f64>,
+}
+
+type Cmd<'a> = State<'a, App>;
+type Out = Result<Patch, String>;
+
+fn with<R>(app: &App, f: impl FnOnce(&mut Session) -> R) -> R {
+    f(&mut app.session.lock().unwrap())
+}
+
+#[tauri::command]
+fn ui_init(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.patch_all()))
+}
+
+#[tauri::command]
+fn refresh(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.refresh()))
+}
+
+#[tauri::command]
+fn open_file(app: Cmd, path: PathBuf) -> Out {
+    with(&app, |s| match s.open(&path) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            s.last_error = Some(e);
+            Ok(s.patch_selection())
+        }
+    })
+}
+
+#[tauri::command]
+fn select_block(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.select(&id)))
+}
+
+#[tauri::command]
+fn toggle_row(app: Cmd, key: String) -> Out {
+    Ok(with(&app, |s| s.toggle_row(&key)))
+}
+
+#[tauri::command]
+fn details_tab(app: Cmd, tab: String) -> Out {
+    let tab = Tab::parse(&tab).ok_or("unknown tab")?;
+    Ok(with(&app, |s| s.set_details_tab(tab)))
+}
+
+#[tauri::command]
+fn set_focus(app: Cmd, id: Option<String>) -> Out {
+    Ok(with(&app, |s| s.set_focus(id)))
+}
+
+#[tauri::command]
+fn go_up(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.up()))
+}
+
+#[tauri::command]
+fn fit_view(app: Cmd) -> Out {
+    with(&app, |s| s.fit());
+    Ok(Patch::new())
+}
+
+#[tauri::command]
+fn set_profile(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.set_profile(&id)))
+}
+
+#[tauri::command]
+fn search_files(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.search(&query)))
+}
+
+#[tauri::command]
+fn left_panel(app: Cmd, panel: String) -> Out {
+    let p = match panel.as_str() {
+        "files" => LeftPanel::Files,
+        "types" => LeftPanel::Types,
+        "profiles" => LeftPanel::Profiles,
+        _ => return Err("unknown panel".into()),
+    };
+    Ok(with(&app, |s| s.set_left(p)))
+}
+
+#[tauri::command]
+fn main_tab(app: Cmd, tab: String) -> Out {
+    let t = match tab.as_str() {
+        "concept" => MainTab::Concept,
+        "scripts" => MainTab::Scripts,
+        "plugins" => MainTab::Plugins,
+        "settings" => MainTab::Settings,
+        _ => return Err("unknown tab".into()),
+    };
+    Ok(with(&app, |s| s.set_tab(t)))
+}
+
+/// The render lane's rectangle in CSS px; the child window follows it (hidden at zero size).
+#[tauri::command]
+fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
+    let f = *app.scale.lock().unwrap();
+    let (px, py, pw, ph) = (
+        (x * f).round() as i32,
+        (y * f).round() as i32,
+        (w * f).round() as i32,
+        (h * f).round() as i32,
+    );
+    #[cfg(windows)]
+    win::place(*app.child.lock().unwrap(), px, py, pw, ph);
+    let _ = (px, py);
+    with(&app, |s| {
+        s.region = [0.0, 0.0, pw.max(0) as f32, ph.max(0) as f32]
+    });
+}
+
+fn parse_args() -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut roots = Vec::new();
+    let mut open = None;
+    for a in std::env::args().skip(1) {
+        let p = PathBuf::from(&a);
+        let p = p.canonicalize().unwrap_or(p);
+        if p.is_dir() {
+            roots.push(p);
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")) {
+            if roots.is_empty() {
+                if let Some(parent) = p.parent() {
+                    roots.push(parent.to_path_buf());
+                }
+            }
+            open.get_or_insert(p);
+        }
+    }
+    if roots.is_empty() {
+        roots.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    }
+    (roots, open)
+}
+
+fn main() {
+    let (roots, open) = parse_args();
+    let plugin_dirs = session::find_plugin_dirs(&roots);
+    let mut session = Session::new(roots, plugin_dirs);
+    if let Some(p) = &open {
+        if let Err(e) = session.open(p) {
+            session.last_error = Some(e);
+        }
+    }
+    let session = Arc::new(Mutex::new(session));
+
+    tauri::Builder::default()
+        .manage(App {
+            session: session.clone(),
+            child: Mutex::new(0),
+            scale: Mutex::new(1.0),
+        })
+        .invoke_handler(tauri::generate_handler![
+            ui_init,
+            refresh,
+            open_file,
+            select_block,
+            toggle_row,
+            details_tab,
+            set_focus,
+            go_up,
+            fit_view,
+            set_profile,
+            search_files,
+            left_panel,
+            main_tab,
+            region
+        ])
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                *window.state::<App>().scale.lock().unwrap() = *scale_factor;
+            }
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                render::STOP.store(true, Ordering::Relaxed);
+            }
+            _ => {}
+        })
+        .setup(move |app| {
+            let window = app
+                .get_webview_window("main")
+                .ok_or("main window missing")?;
+            *app.state::<App>().scale.lock().unwrap() = window.scale_factor()?;
+            #[cfg(windows)]
+            {
+                let parent = window.hwnd()?.0 as isize;
+                let child = win::create_child(parent)?;
+                *app.state::<App>().child.lock().unwrap() = child;
+                let instance =
+                    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+                let surface = child_surface(&instance, child)?;
+                let gpu = pw_render::gpu::Gpu::new(
+                    &instance,
+                    surface,
+                    1,
+                    1,
+                    pw_render::gpu::system_font(),
+                )?;
+                eprintln!(
+                    "[patchwork] render: {} | labels: {}",
+                    gpu.info,
+                    gpu.has_text()
+                );
+                let handle = app.handle().clone();
+                let s = session.clone();
+                std::thread::spawn(move || render::run(s, gpu, handle));
+                if let Ok(dir) = std::env::var("PW_DESKTOP_SELFTEST") {
+                    let handle = app.handle().clone();
+                    let s = session.clone();
+                    std::thread::spawn(move || selftest::run(handle, s, child, PathBuf::from(dir)));
+                }
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("PatchWork desktop failed to start");
+}
+
+#[cfg(windows)]
+fn child_surface(
+    instance: &wgpu::Instance,
+    child: isize,
+) -> Result<wgpu::Surface<'static>, String> {
+    use raw_window_handle::{
+        RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
+    };
+    let handle =
+        Win32WindowHandle::new(std::num::NonZeroIsize::new(child).ok_or("null child HWND")?);
+    // SAFETY: the child HWND lives until the process exits, outliving the surface.
+    unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
+            raw_window_handle: RawWindowHandle::Win32(handle),
+        })
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+mod selftest;

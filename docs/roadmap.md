@@ -14,7 +14,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   built-in render plugins.
 - CLI: `check`, `schema`, `systems`, `stitches`, `plugins`, `blocks`, `validate`, `render-profiles`, `scene`.
 - Lean model of the System graph with preservation theorems; Bend reach kernel.
-- PatchWork's own System tree in `architecture/systems.json`, checked on every run.
+- PatchWork's own System tree as an ACF (`architecture/patchwork.acf`), checked on every run.
 
 ## Phase 1 — Workspace store (`pw-store`)
 
@@ -47,11 +47,14 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Spike (Windows): wgpu + Tauri works as overlay and as a Rust-owned child window; child
   window chosen (`spikes/wgpu-tauri`). Still to spike: Linux (X11/Wayland), macOS, DPI ≠ 1,
   hover/wheel/keyboard focus, input latency.
-- Layout at scale: Barnes–Hut force layout off the UI path, incremental; overlap-removal pass
-  (1500 nodes take ~550 ms today).
+- ✅ Overlap removal, repulsion range and gravity in the force layout.
+- Layout at scale: Barnes–Hut force layout off the UI path, incremental (1500 nodes take ~550 ms).
 - Text rendering in wgpu (node labels, cards).
-- wgpu drawing, text, hit-testing and camera for `block-graph@1` / `knowledge-graph@1`.
-- Port Nif Kit's TS fragment renderers (tree, details, panes) to Rust HTML generation.
+- ✅ wgpu drawing, labels (`wgpu_text`), hit-testing, zoom/pan, cards for `block-graph@1` / `knowledge-graph@1`.
+- ✅ Desktop MVP (`apps/desktop`): Nif Kit lane layout over ACF files; Concept Tree, Block Details,
+  explorer, render profiles, Plugins/Settings pages; Windows.
+- ✅ Panels as Rust HTML (`pw-ui`). Next: Nif Kit's lane divider, custom window chrome,
+  document rail/tabs, code tabs on the shared text editor, editing through the workspace store.
 - Tauri shell with Nif Kit lane layout; Concept Tree, render window, Block Details; code tabs on
   Nif Kit's shared text editor over the workspace store.
 
@@ -65,8 +68,5 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
   acyclicity). The Lean `SystemGraph` treats `systems` as a list without a uniqueness invariant.
 - No CI workflow yet; `scripts/check.*` is the gate.
-- `architecture/systems.json` still uses the specialised System/Stitch format; migrate it to a
-  ACF file using `architecture.*` types, with the `SystemGraph` rules as the plugin's
-  validator.
 - Lean models only the System graph; the registry and document rules (single owner, acyclic
   forward links, subtype-checked targets) have no Lean model yet.

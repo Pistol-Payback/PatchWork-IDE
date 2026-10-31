@@ -3,7 +3,7 @@
 | Folder / file | Authority | Contents |
 |---|---|---|
 | [`vision.md`](vision.md) | — | What PatchWork is and why. |
-| [`architecture.md`](architecture.md) | descriptive | Systems, layers, data flow. `architecture/systems.json` wins on conflict. |
+| [`architecture.md`](architecture.md) | descriptive | Systems, layers, data flow. `architecture/patchwork.acf` wins on conflict. |
 | [`contracts/`](contracts/) | **normative** | Rules the code must obey; rule ids appear in tool output. |
 | [`verification.md`](verification.md) | normative | Evidence ladder, Lean and Bend usage. |
 | [`decisions/`](decisions/) | normative | ADRs. Change an ADR by superseding it. |

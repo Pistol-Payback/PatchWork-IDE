@@ -40,7 +40,7 @@ core change.
 
 - `pw_core::blocks` (static enum + `LINKS`) is removed; `pw_core::registry` and
   `pw_core::acf` replace it; `pw-plugins` loads packs.
-- The System/Stitch checker (`SystemGraph`, Lean-proved) stays as the architecture plugin's
-  specialised validator until `architecture/systems.json` migrates to an ACF file.
+- The System/Stitch checker became pack data (required and distinct links); PatchWork's own
+  architecture is the ACF `architecture/patchwork.acf`.
 - Lean currently models only the System graph; the generic registry/document rules need a
   Lean model (roadmap).

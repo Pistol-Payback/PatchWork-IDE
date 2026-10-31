@@ -1,0 +1,33 @@
+[package]
+name = "patchwork-desktop"
+description = "PatchWork desktop app: Nif Kit's workspace layout over ACF files, native wgpu render window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "patchwork-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.6", features = [] }
+
+[dependencies]
+pw-core.workspace = true
+pw-plugins.workspace = true
+pw-render = { workspace = true, features = ["gpu"] }
+pw-ui.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.11", features = [] }
+wgpu = "30"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_LibraryLoader",
+] }

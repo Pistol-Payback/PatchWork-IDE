@@ -16,7 +16,10 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | Path | What |
 |---|---|
 | `crates/pw-core` | Block engine: type registry, ACF files, System/Stitch checker |
-| `crates/pw-plugins` | Plugin loading: manifests, block packs, diagnostics |
+| `crates/pw-plugins` | Plugin loading: manifests, block packs, render profiles, diagnostics |
+| `crates/pw-render` | Render core: scene projection, layout, view/hit-testing, wgpu drawing (`gpu` feature) |
+| `crates/pw-ui` | Panels as Rust-generated HTML: Concept Tree, Block Details, explorer, panes |
+| `apps/desktop` | The PatchWork desktop app (Tauri 2 + native wgpu render window) |
 | `plugins/` | Default concept plugins: architecture, code, flow, evidence, distributed |
 | `examples/` | Example user plugin (AWS) and ACF (Abstract Concept File) |
 | `apps/cli` | `patchwork` CLI — JSON envelope on stdout |
@@ -35,14 +38,27 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | Lean 4 / Lake | v4.35.0 (pinned in `proofs/lean-toolchain`) | [elan](https://github.com/leanprover/elan) |
 | Bend / HVM | 0.2.38 / 2.0.22 | `cargo install hvm bend-lang` |
 
-## Quick start
+## Run the app
+
+```bash
+cargo run -p patchwork-desktop
+```
+
+Opens the current folder as the Work Space: pick an `.acf` in the explorer (try
+`architecture/patchwork.acf`, PatchWork's own architecture). In the render window: click to
+select, double-click a ringed System to enter it, Backspace to go up, wheel to zoom, drag to pan,
+Home to fit. Clicking a Stitch (an edge, or a row on a System's card) selects it in the Concept
+Tree and shows it in Block Details. Pass folders or an `.acf` to choose the Work Space:
+`cargo run -p patchwork-desktop -- path/to/folder`.
+
+## Quick start (CLI)
 
 ```bash
 cargo run -p patchwork-cli -- check
 ```
 
 ```bash
-cargo run -p patchwork-cli -- stitches sys.workspace
+cargo run -p patchwork-cli -- links sys.workspace
 ```
 
 Full gate (fmt, clippy, tests, architecture check, Lean, Bend):

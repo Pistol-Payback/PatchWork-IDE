@@ -5,7 +5,10 @@
 //! - [`RenderPlugin`]: the closed registry of built-in render plugins. Each lays out a
 //!   scene; GPU drawing through wgpu is the next step and plugs in behind the same trait.
 
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod scene;
+pub mod view;
 
 use scene::{Point, Scene};
 
@@ -40,7 +43,14 @@ pub fn builtin(id: &str) -> Option<Box<dyn RenderPlugin>> {
     }
 }
 
+/// Ideal distance between connected nodes (`k` in Fruchterman–Reingold).
 const SPACING: f32 = 120.0;
+/// Minimum distance between laid-out nodes, enforced by the overlap-removal pass.
+const MIN_SEPARATION: f32 = SPACING * 0.5;
+/// Repulsion acts only within this many spacings, so loners are not pushed away forever.
+const REPULSION_RANGE: f32 = 3.0;
+/// Pull towards the centroid per unit distance (a weak spring).
+const GRAVITY: f32 = 0.06;
 
 impl RenderPlugin for BlockGraph {
     fn id(&self) -> &'static str {
@@ -116,6 +126,9 @@ impl RenderPlugin for KnowledgeGraph {
                 for j in (i + 1)..n {
                     let (dx, dy) = (pos[i].x - pos[j].x, pos[i].y - pos[j].y);
                     let d2 = (dx * dx + dy * dy).max(0.01);
+                    if d2 > REPULSION_RANGE * REPULSION_RANGE * k * k {
+                        continue; // grid-variant FR: no push beyond a few spacings
+                    }
                     let f = k * k / d2; // repulsion k²/d, applied along (dx, dy)/d
                     disp[i].x += dx * f;
                     disp[i].y += dy * f;
@@ -132,6 +145,14 @@ impl RenderPlugin for KnowledgeGraph {
                 disp[b].x += dx * f;
                 disp[b].y += dy * f;
             }
+            // Gravity towards the centroid keeps disconnected nodes and components from
+            // drifting off (which would shrink everything else when the camera fits the view).
+            let (cx, cy) = pos.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x, a.1 + p.y));
+            let (cx, cy) = (cx / n as f32, cy / n as f32);
+            for (p, d) in pos.iter().zip(disp.iter_mut()) {
+                d.x -= (p.x - cx) * GRAVITY;
+                d.y -= (p.y - cy) * GRAVITY;
+            }
             for (p, d) in pos.iter_mut().zip(&disp) {
                 let len = (d.x * d.x + d.y * d.y).sqrt().max(0.01);
                 let step = len.min(temperature);
@@ -140,7 +161,39 @@ impl RenderPlugin for KnowledgeGraph {
             }
             temperature *= 0.97;
         }
+        separate(&mut pos, MIN_SEPARATION);
         pos
+    }
+}
+
+/// Overlap removal: push apart any pair closer than `min` until none is (bounded passes).
+/// Deterministic: coincident nodes split along a direction derived from their indices.
+fn separate(pos: &mut [Point], min: f32) {
+    for _ in 0..100 {
+        let mut moved = false;
+        for i in 0..pos.len() {
+            for j in (i + 1)..pos.len() {
+                let (mut dx, mut dy) = (pos[j].x - pos[i].x, pos[j].y - pos[i].y);
+                let mut d = (dx * dx + dy * dy).sqrt();
+                if d >= min {
+                    continue;
+                }
+                if d < 1e-3 {
+                    let a = (i * 31 + j * 17) as f32;
+                    (dx, dy, d) = (a.cos(), a.sin(), 1.0);
+                }
+                let push = (min - d) / 2.0 + 0.01;
+                let (ux, uy) = (dx / d, dy / d);
+                pos[i].x -= ux * push;
+                pos[i].y -= uy * push;
+                pos[j].x += ux * push;
+                pos[j].y += uy * push;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
     }
 }
 
