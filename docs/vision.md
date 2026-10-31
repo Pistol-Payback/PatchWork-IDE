@@ -34,6 +34,15 @@ It rests on three ideas:
 
    Statistical confidence never substitutes for a proof; it decides *where* to look.
 
+## What the Workspace is for
+
+PatchWork is an IDE for statistical analysis, control-flow analysis, security testing, fuzzing
+and proof-based testing. The concept tree is the **unit of isolation**: select one or more
+Systems, decide what happens at each Stitch crossing the selection (pass, block, stub, fault,
+observe), and run tests, fuzzers, scanners, scripts and Lean proofs against that island alone.
+PatchWork owns the isolation; plugins and PatchScript adapt third-party tools (ZAP, cargo-fuzz,
+Lean, …) to it. Design: [`design/isolated-verification.md`](design/isolated-verification.md).
+
 ## Lineage
 
 | PatchWork concept | Borrowed from |
