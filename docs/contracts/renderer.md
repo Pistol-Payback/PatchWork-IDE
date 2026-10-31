@@ -32,14 +32,15 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   "plugin": "knowledge-graph@1",
   "admits": ["architecture.system"],
   "nodes": [{ "type": "architecture.system", "shape": "circle", "enter": "subsystems",
-              "card": ["ownedStitches"], "cardIncoming": ["caller"] }],
+              "related": ["ownedStitches"], "relatedIncoming": ["caller"], "relatedTitle": "Stitches" }],
   "edges": [{ "type": "architecture.stitch", "from": "caller", "to": "owner" }]
 }
 ```
 
 - `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden`; `enter`
-  is the forward link whose targets become the nodes on double-click; `card` / `cardIncoming`
-  are the outgoing / incoming link labels listed when the node is selected.
+  is the forward link whose targets become the nodes on double-click; `related` /
+  `relatedIncoming` are the outgoing / incoming link labels whose blocks Block Details lists in a
+  tab titled `relatedTitle` (e.g. a System's Stitches). Nothing is drawn over the graph for them.
 - `edges[]`: either a **block edge** (`type`, `from`, `to`: one arrow per block of that type,
   between the targets of two single-target links — a Stitch from `caller` to `owner`) or a
   **link edge** (`source`, `link`: one arrow per target of that link).
@@ -51,7 +52,7 @@ later, new render plugins through native packages (Rust compiled to sandboxed WA
 
 ## Scenes (`pw_render::scene`, `patchwork scene`)
 
-The render core turns *ACF + profile + focus + selection* into a scene; the plugin lays it out
+The render core turns *ACF + profile + focus* into a scene; the plugin lays it out
 and draws it. Rules:
 
 - **Nodes** are blocks matching a node rule (`hidden` excluded). Top level: matching blocks that
@@ -61,8 +62,6 @@ and draws it. Rules:
   enter); an end outside the focus omits the edge.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
-- **Card** for the selected node: the targets of its `card` links and the sources of its
-  `cardIncoming` links.
 - **Breadcrumb:** the focus's ancestors through `enter` links.
 - A profile with no node rules (the fallback) shows every block, forward links as edges.
 - Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`:
@@ -77,7 +76,7 @@ and draws it. Rules:
 | `renderer.unique-id` | Qualified profile ids are unique. |
 | `renderer.plugin-known` | `plugin` is a built-in render plugin of this API version. |
 | `renderer.type-registered` | Every type in `admits`, `nodes`, `edges` is registered. |
-| `renderer.link-declared` | `enter`, `card`, `from`, `to`, `link` name links that exist (`cardIncoming`: some type has that link and it can target the node type). |
+| `renderer.link-declared` | `enter`, `related`, `from`, `to`, `link` name links that exist (`relatedIncoming`: some type has that link and it can target the node type). |
 | `renderer.enter-is-forward` | `enter` is a forward link. |
 | `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
 
@@ -88,7 +87,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | Plugin | Draws |
 |---|---|
 | `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
-| `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, cards, lifted and merged edges, force-directed layout. |
+| `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
 Both live in `crates/pw-render`. Done today: profile validation, admission, default choice,
 scene projection, layouts. Next: wgpu drawing, hit-testing, and the Tauri surface (ADR 0004

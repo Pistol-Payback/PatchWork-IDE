@@ -74,7 +74,7 @@
       "links": [
         {
           "label": "owner",
-          "kind": "stitch",
+          "kind": "endpoint",
           "targets": [
             "architecture.system"
           ],
@@ -85,7 +85,7 @@
         },
         {
           "label": "caller",
-          "kind": "stitch",
+          "kind": "endpoint",
           "targets": [
             "architecture.system"
           ],

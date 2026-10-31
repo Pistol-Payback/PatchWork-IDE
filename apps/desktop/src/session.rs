@@ -9,7 +9,7 @@ use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
 use pw_plugins::Loaded;
 use pw_render::scene::{self, Point, Scene, SceneInput};
-use pw_render::view::{self, CardLayout, Hit, Rect, ViewState};
+use pw_render::view::{self, Hit, Rect, ViewState};
 use pw_ui::details::Tab;
 use pw_ui::files::FileEntry;
 use pw_ui::{cmd, esc, Patch};
@@ -37,8 +37,6 @@ pub struct Doc {
     pub profile: String,
     pub focus: Option<String>,
     pub selected: Option<String>,
-    /// Node whose selection card is open (kept while a Stitch on it is selected).
-    pub card_node: Option<String>,
     pub expanded: HashSet<String>,
     pub scene: Scene,
     pub positions: Vec<Point>,
@@ -52,6 +50,9 @@ pub struct Session {
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
     pub query: String,
+    /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
+    pub tree_query: String,
+    pub tree_full: bool,
     pub doc: Option<Doc>,
     pub left: LeftPanel,
     pub tab: MainTab,
@@ -96,21 +97,6 @@ pub fn find_plugin_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-fn humanize(label: &str) -> String {
-    let mut s = String::new();
-    for (i, c) in label.chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
-            s.push(' ');
-            s.extend(c.to_lowercase());
-        } else if i == 0 {
-            s.extend(c.to_uppercase());
-        } else {
-            s.push(c);
-        }
-    }
-    s
-}
-
 impl Session {
     pub fn new(roots: Vec<PathBuf>, plugin_dirs: Vec<PathBuf>) -> Self {
         let loaded = pw_plugins::load(&plugin_dirs);
@@ -125,7 +111,9 @@ impl Session {
             doc: None,
             left: LeftPanel::Files,
             tab: MainTab::Concept,
-            details_tab: Tab::Block,
+            details_tab: Tab::Details,
+            tree_query: String::new(),
+            tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
             hovered: None,
             last_error: None,
@@ -157,7 +145,6 @@ impl Session {
             profile,
             focus: None,
             selected: None,
-            card_node: None,
             expanded: HashSet::new(),
             scene: empty_scene(),
             positions: vec![],
@@ -178,7 +165,7 @@ impl Session {
         self.loaded.profiles.iter().find(|p| p.id == d.profile)
     }
 
-    /// Rebuild scene and layout for the current focus (and card).
+    /// Rebuild scene and layout for the current focus.
     pub fn reproject(&mut self) {
         let Some(profile) = self.profile().cloned() else {
             return;
@@ -190,7 +177,6 @@ impl Session {
             profile_id: &profile.id,
             profile: &profile.profile,
             focus: d.focus.as_deref(),
-            selected: d.card_node.as_deref(),
         };
         let mut reset_focus = false;
         let scene = scene::project(&input).unwrap_or_else(|_| {
@@ -229,12 +215,9 @@ impl Session {
                 .iter()
                 .any(|b| b.id == id && reg.is_a(&b.ty, &r.ty))
         });
-        if visible {
-            d.card_node = Some(id.to_owned());
-        } else if is_node {
+        if is_node && !visible {
             // Navigate the graph to the level where this block is a node.
             d.focus = scene::enter_parent(&d.acf, reg, &profile.profile, id);
-            d.card_node = Some(id.to_owned());
             d.view = ViewState::default();
         }
         for k in pw_ui::tree::reveal(&d.acf, reg, id) {
@@ -260,7 +243,6 @@ impl Session {
             return Patch::new();
         };
         d.focus = id;
-        d.card_node = None;
         d.view = ViewState::default();
         self.reproject();
         self.patch_selection()
@@ -300,6 +282,22 @@ impl Session {
         p
     }
 
+    /// Concept Tree search box: only the tree is re-rendered, so the input keeps focus.
+    pub fn tree_search(&mut self, query: &str) -> Patch {
+        self.tree_query = query.to_owned();
+        let mut p = Patch::new();
+        p.insert("tree", self.tree_html());
+        p
+    }
+
+    pub fn set_tree_full(&mut self, full: bool) -> Patch {
+        self.tree_full = full;
+        let mut p = Patch::new();
+        p.insert("tree-head", pw_ui::tree::header(&self.tree_query, full));
+        p.insert("tree", self.tree_html());
+        p
+    }
+
     pub fn set_details_tab(&mut self, tab: Tab) -> Patch {
         self.details_tab = tab;
         let mut p = Patch::new();
@@ -314,7 +312,6 @@ impl Session {
         if let Some(d) = self.doc.as_mut() {
             d.profile = id.to_owned();
             d.focus = None;
-            d.card_node = None;
             d.view = ViewState::default();
         }
         self.reproject();
@@ -363,14 +360,11 @@ impl Session {
                 let id = d.scene.nodes[i].id.clone();
                 self.select(&id)
             }
-            Some(Hit::CardRow(id)) => self.select(&id),
             Some(Hit::Edge(k)) => match d.scene.edges[k].blocks.first().cloned() {
                 Some(id) => self.select(&id),
                 None => Patch::new(),
             },
-            Some(Hit::Card) => Patch::new(),
             None => {
-                d.card_node = None;
                 d.selected = None;
                 self.reproject();
                 self.patch_selection()
@@ -395,31 +389,10 @@ impl Session {
         Some(view::camera(self.region, &d.positions, d.view))
     }
 
-    pub fn card(&self) -> Option<CardLayout> {
-        let d = self.doc.as_ref()?;
-        let cam = self.camera()?;
-        let name = |id: &str| {
-            d.acf
-                .blocks
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(id, pw_ui::label)
-                .to_owned()
-        };
-        let heading = |label: &str, incoming: bool| {
-            if incoming {
-                format!("As {}", label.to_lowercase())
-            } else {
-                humanize(label)
-            }
-        };
-        view::card_layout(&d.scene, &d.positions, cam, self.region, name, heading)
-    }
-
     pub fn hit(&self, px: [f32; 2]) -> Option<Hit> {
         let d = self.doc.as_ref()?;
         let cam = self.camera()?;
-        view::hit_test(&d.scene, &d.positions, cam, self.card().as_ref(), px)
+        view::hit_test(&d.scene, &d.positions, cam, px)
     }
 
     // ---- fragments ------------------------------------------------------------------------
@@ -431,6 +404,10 @@ impl Session {
         p.insert("rail", self.rail_html());
         p.insert("left-head", self.left_head());
         p.insert("left", self.left_body());
+        p.insert(
+            "tree-head",
+            pw_ui::tree::header(&self.tree_query, self.tree_full),
+        );
         p.insert("tab-page", self.tab_page());
         p.insert(
             "@tab",
@@ -569,8 +546,14 @@ impl Session {
         match &self.doc {
             None => r#"<div class="import-zone"><div class="import-icon">🗀</div><div class="import-title">Open an ACF</div><div class="import-text">Pick an <code>.acf</code> file in the explorer.</div></div>"#.into(),
             Some(d) => {
-                let (rows, truncated) = pw_ui::tree::rows(&d.acf, &self.loaded.registry, &d.expanded);
-                pw_ui::tree::render(&d.acf, &rows, truncated, d.selected.as_deref())
+                let reg = &self.loaded.registry;
+                if !self.tree_query.trim().is_empty() {
+                    let hits = pw_ui::tree::search(&d.acf, reg, &self.tree_query);
+                    return pw_ui::tree::render_results(reg, &hits, d.selected.as_deref(), self.tree_full);
+                }
+                let (rows, truncated) = pw_ui::tree::rows(&d.acf, reg, &d.expanded);
+                let title = d.path.file_name().map_or_else(|| "ACF".into(), |n| n.to_string_lossy());
+                pw_ui::tree::render(&d.acf, reg, &title, &rows, truncated, d.selected.as_deref(), self.tree_full)
             }
         }
     }
@@ -580,12 +563,22 @@ impl Session {
             None => {
                 r#"<div class="panel-empty">Select a block to inspect its details.</div>"#.into()
             }
-            Some(d) => pw_ui::details::render(
-                &d.acf,
-                &self.loaded.registry,
-                d.selected.as_deref(),
-                self.details_tab,
-            ),
+            Some(d) => {
+                let related = d
+                    .selected
+                    .as_deref()
+                    .zip(self.profile())
+                    .and_then(|(id, p)| {
+                        scene::related(&d.acf, &self.loaded.registry, &p.profile, id)
+                    });
+                pw_ui::details::render(
+                    &d.acf,
+                    &self.loaded.registry,
+                    d.selected.as_deref(),
+                    self.details_tab,
+                    related.as_ref(),
+                )
+            }
         }
     }
 
@@ -649,7 +642,6 @@ fn empty_scene() -> Scene {
         breadcrumb: vec![],
         nodes: vec![],
         edges: vec![],
-        card: None,
     }
 }
 
@@ -703,18 +695,26 @@ mod tests {
         s.enter("sys.patchwork");
         assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 10);
 
-        let p = s.select("sys.cli");
-        assert!(p["details"].contains("CLI"));
-        assert!(s.doc.as_ref().unwrap().scene.card.is_some());
+        // A System's Stitches are a Block Details tab, not a render-window card.
+        s.select("sys.cli");
+        let p = s.set_details_tab(Tab::Related);
+        assert!(p["details"].contains(">Stitches<") && p["details"].contains("As caller"));
+        assert!(p["details"].contains("Stitch_ProjectScene"));
 
-        // Selecting a Stitch keeps the card, reveals it in the tree and shows it in Details.
+        // Selecting a Stitch reveals it in the tree and shows it in Details.
         let p = s.select("stitch.render.scene.cli");
         assert!(p["tree"].contains(r#"tree-row selected"#));
         assert!(p["details"].contains("Stitch_ProjectScene"));
-        assert_eq!(
-            s.doc.as_ref().unwrap().card_node.as_deref(),
-            Some("sys.cli")
+        assert!(
+            !p["details"].contains("&quot;related&quot;"),
+            "Stitches have no related tab"
         );
+        assert!(p["details"].contains(">Endpoints<"));
+
+        // Tree search narrows to matching blocks.
+        let p = s.tree_search("type:stitch name:projectscene");
+        assert_eq!(p["tree"].matches("tree-row").count(), 2);
+        s.tree_search("");
 
         // Picking a deeper System from the tree navigates the graph to its level.
         s.select("sys.ui.tree");

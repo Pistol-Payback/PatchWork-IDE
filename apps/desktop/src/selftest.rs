@@ -31,7 +31,7 @@ fn state(s: &Session) -> Value {
         "profile": d.map(|d| d.profile.clone()),
         "focus": d.and_then(|d| d.focus.clone()),
         "selected": d.and_then(|d| d.selected.clone()),
-        "cardNode": d.and_then(|d| d.card_node.clone()),
+        "detailsTab": format!("{:?}", s.details_tab),
         "nodes": d.map_or(0, |d| d.scene.nodes.len()),
         "edges": d.map_or(0, |d| d.scene.edges.len()),
         "problems": d.map_or(0, |d| d.problems.len()),
@@ -58,6 +58,8 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     };
 
     wait(2500);
+    let _ = window.unminimize();
+    let _ = window.show();
     let _ = window.set_always_on_top(true);
     let _ = window.set_focus();
     wait(400);
@@ -81,32 +83,69 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     wait(1000);
     step("02-entered", &mut steps);
 
-    // 3. Click the CLI System: selection card opens, tree and details follow.
+    // 3. Click the CLI System; show its Stitches tab in Block Details.
     if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.cli") {
         click(x, y);
     }
-    wait(900);
-    step("03-card", &mut steps);
-
-    // 4. Click the first Stitch on the card.
-    let row = session
+    wait(600);
+    let p = session
         .lock()
         .unwrap()
-        .card()
-        .and_then(|c| c.rows.into_iter().find(|r| r.block.is_some()));
-    if let Some(r) = row {
-        click(
-            (r.rect[0] + 30.0) as i32,
-            (r.rect[1] + r.rect[3] / 2.0) as i32,
-        );
+        .set_details_tab(pw_ui::details::Tab::Related);
+    let _ = app.emit("patch", p);
+    wait(600);
+    step("03-stitches-tab", &mut steps);
+
+    // 4. Click on an edge leaving CLI (a point the hit test resolves to the edge, not a node
+    //    lying on it): selects a Stitch on that edge.
+    let on_edge = {
+        let s = session.lock().unwrap();
+        s.doc.as_ref().zip(s.camera()).and_then(|(d, cam)| {
+            let at = |id: &str| d.scene.nodes.iter().position(|n| n.id == id);
+            d.scene
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.from == "sys.cli")
+                .find_map(|(k, e)| {
+                    let (a, b) = (
+                        cam.to_screen(d.positions[at(&e.from)?]),
+                        cam.to_screen(d.positions[at(&e.to)?]),
+                    );
+                    [0.5f32, 0.4, 0.6, 0.3, 0.7].iter().find_map(|t| {
+                        let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        (s.hit(p) == Some(pw_render::view::Hit::Edge(k)))
+                            .then_some((p[0] as i32, p[1] as i32))
+                    })
+                })
+        })
+    };
+    if let Some((x, y)) = on_edge {
+        click(x, y);
     }
     wait(900);
     step("04-stitch", &mut steps);
 
-    // 5. Backspace: up to the top level.
+    // 5. Search the Concept Tree, Full mode.
+    {
+        let mut s = session.lock().unwrap();
+        let mut p = s.set_tree_full(true);
+        p.extend(s.tree_search("type:stitch cli"));
+        let _ = app.emit("patch", p);
+    }
+    wait(700);
+    step("05-search", &mut steps);
+    {
+        let mut s = session.lock().unwrap();
+        let mut p = s.set_tree_full(false);
+        p.extend(s.tree_search(""));
+        let _ = app.emit("patch", p);
+    }
+
+    // 6. Backspace: up to the top level.
     win::post(child, win::MSG_KEY, 0x08, 0, 0);
     wait(900);
-    step("05-up", &mut steps);
+    step("06-up", &mut steps);
 
     let _ = std::fs::write(
         out.join("report.json"),

@@ -29,7 +29,7 @@ PatchWork will exist eventually, but like Nif Kit's it is not first class.
 
 ## Consequences
 
-- New crate `pw-render`: scene projection (ACF + profile + focus → nodes, lifted edges, cards)
+- New crate `pw-render`: scene projection (ACF + profile + focus → nodes, lifted edges)
   now, wgpu drawing next. The CLI can print the exact scene the window will draw.
 - Nif Kit's TS render core is ported to Rust rather than copied; its contracts (admission,
   fallback, core-owned picking, Rust-owned selection) carry over unchanged.
@@ -43,5 +43,5 @@ PatchWork will exist eventually, but like Nif Kit's it is not first class.
 and a Rust-owned child window work, at a steady vsync frame time (p95 ≈ 10.1 ms on a 100 Hz
 display), with resize and click → Rust selection → Block Details round trips. **Decision:**
 the desktop render window is a **Rust-owned child window** (native input, no JS hop); overlays
-on the canvas (cards, tooltips, menus) are drawn by wgpu. The transparent-overlay model is kept
+on the canvas (tooltips, menus) are drawn by wgpu; lists about the selection live in Block Details. The transparent-overlay model is kept
 for the WASM build. Linux and macOS remain untested.

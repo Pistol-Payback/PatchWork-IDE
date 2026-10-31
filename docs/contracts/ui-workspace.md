@@ -11,8 +11,9 @@ Implemented as an MVP in `apps/desktop` (state and fragments in Rust: `apps/desk
 `crates/pw-ui`; render window: `crates/pw-render` `view` + `gpu`, child window in
 `apps/desktop/src/win.rs`; DOM glue: `apps/desktop/dist/glue.js`). Built: header (Work Space,
 tabs, FPS, problems), tool rail (explorer, block types, render profiles), explorer with search,
-render window (knowledge graph / block graph, enter, breadcrumb, cards, zoom, pan, fit, hover),
-Concept Tree (occurrence rows, reveal on select), Block Details (block, scripts, connections),
+render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
+Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
+Block Details (Connections, Details, the profile's related tab such as Stitches, Scripts),
 Plugins and Settings pages, status bar. Windows only. Not yet: editing, lane divider, custom window
 chrome, code tabs (shared text editor), PatchScript, Linux/macOS surfaces. Self-test:
 `PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).
@@ -56,8 +57,8 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 
 On desktop the render window is a **Rust-owned child window** with a wgpu surface over the
 center lane (spike: `spikes/wgpu-tauri`); its input goes straight to Rust, and anything drawn
-over the canvas (cards, tooltips, context menus) is drawn by wgpu, since HTML cannot overlap
-it. The WASM build instead draws a canvas under a transparent DOM.
+over the canvas (tooltips, context menus) is drawn by wgpu, since HTML cannot overlap it.
+Lists about the selection live in Block Details, not over the graph. The WASM build instead draws a canvas under a transparent DOM.
 
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the
@@ -67,18 +68,19 @@ admitting profile, else the generic `core:block-graph`.
 With the default `patchwork-architecture:knowledge-graph` profile:
 
 ```
-       ( System B )                 ( System B ) ┌──────────────────┐
-            │ Stitch                     │       │ Stitch_Foo       │ ← card for the
-            ▼                            ▼       │ Stitch_Bar       │   selected System
-       ( System A )                 ( System A ) └──────────────────┘
-        at rest                      System B selected
+       ( System B )
+            │ Stitch                     arrow points caller → owner
+            ▼
+       ( System A )
 ```
 
 - Systems (children of the *current* System) are circular nodes; Stitches are arrows from
   caller to owner. Stitches from deeper levels are lifted onto these edges
   ([systems-and-stitches](systems-and-stitches.md), "Visibility across levels").
-- Click a System → it is selected, and a card lists its owned and called Stitches.
-- **Click a Stitch** (an edge, or a row in a card) → the Stitch block is selected. The Concept
+- Click a System → it is selected; Block Details gains a **Stitches** tab listing the Stitches
+  it owns and the ones it calls, each with its far end. Stitches are ordinary blocks: the tab
+  comes from the render profile's `related` links, not from special UI.
+- **Click a Stitch** (an edge, or a row in the Stitches tab) → the Stitch block is selected. The Concept
   Tree in the right rail reveals and highlights it, and **Block Details shows the Stitch block
   in the same place Nif Kit shows a selected NIF block** (fields, links, scripts, connections).
 - Double-click a System → enter it; its sub-Systems become the nodes. Breadcrumb to go up.
@@ -88,21 +90,25 @@ render window, Concept Tree and Block Details always agree (Nif Kit selection ru
 
 ## Concept Tree
 
-Nif Kit grouped-tree rules: one row per *occurrence* (edge path + field + slot), bounded depth
-(64) and rows (2000), ancestor-path cycle detection, label "id · type · name", edge details in
-tooltips. Forward links build the tree; back links (owner, caller, references) appear under
-Block Details → connections. Filter with UniQuery: `type:architecture.stitch name:write`
-(same key ORed, different keys and free text ANDed).
+Nif Kit grouped-tree rules: a file row (`patchwork.acf · 34 blocks`), then one row per
+*occurrence* (edge path + field + slot), bounded depth (64) and rows (2000), ancestor-path cycle
+detection. **Simple** rows show type title and name (`System Block Model`); **Full** adds the id
+and qualified type. The selected row has a dot. Forward links build the tree; back links (owner,
+caller, references) appear in Block Details. Search with UniQuery terms: `type:stitch name:write
+cli` (same key ORed, different keys and free text ANDed) — results are a flat list.
 
 ## Block Details
 
-Nif Kit's shared inspector with its three tabs:
+Nif Kit's shared inspector: a one-line header (name, type title; id in the tooltip) and tabs:
 
-- **block** — the selected block's fields (from its type, inherited ones included) and its
-  outgoing links, editable where the type allows.
-- **scripts** — PatchScript actions whose scope admits the block's type.
-- **connections** — derived incoming links (e.g. contracts that constrain this Stitch,
-  observations of it, Stitches calling into a System).
+- **Connections** — derived incoming links ("Linked from"), grouped by link label.
+- **Details** (default) — *Fields* (declared fields, `None` when unset, open fields after), then
+  one section per link kind (*Children*, *Stitches*, *Endpoints*, *References*, …) with a count
+  and one row per link: icon, target name, target type title. Empty links inherited from the
+  built-in `core.*` types are hidden.
+- **Related tab** (e.g. **Stitches**) — only when the render profile declares `related` links for
+  the block's type; each related block with its far ends (`owner Workspace Store`).
+- **Scripts** — PatchScript actions for the block's type (not yet).
 
 ## Bottom panes
 

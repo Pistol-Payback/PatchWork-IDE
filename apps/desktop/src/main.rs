@@ -69,6 +69,16 @@ fn toggle_row(app: Cmd, key: String) -> Out {
 }
 
 #[tauri::command]
+fn tree_search(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.tree_search(&query)))
+}
+
+#[tauri::command]
+fn tree_mode(app: Cmd, full: bool) -> Out {
+    Ok(with(&app, |s| s.set_tree_full(full)))
+}
+
+#[tauri::command]
 fn details_tab(app: Cmd, tab: String) -> Out {
     let tab = Tab::parse(&tab).ok_or("unknown tab")?;
     Ok(with(&app, |s| s.set_details_tab(tab)))
@@ -187,6 +197,8 @@ fn main() {
             open_file,
             select_block,
             toggle_row,
+            tree_search,
+            tree_mode,
             details_tab,
             set_focus,
             go_up,

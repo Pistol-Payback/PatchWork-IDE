@@ -51,13 +51,16 @@ pub struct NodeRule {
     /// Forward link whose targets become the nodes when this node is entered (double-click).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<String>,
-    /// Links whose targets are listed on the node's card when it is selected.
+    /// Links whose targets are listed in the node's related tab in Block Details.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub card: Vec<String>,
-    /// Link labels on *other* blocks that point at this node; their sources are listed on the
-    /// card too (e.g. `caller`: the Stitches this System calls).
+    pub related: Vec<String>,
+    /// Link labels on *other* blocks that point at this node; their sources are listed in the
+    /// related tab too (e.g. `caller`: the Stitches this System calls).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub card_incoming: Vec<String>,
+    pub related_incoming: Vec<String>,
+    /// Title of the related tab, e.g. `Stitches`. Defaults to `Related`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -160,13 +163,13 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 _ => {}
             }
         }
-        for label in n.card.iter().filter(|l| link(&n.ty, l).is_none()) {
+        for label in n.related.iter().filter(|l| link(&n.ty, l).is_none()) {
             err(
                 "renderer.link-declared",
                 format!("`{}` has no link `{label}`", n.ty),
             );
         }
-        for label in &n.card_incoming {
+        for label in &n.related_incoming {
             let points_here = reg.types().any(|t| {
                 reg.link(&t.id, label)
                     .is_some_and(|l| l.targets.iter().any(|target| reg.is_a(&n.ty, target)))

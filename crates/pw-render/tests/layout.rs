@@ -34,7 +34,6 @@ fn graph(n: usize, m: usize) -> Scene {
         breadcrumb: vec![],
         nodes,
         edges,
-        card: None,
     }
 }
 

@@ -1,4 +1,4 @@
-//! View maths for the render window: camera, zoom/pan, selection cards, hit-testing and the
+//! View maths for the render window: camera, zoom/pan, hit-testing and the
 //! per-frame draw list. Pure and deterministic; the GPU module only uploads what this builds.
 
 use crate::scene::{Point, Scene};
@@ -106,107 +106,11 @@ pub fn node_radius(cam: Camera) -> f32 {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CardRow {
-    /// Clickable block, or `None` for a section heading.
-    pub block: Option<String>,
-    pub text: String,
-    pub rect: Rect,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CardLayout {
-    pub node: String,
-    pub rect: Rect,
-    pub rows: Vec<CardRow>,
-}
-
-const CARD_WIDTH: f32 = 240.0;
-const ROW_HEIGHT: f32 = 20.0;
-const CARD_PAD: f32 = 8.0;
-const CARD_MAX_ROWS: usize = 16;
-
-/// Lay out the selection card (scene `card`) beside its node, kept inside `region`.
-/// `name` maps a block id to its display name; `heading` maps a link label to a heading.
-pub fn card_layout(
-    scene: &Scene,
-    positions: &[Point],
-    cam: Camera,
-    region: Rect,
-    name: impl Fn(&str) -> String,
-    heading: impl Fn(&str, bool) -> String,
-) -> Option<CardLayout> {
-    let card = scene.card.as_ref()?;
-    let i = scene.nodes.iter().position(|n| n.id == card.node)?;
-    let mut entries: Vec<(Option<String>, String)> = Vec::new();
-    let sections = card
-        .outgoing
-        .iter()
-        .map(|s| (s, false))
-        .chain(card.incoming.iter().map(|s| (s, true)));
-    for ((label, ids), incoming) in sections {
-        if ids.is_empty() {
-            continue;
-        }
-        entries.push((None, heading(label, incoming)));
-        for id in ids {
-            entries.push((Some(id.clone()), name(id)));
-        }
-    }
-    if entries.is_empty() {
-        entries.push((None, "No Stitches".into()));
-    }
-    let extra = entries.len().saturating_sub(CARD_MAX_ROWS);
-    entries.truncate(CARD_MAX_ROWS);
-    if extra > 0 {
-        entries.push((None, format!("+{extra} more (see Concept Tree)")));
-    }
-    let p = cam.to_screen(positions[i]);
-    let r = node_radius(cam);
-    let h = entries.len() as f32 * ROW_HEIGHT + 2.0 * CARD_PAD;
-    let mut x = p[0] + r + 14.0;
-    if x + CARD_WIDTH > region[0] + region[2] - 4.0 {
-        x = p[0] - r - 14.0 - CARD_WIDTH;
-    }
-    let x = x.max(region[0] + 4.0);
-    let y = (p[1] - h / 2.0).clamp(
-        region[1] + 4.0,
-        (region[1] + region[3] - h - 4.0).max(region[1] + 4.0),
-    );
-    let rows = entries
-        .into_iter()
-        .enumerate()
-        .map(|(k, (block, text))| CardRow {
-            block,
-            text,
-            rect: [
-                x,
-                y + CARD_PAD + k as f32 * ROW_HEIGHT,
-                CARD_WIDTH,
-                ROW_HEIGHT,
-            ],
-        })
-        .collect();
-    Some(CardLayout {
-        node: card.node.clone(),
-        rect: [x, y, CARD_WIDTH, h],
-        rows,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
-    /// A clickable row on the selection card: the block it names.
-    CardRow(String),
     /// Index into `scene.nodes`.
     Node(usize),
     /// Index into `scene.edges`.
     Edge(usize),
-    /// Inside the card but not on a clickable row.
-    Card,
-}
-
-fn inside(r: Rect, p: [f32; 2]) -> bool {
-    p[0] >= r[0] && p[0] <= r[0] + r[2] && p[1] >= r[1] && p[1] <= r[1] + r[3]
 }
 
 fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -221,23 +125,8 @@ fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
 }
 
-/// What is under surface pixel `px`: card, then nodes (nearest), then edges (within 6 px).
-pub fn hit_test(
-    scene: &Scene,
-    positions: &[Point],
-    cam: Camera,
-    card: Option<&CardLayout>,
-    px: [f32; 2],
-) -> Option<Hit> {
-    if let Some(c) = card {
-        if inside(c.rect, px) {
-            let row = c.rows.iter().find(|r| inside(r.rect, px));
-            return Some(match row.and_then(|r| r.block.clone()) {
-                Some(id) => Hit::CardRow(id),
-                None => Hit::Card,
-            });
-        }
-    }
+/// What is under surface pixel `px`: nodes (nearest), then edges (within 6 px).
+pub fn hit_test(scene: &Scene, positions: &[Point], cam: Camera, px: [f32; 2]) -> Option<Hit> {
     let r = node_radius(cam) + 2.0;
     let node = positions
         .iter()
@@ -269,7 +158,7 @@ pub fn hit_test(
 }
 
 /// One instanced primitive. Circles and lines are in world units through the camera; rects
-/// are screen-space (card backgrounds).
+/// are screen-space (overlays).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
@@ -305,16 +194,6 @@ impl Prim {
             _pad: [0; 2],
         }
     }
-    fn rect(r: Rect, color: [f32; 4]) -> Prim {
-        Prim {
-            a: [r[0], r[1]],
-            b: [r[0] + r[2], r[1] + r[3]],
-            color,
-            size: 0.0,
-            kind: 2,
-            _pad: [0; 2],
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -344,12 +223,11 @@ pub mod palette {
     pub const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
 }
 
-/// Build the frame: edges, direction markers, nodes, labels, card.
+/// Build the frame: edges, direction markers, nodes, labels.
 pub fn frame(
     scene: &Scene,
     positions: &[Point],
     cam: Camera,
-    card: Option<&CardLayout>,
     hl: &Highlight,
 ) -> (Vec<Prim>, Vec<Label>) {
     use palette::*;
@@ -427,42 +305,13 @@ pub fn frame(
             centered: true,
         });
     }
-    if let Some(c) = card {
-        prims.push(Prim::rect(
-            c.rect,
-            [CHARCOAL[0], CHARCOAL[1], CHARCOAL[2], 0.97],
-        ));
-        prims.push(Prim::rect([c.rect[0], c.rect[1], 2.0, c.rect[3]], CREAM));
-        for row in &c.rows {
-            let hovered =
-                matches!((hl.hovered, &row.block), (Some(Hit::CardRow(h)), Some(b)) if h == b);
-            let selected = row.block.as_deref().is_some_and(|b| hl.selected == Some(b));
-            if hovered || selected {
-                prims.push(Prim::rect(
-                    row.rect,
-                    [1.0, 1.0, 1.0, if selected { 0.14 } else { 0.08 }],
-                ));
-            }
-            let (color, size, indent) = match row.block {
-                Some(_) => (if selected { YELLOW } else { CREAM }, 14.0, 18.0),
-                None => ([CREAM[0], CREAM[1], CREAM[2], 0.6], 12.0, 10.0),
-            };
-            labels.push(Label {
-                text: row.text.clone(),
-                pos: [row.rect[0] + indent, row.rect[1] + 3.0],
-                size,
-                color,
-                centered: false,
-            });
-        }
-    }
     (prims, labels)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Card, SceneEdge, SceneNode};
+    use crate::scene::{SceneEdge, SceneNode};
     use pw_plugins::render::NodeShape;
 
     fn scene() -> (Scene, Vec<Point>) {
@@ -485,11 +334,6 @@ mod tests {
                 blocks: vec!["s1".into(), "s2".into()],
                 link: None,
             }],
-            card: Some(Card {
-                node: "a".into(),
-                outgoing: vec![("ownedStitches".into(), vec!["s1".into()])],
-                incoming: vec![],
-            }),
         };
         (
             s,
@@ -518,32 +362,16 @@ mod tests {
     }
 
     #[test]
-    fn hits_prefer_card_then_node_then_edge() {
+    fn hits_prefer_nodes_then_edges() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
-        let card = card_layout(
-            &s,
-            &pos,
-            cam,
-            REGION,
-            |id| id.to_uppercase(),
-            |l, _| l.to_owned(),
-        )
-        .unwrap();
-        assert_eq!(card.rows.len(), 2);
-        let row = &card.rows[1];
-        let in_row = [row.rect[0] + 5.0, row.rect[1] + 5.0];
         assert_eq!(
-            hit_test(&s, &pos, cam, Some(&card), in_row),
-            Some(Hit::CardRow("s1".into()))
-        );
-        assert_eq!(
-            hit_test(&s, &pos, cam, None, cam.to_screen(pos[0])),
+            hit_test(&s, &pos, cam, cam.to_screen(pos[0])),
             Some(Hit::Node(0))
         );
         let mid = cam.to_screen(Point { x: 200.0, y: 2.0 });
-        assert_eq!(hit_test(&s, &pos, cam, None, mid), Some(Hit::Edge(0)));
-        assert_eq!(hit_test(&s, &pos, cam, None, [5.0, 590.0]), None);
+        assert_eq!(hit_test(&s, &pos, cam, mid), Some(Hit::Edge(0)));
+        assert_eq!(hit_test(&s, &pos, cam, [5.0, 590.0]), None);
     }
 
     #[test]
@@ -554,7 +382,6 @@ mod tests {
             &s,
             &pos,
             cam,
-            None,
             &Highlight {
                 selected: Some("s2"),
                 hovered: None,

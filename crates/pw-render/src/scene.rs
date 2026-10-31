@@ -33,7 +33,6 @@ pub struct Scene {
     pub breadcrumb: Vec<String>,
     pub nodes: Vec<SceneNode>,
     pub edges: Vec<SceneEdge>,
-    pub card: Option<Card>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -57,16 +56,6 @@ pub struct SceneEdge {
     pub blocks: Vec<String>,
     /// Link edges: the link label. Block edges: `None`.
     pub link: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Card {
-    pub node: String,
-    /// `(link label, target ids)` for the node rule's `card` links.
-    pub outgoing: Vec<(String, Vec<String>)>,
-    /// `(link label, source ids)` for the node rule's `cardIncoming` links.
-    pub incoming: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +82,6 @@ pub struct SceneInput<'a> {
     pub profile_id: &'a str,
     pub profile: &'a RenderProfile,
     pub focus: Option<&'a str>,
-    pub selected: Option<&'a str>,
 }
 
 pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
@@ -224,32 +212,6 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         })
         .collect();
 
-    let card = input.selected.filter(|s| shown.contains(s)).and_then(|s| {
-        let b = by_id[s];
-        let rule = rule_for(b)?;
-        Some(Card {
-            node: s.to_owned(),
-            outgoing: rule
-                .card
-                .iter()
-                .map(|l| (l.clone(), targets(b, l)))
-                .collect(),
-            incoming: rule
-                .card_incoming
-                .iter()
-                .map(|l| {
-                    let from = acf
-                        .blocks
-                        .iter()
-                        .filter(|o| o.links.get(l).is_some_and(|ts| ts.iter().any(|t| t == s)))
-                        .map(|o| o.id.clone())
-                        .collect();
-                    (l.clone(), from)
-                })
-                .collect(),
-        })
-    });
-
     let mut breadcrumb = Vec::new();
     let mut cur = input.focus;
     while let Some(c) = cur {
@@ -268,7 +230,57 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         breadcrumb,
         nodes,
         edges,
-        card,
+    })
+}
+
+/// Blocks related to a node under a render profile, for its tab in Block Details.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Related {
+    pub title: String,
+    /// `(link label, target ids)` for the node rule's `related` links.
+    pub outgoing: Vec<(String, Vec<String>)>,
+    /// `(link label, source ids)` for the node rule's `relatedIncoming` links.
+    pub incoming: Vec<(String, Vec<String>)>,
+}
+
+/// The related blocks of `id` if its type matches a node rule that declares any.
+pub fn related(
+    acf: &ConceptFile,
+    reg: &Registry,
+    profile: &RenderProfile,
+    id: &str,
+) -> Option<Related> {
+    let b = acf.blocks.iter().find(|b| b.id == id)?;
+    let rule = profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty))?;
+    if rule.related.is_empty() && rule.related_incoming.is_empty() {
+        return None;
+    }
+    let outgoing = rule
+        .related
+        .iter()
+        .map(|l| (l.clone(), b.links.get(l).cloned().unwrap_or_default()))
+        .collect();
+    let incoming = rule
+        .related_incoming
+        .iter()
+        .map(|l| {
+            let from = acf
+                .blocks
+                .iter()
+                .filter(|o| o.links.get(l).is_some_and(|ts| ts.iter().any(|t| t == id)))
+                .map(|o| o.id.clone())
+                .collect();
+            (l.clone(), from)
+        })
+        .collect();
+    Some(Related {
+        title: rule
+            .related_title
+            .clone()
+            .unwrap_or_else(|| "Related".into()),
+        outgoing,
+        incoming,
     })
 }
 
@@ -306,7 +318,7 @@ mod tests {
         (serde_json::from_str(&text).unwrap(), loaded)
     }
 
-    fn scene(focus: Option<&str>, selected: Option<&str>) -> Scene {
+    fn scene(focus: Option<&str>) -> Scene {
         let (acf, loaded) = fixture();
         let kg = &loaded.profiles[0];
         assert_eq!(kg.id, "patchwork-architecture:knowledge-graph");
@@ -316,14 +328,13 @@ mod tests {
             profile_id: &kg.id,
             profile: &kg.profile,
             focus,
-            selected,
         })
         .unwrap()
     }
 
     #[test]
     fn top_level_hides_internal_stitches() {
-        let s = scene(None, None);
+        let s = scene(None);
         let ids: Vec<_> = s.nodes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, ["sys.shop"]);
         assert!(s.nodes[0].enterable);
@@ -333,7 +344,7 @@ mod tests {
 
     #[test]
     fn entering_shows_subsystems_and_their_stitch() {
-        let s = scene(Some("sys.shop"), Some("sys.fulfilment"));
+        let s = scene(Some("sys.shop"));
         let ids: Vec<_> = s.nodes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, ["sys.orders", "sys.fulfilment"]);
         assert_eq!(s.breadcrumb, ["sys.shop"]);
@@ -344,16 +355,31 @@ mod tests {
             ("sys.fulfilment", "sys.orders")
         );
         assert_eq!(e.blocks, ["st.enqueue-order"]);
-        let card = s.card.unwrap();
+        let (acf, loaded) = fixture();
+        let r = related(
+            &acf,
+            &loaded.registry,
+            &loaded.profiles[0].profile,
+            "sys.fulfilment",
+        )
+        .unwrap();
+        assert_eq!(r.title, "Stitches");
         assert_eq!(
-            card.incoming,
+            r.incoming,
             [("caller".to_owned(), vec!["st.enqueue-order".to_owned()])]
         );
+        assert!(related(
+            &acf,
+            &loaded.registry,
+            &loaded.profiles[0].profile,
+            "st.enqueue-order"
+        )
+        .is_none());
     }
 
     #[test]
     fn layouts_are_deterministic_and_sized() {
-        let s = scene(Some("sys.shop"), None);
+        let s = scene(Some("sys.shop"));
         let kg = crate::builtin("knowledge-graph@1").unwrap();
         let a = kg.layout(&s);
         assert_eq!(a.len(), s.nodes.len());

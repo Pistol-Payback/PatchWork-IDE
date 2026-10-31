@@ -1,6 +1,6 @@
 //! Render window core, native Rust (ADR 0004). Contract: `docs/contracts/renderer.md`.
 //!
-//! - [`scene`]: ACF + render profile + focus → the nodes, lifted edges and selection card
+//! - [`scene`]: ACF + render profile + focus → the nodes, lifted edges and breadcrumb
 //!   the window shows. Everything a TypeScript render plugin did in Nif Kit, minus drawing.
 //! - [`RenderPlugin`]: the closed registry of built-in render plugins. Each lays out a
 //!   scene; GPU drawing through wgpu is the next step and plugs in behind the same trait.

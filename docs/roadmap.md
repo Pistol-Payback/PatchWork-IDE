@@ -10,7 +10,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - Default plugins: architecture, code, flow, evidence, distributed. Example AWS user plugin.
 - ACF (Abstract Concept File) format; render profiles as plugin components with Rust-side
   validation, admission and default choice; `knowledge-graph` profile for Systems/Stitches.
-- `pw-render`: scene projection (entering, lifting, merging, cards) and layouts for the two
+- `pw-render`: scene projection (entering, lifting, merging) and layouts for the two
   built-in render plugins.
 - CLI: `check`, `schema`, `systems`, `stitches`, `plugins`, `blocks`, `validate`, `render-profiles`, `scene`.
 - Lean model of the System graph with preservation theorems; Bend reach kernel.
@@ -49,8 +49,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   hover/wheel/keyboard focus, input latency.
 - ✅ Overlap removal, repulsion range and gravity in the force layout.
 - Layout at scale: Barnes–Hut force layout off the UI path, incremental (1500 nodes take ~550 ms).
-- Text rendering in wgpu (node labels, cards).
-- ✅ wgpu drawing, labels (`wgpu_text`), hit-testing, zoom/pan, cards for `block-graph@1` / `knowledge-graph@1`.
+- Text rendering in wgpu: ✅ node labels; edge labels and tooltips next.
+- ✅ wgpu drawing, labels (`wgpu_text`), hit-testing, zoom/pan for `block-graph@1` / `knowledge-graph@1`.
 - ✅ Desktop MVP (`apps/desktop`): Nif Kit lane layout over ACF files; Concept Tree, Block Details,
   explorer, render profiles, Plugins/Settings pages; Windows.
 - ✅ Panels as Rust HTML (`pw-ui`). Next: Nif Kit's lane divider, custom window chrome,

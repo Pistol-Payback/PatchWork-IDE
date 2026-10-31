@@ -29,7 +29,7 @@ Every invocation prints **exactly one** JSON object on stdout
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
 | `render-profiles [file.acf]` | ✅ | List render profiles; with an ACF, each profile's admission and the default. |
-| `scene <file.acf> [--profile] [--focus] [--select]` | ✅ | The scene the render window draws: nodes with positions, lifted edges, breadcrumb, card. |
+| `scene <file.acf> [--profile] [--focus]` | ✅ | The scene the render window draws: nodes with positions, lifted edges, breadcrumb. |
 | `schema <block-pack\|acf\|render-profile\|plugin-manifest>` | ✅ | Emit a JSON Schema. |
 | `build <root>` | planned | Import a folder into the workspace store and index it. |
 | `sync` / `publish` | planned | Import external edits / project the workspace store to disk. |

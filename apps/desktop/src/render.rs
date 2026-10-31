@@ -111,12 +111,11 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                 let size = (s.region[2] as u32, s.region[3] as u32);
                 let (prims, labels, cam) = match (&s.doc, s.camera()) {
                     (Some(d), Some(cam)) => {
-                        let card = s.card();
                         let hl = Highlight {
                             selected: d.selected.as_deref(),
                             hovered: s.hovered.as_ref(),
                         };
-                        let (p, l) = view::frame(&d.scene, &d.positions, cam, card.as_ref(), &hl);
+                        let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);
                         (p, l, cam)
                     }
                     _ => (

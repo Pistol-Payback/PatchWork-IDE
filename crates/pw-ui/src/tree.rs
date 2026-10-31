@@ -168,25 +168,81 @@ pub fn reveal(acf: &ConceptFile, reg: &Registry, target: &str) -> Vec<String> {
     vec![]
 }
 
+/// Short type label: the type's title in Simple mode, the qualified id in Full mode.
+fn type_label<'a>(reg: &'a Registry, ty: &'a str, full: bool) -> &'a str {
+    if full {
+        return ty;
+    }
+    reg.get(ty).map_or(ty, |t| t.decl.title.as_str())
+}
+
+/// The search box and Simple/Full toggle above the tree (Nif Kit tree header).
+pub fn header(query: &str, full: bool) -> String {
+    let mode = |label: &str, on: bool| {
+        format!(
+            r#"<button class="seg{}" {}>{label}</button>"#,
+            if on == full { " active" } else { "" },
+            cmd("tree_mode", json!({ "full": on }))
+        )
+    };
+    format!(
+        r#"<input class="search" placeholder="Search id, type or name" value="{}" data-input-cmd="tree_search"><div class="segmented">{}{}</div>"#,
+        esc(query),
+        mode("Simple", false),
+        mode("Full", true)
+    )
+}
+
+fn row_html(
+    reg: &Registry,
+    b: &Block,
+    depth: usize,
+    selected: bool,
+    full: bool,
+    toggle: &str,
+    via: &str,
+) -> String {
+    let id = if full {
+        format!(r#"<span class="tree-id">{}</span>"#, esc(&b.id))
+    } else {
+        String::new()
+    };
+    let dot = if selected {
+        r#"<span class="tree-dot">●</span>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<div class="tree-row{}" role="treeitem" style="--depth:{depth}" title="{} · {}{}" {}>{toggle}{id}<span class="tree-type">{}</span><span class="tree-name">{}</span>{dot}</div>"#,
+        if selected { " selected" } else { "" },
+        esc(&b.id),
+        esc(&b.ty),
+        esc(via),
+        cmd("select_block", json!({ "id": b.id })),
+        esc(type_label(reg, &b.ty, full)),
+        esc(label(b)),
+    )
+}
+
+/// The tree under a file header row (`patchwork.acf · 34 blocks`).
 pub fn render(
     acf: &ConceptFile,
+    reg: &Registry,
+    title: &str,
     rows: &[TreeRow],
     truncated: bool,
     selected: Option<&str>,
+    full: bool,
 ) -> String {
-    if acf.blocks.is_empty() {
-        return r#"<div class="panel-empty">This ACF has no blocks.</div>"#.into();
-    }
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let mut html = String::from(r#"<div class="tree" role="tree">"#);
+    let mut html = format!(
+        r#"<div class="tree" role="tree"><div class="tree-file"><span class="tree-file-name">{}</span><span class="tree-file-count">{} blocks</span></div>"#,
+        esc(title),
+        acf.blocks.len()
+    );
     for r in rows {
         let Some(b) = by_id.get(r.block.as_str()) else {
             continue;
-        };
-        let sel = if selected == Some(r.block.as_str()) {
-            " selected"
-        } else {
-            ""
         };
         let toggle = if r.has_children {
             format!(
@@ -198,29 +254,98 @@ pub fn render(
         } else {
             r#"<span class="tree-toggle-space"></span>"#.into()
         };
-        let via = r
+        let mut via = r
             .via
             .as_deref()
-            .map(|v| format!("via {v}"))
+            .map(|v| format!(" · via {v}"))
             .unwrap_or_default();
-        let cycle = if r.cycle {
-            r#"<span class="tree-cycle" title="Already on this path">↻</span>"#
-        } else {
-            ""
-        };
-        html.push_str(&format!(
-            r#"<div class="tree-row{sel}" role="treeitem" style="--depth:{}" title="{}" {}>{toggle}<span class="tree-id">{}</span><span class="tree-type">{}</span><span class="tree-name">{}</span>{cycle}</div>"#,
-            r.depth,
-            esc(&via),
-            cmd("select_block", json!({ "id": b.id })),
-            esc(&b.id),
-            esc(&b.ty),
-            esc(label(b)),
+        if r.cycle {
+            via.push_str(" · already on this path");
+        }
+        html.push_str(&row_html(
+            reg,
+            b,
+            r.depth + 1,
+            selected == Some(r.block.as_str()),
+            full,
+            &toggle,
+            &via,
         ));
     }
     if truncated {
-        html.push_str(&format!(
-            r#"<div class="panel-notice">Tree truncated at {MAX_ROWS} rows / depth {MAX_DEPTH}.</div>"#
+        html.push_str(&format!(r#"<div class="panel-notice">Tree truncated at {MAX_ROWS} rows / depth {MAX_DEPTH}.</div>"#));
+    }
+    html.push_str("</div>");
+    html
+}
+
+/// Nif Kit UniQuery-style search: `type:`, `name:`, `id:` terms (same key ORed, different keys
+/// ANDed) plus free text matched against id, name and type. Case-insensitive.
+pub fn search<'a>(acf: &'a ConceptFile, reg: &Registry, query: &str) -> Vec<&'a Block> {
+    let mut keyed: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut free = Vec::new();
+    for term in query.split_whitespace() {
+        match term.split_once(':') {
+            Some((k @ ("type" | "name" | "id"), v)) if !v.is_empty() => {
+                let v = v.to_lowercase();
+                match keyed.iter_mut().find(|(key, _)| *key == k) {
+                    Some((_, vs)) => vs.push(v),
+                    None => keyed.push((k, vec![v])),
+                }
+            }
+            _ => free.push(term.to_lowercase()),
+        }
+    }
+    acf.blocks
+        .iter()
+        .filter(|b| {
+            let title = reg
+                .get(&b.ty)
+                .map_or("", |t| t.decl.title.as_str())
+                .to_lowercase();
+            let (id, ty, name) = (
+                b.id.to_lowercase(),
+                b.ty.to_lowercase(),
+                label(b).to_lowercase(),
+            );
+            let keyed_ok = keyed.iter().all(|(k, vs)| {
+                vs.iter().any(|v| match *k {
+                    "type" => ty.contains(v) || title.contains(v),
+                    "name" => name.contains(v),
+                    _ => id.contains(v),
+                })
+            });
+            let free_ok = free
+                .iter()
+                .all(|t| id.contains(t) || name.contains(t) || ty.contains(t) || title.contains(t));
+            keyed_ok && free_ok
+        })
+        .take(MAX_ROWS)
+        .collect()
+}
+
+pub fn render_results(
+    reg: &Registry,
+    hits: &[&Block],
+    selected: Option<&str>,
+    full: bool,
+) -> String {
+    if hits.is_empty() {
+        return r#"<div class="panel-empty">No block matches the search.</div>"#.into();
+    }
+    let mut html = format!(
+        r#"<div class="tree" role="tree"><div class="tree-file"><span class="tree-file-name">Search results</span><span class="tree-file-count">{} blocks</span></div>"#,
+        hits.len()
+    );
+    for b in hits {
+        html.push_str(&row_html(
+            reg,
+            b,
+            1,
+            selected == Some(b.id.as_str()),
+            full,
+            r#"<span class="tree-toggle-space"></span>"#,
+            "",
         ));
     }
     html.push_str("</div>");
@@ -273,9 +398,27 @@ mod tests {
         let (acf, reg) = fixture();
         let open: HashSet<String> = reveal(&acf, &reg, "d").into_iter().collect();
         let (r, t) = rows(&acf, &reg, &open);
-        let html = render(&acf, &r, t, Some("d"));
+        let html = render(&acf, &reg, "x.acf", &r, t, Some("d"), false);
         assert!(html.contains("&lt;D&gt;"));
         assert!(html.contains(r#"class="tree-row selected""#));
         assert_eq!(html.matches("tree-row").count(), 4);
+        assert!(html.contains("4 blocks") && html.contains("Abstract block"));
+        assert!(!html.contains("tree-id"), "Simple mode hides ids");
+        assert!(render(&acf, &reg, "x.acf", &r, t, None, true).contains("tree-id"));
+    }
+
+    #[test]
+    fn search_uses_uniquery_terms() {
+        let (acf, reg) = fixture();
+        let ids = |q: &str| {
+            search(&acf, &reg, q)
+                .iter()
+                .map(|b| b.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("<d>"), ["d"]);
+        assert_eq!(ids("id:a id:c"), ["a", "c"]);
+        assert_eq!(ids("type:abstract name:<D>"), ["d"]);
+        assert!(ids("type:file").is_empty());
     }
 }

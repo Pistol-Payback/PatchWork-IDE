@@ -52,7 +52,7 @@ enum Command {
     /// List render profiles; with an ACF, each profile's admission and the default profile.
     RenderProfiles { acf: Option<PathBuf> },
     /// Project an ACF into the scene the render window draws: nodes with layout positions,
-    /// lifted edges, breadcrumb and the selection card.
+    /// lifted edges and breadcrumb.
     Scene {
         acf: PathBuf,
         /// Qualified render profile id; defaults to the admission default.
@@ -61,9 +61,6 @@ enum Command {
         /// Block whose `enter` targets are shown (top level when omitted).
         #[arg(long)]
         focus: Option<String>,
-        /// Selected node, for its card.
-        #[arg(long)]
-        select: Option<String>,
     },
     /// List a block's tree children (forward links), or the ACF's roots.
     Children {
@@ -260,7 +257,6 @@ fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
             acf,
             profile,
             focus,
-            select,
         } => {
             let loaded = pw_plugins::load(plugin_dirs);
             let file: ConceptFile = load(&acf)?;
@@ -279,7 +275,6 @@ fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
                 profile_id: &reg.id,
                 profile: &reg.profile,
                 focus: focus.as_deref(),
-                selected: select.as_deref(),
             })
             .map_err(|e| e.to_string())?;
             let plugin = pw_render::builtin(&reg.profile.plugin)
