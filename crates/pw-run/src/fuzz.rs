@@ -143,7 +143,7 @@ pub fn run(
                     let (system, file, line) = match f
                         .file
                         .as_deref()
-                        .and_then(|p| ctx.system_of_file(p, &opts.root))
+                        .and_then(|p| ctx.system_of_location(p, f.line, &opts.root))
                     {
                         Some((sys, rel)) => (sys, Some(rel), f.line),
                         // Hangs carry no location: point at the entry the target drives.

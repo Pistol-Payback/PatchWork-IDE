@@ -1,0 +1,44 @@
+# Rust language pack — qualification (L1)
+
+The adversarial fixtures proposed in
+[system-code-mapping research](../../docs/references/system-code-mapping-research.md#how-to-qualify-reliability-per-plugin),
+mapped to the tests that exercise them. Expected results are fixed in the tests themselves, not
+read back from the pack. Every row runs in the gate (`scripts/check.ps1`).
+
+Capabilities are reported separately; passing one does not imply another:
+
+| Capability | Status | Tier |
+|---|---|---|
+| **Mapping** — items, module paths, ownership by file and by item selector | Qualified for the fixtures below | syntax |
+| **Semantic coverage** — references resolved to items | Partial: `use` paths, aliases, `crate`/`self`/`super`, re-exports, dependency names. Method calls, glob imports, trait dispatch and macro-generated items are reported unresolved | syntax |
+| **Buildability** — compiling a selection | A whole library package with its unit tests (E1). Function-level extraction: not supported | E1 |
+| **Runtime enforcement** — outbound Stitches substituted, bypasses refused | Free functions: pass, stub, block; undeclared functions withheld and refused at build time. Methods of re-exported types stay reachable | E1 |
+| **Proof applicability** | Not supported (Charon/Aeneas track, ADR 0006) | — |
+
+## Fixtures
+
+| Fixture (research) | Required observation | Test | Status |
+|---|---|---|---|
+| Rename/move with body edit | Preserve identity only with evidence; surface ambiguity | `pw-isolate` `code::tests::a_renamed_symbol_is_lost_with_a_candidate_and_a_copy_is_ambiguous` (rename → *probable rename*, body edit keeps the binding) | ✅ |
+| Identical copied functions | Equal hashes are not lineage | same test: two copies → *ambiguous*, never auto-rebound | ✅ |
+| Split / merge | Explicit uncertainty | — | ❌ not yet |
+| Same-named functions in different modules | Distinguish resolved symbols and call sites | `pw-pack-rust` `cut::tests::same_named_items_in_different_modules_stay_distinct`; `pw-isolate` exact Stitch symbols on PatchWork (`patchwork_with_the_rust_pack_resolves_every_symbol_and_call`) | ✅ |
+| Feature-gated, target-specific, renamed dependencies | Match the build configuration and package identity | `cargo::tests::patchwork_units_include_standalone_workspaces_and_dep_kinds` (dev kind, `cfg(windows)`), `cut::tests::a_renamed_dependency_resolves_through_the_name_the_code_uses` | ⚠️ partial: declared dependencies only; feature unification not resolved |
+| Proc macro, build script, generated file | Include their inputs or reject | Build scripts run unchanged in a projection and are reported as a limit; proc macros and `include!` not modelled | ⚠️ reported, not modelled |
+| Trait object, function pointer, callback, FFI | Conservative facts or report unresolved | Method calls recorded as unresolved (`cut::tests::module_tree_items_and_resolved_references`); declared in `initialize` | ⚠️ reported unresolved |
+| Shared mutable state, init/drop | Capture or refuse strict isolation | Statics are withheld from facades (refused); `static` use across a boundary fails the build | ⚠️ refused, not modelled |
+| Stubbed outbound boundary with an attempted bypass | Demonstrate the enforcement mechanism | `pw-run` `island::qualification::a_bypass_of_the_declared_stitches_is_blocked_at_build_time`, `pass_delegates_and_stub_is_reached_and_observed` (stub marker observed in the failing test) | ✅ |
+| Dependency / stub / toolchain change without source edits | Invalidate evidence and cached plans | Run snapshots digest every effective input and record the toolchain (`pw-run` `snapshots_differ_when_any_effective_input_differs`); projections are rebuilt per run | ⚠️ runs only; no cached plans to invalidate yet |
+| Two dirty working trees, an untracked input | Distinct snapshot identities | `snapshots_differ_when_any_effective_input_differs` | ✅ |
+| Bounded traversal or timeout | Mark incomplete; no complete-closure claim | `cut::tests::a_bounded_walk_says_it_is_incomplete` | ✅ |
+
+## On PatchWork itself (2026-10-31)
+
+- `patchwork check`: 1,051 entities, 175 call crossings between Systems, all declared; every
+  Stitch symbol resolves exactly.
+- `patchwork island` (E1), every outbound Stitch `pass`: Block Model 12/12, Plugin Host 4/4,
+  Workspace Store 9/9, Isolation 17/17, Render Core 13/13, HTTP API 5/5, Runs 10/10, Fault
+  Points 1/1 tests. The first attempt refused six real undeclared function uses (now declared
+  Stitches). Stubbing `stitch.index.rust-facts.isolate` made exactly the 4 tests that use it
+  fail at the stub marker. The CLI and desktop are binaries without library targets: not
+  supported at E1.

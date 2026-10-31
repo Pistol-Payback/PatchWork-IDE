@@ -37,13 +37,21 @@ struct Cli {
     command: Command,
 }
 
-/// Files in the Work Space's primary roots mapped onto the ACF's Systems.
+/// Files in the Work Space's primary roots mapped onto the ACF's Systems, refined by the Rust
+/// language pack's facts (function-level ownership, exact symbols, call crossings). `save`
+/// remembers this snapshot's bindings for the next one.
 fn code_membership(
     acf: &ConceptFile,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
+    save: bool,
 ) -> Result<pw_isolate::code::Membership, String> {
     let ws = workspace(ws_arg)?;
+    let root = ws
+        .primary()
+        .next()
+        .map(|r| r.path.clone())
+        .ok_or("the Work Space has no primary root")?;
     let (files, truncated) = pw_store::search::list_files(
         &ws,
         Some(pw_store::workspace::Role::Primary),
@@ -56,7 +64,19 @@ fn code_membership(
             abs: f.abs,
         })
         .collect();
-    Ok(pw_isolate::code::membership(acf, reg, &files, truncated))
+    let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+    let facts = pw_index::rust_facts(&root, &rels);
+    let previous = pw_index::load_bindings(&root);
+    let m =
+        pw_isolate::code::membership(acf, reg, &files, truncated, facts.as_ref().ok(), &previous);
+    if let Err(e) = &facts {
+        eprintln!("[check] no language-pack facts: {e}");
+    }
+    if save && facts.is_ok() {
+        let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
+        pw_index::save_bindings(&root, &m.bindings, &lost)?;
+    }
+    Ok(m)
 }
 
 fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, String> {
@@ -153,6 +173,26 @@ enum Command {
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
+    /// Build one System in isolation (E1, ADR 0009): its crate against facades of the crates its
+    /// outbound Stitches reach, exposing only the declared Stitches under their policies; run its
+    /// unit tests. Reports bypasses blocked at build time (with locations), stubs reached, and
+    /// limits. Exit 1 when a bypass is blocked or a test fails other than at a stub.
+    Island {
+        /// The System to isolate (it must own exactly one crate).
+        #[arg(long)]
+        select: String,
+        /// Per-Stitch policy, `stitch-id=pass|stub|block` (repeatable).
+        #[arg(long = "policy")]
+        policies: Vec<String>,
+        /// Policy for outbound Stitches not named by `--policy`.
+        #[arg(long, default_value = "pass")]
+        default: String,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Language packs and their declared capabilities: what each resolves, and what it does
+    /// not (read before trusting a mapping, a call crossing or an isolated build).
+    Packs,
     /// Stored runs, newest first; with an id, that run's findings and statistics.
     Runs { id: Option<String> },
     /// The Work Space: its roots (primary: the code being built; reference: read-only material
@@ -299,10 +339,16 @@ fn run(
             }
             // Code membership, when the ACF maps blocks to code (`paths`).
             let code = if file.blocks.iter().any(|b| b.fields.contains_key("paths")) {
-                let m = code_membership(&file, &loaded.registry, ws_arg)?;
+                let m = code_membership(&file, &loaded.registry, ws_arg, true)?;
                 violations.extend(pw_isolate::code::diagnostics(&m));
                 Some(json!({
                     "analysis": m.analysis,
+                    "pack": m.pack,
+                    "entities": m.entity_owner.len(),
+                    "carved": m.carved,
+                    "calls": m.calls.len(),
+                    "callsNamingStitches": m.calls.iter().filter(|c| c.stitch.is_some()).count(),
+                    "lost": m.lost,
                     "files": m.files.values().map(Vec::len).sum::<usize>(),
                     "unowned": m.unowned.len(),
                     "crates": m.crates.len(),
@@ -496,6 +542,59 @@ fn run(
                 .any(|f| f.severity == pw_run::Severity::Error);
             Ok((ok, json!(run)))
         }
+        Command::Island {
+            select,
+            policies,
+            default,
+            file,
+        } => {
+            let check = |p: &str| match p {
+                "pass" | "stub" | "block" => Ok(()),
+                other => Err(format!("unknown policy `{other}` (pass, stub, block)")),
+            };
+            check(&default)?;
+            let mut map = std::collections::BTreeMap::new();
+            for p in &policies {
+                let (id, policy) = p
+                    .split_once('=')
+                    .ok_or_else(|| format!("`{p}`: expected stitch-id=policy"))?;
+                check(policy)?;
+                map.insert(id.to_owned(), policy.to_owned());
+            }
+            let ws = workspace(ws_arg)?;
+            let root = ws
+                .primary()
+                .next()
+                .ok_or("the Work Space has no primary root")?
+                .path
+                .clone();
+            let opts = pw_run::Options::new(
+                &root,
+                &file.canonicalize().unwrap_or(file.clone()),
+                plugin_dirs.to_vec(),
+            );
+            let ctx = pw_run::Context::load(&opts, &ws)?;
+            let (files, _) = pw_store::search::list_files(
+                &ws,
+                Some(pw_store::workspace::Role::Primary),
+                pw_store::search::MAX_FILES_PER_ROOT,
+            );
+            let rels: Vec<String> = files.into_iter().map(|f| f.rel).collect();
+            eprintln!("[island] building {select} in isolation");
+            let r = pw_run::island::run(&opts, &ctx, &rels, &select, &map, &default)?;
+            let ok = r.blocked.is_empty() && r.built && r.failed == r.stub_failures;
+            Ok((
+                ok,
+                json!({ "island": r, "findings": pw_run::island::findings(&r) }),
+            ))
+        }
+        Command::Packs => Ok((
+            true,
+            json!({
+                "packs": [pw_index::rust_capabilities()?],
+                "qualification": "packs/rust/QUALIFICATION.md",
+            }),
+        )),
         Command::Runs { id } => {
             let ws = workspace(ws_arg)?;
             let root = ws
@@ -571,7 +670,7 @@ fn run(
                 ));
             }
             // What each island stands for in code; undeclared crossings are its unknowns.
-            let m = code_membership(&acf, &reg, ws_arg)?;
+            let m = code_membership(&acf, &reg, ws_arg, false)?;
             let code: Vec<_> = plan
                 .islands
                 .iter()

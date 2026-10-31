@@ -10,6 +10,7 @@ license.workspace = true
 pw-core.workspace = true
 pw-plugins.workspace = true
 pw-isolate.workspace = true
+pw-index.workspace = true
 pw-store.workspace = true
 pw-serve.workspace = true
 pw-fault.workspace = true

@@ -79,10 +79,19 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   interaction with code outside the Work Space is visible; identity derived from code (SCIP
   monikers + fingerprints, optional in-file pins); `patchwork map` drafts an ACF without
   overwriting curation.
+- [System–code mapping research](references/system-code-mapping-research.md): precedents
+  (Reflexion Models, Sonargraph, Bazel/Pants, Glean/Salsa, Frama-C slicing); keep ownership,
+  build requirements and execution boundary distinct; persistent identity apart from symbol
+  bindings; per-plugin capability qualification with adversarial fixtures.
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
 ## Known gaps
+
+- Rust pack (ADR 0009): syntax tier only — method calls, glob imports, trait dispatch and macro
+  output unresolved; no feature unification; E1 cannot substitute methods or isolate binaries;
+  split/merge lineage not detected; no Lean model of item ownership. See
+  `packs/rust/QUALIFICATION.md`.
 
 - Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
   results are attributed per crate, not per Stitch; ZAP scans only `serve`; runs are not yet

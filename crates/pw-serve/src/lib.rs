@@ -239,8 +239,15 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
                 })
                 .collect();
             fault("stitch.isolate.membership.serve")?;
-            let m =
-                pw_isolate::code::membership(&state.acf, &state.loaded.registry, &files, truncated);
+            let m = pw_isolate::code::membership(
+                &state.acf,
+                &state.loaded.registry,
+                &files,
+                truncated,
+                // The syntax tier: `serve` answers requests, it does not host packs.
+                None,
+                &Default::default(),
+            );
             violations.extend(pw_isolate::code::diagnostics(&m));
             ok(json!({ "acf": state.acf_path, "violations": violations }))
         }

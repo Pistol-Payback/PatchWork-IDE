@@ -65,16 +65,30 @@ interposed; memory-level interaction usually cannot and is reported at E0, never
 
 ## 3. Derived code identity
 
-Identity is derived from the code, not written into it:
+Identity is derived from the code, not written into it, and is kept apart from the facts that
+currently bind it (corrected after [research](../references/system-code-mapping-research.md)):
 
-1. **Symbol monikers** (SCIP): `cargo pw-core 0.1.0 registry/Registry#endpoints().` — stable
-   across files and machines, produced by the language pack; no file is edited.
-2. **Fingerprints** follow code through change: a hash of the item's normalized syntax tree
-   plus its last span. When a rename breaks a moniker, a fingerprint match re-binds it (as
-   Glean/Atlas incremental indexing and git rename detection do). Regions without a name (part
-   of a function, a JSON section) are a span plus fingerprint.
+1. **Persistent entity identity vs current binding.** What the ACF names (a selector such as
+   `crates/pw-isolate/src/code.rs#glob_match`, a Stitch `symbol`) is PatchWork's persistent
+   identity. Each snapshot **re-binds** it to a current symbol and span through the language
+   pack. Symbols — SCIP monikers like `cargo pw-core 0.1.0 registry/Registry#endpoints().` or
+   a pack's qualified item path — are bindings, **not** rename-stable identities: they encode
+   names and package versions, so a rename or move changes them.
+2. **Fingerprints and anchors are evidence, not proof.** A hash of an item's normalized syntax
+   (plus its last span, or a quote anchor for unnamed regions) helps find a lost binding again.
+   Equal hashes prove equal content, not lineage: a copied function has the same hash in two
+   places, and every edit changes the hash. A rebind found this way is a **candidate**
+   (`probable rename`, `ambiguous`) until confirmed; splits, merges, duplicates and ambiguous
+   moves stay explicit. Diff mapping keeps coordinates current across known edits but cannot
+   decide the identity of a replaced or split region. Structural differencing (GumTree) is
+   prior art for move/rename candidates.
 3. **In-file pins**, optional: `// patchwork: system=sys.cas` on a module or region, for intent
    that cannot be derived. Pins override derived identity and are never required.
+
+**Storage chunks are not ownership units.** A function can span storage chunks and a chunk can
+hold several functions. Ownership attaches to logical entities (items, modules, resources); a
+chunked workspace store (Xet-style, with chunker plugins) is a separate storage concern that
+mapping does not wait for.
 
 Why not IDs written into every file by default: reference roots are read-only, binaries have
 no source, copy-paste duplicates IDs, markers cause merge noise, and some formats have no

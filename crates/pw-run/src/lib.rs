@@ -13,6 +13,7 @@
 
 pub mod faults;
 pub mod fuzz;
+pub mod island;
 pub mod stats;
 pub mod tests;
 pub mod zap;
@@ -155,6 +156,14 @@ pub struct Run {
     /// (`evidence.revision-stamped`); `unknown` outside git.
     #[serde(default)]
     pub revision: String,
+    /// Digest of the run's effective inputs: every tracked and untracked (not ignored) file's
+    /// path and bytes in the primary root. Different working trees never share it, unlike
+    /// `revision`'s `+dirty` label. FNV-1a 128: an identity, not a security hash.
+    #[serde(default)]
+    pub snapshot: String,
+    /// `rustc -V` and `cargo -V` the run used (evidence names its tools).
+    #[serde(default)]
+    pub toolchain: Vec<String>,
     pub acf: String,
     pub systems: Vec<String>,
     pub suites: Vec<SuiteResult>,
@@ -193,6 +202,9 @@ pub struct Context {
     pub selected: BTreeSet<String>,
     /// Root-relative file → owning System.
     pub owner: BTreeMap<String, String>,
+    /// Functions from the language pack: (file, first line, last line, owning System), so a
+    /// location inside an item carved out of its file lands on the item's System.
+    pub entities: Vec<(String, u32, u32, String)>,
 }
 
 impl Context {
@@ -214,7 +226,30 @@ impl Context {
                 abs: f.abs,
             })
             .collect();
-        let membership = pw_isolate::code::membership(&acf, &registry, &files, truncated);
+        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+        let facts = pw_index::rust_facts(&opts.root, &rels).ok();
+        let membership = pw_isolate::code::membership(
+            &acf,
+            &registry,
+            &files,
+            truncated,
+            facts.as_ref(),
+            &pw_index::load_bindings(&opts.root),
+        );
+        let entities: Vec<(String, u32, u32, String)> = facts
+            .iter()
+            .flat_map(|f| &f.entities)
+            .filter(|e| matches!(e.kind.as_str(), "fn" | "method"))
+            .filter_map(|e| {
+                let owner = membership.entity_owner.get(&e.path)?;
+                Some((
+                    e.file.clone(),
+                    e.span.start_line,
+                    e.span.end_line,
+                    owner.clone(),
+                ))
+            })
+            .collect();
         let systems: BTreeSet<&str> = membership.mappable.iter().map(String::as_str).collect();
         let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut has_parent = BTreeSet::new();
@@ -260,6 +295,7 @@ impl Context {
             .flat_map(|(sys, files)| files.iter().map(move |f| (f.clone(), sys.clone())))
             .collect();
         Ok(Context {
+            entities,
             acf,
             registry,
             membership,
@@ -273,6 +309,17 @@ impl Context {
     /// The System owning a file path as a panic or tool reports it (absolute or relative,
     /// either slash).
     pub fn system_of_file(&self, file: &str, root: &Path) -> Option<(String, String)> {
+        self.system_of_location(file, None, root)
+    }
+
+    /// The System owning `file` at `line`: the innermost function containing the line (from
+    /// the language pack, so carved-out items count), else the file's owner.
+    pub fn system_of_location(
+        &self,
+        file: &str,
+        line: Option<u32>,
+        root: &Path,
+    ) -> Option<(String, String)> {
         let norm = file.replace('\\', "/");
         let norm = norm.trim_start_matches("//?/");
         let root_s = root.to_string_lossy().replace('\\', "/");
@@ -283,7 +330,15 @@ impl Context {
             .unwrap_or(norm)
             .trim_start_matches("./")
             .to_owned();
-        self.owner.get(&rel).map(|s| (s.clone(), rel))
+        let item = line.and_then(|l| {
+            self.entities
+                .iter()
+                .filter(|(f, a, b, _)| *f == rel && *a <= l && l <= *b)
+                .min_by_key(|(_, a, b, _)| b - a)
+                .map(|(_, _, _, o)| o.clone())
+        });
+        item.or_else(|| self.owner.get(&rel).cloned())
+            .map(|s| (s, rel))
     }
 
     /// Where a Stitch's symbol is defined, when code membership resolved it.
@@ -369,6 +424,63 @@ pub fn revision(root: &Path) -> String {
     }
 }
 
+/// FNV-1a 128 over `bytes`, continuing from `h`.
+fn fnv128(mut h: u128, bytes: &[u8]) -> u128 {
+    for b in bytes {
+        h ^= u128::from(*b);
+        h = h.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    h
+}
+
+/// Digest of the effective inputs in `root`: git's tracked and untracked-but-not-ignored files
+/// when `root` is a git work tree, else every file the Work Space lists. Each file contributes
+/// its path and bytes, in path order.
+pub fn snapshot(root: &Path, ws: &pw_store::workspace::Workspace) -> Result<String, String> {
+    let listed = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let mut files: Vec<String> = match listed {
+        Some(o) => String::from_utf8_lossy(&o.stdout)
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => {
+            let (files, truncated) = pw_store::search::list_files(
+                ws,
+                Some(pw_store::workspace::Role::Primary),
+                pw_store::search::MAX_FILES_PER_ROOT,
+            );
+            if truncated {
+                return Err("too many files to digest".into());
+            }
+            files.into_iter().map(|f| f.rel).collect()
+        }
+    };
+    files.sort();
+    files.dedup();
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for f in &files {
+        h = fnv128(h, f.as_bytes());
+        h = fnv128(h, &[0]);
+        // A listed file that is gone (deleted, not yet staged) contributes its absence.
+        let bytes = std::fs::read(root.join(f)).unwrap_or_default();
+        h = fnv128(h, &(bytes.len() as u64).to_le_bytes());
+        h = fnv128(h, &bytes);
+    }
+    Ok(format!("{h:032x}"))
+}
+
 /// Progress lines for a UI or log.
 pub type Progress<'a> = &'a mut dyn FnMut(&str);
 
@@ -418,6 +530,14 @@ pub fn run(
     let run = Run {
         id,
         revision: revision(&opts.root),
+        snapshot: snapshot(&opts.root, ws).unwrap_or_else(|e| format!("unknown ({e})")),
+        toolchain: ["rustc", "cargo"]
+            .iter()
+            .filter_map(|t| {
+                let o = Command::new(t).arg("-V").output().ok()?;
+                Some(String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            })
+            .collect(),
         acf: opts.acf_path.to_string_lossy().into_owned(),
         systems: ctx.selected.iter().cloned().collect(),
         suites,
@@ -471,6 +591,31 @@ pub fn latest(runs_dir: &Path) -> Option<Run> {
 #[cfg(test)]
 mod tests_lib {
     use super::*;
+
+    #[test]
+    fn snapshots_differ_when_any_effective_input_differs() {
+        let dir = std::env::temp_dir().join(format!("pw-run-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "fn a() {}").unwrap();
+        let ws = pw_store::workspace::Workspace::implicit(&dir);
+        let s1 = snapshot(&dir, &ws).unwrap();
+        assert_eq!(
+            s1,
+            snapshot(&dir, &ws).unwrap(),
+            "stable for the same inputs"
+        );
+        std::fs::write(dir.join("src/a.rs"), "fn a() { 1; }").unwrap();
+        let s2 = snapshot(&dir, &ws).unwrap();
+        std::fs::write(dir.join("src/new.rs"), "").unwrap();
+        let s3 = snapshot(&dir, &ws).unwrap();
+        assert!(
+            s1 != s2 && s2 != s3,
+            "an edit and an untracked file both change it"
+        );
+        assert_eq!(s1.len(), 32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn plain_paths_drop_the_verbatim_prefix() {

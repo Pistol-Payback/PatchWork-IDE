@@ -22,10 +22,12 @@ Every invocation prints **exactly one** JSON object on stdout
 
 | Command | Status | Purpose |
 |---|---|---|
-| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules, `contracts` ids and, when blocks declare `paths`, code membership (`code`: files, unowned, crates, crossings, undeclared, symbols, planned, externals, unmappedExternals, `emptyGlobs`; rules in [systems-and-stitches](systems-and-stitches.md#code-membership)). |
+| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules, `contracts` ids and, when blocks declare `paths`, code membership (`code`: files, unowned, crates, crossings, undeclared, symbols, planned, externals, unmappedExternals, `emptyGlobs`; with a language pack also `pack`, `entities`, `carved`, `calls`, `callsNamingStitches`, `lost`; saves bindings to `.patchwork/index/bindings.json`; rules in [systems-and-stitches](systems-and-stitches.md#code-membership)). |
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
 | `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005), and per island its `code` (files, crates, undeclared crossings, unmapped members, external crossings with tier; `analysis: "syntax"`). |
+| `island --select sys.x [--policy stitch=pass\|stub\|block]… [--default pass] [--file]` | ✅ | Build one System's package in isolation (E1, ADR 0009) against facades exposing only its declared outbound Stitches; run its unit tests. Reports blocked bypasses (call sites), stub hits, failures and limits. Exit 1 on a bypass or a non-stub failure. |
+| `packs` | ✅ | Language packs and their declared capabilities, including what they do not resolve. |
 | `run [--select ids] [--suites tests,fuzz,zap,faults] [--repeat 5] [--fuzz-seconds 10] [--zap-minutes 3] [--zap path] [--file]` | ✅ | Run suites against Systems (ADR 0008); stores `.patchwork/runs/<id>/run.json` and prints the run: suites, findings on Systems/Stitches, statistics, roll-up. Exit 1 when a finding is an error. Progress on stderr. |
 | `runs [id]` | ✅ | Stored run ids (newest first), or one run. |
 | `serve [--port 0] [--file]` | ✅ | Localhost-only, read-only HTTP JSON API over these commands (`/api/openapi.json`, workspace, search, check, plan, blocks). Prints one envelope with the URL, then serves; honours `PW_FAULTS`. |

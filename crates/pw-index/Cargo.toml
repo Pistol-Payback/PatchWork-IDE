@@ -1,0 +1,14 @@
+[package]
+name = "pw-index"
+description = "PatchWork code graph indexer (sys.index): hosts language packs over the pack protocol and returns facts (build units, entities, references)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+# The built-in Rust pack, called in process through the pack protocol.
+pw-pack-rust.workspace = true

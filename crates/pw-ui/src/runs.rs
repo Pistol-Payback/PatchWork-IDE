@@ -186,7 +186,10 @@ pub fn panel(
     html.push_str(&format!(
         r#"<div class="run-summary"><div class="iso-title">Run {}</div><div class="iso-meta" title="{}">{} errors · {} warnings · {} info · {:.0} s · roll-up: {}</div>{suites}</div>"#,
         esc(&run.id),
-        esc(&format!("Revision {}", run.revision)),
+        esc(&format!("Revision {}
+Snapshot {}
+{}", run.revision, run.snapshot, run.toolchain.join("
+"))),
         count(Severity::Error),
         count(Severity::Warning),
         count(Severity::Info),
@@ -342,6 +345,8 @@ mod tests {
         Run {
             id: "20261031-120000".into(),
             revision: "abc".into(),
+            snapshot: "s".into(),
+            toolchain: vec![],
             acf: "a.acf".into(),
             systems: vec!["p".into(), "c".into()],
             suites: vec![],

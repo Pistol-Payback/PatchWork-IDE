@@ -30,6 +30,7 @@ the code is unowned: declare or extend a System before writing it.
 | Remove a System | Allowed only when no Stitch touches it (Lean `removeSystem_wellFormed`) |
 | New block type or link field | A plugin block pack (skill `block-mapping`), never Rust |
 | New crate depends on another System's crate | A Stitch for that crossing, or `check` reports `stitch.crossing-declared` |
+| One function in a shared file belongs to another System | An item selector in that System's `paths`: `crates/x/src/util.rs#helper` or `rust:x::util::helper` |
 | Stitch for something not built yet | Field `status: "planned"` (its `symbol` is then not resolved) |
 | New dependency on a package outside the Work Space | Add it to an external System's `packages` under `sys.external` (or a new `kind: "external"` System), or `check` reports `external.mapped` |
 
@@ -42,10 +43,16 @@ Stitch ids: `stitch.<owner-short>.<verb-noun>.<caller-short>`. System ids: `sys.
 cargo run -q -p patchwork-cli -- check
 ```
 
-`check` also maps every System's `paths` onto the repo (code membership): unowned source files,
+`check` runs the Rust language pack (functions, exact symbols, call crossings; `patchwork packs`
+shows what it resolves) and also maps every System's `paths` onto the repo (code membership): unowned source files,
 overlapping globs, Stitch symbols that do not resolve in their owner, and crate dependencies
 between Systems with no Stitch are violations. `session plan --select <ids>` shows an island's
 files, crates and any undeclared crossings on its boundary.
+
+Before claiming a System is isolated, build it: `patchwork island --select sys.x` compiles its
+crate against facades exposing only its declared outbound Stitches (E1). A refused build names
+the call that bypasses the boundary: declare a Stitch for it or route through an existing one.
+`--policy stitch.id=stub` proves a substitution is live (tests reaching it fail at the marker).
 
 Exit 0 = valid. Exit 1 = `data.violations[]` with `rule` ids from the contract — fix the
 document, never relax the rule. If a rule itself must change, follow `lean-proofs` and update

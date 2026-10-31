@@ -35,7 +35,7 @@ A run executes suites against selected Systems and stores
 
 | Rule | Statement |
 |---|---|
-| `runs.revision-stamped` | A run records the git commit it ran against, `+dirty` when tracked files had changes. |
+| `runs.revision-stamped` | A run records the git commit it ran against (`+dirty` when tracked files had changes), a **snapshot** digest of its effective inputs (every tracked and untracked, not-ignored file's path and bytes), so different working trees never share an identity, and the toolchain versions it used. |
 | `runs.findings-attributed` | Every finding names a System that exists in the ACF (by code membership: the failing file, the crate's owner, the server's owner, the faulted Stitch's caller) and, when one applies, a Stitch. |
 | `runs.nothing-dropped` | A suite that cannot run (tool missing, System not selected, build failure) is recorded as `skipped` or `failed` with its reason. |
 | `runs.rollup-checked` | The Bend roll-up is kept only when the Rust mirror agrees; otherwise the run says the Rust numbers were kept and why. |

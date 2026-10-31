@@ -102,6 +102,50 @@ pub struct ExternalCrossing {
     pub mapped_by: Option<String>,
 }
 
+/// An item owned by a System other than its file's (function-level ownership).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Carved {
+    pub entity: String,
+    pub file: String,
+    pub owner: String,
+    pub file_owner: Option<String>,
+}
+
+/// A resolved reference from one System's function to another System's item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CallCrossing {
+    /// The calling function's path, and the item it names (re-exports followed).
+    pub from: String,
+    pub to: String,
+    pub consumer: String,
+    pub provider: String,
+    pub file: String,
+    pub line: u32,
+    /// `call`, `macro`, `type`, `path` or `use`.
+    pub kind: String,
+    /// Crossing blocks (Stitches) declared between the two Systems; empty = undeclared.
+    pub declared_by: Vec<String>,
+    /// The declared Stitch whose symbol is exactly this item, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitch: Option<String>,
+}
+
+pub use pw_index::Binding;
+
+/// A name that bound before and binds to nothing now, with rebinding candidates: items whose
+/// fingerprint equals the last binding's (evidence of a rename or move, never proof).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Lost {
+    pub key: String,
+    pub previous: Binding,
+    pub candidates: Vec<String>,
+    /// `probable rename or move` (one candidate), `ambiguous` (several), `no candidate`.
+    pub verdict: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Membership {
@@ -121,6 +165,24 @@ pub struct Membership {
     pub externals: Vec<ExternalCrossing>,
     /// The file list was cut by a limit upstream.
     pub truncated: bool,
+    /// The language pack whose facts refined this (e.g. `rust 0.1.0 (syntax)`); `None` = the
+    /// built-in syntax tier only (whole files, manifest lines, item names).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    /// Items owned by a System other than their file's.
+    pub carved: Vec<Carved>,
+    /// Resolved references between Systems' items (with a pack).
+    pub calls: Vec<CallCrossing>,
+    /// Current bindings of item selectors (`selector:<system>:<selector>`) and Stitch symbols
+    /// (`symbol:<stitch>`), to remember for the next snapshot.
+    pub bindings: BTreeMap<String, Binding>,
+    /// Names that bound in the previous snapshot and no longer do.
+    pub lost: Vec<Lost>,
+    /// Item selectors that bind to nothing: (System, selector).
+    pub unbound: Vec<(String, String)>,
+    /// Item path → owning System (with a pack).
+    #[serde(skip)]
+    pub entity_owner: BTreeMap<String, String>,
     /// Blocks that can own code: ends of a crossing type (e.g. Systems).
     #[serde(skip)]
     pub mappable: BTreeSet<String>,
@@ -258,17 +320,87 @@ fn rust_definition(text: &str, name: &str) -> Option<usize> {
 }
 
 /// Map every block with `paths` to its files, crates and symbols; find code crossings.
+/// An item selector in `paths`: `rust:a::b::c` (a qualified item) or `glob#name` (items named
+/// `name`, or a `Type::method` suffix, in files matching `glob`). Children (methods of a type,
+/// items of a module) follow their parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ItemSelector {
+    Qualified(String),
+    InFiles { glob: String, item: String },
+}
+
+impl ItemSelector {
+    fn parse(s: &str) -> Option<ItemSelector> {
+        if let Some(q) = s.strip_prefix("rust:") {
+            return Some(ItemSelector::Qualified(q.to_owned()));
+        }
+        let (glob, item) = s.split_once('#')?;
+        Some(ItemSelector::InFiles {
+            glob: glob.to_owned(),
+            item: item.to_owned(),
+        })
+    }
+
+    /// The path an entity stands for: an impl block stands for its type.
+    fn subject(e: &pw_index::Entity) -> String {
+        if e.kind == "impl" {
+            let module = e.path.rsplit_once("::<impl").map_or("", |(m, _)| m);
+            format!("{module}::{}", e.name)
+        } else {
+            e.path.clone()
+        }
+    }
+
+    /// Specificity (higher wins), when this selector covers the entity.
+    fn covers(&self, e: &pw_index::Entity) -> Option<usize> {
+        let subject = Self::subject(e);
+        let under = |p: &str| subject == p || subject.starts_with(&format!("{p}::"));
+        match self {
+            ItemSelector::Qualified(q) => under(q).then(|| 2000 + q.len()),
+            ItemSelector::InFiles { glob, item } => {
+                if !glob_match(glob, &e.file) {
+                    return None;
+                }
+                let suffix = format!("::{item}");
+                let hit = subject.ends_with(&suffix) || subject.contains(&format!("{suffix}::"));
+                hit.then(|| 1000 + specificity(glob) + item.len())
+            }
+        }
+    }
+}
+
 pub fn membership(
     acf: &ConceptFile,
     reg: &Registry,
     files: &[SourceFile],
     truncated: bool,
+    facts: Option<&pw_index::Facts>,
+    previous: &BTreeMap<String, Binding>,
 ) -> Membership {
-    let globs: Vec<(&str, Vec<String>)> = acf
+    let all_paths: Vec<(&str, Vec<String>)> = acf
         .blocks
         .iter()
         .map(|b| (b.id.as_str(), strings(b.fields.get("paths"))))
         .filter(|(_, g)| !g.is_empty())
+        .collect();
+    let globs: Vec<(&str, Vec<String>)> = all_paths
+        .iter()
+        .map(|(b, ps)| {
+            (
+                *b,
+                ps.iter()
+                    .filter(|p| ItemSelector::parse(p).is_none())
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .collect();
+    let selectors: Vec<(&str, String, ItemSelector)> = all_paths
+        .iter()
+        .flat_map(|(b, ps)| {
+            ps.iter()
+                .filter_map(move |p| Some((*b, p.clone(), ItemSelector::parse(p)?)))
+        })
         .collect();
     let mut m = Membership {
         analysis: "syntax",
@@ -279,8 +411,12 @@ pub fn membership(
             .filter(|b| reg.is_endpoint_target(&b.ty))
             .map(|b| b.id.clone())
             .collect(),
+        pack: facts.map(|f| f.pack.clone()),
         ..Membership::default()
     };
+    if facts.is_some() {
+        m.analysis = "syntax (language pack)";
+    }
     let mut claims: BTreeMap<String, String> = BTreeMap::new();
     for b in &acf.blocks {
         for p in strings(b.fields.get("packages")) {
@@ -340,10 +476,33 @@ pub fn membership(
     // Each block's code is its own files plus those of blocks it contains.
     let subtree = |id: &str| island(acf, reg, &[id]);
 
-    // Crates and their runtime dependencies.
+    // Crates and their runtime dependencies: build units from the pack (cargo metadata), else
+    // manifest lines.
     let mut deps: Vec<(String, Vec<String>)> = Vec::new();
+    if let Some(f) = facts {
+        let local: BTreeSet<&str> = f.units.iter().map(|u| u.package.as_str()).collect();
+        for u in &f.units {
+            let Some(owner) = owner_of.get(u.manifest.as_str()) else {
+                continue;
+            };
+            m.crates.push(Crate {
+                name: u.package.clone(),
+                dir: u.dir.clone(),
+                owner: (*owner).to_owned(),
+            });
+            let runtime: Vec<String> = u
+                .deps
+                .iter()
+                .filter(|d| d.kind == "normal")
+                .map(|d| d.package.clone())
+                .collect();
+            deps.push((u.package.clone(), runtime));
+        }
+        let _ = local;
+    }
     for f in files
         .iter()
+        .filter(|_| facts.is_none())
         .filter(|f| f.rel == "Cargo.toml" || f.rel.ends_with("/Cargo.toml"))
     {
         let Some(owner) = owner_of.get(f.rel.as_str()) else {
@@ -410,6 +569,13 @@ pub fn membership(
         }
     }
 
+    if let Some(f) = facts {
+        items(
+            &mut m, acf, reg, f, &selectors, &owner_of, &declared, previous,
+        );
+        return m;
+    }
+
     // Symbols named by crossing blocks resolve in their provider's code.
     let rust_files: Vec<&SourceFile> = files.iter().filter(|f| f.rel.ends_with(".rs")).collect();
     let texts: BTreeMap<&str, String> = rust_files
@@ -456,6 +622,232 @@ pub fn membership(
         });
     }
     m
+}
+
+/// Function-level membership from pack facts: entity ownership (item selectors over file
+/// ownership), exact Stitch symbols, call crossings and bindings.
+#[allow(clippy::too_many_arguments)]
+fn items(
+    m: &mut Membership,
+    acf: &ConceptFile,
+    reg: &Registry,
+    f: &pw_index::Facts,
+    selectors: &[(&str, String, ItemSelector)],
+    owner_of: &BTreeMap<&str, &str>,
+    declared: &[(String, String, String)],
+    previous: &BTreeMap<String, Binding>,
+) {
+    let subtree = |id: &str| island(acf, reg, &[id]);
+    let bind = |e: &pw_index::Entity| Binding {
+        path: e.path.clone(),
+        file: e.file.clone(),
+        line: e.span.start_line,
+        kind: e.kind.clone(),
+        fingerprint: e.fingerprint.clone(),
+    };
+    let candidates = |b: &Binding| -> Vec<String> {
+        f.entities
+            .iter()
+            .filter(|e| e.fingerprint == b.fingerprint && e.kind == b.kind && e.path != b.path)
+            .map(|e| e.path.clone())
+            .collect()
+    };
+    let lose = |m: &mut Membership, key: String| {
+        if let Some(prev) = previous.get(&key) {
+            let c = candidates(prev);
+            let verdict = match c.len() {
+                0 => "no candidate",
+                1 => "probable rename or move",
+                _ => "ambiguous",
+            };
+            m.lost.push(Lost {
+                key,
+                previous: prev.clone(),
+                candidates: c,
+                verdict: verdict.into(),
+            });
+        }
+    };
+
+    // Entity ownership: the file's owner, unless an item selector claims it (most specific wins).
+    let mut bound: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for e in &f.entities {
+        let file_owner = owner_of.get(e.file.as_str()).map(|o| (*o).to_owned());
+        let mut best: Vec<(usize, &str, &str)> = Vec::new();
+        for (system, raw, sel) in selectors {
+            if let Some(s) = sel.covers(e) {
+                best.push((s, system, raw));
+                *bound
+                    .entry(((*system).to_owned(), raw.clone()))
+                    .or_default() += 1;
+                m.bindings
+                    .entry(format!("selector:{system}:{raw}"))
+                    .or_insert_with(|| bind(e));
+            }
+        }
+        let owner = match best.iter().map(|(s, _, _)| *s).max() {
+            Some(top) => {
+                let winners: BTreeSet<&str> = best
+                    .iter()
+                    .filter(|(s, _, _)| *s == top)
+                    .map(|(_, b, _)| *b)
+                    .collect();
+                if winners.len() > 1 {
+                    m.overlaps.push((
+                        e.path.clone(),
+                        winners.iter().map(|w| (*w).to_owned()).collect(),
+                    ));
+                    continue;
+                }
+                let o = (*winners.iter().next().unwrap()).to_owned();
+                if file_owner.as_deref() != Some(o.as_str()) {
+                    m.carved.push(Carved {
+                        entity: e.path.clone(),
+                        file: e.file.clone(),
+                        owner: o.clone(),
+                        file_owner: file_owner.clone(),
+                    });
+                }
+                Some(o)
+            }
+            None => file_owner,
+        };
+        if let Some(o) = owner {
+            m.entity_owner.insert(e.path.clone(), o);
+        }
+    }
+    for (system, raw, _) in selectors {
+        if !bound.contains_key(&((*system).to_owned(), raw.clone())) {
+            m.unbound.push(((*system).to_owned(), raw.clone()));
+            lose(m, format!("selector:{system}:{raw}"));
+        }
+    }
+
+    // Stitch symbols: the exact item, re-exports followed, owned within the provider's subtree.
+    for (block, provider, _) in declared {
+        let Some(b) = acf.blocks.iter().find(|b| &b.id == block) else {
+            continue;
+        };
+        let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = format!("symbol:{block}");
+        let status = if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
+            SymbolStatus::Planned
+        } else {
+            match f.entity(symbol) {
+                Some(e) => {
+                    m.bindings.insert(key, bind(e));
+                    let mine = subtree(provider);
+                    let at = (e.file.clone(), e.span.start_line as usize);
+                    if m.entity_owner
+                        .get(&e.path)
+                        .is_some_and(|o| mine.contains(o))
+                    {
+                        SymbolStatus::Resolved {
+                            file: at.0,
+                            line: at.1,
+                        }
+                    } else {
+                        SymbolStatus::Elsewhere {
+                            file: at.0,
+                            line: at.1,
+                        }
+                    }
+                }
+                None => {
+                    lose(m, key);
+                    SymbolStatus::Missing
+                }
+            }
+        };
+        m.symbols.push(SymbolCheck {
+            block: block.clone(),
+            symbol: symbol.to_owned(),
+            status,
+        });
+    }
+
+    // Call crossings: resolved references from one System's function to another's item.
+    let symbol_of: BTreeMap<String, &str> = m
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.status, SymbolStatus::Resolved { .. }))
+        .filter_map(|s| Some((f.entity(&s.symbol)?.path.clone(), s.block.as_str())))
+        .collect();
+    let mut seen = BTreeSet::new();
+    for r in &f.references {
+        let (Some(from), Some(to)) = (&r.from, &r.resolved) else {
+            continue;
+        };
+        let Some(target) = f.entity(to) else { continue };
+        let (Some(a), Some(b)) = (m.entity_owner.get(from), m.entity_owner.get(&target.path))
+        else {
+            continue;
+        };
+        if a == b || !seen.insert((from.clone(), target.path.clone())) {
+            continue;
+        }
+        let (consumers, providers) = (subtree(a), subtree(b));
+        if consumers.contains(b) || providers.contains(a) {
+            continue; // containment, not a crossing
+        }
+        let declared_by: Vec<String> = declared
+            .iter()
+            .filter(|(_, p, c)| providers.contains(p) && consumers.contains(c))
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        let stitch = symbol_of
+            .get(&target.path)
+            .filter(|s| declared_by.iter().any(|d| d == *s))
+            .map(|s| (*s).to_owned());
+        m.calls.push(CallCrossing {
+            from: from.clone(),
+            to: target.path.clone(),
+            consumer: a.clone(),
+            provider: b.clone(),
+            file: r.file.clone(),
+            line: r.line,
+            kind: r.kind.clone(),
+            declared_by,
+            stitch,
+        });
+    }
+}
+
+/// Exact call sites of item `target` (re-exports followed) from functions owned by `systems`
+/// (pack facts; syntax-resolved, so method calls are not among them).
+pub fn call_sites(
+    m: &Membership,
+    facts: &pw_index::Facts,
+    systems: &BTreeSet<String>,
+    target: &str,
+) -> Vec<Reference> {
+    let Some(t) = facts.entity(target) else {
+        return vec![];
+    };
+    facts
+        .references
+        .iter()
+        .filter(|r| r.kind != "use")
+        .filter(|r| {
+            r.resolved
+                .as_deref()
+                .and_then(|x| facts.entity(x))
+                .is_some_and(|e| e.path == t.path)
+        })
+        .filter(|r| {
+            r.from
+                .as_ref()
+                .and_then(|f| m.entity_owner.get(f))
+                .is_some_and(|o| systems.contains(o))
+        })
+        .map(|r| Reference {
+            file: r.file.clone(),
+            line: r.line,
+            text: format!("{} in {}", r.text, r.from.as_deref().unwrap_or("?")),
+        })
+        .collect()
 }
 
 /// A line of code that mentions a symbol.
@@ -524,6 +916,37 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
         message,
     };
     let mut out = Vec::new();
+    for (system, sel) in &m.unbound {
+        let lost = m
+            .lost
+            .iter()
+            .find(|l| l.key == format!("selector:{system}:{sel}"));
+        out.push(d(
+            "system.selector-bound",
+            system,
+            match lost {
+                Some(l) if !l.candidates.is_empty() => format!(
+                    "`{sel}` binds to no item; it was `{}` ({}:{}) — {}: {}",
+                    l.previous.path,
+                    l.previous.file,
+                    l.previous.line,
+                    l.verdict,
+                    l.candidates.join(", ")
+                ),
+                _ => format!("`{sel}` binds to no item"),
+            },
+        ));
+    }
+    for c in m.calls.iter().filter(|c| c.declared_by.is_empty()) {
+        out.push(d(
+            "stitch.crossing-declared",
+            &c.consumer,
+            format!(
+                "`{}` ({}) {}s `{}` ({}) at {}:{} but no Stitch is declared between them",
+                c.from, c.consumer, c.kind, c.to, c.provider, c.file, c.line
+            ),
+        ));
+    }
     let mut unmapped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in m.externals.iter().filter(|e| e.mapped_by.is_none()) {
         unmapped.entry(&e.package).or_default().push(&e.from_crate);
@@ -556,7 +979,22 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
         ));
     }
     for s in &m.symbols {
+        let lost = m
+            .lost
+            .iter()
+            .find(|l| l.key == format!("symbol:{}", s.block));
         match &s.status {
+            SymbolStatus::Missing if lost.is_some_and(|l| !l.candidates.is_empty()) => {
+                let l = lost.unwrap();
+                out.push(d(
+                    "stitch.symbol-resolves",
+                    &s.block,
+                    format!(
+                        "`{}` no longer exists; it was at {}:{} — {}: {} (update the Stitch's symbol to confirm)",
+                        s.symbol, l.previous.file, l.previous.line, l.verdict, l.candidates.join(", ")
+                    ),
+                ));
+            }
             SymbolStatus::Missing => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is not defined in its owner's code (mark the Stitch `status: \"planned\"` if it is not built yet)", s.symbol))),
             SymbolStatus::Elsewhere { file, .. } => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is defined in `{file}`, outside its owner's code", s.symbol))),
             _ => {}
@@ -659,10 +1097,214 @@ mod tests {
         (serde_json::from_str(&text).unwrap(), loaded.registry, files)
     }
 
+    /// A two-crate Cargo workspace: `a` calls `b`, and the ACF maps them to `sys.a` / `sys.b`.
+    struct Fixture {
+        dir: std::path::PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str, b_src: &str) -> Fixture {
+            let dir = std::env::temp_dir()
+                .join(format!("pw-isolate-items-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let w = |rel: &str, body: &str| {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, body).unwrap();
+            };
+            w(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+            );
+            w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
+            w("crates/a/src/lib.rs", "pub fn run() { b::write(1); b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\n");
+            w(
+                "crates/b/Cargo.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            );
+            w("crates/b/src/lib.rs", b_src);
+            Fixture {
+                dir: dir.canonicalize().unwrap(),
+            }
+        }
+
+        fn acf(helper_selector: Option<&str>) -> ConceptFile {
+            let mut b_paths = vec![serde_json::json!("crates/b/**")];
+            if let Some(s) = helper_selector {
+                b_paths.push(serde_json::json!(s));
+            }
+            serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
+                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"] } },
+                { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
+                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "ownedStitches": ["stitch.b.write.a"] } },
+                { "id": "stitch.b.write.a", "type": "architecture.stitch", "name": "Stitch_Write", "fields": { "symbol": "b::write" }, "links": { "owner": ["sys.b"], "caller": ["sys.a"] } }
+            ] })).unwrap()
+        }
+
+        fn files(&self) -> Vec<SourceFile> {
+            [
+                "Cargo.toml",
+                "crates/a/Cargo.toml",
+                "crates/a/src/lib.rs",
+                "crates/b/Cargo.toml",
+                "crates/b/src/lib.rs",
+            ]
+            .iter()
+            .map(|r| SourceFile {
+                rel: (*r).into(),
+                abs: self.dir.join(r),
+            })
+            .collect()
+        }
+
+        fn membership(
+            &self,
+            acf: &ConceptFile,
+            previous: &BTreeMap<String, Binding>,
+        ) -> Membership {
+            let reg = pw_plugins::load(&[
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
+            ])
+            .registry;
+            let rels: Vec<String> = self.files().into_iter().map(|f| f.rel).collect();
+            let facts = pw_index::rust_facts(&self.dir, &rels).unwrap();
+            membership(acf, &reg, &self.files(), false, Some(&facts), previous)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn items_resolve_exactly_and_calls_cross_declared_stitches() {
+        let fx = Fixture::new(
+            "calls",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        assert!(m.pack.as_deref().is_some_and(|p| p.starts_with("rust ")));
+        assert_eq!(
+            m.crates
+                .iter()
+                .map(|c| (c.name.as_str(), c.owner.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "sys.a"), ("b", "sys.b")]
+        );
+        let s = &m.symbols[0];
+        assert!(
+            matches!(&s.status, SymbolStatus::Resolved { file, line: 1 } if file == "crates/b/src/lib.rs"),
+            "{s:?}"
+        );
+        let call = |to: &str| m.calls.iter().find(|c| c.to == to).unwrap();
+        assert_eq!(
+            call("b::write").stitch.as_deref(),
+            Some("stitch.b.write.a"),
+            "the call is the declared Stitch"
+        );
+        let secret = call("b::secret");
+        assert!(
+            secret.stitch.is_none() && !secret.declared_by.is_empty(),
+            "covered by the boundary, not a named Stitch"
+        );
+        assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+    }
+
+    #[test]
+    fn an_item_selector_carves_a_function_out_of_its_file() {
+        let fx = Fixture::new(
+            "carve",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let m = fx.membership(
+            &Fixture::acf(Some("crates/a/src/lib.rs#helper")),
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            m.entity_owner["a::helper"], "sys.b",
+            "the selector beats the file pattern"
+        );
+        assert_eq!(m.entity_owner["a::run"], "sys.a");
+        assert_eq!(m.carved.len(), 1);
+        assert!(m
+            .calls
+            .iter()
+            .any(|c| c.from == "a::run" && c.to == "a::helper" && c.provider == "sys.b"));
+        assert!(m
+            .bindings
+            .contains_key("selector:sys.b:crates/a/src/lib.rs#helper"));
+    }
+
+    #[test]
+    fn a_renamed_symbol_is_lost_with_a_candidate_and_a_copy_is_ambiguous() {
+        let acf = Fixture::acf(None);
+        let before = Fixture::new(
+            "rename0",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let previous = before.membership(&acf, &BTreeMap::new()).bindings;
+        drop(before);
+        // Renamed, same body: the old name binds to nothing, the new one is the candidate.
+        let renamed = Fixture::new(
+            "rename1",
+            "pub fn put_record(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let m = renamed.membership(&acf, &previous);
+        assert!(matches!(m.symbols[0].status, SymbolStatus::Missing));
+        let lost = &m.lost[0];
+        assert_eq!(
+            (lost.key.as_str(), lost.verdict.as_str()),
+            ("symbol:stitch.b.write.a", "probable rename or move")
+        );
+        assert_eq!(lost.candidates, ["b::put_record"]);
+        let d = diagnostics(&m);
+        assert!(
+            d.iter()
+                .any(|d| d.rule == "stitch.symbol-resolves" && d.message.contains("b::put_record")),
+            "{d:#?}"
+        );
+        drop(renamed);
+        // Two identical copies: equal hashes prove equal content, not lineage.
+        let copied = Fixture::new("rename2", "pub fn put_a(x: u8) -> u8 { x + 1 }\npub fn put_b(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n");
+        let m = copied.membership(&acf, &previous);
+        assert_eq!(m.lost[0].verdict, "ambiguous");
+        assert_eq!(m.lost[0].candidates.len(), 2);
+        drop(copied);
+        // A body edit under the same name keeps the binding.
+        let edited = Fixture::new(
+            "rename3",
+            "pub fn write(x: u8) -> u8 { x * 2 }\npub fn secret() {}\n",
+        );
+        let m = edited.membership(&acf, &previous);
+        assert!(m.lost.is_empty() && matches!(m.symbols[0].status, SymbolStatus::Resolved { .. }));
+    }
+
+    #[test]
+    fn patchwork_with_the_rust_pack_resolves_every_symbol_and_call() {
+        let (acf, reg, files) = patchwork();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+        let facts = pw_index::rust_facts(&root, &rels).unwrap();
+        let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
+        assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+        assert!(
+            m.calls
+                .iter()
+                .any(|c| c.to == "pw_isolate::plan" && c.stitch.is_some()),
+            "call-level Stitches"
+        );
+        assert!(m.calls.len() > 50);
+    }
+
     #[test]
     fn patchwork_maps_every_source_file_and_declares_every_crossing() {
         let (acf, reg, files) = patchwork();
-        let m = membership(&acf, &reg, &files, false);
+        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
         // The most specific glob wins: sys.isolate's exact path over sys.verify's `proofs/**`.
         assert!(
@@ -684,7 +1326,7 @@ mod tests {
     #[test]
     fn references_find_a_stitch_symbol_in_its_caller_code() {
         let (acf, reg, files) = patchwork();
-        let m = membership(&acf, &reg, &files, false);
+        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cli: BTreeSet<String> = ["sys.cli".to_owned()].into();
         // `pw_isolate::plan` (stitch.isolate.plan.cli) is called from the CLI.
@@ -707,7 +1349,7 @@ mod tests {
         let (mut acf, reg, files) = patchwork();
         acf.blocks
             .retain(|b| b.id != "stitch.core.endpoints.isolate");
-        let m = membership(&acf, &reg, &files, false);
+        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let d = diagnostics(&m);
         assert!(
             d.iter()
@@ -728,7 +1370,7 @@ mod tests {
     #[test]
     fn external_packages_are_crossings_mapped_by_external_systems() {
         let (mut acf, reg, files) = patchwork();
-        let m = membership(&acf, &reg, &files, false);
+        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let serde = m
             .externals
             .iter()
@@ -756,7 +1398,14 @@ mod tests {
         for b in &mut acf.blocks {
             b.fields.remove("packages");
         }
-        let d = diagnostics(&membership(&acf, &reg, &files, false));
+        let d = diagnostics(&membership(
+            &acf,
+            &reg,
+            &files,
+            false,
+            None,
+            &BTreeMap::new(),
+        ));
         let serde: Vec<_> = d
             .iter()
             .filter(|d| d.rule == "external.mapped" && d.subject == "cargo:serde")

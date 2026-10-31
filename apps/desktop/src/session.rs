@@ -132,6 +132,8 @@ pub struct Session {
     pub island_view: Option<pw_render::view::IslandView>,
     /// The open ACF's Systems mapped onto the primary roots' files (when it declares `paths`).
     pub membership: Option<pw_isolate::code::Membership>,
+    /// The Rust language pack's facts for the open ACF's Work Space (exact call sites).
+    pub facts: std::cell::RefCell<Option<pw_index::Facts>>,
     /// Per island of `island_plan`: its files, crates and undeclared crossings.
     pub island_code: Vec<pw_isolate::code::IslandCode>,
     /// Code tabs in the center lane, and the active one (`None`: the render window).
@@ -205,6 +207,7 @@ impl Session {
             island_plan: None,
             island_view: None,
             membership: None,
+            facts: Default::default(),
             island_code: vec![],
             code_tabs: vec![],
             active_code: None,
@@ -261,8 +264,19 @@ impl Session {
                     pw_isolate::island(acf, reg, &[c.as_str()])
                         .into_iter()
                         .collect();
-                let short = symbol.rsplit("::").next().unwrap_or(symbol);
-                pw_isolate::code::references(m, root, &ids, short, 30)
+                match self.facts.borrow().as_ref() {
+                    // Exact: references resolved to this item, from the caller's functions.
+                    Some(f) => {
+                        let mut sites = pw_isolate::code::call_sites(m, f, &ids, symbol);
+                        let cut = sites.len() > 30;
+                        sites.truncate(30);
+                        (sites, cut)
+                    }
+                    None => {
+                        let short = symbol.rsplit("::").next().unwrap_or(symbol);
+                        pw_isolate::code::references(m, root, &ids, short, 30)
+                    }
+                }
             }
             _ => (vec![], false),
         };
@@ -530,12 +544,24 @@ impl Session {
                 abs: f.abs,
             })
             .collect();
-        Some(pw_isolate::code::membership(
+        let root = self.roots.first()?;
+        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+        let facts = pw_index::rust_facts(root, &rels).ok();
+        let previous = pw_index::load_bindings(root);
+        let m = pw_isolate::code::membership(
             acf,
             &self.loaded.registry,
             &files,
             truncated,
-        ))
+            facts.as_ref(),
+            &previous,
+        );
+        if facts.is_some() {
+            let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
+            let _ = pw_index::save_bindings(root, &m.bindings, &lost);
+        }
+        self.facts.replace(facts);
+        Some(m)
     }
 
     fn profile(&self) -> Option<&pw_plugins::RegisteredProfile> {
@@ -1507,9 +1533,11 @@ mod tests {
         let p = s.open_location(&def, Some(12));
         assert_eq!(s.code_tabs.len(), 1);
         assert!(p["@editor"].contains(r#""line":12"#));
-        // A planned Stitch has no definition to view.
+        // A planned Stitch has no definition to view (its built siblings in the same direction,
+        // listed after it, do).
         let p = s.select("stitch.index.query.cli");
-        assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
+        let this = p["details"].split("more in this direction").next().unwrap();
+        assert!(this.contains("Planned") && !this.contains("View Definition"));
     }
 
     #[test]
@@ -1657,6 +1685,8 @@ mod tests {
         let run = pw_run::Run {
             id: "20261031-000000".into(),
             revision: "abc".into(),
+            snapshot: "s".into(),
+            toolchain: vec![],
             acf: path.to_string_lossy().into_owned(),
             systems: vec![],
             suites: vec![],
@@ -1736,7 +1766,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("19 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("26 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")

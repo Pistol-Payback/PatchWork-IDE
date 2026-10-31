@@ -62,9 +62,18 @@ block names its implementation in `symbol` and may be `status: "planned"`.
 | `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in a primary root is owned by a System. |
 | `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
 | `stitch.symbol-resolves` | A Stitch's `symbol` is defined in its owner's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
+| `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
 | `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch owned by A (or a sub-System) and called by B (or a sub-System). |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. |
 
+- **Item selectors** (with a language pack, ADR 0009): `crates/x/src/lib.rs#helper` (items named
+  `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`
+  (a qualified item). They beat file patterns; methods follow their type and module contents
+  their module. A file keeps one owner; a selector *carves* an item out of it.
+- **Exact symbols and call crossings** (with a pack): a Stitch `symbol` resolves to the exact item,
+  re-exports followed. Every resolved reference from one System's function to another System's
+  item is a call crossing; `stitch.crossing-declared` applies to it as to crate dependencies, and
+  the crossing records the Stitch whose symbol it is, when one is.
 - Globs: `*` and `?` within a segment, `**` across segments; relative to the primary root.
   Globs matching nothing are reported as `emptyGlobs` (Systems not built yet), not violations.
 - **Analysis tier `syntax`:** dependencies come from Cargo manifests (`[dependencies]` and

@@ -199,7 +199,7 @@ pub fn run(
             }
             let flaky = t.passed > 0;
             let (file, line, system) = match panic_location(&t.failure) {
-                Some((f, l)) => match ctx.system_of_file(&f, &opts.root) {
+                Some((f, l)) => match ctx.system_of_location(&f, Some(l), &opts.root) {
                     Some((sys, rel)) => (Some(rel), Some(l), sys),
                     None => (Some(f), Some(l), c.owner.clone()),
                 },
