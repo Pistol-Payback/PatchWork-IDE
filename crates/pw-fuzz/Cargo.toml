@@ -1,0 +1,11 @@
+[package]
+name = "pw-fuzz"
+description = "PatchWork structured fuzzing: layout trees over bytes (fixed spans, holes, repeats, choices, derived framing), generation, mutation, shrinking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

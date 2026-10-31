@@ -24,7 +24,7 @@ use pw_store::workspace::Workspace;
 use pw_ui::details::Tab;
 use pw_ui::Patch;
 use session::{LeftPanel, MainTab, Session};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 struct App {
     session: Arc<Mutex<Session>>,
@@ -136,6 +136,7 @@ fn left_panel(app: Cmd, panel: String) -> Out {
         "types" => LeftPanel::Types,
         "profiles" => LeftPanel::Profiles,
         "isolation" => LeftPanel::Isolation,
+        "runs" => LeftPanel::Runs,
         _ => return Err("unknown panel".into()),
     };
     Ok(with(&app, |s| s.set_left(p)))
@@ -154,6 +155,65 @@ fn main_tab(app: Cmd, tab: String) -> Out {
 }
 
 /// The render lane's rectangle in CSS px; the child window follows it (hidden at zero size).
+#[tauri::command]
+fn run_toggle_suite(app: Cmd, suite: String) -> Out {
+    let s = pw_run::Suite::parse(&suite).ok_or("unknown suite")?;
+    Ok(with(&app, |x| x.toggle_suite(s)))
+}
+
+/// Start a run in the background; progress and the result arrive as `patch` events.
+#[tauri::command]
+fn start_run(app: Cmd, handle: tauri::AppHandle) -> Out {
+    let session = app.session.clone();
+    let (opts, ws) = {
+        let mut s = session.lock().unwrap();
+        if s.running {
+            return Ok(Patch::new());
+        }
+        let Some(opts) = s.run_options() else {
+            return Err("no primary root to run in".into());
+        };
+        s.running = true;
+        s.run_log = vec![format!(
+            "starting: {}",
+            opts.suites
+                .iter()
+                .map(|x| x.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )];
+        (opts, s.ws.clone())
+    };
+    std::thread::spawn(move || {
+        let result = pw_run::run(&opts, &ws, &mut |line| {
+            let p = {
+                let mut s = session.lock().unwrap();
+                s.run_log.push(line.to_owned());
+                s.patch_run_progress()
+            };
+            let _ = handle.emit("patch", p);
+        });
+        let p = {
+            let mut s = session.lock().unwrap();
+            s.running = false;
+            match result {
+                Ok(run) => {
+                    s.notice = Some(format!(
+                        "Run {} finished: {} findings",
+                        run.id,
+                        run.findings.len()
+                    ));
+                    s.set_run(Some(run));
+                }
+                Err(e) => s.last_error = Some(format!("run failed: {e}")),
+            }
+            s.patch_all()
+        };
+        let _ = handle.emit("patch", p);
+    });
+    Ok(with(&app, |s| s.patch_run_progress()))
+}
+
 #[tauri::command]
 fn activate_tab(app: Cmd, path: Option<PathBuf>) -> Out {
     Ok(with(&app, |s| s.activate_tab(path.as_deref())))
@@ -267,6 +327,8 @@ fn main() {
             open_path,
             left_panel,
             main_tab,
+            run_toggle_suite,
+            start_run,
             activate_tab,
             close_tab,
             editor_dirty,

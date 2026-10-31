@@ -1,0 +1,16 @@
+[package]
+name = "pw-fuzz-targets"
+description = "PatchWork's own structured fuzz targets: serve requests, globs, Cargo manifests, ACF documents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-fuzz.workspace = true
+pw-serve.workspace = true
+pw-isolate.workspace = true
+pw-core.workspace = true
+pw-plugins.workspace = true
+pw-store.workspace = true
+serde_json.workspace = true

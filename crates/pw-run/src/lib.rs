@@ -1,0 +1,530 @@
+//! Runs (ADR 0008): evidence about Systems from real executions. A run takes a selection of
+//! Systems and suites, executes them against the primary root, maps every result back to a
+//! System (and Stitch, where one applies) through code membership, computes per-System
+//! statistics, rolls them up the System tree (a Bend kernel, checked by a Rust mirror) and
+//! stores everything under `.patchwork/runs/<id>/run.json`.
+//!
+//! Suites:
+//! - [`tests`] — each System's crates' tests, repeated; failures and flaky tests (reliability).
+//! - [`fuzz`] — structured fuzz targets (`pw-fuzz-targets`), one process per target.
+//! - [`zap`] — ZAP's Automation Framework against `patchwork serve` (OpenAPI import, passive
+//!   and active scan).
+//! - [`faults`] — fault injection at `patchwork serve`'s outbound Stitches (reliability).
+
+pub mod faults;
+pub mod fuzz;
+pub mod stats;
+pub mod tests;
+pub mod zap;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use pw_core::acf::ConceptFile;
+use pw_core::registry::{Registry, Role as LinkRole};
+use pw_isolate::code::Membership;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Suite {
+    Tests,
+    Fuzz,
+    Zap,
+    Faults,
+}
+
+impl Suite {
+    pub const ALL: [Suite; 4] = [Suite::Tests, Suite::Fuzz, Suite::Zap, Suite::Faults];
+    pub fn parse(s: &str) -> Option<Suite> {
+        match s {
+            "tests" => Some(Suite::Tests),
+            "fuzz" => Some(Suite::Fuzz),
+            "zap" => Some(Suite::Zap),
+            "faults" => Some(Suite::Faults),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Suite::Tests => "tests",
+            Suite::Fuzz => "fuzz",
+            Suite::Zap => "zap",
+            Suite::Faults => "faults",
+        }
+    }
+}
+
+/// One problem found by a run, on the System (and Stitch) it belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Finding {
+    pub suite: Suite,
+    pub system: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitch: Option<String>,
+    pub severity: Severity,
+    pub title: String,
+    pub detail: String,
+    /// Root-relative file and 1-based line, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SuiteResult {
+    pub suite: Suite,
+    /// `ran`, `skipped` (with `note`), or `failed` (the suite itself could not run).
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub seconds: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Primary root holding the code (and `Cargo.toml`).
+    pub root: PathBuf,
+    pub acf_path: PathBuf,
+    pub plugin_dirs: Vec<PathBuf>,
+    /// Systems to run (with their sub-Systems); empty = every System with code.
+    pub systems: Vec<String>,
+    pub suites: Vec<Suite>,
+    /// Test repetitions (reliability).
+    pub repeat: usize,
+    pub fuzz_seconds: f64,
+    pub zap_minutes: u32,
+    /// `zap.bat` / `zap.sh`; `None` = `PW_ZAP` or the default install location.
+    pub zap: Option<PathBuf>,
+    /// Cargo target directory for run builds (kept apart from development builds).
+    pub target_dir: PathBuf,
+    /// Where runs are stored.
+    pub runs_dir: PathBuf,
+}
+
+/// A path without the Windows verbatim prefix (`\\?\`), which external tools such as Java
+/// reject.
+pub fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
+    }
+}
+
+impl Options {
+    pub fn new(root: &Path, acf_path: &Path, plugin_dirs: Vec<PathBuf>) -> Options {
+        let root = plain(root);
+        Options {
+            acf_path: plain(acf_path),
+            plugin_dirs: plugin_dirs.iter().map(|d| plain(d)).collect(),
+            systems: vec![],
+            suites: Suite::ALL.to_vec(),
+            repeat: 5,
+            fuzz_seconds: 10.0,
+            zap_minutes: 3,
+            zap: None,
+            target_dir: root.join("target/patchwork-run"),
+            runs_dir: root.join(".patchwork/runs"),
+            root,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: String,
+    /// The git commit the run ran against, `+dirty` when the working tree had changes
+    /// (`evidence.revision-stamped`); `unknown` outside git.
+    #[serde(default)]
+    pub revision: String,
+    pub acf: String,
+    pub systems: Vec<String>,
+    pub suites: Vec<SuiteResult>,
+    pub findings: Vec<Finding>,
+    /// Per System, its own evidence.
+    pub stats: Vec<stats::SystemStats>,
+    /// Per System, its subtree's totals (what the graph shows at each level).
+    pub rollup: Vec<stats::Rollup>,
+    /// `bend` when the Bend kernel produced the roll-up and the Rust mirror agreed.
+    pub rollup_engine: String,
+    pub seconds: f64,
+}
+
+impl Run {
+    /// Findings on `id` or any block it contains.
+    pub fn findings_under<'a>(
+        &'a self,
+        ids: &'a BTreeSet<String>,
+    ) -> impl Iterator<Item = &'a Finding> {
+        self.findings.iter().filter(|f| ids.contains(&f.system))
+    }
+    pub fn rollup_of(&self, id: &str) -> Option<&stats::Rollup> {
+        self.rollup.iter().find(|r| r.system == id)
+    }
+}
+
+/// What every suite needs: the ACF, registry, code membership and the System tree.
+pub struct Context {
+    pub acf: ConceptFile,
+    pub registry: Registry,
+    pub membership: Membership,
+    /// System → direct sub-Systems (forward links between crossing ends, e.g. `subsystems`).
+    pub children: BTreeMap<String, Vec<String>>,
+    pub roots: Vec<String>,
+    /// Selected Systems and everything they contain.
+    pub selected: BTreeSet<String>,
+    /// Root-relative file → owning System.
+    pub owner: BTreeMap<String, String>,
+}
+
+impl Context {
+    pub fn load(opts: &Options, ws: &pw_store::workspace::Workspace) -> Result<Context, String> {
+        let text = std::fs::read_to_string(&opts.acf_path)
+            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+        let acf: ConceptFile =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+        let registry = pw_plugins::load(&opts.plugin_dirs).registry;
+        let (files, truncated) = pw_store::search::list_files(
+            ws,
+            Some(pw_store::workspace::Role::Primary),
+            pw_store::search::MAX_FILES_PER_ROOT,
+        );
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|f| pw_isolate::code::SourceFile {
+                rel: f.rel,
+                abs: f.abs,
+            })
+            .collect();
+        let membership = pw_isolate::code::membership(&acf, &registry, &files, truncated);
+        let systems: BTreeSet<&str> = membership.mappable.iter().map(String::as_str).collect();
+        let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut has_parent = BTreeSet::new();
+        for b in acf
+            .blocks
+            .iter()
+            .filter(|b| systems.contains(b.id.as_str()))
+        {
+            for (label, targets) in &b.links {
+                if registry
+                    .link(&b.ty, label)
+                    .is_some_and(|l| l.role == LinkRole::Forward)
+                {
+                    for t in targets.iter().filter(|t| systems.contains(t.as_str())) {
+                        children.entry(b.id.clone()).or_default().push(t.clone());
+                        has_parent.insert(t.clone());
+                    }
+                }
+            }
+        }
+        let roots = acf
+            .blocks
+            .iter()
+            .filter(|b| systems.contains(b.id.as_str()) && !has_parent.contains(&b.id))
+            .map(|b| b.id.clone())
+            .collect();
+        let mut selected = BTreeSet::new();
+        let picks: Vec<&str> = if opts.systems.is_empty() {
+            systems.iter().copied().collect()
+        } else {
+            opts.systems.iter().map(String::as_str).collect()
+        };
+        for s in picks {
+            selected.extend(
+                pw_isolate::island(&acf, &registry, &[s])
+                    .into_iter()
+                    .filter(|b| systems.contains(b.as_str())),
+            );
+        }
+        let owner = membership
+            .files
+            .iter()
+            .flat_map(|(sys, files)| files.iter().map(move |f| (f.clone(), sys.clone())))
+            .collect();
+        Ok(Context {
+            acf,
+            registry,
+            membership,
+            children,
+            roots,
+            selected,
+            owner,
+        })
+    }
+
+    /// The System owning a file path as a panic or tool reports it (absolute or relative,
+    /// either slash).
+    pub fn system_of_file(&self, file: &str, root: &Path) -> Option<(String, String)> {
+        let norm = file.replace('\\', "/");
+        let norm = norm.trim_start_matches("//?/");
+        let root_s = root.to_string_lossy().replace('\\', "/");
+        let root_s = root_s.trim_start_matches("//?/");
+        let rel = norm
+            .strip_prefix(root_s)
+            .map(|r| r.trim_start_matches('/'))
+            .unwrap_or(norm)
+            .trim_start_matches("./")
+            .to_owned();
+        self.owner.get(&rel).map(|s| (s.clone(), rel))
+    }
+
+    /// Where a Stitch's symbol is defined, when code membership resolved it.
+    pub fn stitch_location(&self, stitch: &str) -> Option<(String, u32)> {
+        self.membership
+            .symbols
+            .iter()
+            .find(|s| s.block == stitch)
+            .and_then(|s| match &s.status {
+                pw_isolate::code::SymbolStatus::Resolved { file, line } => {
+                    Some((file.clone(), *line as u32))
+                }
+                _ => None,
+            })
+    }
+
+    /// Crates owned by selected Systems.
+    pub fn crates(&self) -> Vec<&pw_isolate::code::Crate> {
+        self.membership
+            .crates
+            .iter()
+            .filter(|c| self.selected.contains(&c.owner))
+            .collect()
+    }
+}
+
+/// Run the cargo of the current toolchain in `root` with a separate target directory.
+pub(crate) fn cargo(opts: &Options) -> Command {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.current_dir(&opts.root)
+        .env("CARGO_TARGET_DIR", &opts.target_dir)
+        .env_remove("RUSTFLAGS");
+    c
+}
+
+/// `YYYYMMDD-HHMMSS` (UTC) from the system clock.
+pub fn run_id() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// `git rev-parse HEAD`, plus `+dirty` when tracked files changed.
+pub fn revision(root: &Path) -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    match git(&["rev-parse", "HEAD"]) {
+        Some(head) => {
+            let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
+                .is_some_and(|s| !s.is_empty());
+            if dirty {
+                format!("{head}+dirty")
+            } else {
+                head
+            }
+        }
+        None => "unknown".into(),
+    }
+}
+
+/// Progress lines for a UI or log.
+pub type Progress<'a> = &'a mut dyn FnMut(&str);
+
+/// Execute a run and store it. Suites that cannot run (e.g. ZAP not installed) are recorded
+/// as `skipped` with the reason; nothing is silently left out.
+pub fn run(
+    opts: &Options,
+    ws: &pw_store::workspace::Workspace,
+    progress: Progress,
+) -> Result<Run, String> {
+    let started = Instant::now();
+    let id = run_id();
+    let dir = opts.runs_dir.join(&id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    progress(&format!("run {id}: mapping Systems to code"));
+    let ctx = Context::load(opts, ws)?;
+    let mut findings = Vec::new();
+    let mut suites = Vec::new();
+    let mut raw = stats::Raw::default();
+    for suite in &opts.suites {
+        let t = Instant::now();
+        progress(&format!("{}: starting", suite.name()));
+        let result = match suite {
+            Suite::Tests => tests::run(opts, &ctx, &mut raw, progress),
+            Suite::Fuzz => fuzz::run(opts, &ctx, &dir, &mut raw, progress),
+            Suite::Zap => zap::run(opts, &ctx, &dir, &mut raw, progress),
+            Suite::Faults => faults::run(opts, &ctx, &mut raw, progress),
+        };
+        let (status, note) = match result {
+            Ok(Outcome::Ran(mut f)) => {
+                findings.append(&mut f);
+                ("ran", String::new())
+            }
+            Ok(Outcome::Skipped(why)) => ("skipped", why),
+            Err(e) => ("failed", e),
+        };
+        progress(&format!("{}: {status} {note}", suite.name()));
+        suites.push(SuiteResult {
+            suite: *suite,
+            status: status.into(),
+            note,
+            seconds: t.elapsed().as_secs_f64(),
+        });
+    }
+    let stats = stats::per_system(&ctx, &raw, &findings);
+    let (rollup, engine) = stats::rollup(&ctx, &stats, &dir);
+    let run = Run {
+        id,
+        revision: revision(&opts.root),
+        acf: opts.acf_path.to_string_lossy().into_owned(),
+        systems: ctx.selected.iter().cloned().collect(),
+        suites,
+        findings,
+        stats,
+        rollup,
+        rollup_engine: engine,
+        seconds: started.elapsed().as_secs_f64(),
+    };
+    let json = serde_json::to_string_pretty(&run).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("run.json"), json).map_err(|e| format!("{}: {e}", dir.display()))?;
+    progress(&format!(
+        "run {} stored ({} findings)",
+        run.id,
+        run.findings.len()
+    ));
+    Ok(run)
+}
+
+pub enum Outcome {
+    Ran(Vec<Finding>),
+    Skipped(String),
+}
+
+/// Stored run ids, newest first.
+pub fn list(runs_dir: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(runs_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("run.json").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    ids.reverse();
+    ids
+}
+
+pub fn load(runs_dir: &Path, id: &str) -> Result<Run, String> {
+    let path = runs_dir.join(id).join("run.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn latest(runs_dir: &Path) -> Option<Run> {
+    list(runs_dir)
+        .first()
+        .and_then(|id| load(runs_dir, id).ok())
+}
+
+#[cfg(test)]
+mod tests_lib {
+    use super::*;
+
+    #[test]
+    fn plain_paths_drop_the_verbatim_prefix() {
+        assert_eq!(
+            plain(Path::new(r"\\?\J:\PatchWork")),
+            PathBuf::from(r"J:\PatchWork")
+        );
+        assert_eq!(
+            plain(Path::new(r"\\?\UNC\host\share")),
+            PathBuf::from(r"\\host\share")
+        );
+        assert_eq!(plain(Path::new("a/b")), PathBuf::from("a/b"));
+    }
+
+    #[test]
+    fn run_ids_are_sortable_utc_timestamps() {
+        let id = run_id();
+        assert_eq!(id.len(), 15);
+        assert!(id.starts_with("20") && id.as_bytes()[8] == b'-');
+    }
+
+    #[test]
+    fn context_maps_files_and_selects_subtrees() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let mut opts = Options::new(
+            &root,
+            &root.join("architecture/patchwork.acf"),
+            vec![root.join("plugins")],
+        );
+        opts.systems = vec!["sys.ui".into()];
+        let ws = pw_store::workspace::Workspace::discover(&root);
+        let ctx = Context::load(&opts, &ws).unwrap();
+        assert!(ctx.selected.contains("sys.ui.editor") && !ctx.selected.contains("sys.core"));
+        assert_eq!(ctx.roots, ["sys.patchwork"]);
+        let (sys, rel) = ctx
+            .system_of_file(
+                &root.join("crates/pw-isolate/src/code.rs").to_string_lossy(),
+                &root,
+            )
+            .unwrap();
+        assert_eq!(
+            (sys.as_str(), rel.as_str()),
+            ("sys.isolate", "crates/pw-isolate/src/code.rs")
+        );
+        assert_eq!(
+            ctx.system_of_file("crates\\pw-core\\src\\acf.rs", &root)
+                .unwrap()
+                .0,
+            "sys.core"
+        );
+        let crates: Vec<&str> = ctx.crates().iter().map(|c| c.name.as_str()).collect();
+        assert!(crates.contains(&"patchwork-desktop") && !crates.contains(&"pw-core"));
+    }
+}

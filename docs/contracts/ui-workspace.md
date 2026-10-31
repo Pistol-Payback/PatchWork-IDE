@@ -67,6 +67,20 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
 
+## Runs (ADR 0008)
+
+- **Runs** rail panel (▶): suite toggles (Tests, Fuzz, ZAP, Faults), the scope (the selected
+  Systems, or every System with code), **Run** (in the background; progress in the panel and
+  status bar), and the latest run: suites with status and time, findings by severity.
+- The render window draws the latest run on Systems: a **red** halo and "n errors" for errors,
+  **yellow** for warnings, a thin **green** ring for evidence without problems. A parent shows
+  its subtree's totals, so a problem is visible from the top level down.
+- **Errors** tab in Block Details (Systems with evidence, and Stitches with findings): status
+  line, this System's statistics (pass rate with 95 % CI, run time, fuzz executions, ZAP
+  alerts, fault scenarios), and every finding in the subtree with its suite, location (opens in
+  a code tab) and Stitch.
+- The latest run loads at start from `.patchwork/runs`.
+
 ## Code tabs (center lane)
 
 - The center lane has a document tab strip: the **render window** tab first (labelled with the

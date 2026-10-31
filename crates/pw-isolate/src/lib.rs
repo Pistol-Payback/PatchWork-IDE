@@ -292,8 +292,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            12,
-            "the Workspace Store owns twelve Stitches, all called from outside"
+            17,
+            "the Workspace Store owns seventeen Stitches, all called from outside"
         );
         assert!(ws.outbound.is_empty());
     }

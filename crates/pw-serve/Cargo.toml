@@ -1,0 +1,15 @@
+[package]
+name = "pw-serve"
+description = "PatchWork `serve`: localhost-only, read-only HTTP JSON API over the CLI functions; ZAP scan target with fault points at its Stitches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-core.workspace = true
+pw-plugins.workspace = true
+pw-isolate.workspace = true
+pw-store.workspace = true
+pw-fault.workspace = true
+serde_json.workspace = true

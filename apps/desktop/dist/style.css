@@ -289,3 +289,41 @@ body[data-center="render"] .editor-root { display: none; }
 }
 .status-right { color: var(--text-dim); }
 .iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }
+
+/* Runs (ADR 0008): the Runs panel and each System's Errors tab. */
+.run-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--hairline); }
+.run-suites { align-self: flex-start; }
+.run-scope { font-size: 12px; }
+.run-btn { align-self: flex-start; height: 28px; padding: 0 18px; border-radius: 4px; border: 1px solid var(--color-cream); background: transparent; color: var(--color-cream); cursor: pointer; font-weight: 600; }
+.run-btn:hover:not([disabled]) { background: var(--surface-raised); }
+.run-btn[disabled] { opacity: .5; cursor: default; }
+.run-log { margin: 8px 12px; padding: 8px; border-radius: 4px; background: var(--surface-dark); font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); max-height: 160px; overflow: auto; }
+.run-log.live { border-left: 2px solid var(--color-yellow); }
+.run-live { color: var(--color-yellow); }
+.run-summary { border-bottom: 1px solid var(--hairline); padding-bottom: 6px; }
+.suite-badge { display: inline-block; padding: 0 6px; border-radius: 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; border: 1px solid var(--hairline); color: var(--text-dim); }
+.small { font-size: 11px; }
+.finding { padding: 6px 12px; border-left: 2px solid transparent; border-bottom: 1px solid var(--hairline); }
+.finding.sev-error { border-left-color: var(--color-red); }
+.finding.sev-warning { border-left-color: var(--color-yellow); }
+.finding.sev-info { border-left-color: var(--color-blue); }
+.finding-head { display: flex; gap: 6px; align-items: baseline; }
+.finding .sev { flex: none; font-size: 11px; }
+.sev-error .sev { color: var(--color-red); }
+.sev-warning .sev { color: var(--color-yellow); }
+.sev-info .sev { color: var(--color-blue); }
+.finding-title { font-weight: 600; word-break: break-word; }
+.finding-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 3px 0 0 17px; font-size: 12px; color: var(--text-dim); }
+.finding-meta .dot { color: var(--text-dim); }
+.link.inline { display: inline; width: auto; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-blue); cursor: pointer; font-size: 12px; }
+.link.inline:hover { text-decoration: underline; }
+.finding-detail { margin: 4px 0 0 17px; font-size: 12px; }
+.finding-detail summary { cursor: pointer; color: var(--text-dim); }
+.finding-detail pre { margin: 4px 0 0; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: var(--surface-dark); border-radius: 4px; font-family: var(--font-mono); font-size: 11px; }
+.run-status { margin: 8px 12px; padding: 8px 10px; border-radius: 4px; background: var(--surface-dark); border-left: 3px solid var(--text-dim); }
+.run-status.st-error { border-left-color: var(--color-red); }
+.run-status.st-error b { color: var(--color-red); }
+.run-status.st-warning { border-left-color: var(--color-yellow); }
+.run-status.st-warning b { color: var(--color-yellow); }
+.run-status.st-ok { border-left-color: var(--color-green); }
+.run-status.st-ok b { color: var(--color-green); }

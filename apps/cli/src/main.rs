@@ -117,6 +117,44 @@ enum Command {
         #[command(subcommand)]
         action: SessionCommand,
     },
+    /// Serve a localhost-only, read-only HTTP JSON API over these commands (for agents, and as
+    /// the target of security and reliability runs). Prints one envelope with the URL, then
+    /// serves until stopped; request logs go to stderr. Honours `PW_FAULTS` (fault points).
+    Serve {
+        /// Port on 127.0.0.1 (0 = any free port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Run suites against Systems and store the evidence (ADR 0008): tests (repeated, for
+    /// reliability), structured fuzzing, ZAP against `patchwork serve`, and fault injection at
+    /// its Stitches. Findings land on the System (and Stitch) they belong to; statistics roll
+    /// up the System tree. Progress on stderr; exit 1 when any finding is an error.
+    Run {
+        /// Systems to run, with their sub-Systems (default: every System with code).
+        #[arg(long, value_delimiter = ',')]
+        select: Vec<String>,
+        /// Suites: tests, fuzz, zap, faults.
+        #[arg(long, value_delimiter = ',', default_value = "tests,fuzz,zap,faults")]
+        suites: Vec<String>,
+        /// Test repetitions.
+        #[arg(long, default_value_t = 5)]
+        repeat: usize,
+        /// Seconds per fuzz target.
+        #[arg(long, default_value_t = 10.0)]
+        fuzz_seconds: f64,
+        /// Maximum minutes of ZAP active scanning.
+        #[arg(long, default_value_t = 3)]
+        zap_minutes: u32,
+        /// zap.bat / zap.sh (default: PW_ZAP, then the standard install location).
+        #[arg(long)]
+        zap: Option<PathBuf>,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Stored runs, newest first; with an id, that run's findings and statistics.
+    Runs { id: Option<String> },
     /// The Work Space: its roots (primary: the code being built; reference: read-only material
     /// such as the reference library), with paths, roles and whether each exists.
     Workspace,
@@ -404,6 +442,73 @@ fn run(
                 }
             }
             Ok((true, json!({ "block": id, "children": children })))
+        }
+        Command::Serve { port, file } => {
+            pw_fault::install_from_env()?;
+            let state = pw_serve::State::load(workspace(ws_arg)?, plugin_dirs, &file)?;
+            let listener =
+                pw_serve::bind(port).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
+            let addr = listener.local_addr().map_err(|e| e.to_string())?;
+            emit(
+                "ok",
+                json!({ "url": format!("http://{addr}"), "routes": pw_serve::ROUTES.iter().map(|r| r.path).collect::<Vec<_>>() }),
+            );
+            pw_serve::serve(listener, std::sync::Arc::new(state)).map_err(|e| e.to_string())?;
+            Ok((true, json!({})))
+        }
+        Command::Run {
+            select,
+            suites,
+            repeat,
+            fuzz_seconds,
+            zap_minutes,
+            zap,
+            file,
+        } => {
+            let ws = workspace(ws_arg)?;
+            let root = ws
+                .primary()
+                .next()
+                .ok_or("the Work Space has no primary root")?
+                .path
+                .clone();
+            let mut opts = pw_run::Options::new(
+                &root,
+                &file.canonicalize().unwrap_or(file.clone()),
+                plugin_dirs.to_vec(),
+            );
+            opts.systems = select;
+            opts.suites = suites
+                .iter()
+                .map(|s| {
+                    pw_run::Suite::parse(s)
+                        .ok_or_else(|| format!("unknown suite `{s}` (tests, fuzz, zap, faults)"))
+                })
+                .collect::<Result<_, _>>()?;
+            opts.repeat = repeat;
+            opts.fuzz_seconds = fuzz_seconds;
+            opts.zap_minutes = zap_minutes;
+            opts.zap = zap;
+            let run = pw_run::run(&opts, &ws, &mut |line| eprintln!("[run] {line}"))?;
+            let ok = !run
+                .findings
+                .iter()
+                .any(|f| f.severity == pw_run::Severity::Error);
+            Ok((ok, json!(run)))
+        }
+        Command::Runs { id } => {
+            let ws = workspace(ws_arg)?;
+            let root = ws
+                .primary()
+                .next()
+                .ok_or("the Work Space has no primary root")?
+                .path
+                .clone();
+            let dir = root.join(".patchwork/runs");
+            match id {
+                Some(id) => Ok((true, json!(pw_run::load(&dir, &id)?))),
+                None => Ok((true, json!({ "runs": pw_run::list(&dir) }))),
+            }
         }
         Command::Workspace => {
             let ws = workspace(ws_arg)?;

@@ -115,6 +115,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                             selected: d.selected.as_deref(),
                             multi: &d.selection,
                             island: s.island_view.as_ref(),
+                            status: Some(&s.status_view),
                             hovered: s.hovered.as_ref(),
                         };
                         let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);

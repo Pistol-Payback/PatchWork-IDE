@@ -14,6 +14,7 @@ pub mod explorer;
 pub mod files;
 pub mod isolation;
 pub mod panels;
+pub mod runs;
 pub mod tree;
 
 /// Element id → replacement inner HTML.

@@ -27,6 +27,23 @@ minimise/maximise), `structure` (boundary/dependency rules).
 Verification kinds, strongest first: `proof`, `check`, `statistical`, `test`, `fuzz`,
 `scan`, `review`. Status: `planned`, `passing`, `failing`, `stale`.
 
+## Runs (ADR 0008)
+
+A run executes suites against selected Systems and stores
+`.patchwork/runs/<UTC id>/run.json` (`pw_run::Run`): revision, suites (`ran` / `skipped` /
+`failed` with a note), findings, per-System statistics and the subtree roll-up.
+
+| Rule | Statement |
+|---|---|
+| `runs.revision-stamped` | A run records the git commit it ran against, `+dirty` when tracked files had changes. |
+| `runs.findings-attributed` | Every finding names a System that exists in the ACF (by code membership: the failing file, the crate's owner, the server's owner, the faulted Stitch's caller) and, when one applies, a Stitch. |
+| `runs.nothing-dropped` | A suite that cannot run (tool missing, System not selected, build failure) is recorded as `skipped` or `failed` with its reason. |
+| `runs.rollup-checked` | The Bend roll-up is kept only when the Rust mirror agrees; otherwise the run says the Rust numbers were kept and why. |
+
+Severities: test failing in every run, fuzz panic/hang/abort, ZAP High/Medium, a server that
+does not survive a fault → **error**; flaky test, ZAP Low, an ungraceful but surviving fault
+→ **warning**; ZAP Informational → **info**.
+
 ## Evidence
 
 An Evidence block records one verification run: `{ contract, kind, ref, revision, result,

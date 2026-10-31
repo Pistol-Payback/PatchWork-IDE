@@ -207,6 +207,30 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     wait(900);
     step("06-up", &mut steps);
 
+    // 7. Runs (ADR 0008): inside PatchWork, the latest run's halos on its Systems, the Errors
+    //    tab of the System with the most errors, and the Runs panel.
+    {
+        let mut s = session.lock().unwrap();
+        let mut p = s.enter("sys.patchwork");
+        let worst = s.doc.as_ref().zip(s.run.as_ref()).and_then(|(d, r)| {
+            d.scene
+                .nodes
+                .iter()
+                .filter_map(|n| r.rollup_of(&n.id))
+                .filter(|x| x.errors + x.warnings > 0)
+                .max_by_key(|x| (x.errors, x.warnings))
+                .map(|x| x.system.clone())
+        });
+        if let Some(id) = worst {
+            p.extend(s.select_with(&id, false));
+        }
+        p.extend(s.set_details_tab(pw_ui::details::Tab::Errors));
+        p.extend(s.set_left(crate::session::LeftPanel::Runs));
+        let _ = app.emit("patch", p);
+    }
+    wait(1500);
+    step("07-runs", &mut steps);
+
     let _ = std::fs::write(
         out.join("report.json"),
         serde_json::to_string_pretty(&json!({ "steps": steps })).unwrap(),

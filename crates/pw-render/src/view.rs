@@ -216,7 +216,20 @@ pub struct Highlight<'a> {
     pub hovered: Option<&'a Hit>,
     /// The isolation island for the current selection (ADR 0005), if any.
     pub island: Option<&'a IslandView>,
+    /// Run results per block (ADR 0008): halos on Systems with errors, warnings or evidence.
+    pub status: Option<&'a StatusView>,
 }
+
+/// A block's run status as the window shows it (its subtree's roll-up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Evidence and no problems.
+    Ok,
+    Warning(u32),
+    Error(u32),
+}
+
+pub type StatusView = std::collections::HashMap<String, Status>;
 
 /// What the render window needs from an isolation plan: who is inside, and which crossing
 /// blocks are entry points (inbound) or dependencies (outbound).
@@ -326,6 +339,24 @@ pub fn frame(
                 c
             }
         };
+        let status = hl.status.and_then(|s| s.get(&n.id)).copied();
+        match status {
+            Some(Status::Error(_)) | Some(Status::Warning(_)) => {
+                let c = if matches!(status, Some(Status::Error(_))) {
+                    RED
+                } else {
+                    YELLOW
+                };
+                prims.push(Prim::circle(p, r + 10.0, fade([c[0], c[1], c[2], 0.28])));
+                prims.push(Prim::circle(p, r + 7.0, fade(c)));
+                prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
+            }
+            Some(Status::Ok) => {
+                prims.push(Prim::circle(p, r + 6.0, fade(GREEN)));
+                prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
+            }
+            None => {}
+        }
         if n.enterable {
             prims.push(Prim::circle(
                 p,
@@ -354,6 +385,25 @@ pub fn frame(
             },
             centered: true,
         });
+        let count = match status {
+            Some(Status::Error(n)) => {
+                Some((format!("{n} error{}", if n == 1 { "" } else { "s" }), RED))
+            }
+            Some(Status::Warning(n)) => Some((
+                format!("{n} warning{}", if n == 1 { "" } else { "s" }),
+                YELLOW,
+            )),
+            _ => None,
+        };
+        if let Some((text, color)) = count {
+            labels.push(Label {
+                text,
+                pos: [s[0], s[1] + r + 22.0],
+                size: 11.0,
+                color: fade(color),
+                centered: true,
+            });
+        }
     }
     (prims, labels)
 }
@@ -425,6 +475,25 @@ mod tests {
     }
 
     #[test]
+    fn run_status_draws_halos_and_counts() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let mut status = StatusView::new();
+        status.insert("a".into(), Status::Error(2));
+        status.insert("b".into(), Status::Ok);
+        let hl = Highlight {
+            status: Some(&status),
+            ..Highlight::default()
+        };
+        let (prims, labels) = frame(&s, &pos, cam, &hl);
+        let plain = frame(&s, &pos, cam, &Highlight::default());
+        assert!(prims.len() > plain.0.len(), "halos add rings");
+        assert!(labels
+            .iter()
+            .any(|l| l.text == "2 errors" && l.color == palette::RED));
+    }
+
+    #[test]
     fn frame_highlights_selected_stitch_edge_and_counts_merged() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
@@ -435,6 +504,7 @@ mod tests {
             &Highlight {
                 multi: &[],
                 island: None,
+                status: None,
                 selected: Some("s2"),
                 hovered: None,
             },
@@ -459,6 +529,7 @@ mod tests {
             multi: &multi,
             hovered: None,
             island: Some(&island),
+            status: None,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(

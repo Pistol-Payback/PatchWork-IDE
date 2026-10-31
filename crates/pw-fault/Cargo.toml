@@ -1,0 +1,9 @@
+[package]
+name = "pw-fault"
+description = "PatchWork fault points: deterministic error/panic/delay injection at Stitch call sites for reliability runs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -2634,9 +2634,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "pw-core",
+ "pw-fault",
  "pw-isolate",
  "pw-plugins",
  "pw-render",
+ "pw-run",
+ "pw-serve",
  "pw-store",
  "schemars 0.8.22",
  "serde",
@@ -2651,6 +2654,7 @@ dependencies = [
  "pw-isolate",
  "pw-plugins",
  "pw-render",
+ "pw-run",
  "pw-store",
  "pw-ui",
  "raw-window-handle",
@@ -2878,6 +2882,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-fault"
+version = "0.1.0"
+
+[[package]]
+name = "pw-fuzz"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-fuzz-targets"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-fuzz",
+ "pw-isolate",
+ "pw-plugins",
+ "pw-serve",
+ "pw-store",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-isolate"
 version = "0.1.0"
 dependencies = [
@@ -2914,6 +2943,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-run"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-fault",
+ "pw-isolate",
+ "pw-plugins",
+ "pw-serve",
+ "pw-store",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-serve"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-fault",
+ "pw-isolate",
+ "pw-plugins",
+ "pw-store",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-store"
 version = "0.1.0"
 dependencies = [
@@ -2930,6 +2986,7 @@ dependencies = [
  "pw-isolate",
  "pw-plugins",
  "pw-render",
+ "pw-run",
  "serde_json",
 ]
 

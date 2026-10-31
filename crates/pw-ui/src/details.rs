@@ -17,6 +17,8 @@ pub enum Tab {
     #[default]
     Details,
     Related,
+    /// Run findings and statistics (ADR 0008).
+    Errors,
     Scripts,
 }
 
@@ -26,6 +28,7 @@ impl Tab {
             "connections" => Some(Tab::Connections),
             "details" => Some(Tab::Details),
             "related" => Some(Tab::Related),
+            "errors" => Some(Tab::Errors),
             "scripts" => Some(Tab::Scripts),
             _ => None,
         }
@@ -36,6 +39,7 @@ impl Tab {
             Tab::Connections => "connections",
             Tab::Details => "details",
             Tab::Related => "related",
+            Tab::Errors => "errors",
             Tab::Scripts => "scripts",
         }
     }
@@ -133,21 +137,33 @@ pub fn render(
     selected: Option<&str>,
     tab: Tab,
     related: Option<&Related>,
+    errors: Option<&(usize, String)>,
 ) -> String {
     let Some(b) = selected.and_then(|id| find(acf, id)) else {
         return r#"<div class="panel-empty">Select a block to inspect its details.</div>"#.into();
     };
-    let tab = if tab == Tab::Related && related.is_none() {
-        Tab::Details
-    } else {
-        tab
-    };
+    let tab =
+        if (tab == Tab::Related && related.is_none()) || (tab == Tab::Errors && errors.is_none()) {
+            Tab::Details
+        } else {
+            tab
+        };
     let mut tabs = vec![
         (Tab::Connections, "Connections".to_owned()),
         (Tab::Details, "Details".to_owned()),
     ];
     if let Some(r) = related {
         tabs.push((Tab::Related, r.title.clone()));
+    }
+    if let Some((n, _)) = errors {
+        tabs.push((
+            Tab::Errors,
+            if *n == 0 {
+                "Errors".to_owned()
+            } else {
+                format!("Errors · {n}")
+            },
+        ));
     }
     tabs.push((Tab::Scripts, "Scripts".to_owned()));
     let tabs: String = tabs
@@ -165,6 +181,7 @@ pub fn render(
         Tab::Details => details_tab(acf, reg, b),
         Tab::Related => related_tab(acf, reg, b, related.expect("checked above")),
         Tab::Connections => connections_tab(acf, reg, b),
+        Tab::Errors => errors.map(|(_, body)| body.clone()).unwrap_or_default(),
         Tab::Scripts => r#"<div class="panel-notice">PatchScript actions scoped to this block type appear here once <code>pw-script</code> lands.</div>"#.into(),
     };
     // The tab row is the panel's header (Nif Kit): no title bar above it.
@@ -344,7 +361,7 @@ mod tests {
     #[test]
     fn details_show_fields_and_hide_empty_core_links() {
         let (acf, reg) = fixture();
-        let html = render(&acf, &reg, Some("f"), Tab::Details, None);
+        let html = render(&acf, &reg, Some("f"), Tab::Details, None, None);
         assert!(html.contains("src/main.rs") && html.contains("main.rs"));
         assert!(
             html.contains(r#"<span class="none">None</span>"#),
@@ -354,7 +371,7 @@ mod tests {
             !html.contains(">Children<"),
             "empty inherited core links are hidden"
         );
-        let w = render(&acf, &reg, Some("w"), Tab::Details, None);
+        let w = render(&acf, &reg, Some("w"), Tab::Details, None, None);
         assert!(w.contains("References") && w.contains("link-name"));
     }
 
@@ -366,12 +383,12 @@ mod tests {
             outgoing: vec![],
             incoming: vec![("references".into(), vec!["w".into()])],
         };
-        let html = render(&acf, &reg, Some("f"), Tab::Related, Some(&r));
+        let html = render(&acf, &reg, Some("f"), Tab::Related, Some(&r), None);
         assert!(html.contains(">Stitches<") && html.contains("As references"));
-        let fallback = render(&acf, &reg, Some("f"), Tab::Related, None);
+        let fallback = render(&acf, &reg, Some("f"), Tab::Related, None, None);
         assert!(!fallback.contains(">Stitches<") && fallback.contains("details-tab active"));
-        let conn = render(&acf, &reg, Some("f"), Tab::Connections, None);
+        let conn = render(&acf, &reg, Some("f"), Tab::Connections, None, None);
         assert!(conn.contains("Linked from"));
-        assert!(render(&acf, &reg, None, Tab::Details, None).contains("Select a block"));
+        assert!(render(&acf, &reg, None, Tab::Details, None, None).contains("Select a block"));
     }
 }

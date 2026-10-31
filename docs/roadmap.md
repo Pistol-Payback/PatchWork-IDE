@@ -84,6 +84,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Known gaps
 
+- Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
+  results are attributed per crate, not per Stitch; ZAP scans only `serve`; runs are not yet
+  ACF blocks (isolation V2) and do not stub an island's outbound Stitches (V4). Bend numbers are
+  24-bit, so the roll-up carries counts, not execution totals.
+
 - Code membership (`system.code-owned`, `system.paths-partition`, `stitch.symbol-resolves`,
   `stitch.crossing-declared`) has a Rust check only; no Lean model of file ownership yet.
   It is syntax tier: Cargo manifests and Rust item definitions, no call sites or other

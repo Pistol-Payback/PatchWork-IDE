@@ -26,6 +26,9 @@ Every invocation prints **exactly one** JSON object on stdout
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
 | `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005), and per island its `code` (files, crates, undeclared crossings, unmapped members, external crossings with tier; `analysis: "syntax"`). |
+| `run [--select ids] [--suites tests,fuzz,zap,faults] [--repeat 5] [--fuzz-seconds 10] [--zap-minutes 3] [--zap path] [--file]` | ✅ | Run suites against Systems (ADR 0008); stores `.patchwork/runs/<id>/run.json` and prints the run: suites, findings on Systems/Stitches, statistics, roll-up. Exit 1 when a finding is an error. Progress on stderr. |
+| `runs [id]` | ✅ | Stored run ids (newest first), or one run. |
+| `serve [--port 0] [--file]` | ✅ | Localhost-only, read-only HTTP JSON API over these commands (`/api/openapi.json`, workspace, search, check, plan, blocks). Prints one envelope with the URL, then serves; honours `PW_FAULTS`. |
 | `workspace` | ✅ | The Work Space: name, definition file, roots with role (`primary` / `reference`), path, read-only, exists; problems as violations (ADR 0007). |
 | `search <text…> [--role primary\|reference] [--root a,b] [--paths-only\|--content-only] [--max n]` | ✅ | Bounded path and content search across the project and its reference roots in one query; hits carry `root`, `path`, `line`, `text`; reports `truncated` and `rootsMissing`. |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |

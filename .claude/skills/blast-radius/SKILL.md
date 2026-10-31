@@ -16,6 +16,20 @@ Rules: `docs/contracts/evidence.md` (impact reports), `docs/verification.md`.
 4. Search callers with grep for symbols inside your System.
 5. Write down unknowns (dynamic dispatch, macros, FFI, unindexed languages) in your summary.
 
+## Evidence from runs (ADR 0008)
+
+```bash
+patchwork run --select sys.isolate --suites tests,fuzz      # one System and its sub-Systems
+patchwork run --suites tests --repeat 10                    # reliability: flaky tests
+patchwork runs                                              # stored runs; `patchwork runs <id>`
+```
+
+A run attributes every finding to a System (and Stitch) and stores
+`.patchwork/runs/<id>/run.json`. Before changing a System, read its latest findings and
+statistics (pass rate with Wilson interval, fuzz crashes and hangs, ZAP alerts, fault scenarios
+survived). After changing it, re-run the same suites on it and its callers. Suites that could not
+run are listed as `skipped`/`failed` with the reason — report them, don't read them as passes.
+
 ## Once `patchwork impact` exists
 
 ```bash
@@ -37,6 +51,7 @@ you report.
 
 ```bash
 bend run-rs analysis/bend/reach.bend
+bend run-rs analysis/bend/rollup.bend    # the run roll-up kernel (pw-run generates `main`)
 ```
 
 `run-rs` works everywhere; `run-c`/`run-cu` need gcc/nvcc. Shape kernels as `fold` over a

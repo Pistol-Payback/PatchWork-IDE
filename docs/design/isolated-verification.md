@@ -1,6 +1,6 @@
 # Design (proposed): isolated verification — test, fuzz, scan and prove selected Systems
 
-- **Status:** accepted — [ADR 0005](../decisions/0005-isolated-verification.md); V1 done, V2 next.
+- **Status:** accepted — [ADR 0005](../decisions/0005-isolated-verification.md); V1 done, V2 next. First runs (tests, structured fuzzing, ZAP, fault injection at `serve`'s Stitches) landed early as [ADR 0008](../decisions/0008-runs-and-evidence.md), ahead of sessions-as-ACF.
 - **Date:** 2026-10-31
 - **Inputs:** owner direction (2026-10-31); the two design conversations summarised in
   [`references/design-conversations.md`](../references/design-conversations.md); Nif Kit's

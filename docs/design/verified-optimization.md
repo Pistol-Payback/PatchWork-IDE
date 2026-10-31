@@ -89,7 +89,7 @@ Page                              (template)
    reported per island ([systems-and-stitches](../contracts/systems-and-stitches.md#code-membership)).
 2. Isolation V2–V5: sessions, first runs, stubs at outbound Stitches, fuzz adapters.
 3. Language pack L-phases for Rust: Charon → Aeneas translation of an island.
-4. Fuzz templates (plugin types + an adapter over `arbitrary`/cargo-fuzz).
+4. Fuzz templates: the layout engine is built (`pw-fuzz`, ADR 0008: fixed spans, holes, repeats, choices, derived framing, shrinking); plugin block types for templates and a coverage-guided adapter remain.
 5. A first end-to-end run on a small PatchWork System before an external one like Modfolio's CAS.
 
 ## 7. Open questions

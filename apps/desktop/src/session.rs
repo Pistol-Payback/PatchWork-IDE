@@ -26,6 +26,8 @@ pub enum LeftPanel {
     Profiles,
     /// The island planned from the selection and its boundary (ADR 0005).
     Isolation,
+    /// Runs: tests, fuzzing, ZAP, fault injection; findings per System (ADR 0008).
+    Runs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +131,14 @@ pub struct Session {
     pub active_code: Option<PathBuf>,
     /// A dirty tab whose close was asked once; asking again discards its changes.
     pub close_pending: Option<PathBuf>,
+    /// The latest run (loaded from `.patchwork/runs` at start) and its per-block status for
+    /// the render window.
+    pub run: Option<pw_run::Run>,
+    pub status_view: pw_render::view::StatusView,
+    /// Suites the next run includes, and a run in progress with its log.
+    pub run_suites: Vec<pw_run::Suite>,
+    pub running: bool,
+    pub run_log: Vec<String>,
     pub last_error: Option<String>,
 }
 
@@ -162,7 +172,7 @@ impl Session {
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
-        Session {
+        let mut s = Session {
             explorer_roots: explorer_roots(&ws),
             ws,
             roots: roots.clone(),
@@ -191,8 +201,118 @@ impl Session {
             code_tabs: vec![],
             active_code: None,
             close_pending: None,
+            run: None,
+            status_view: Default::default(),
+            run_suites: pw_run::Suite::ALL.to_vec(),
+            running: false,
+            run_log: vec![],
             last_error,
+        };
+        let latest = s.runs_dir().and_then(|d| pw_run::latest(&d));
+        s.set_run(latest);
+        s
+    }
+
+    /// Where runs are stored: `.patchwork/runs` in the first primary root.
+    pub fn runs_dir(&self) -> Option<PathBuf> {
+        self.roots
+            .first()
+            .map(|r| pw_run::plain(r).join(".patchwork/runs"))
+    }
+
+    /// Show a run: its roll-up becomes the render window's halos and the Errors tabs.
+    pub fn set_run(&mut self, run: Option<pw_run::Run>) {
+        use pw_render::view::Status;
+        self.status_view = run
+            .iter()
+            .flat_map(|r| &r.rollup)
+            .filter_map(|r| {
+                let s = match r.status() {
+                    "error" => Status::Error(r.errors),
+                    "warning" => Status::Warning(r.warnings),
+                    "ok" => Status::Ok,
+                    _ => return None,
+                };
+                Some((r.system.clone(), s))
+            })
+            .collect();
+        self.run = run;
+    }
+
+    /// Options for the next run: the selected Systems (all when none), the open ACF.
+    pub fn run_options(&self) -> Option<pw_run::Options> {
+        let root = self.roots.first()?;
+        let acf = self
+            .doc
+            .as_ref()
+            .map(|d| d.path.clone())
+            .unwrap_or_else(|| root.join("architecture/patchwork.acf"));
+        let mut opts = pw_run::Options::new(root, &acf, self.plugin_dirs.clone());
+        opts.suites = self.run_suites.clone();
+        opts.systems = self.run_scope();
+        Some(opts)
+    }
+
+    /// Selected blocks that are Systems with code (ends of crossings); empty = everything.
+    pub fn run_scope(&self) -> Vec<String> {
+        let Some(d) = &self.doc else { return vec![] };
+        d.selection
+            .iter()
+            .filter(|id| {
+                d.acf
+                    .blocks
+                    .iter()
+                    .any(|b| &b.id == *id && self.loaded.registry.is_endpoint_target(&b.ty))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn toggle_suite(&mut self, suite: pw_run::Suite) -> Patch {
+        if let Some(i) = self.run_suites.iter().position(|s| *s == suite) {
+            self.run_suites.remove(i);
+        } else {
+            self.run_suites.push(suite);
+            self.run_suites
+                .sort_by_key(|s| pw_run::Suite::ALL.iter().position(|a| a == s));
         }
+        let mut p = Patch::new();
+        p.insert("left", self.left_body());
+        p
+    }
+
+    fn runs_html(&self) -> String {
+        let root = self
+            .roots
+            .first()
+            .map(|r| pw_run::plain(r))
+            .unwrap_or_default();
+        let scope = self.run_scope();
+        let state = pw_ui::runs::PanelState {
+            suites: &self.run_suites,
+            running: self.running,
+            log: &self.run_log,
+            scope: &scope,
+            repeat: 5,
+            fuzz_seconds: 10.0,
+            zap_minutes: 3,
+        };
+        pw_ui::runs::panel(
+            self.doc.as_ref().map(|d| &d.acf),
+            self.run.as_ref(),
+            &state,
+            &root,
+        )
+    }
+
+    /// Patch after run progress: the Runs panel (when shown) and the status bar.
+    pub fn patch_run_progress(&self) -> Patch {
+        let mut p = Patch::new();
+        if self.left == LeftPanel::Runs {
+            p.insert("left", self.left_body());
+        }
+        p.insert("status", self.status_html());
+        p
     }
 
     /// Reload plugins and rescan files (header refresh button).
@@ -851,6 +971,12 @@ impl Session {
             (LeftPanel::Types, "◇", "Block types", "types"),
             (LeftPanel::Profiles, "◎", "Render profiles", "profiles"),
             (LeftPanel::Isolation, "⊘", "Isolation", "isolation"),
+            (
+                LeftPanel::Runs,
+                "▶",
+                "Runs: tests, fuzzing, ZAP, faults",
+                "runs",
+            ),
         ]
         .iter()
         .map(|(p, icon, title, id)| {
@@ -876,6 +1002,7 @@ impl Session {
             LeftPanel::Types => r#"<div class="lane-title">Block types</div>"#.into(),
             LeftPanel::Profiles => r#"<div class="lane-title">Render profiles</div>"#.into(),
             LeftPanel::Isolation => r#"<div class="lane-title">Isolation</div>"#.into(),
+            LeftPanel::Runs => r#"<div class="lane-title">Runs</div>"#.into(),
         }
     }
 
@@ -909,6 +1036,7 @@ impl Session {
                     pw_ui::explorer::render_search(&hits, r.truncated, active)
                 }
             }
+            LeftPanel::Runs => self.runs_html(),
             LeftPanel::Isolation => pw_ui::isolation::render(
                 self.doc.as_ref().map(|d| &d.acf),
                 self.island_plan.as_ref(),
@@ -975,12 +1103,29 @@ impl Session {
                     .and_then(|(id, p)| {
                         scene::related(&d.acf, &self.loaded.registry, &p.profile, id)
                     });
+                let errors = d
+                    .selected
+                    .as_deref()
+                    .zip(self.run.as_ref())
+                    .and_then(|(id, run)| {
+                        let ids: std::collections::BTreeSet<String> =
+                            pw_isolate::island(&d.acf, &self.loaded.registry, &[id])
+                                .into_iter()
+                                .collect();
+                        let root = self
+                            .roots
+                            .first()
+                            .map(|r| pw_run::plain(r))
+                            .unwrap_or_default();
+                        pw_ui::runs::errors_tab(&d.acf, run, id, &ids, &root)
+                    });
                 pw_ui::details::render(
                     &d.acf,
                     &self.loaded.registry,
                     d.selected.as_deref(),
                     self.details_tab,
                     related.as_ref(),
+                    errors.as_ref(),
                 )
             }
         }
@@ -1022,6 +1167,12 @@ impl Session {
     }
 
     fn status_html(&self) -> String {
+        if self.running {
+            return format!(
+                r#"<span class="run-live">▶ {}</span>"#,
+                esc(self.run_log.last().map_or("Running…", String::as_str))
+            );
+        }
         if let Some(e) = &self.last_error {
             return format!(r#"<span class="warn">{}</span>"#, esc(e));
         }
@@ -1077,6 +1228,87 @@ mod tests {
     }
 
     #[test]
+    fn a_run_highlights_problem_systems_and_fills_their_errors_tab() {
+        use pw_render::view::Status;
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        let rollup = |system: &str, errors: u32| pw_run::stats::Rollup {
+            system: system.into(),
+            errors,
+            warnings: 0,
+            infos: 0,
+            runs: 5,
+            passed_runs: 5,
+            crashes: errors,
+            alerts: 0,
+            fault_failures: 0,
+            evidence: 6,
+        };
+        let run = pw_run::Run {
+            id: "20261031-000000".into(),
+            revision: "abc".into(),
+            acf: path.to_string_lossy().into_owned(),
+            systems: vec![],
+            suites: vec![],
+            findings: vec![pw_run::Finding {
+                suite: pw_run::Suite::Fuzz,
+                system: "sys.isolate".into(),
+                stitch: Some("stitch.isolate.glob.fuzz".into()),
+                severity: pw_run::Severity::Error,
+                title: "Hang in fuzz target `isolate.glob`".into(),
+                detail: "one execution ran longer than 2000 ms".into(),
+                file: Some("crates/pw-isolate/src/code.rs".into()),
+                line: Some(129),
+            }],
+            stats: vec![],
+            rollup: vec![
+                rollup("sys.patchwork", 1),
+                rollup("sys.isolate", 1),
+                rollup("sys.core", 0),
+            ],
+            rollup_engine: "bend (checked by the Rust mirror)".into(),
+            seconds: 1.0,
+        };
+        s.set_run(Some(run));
+        assert_eq!(s.status_view.get("sys.isolate"), Some(&Status::Error(1)));
+        assert_eq!(s.status_view.get("sys.core"), Some(&Status::Ok));
+        assert!(
+            !s.status_view.contains_key("sys.ui"),
+            "no evidence, no halo"
+        );
+
+        // The System and its parent get an Errors tab; the finding opens its file.
+        s.enter("sys.patchwork");
+        s.select("sys.isolate");
+        let p = s.set_details_tab(Tab::Errors);
+        assert!(
+            p["details"].contains("Errors · 1") && p["details"].contains("Hang in fuzz target")
+        );
+        assert!(p["details"].contains("crates/pw-isolate/src/code.rs:129"));
+        s.select("sys.patchwork");
+        assert!(
+            s.details_html().contains("Errors · 1"),
+            "parents show their subtree"
+        );
+        s.select("sys.ui");
+        assert!(!s.details_html().contains("Errors"), "no evidence, no tab");
+
+        // The Runs panel lists the finding and the suites to run.
+        let p = s.set_left(LeftPanel::Runs);
+        assert!(
+            p["left"].contains("Hang in fuzz target") && p["left"].contains("Run 20261031-000000")
+        );
+        let p = s.toggle_suite(pw_run::Suite::Zap);
+        assert!(!s.run_suites.contains(&pw_run::Suite::Zap) && p["left"].contains("run-suites"));
+        assert_eq!(
+            s.run_scope(),
+            ["sys.ui"],
+            "the selection scopes the next run"
+        );
+    }
+
+    #[test]
     fn ctrl_click_builds_an_island_and_mode_splits_it() {
         let mut s = session();
         let path = s.roots[0].join("architecture/patchwork.acf");
@@ -1095,7 +1327,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("19 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
@@ -1279,7 +1511,7 @@ mod tests {
         assert_eq!(d.scene.nodes.len(), 1);
 
         s.enter("sys.patchwork");
-        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 14);
+        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 15);
 
         // A System's Stitches are a Block Details tab, not a render-window card.
         s.select("sys.cli");

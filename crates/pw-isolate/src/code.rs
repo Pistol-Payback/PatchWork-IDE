@@ -182,7 +182,7 @@ fn is_source(rel: &str) -> bool {
 
 /// `[package] name` and the names in `[dependencies]` / `[target.*.dependencies]` tables
 /// (dev and build dependencies are not runtime crossings).
-fn cargo_manifest(text: &str) -> (Option<String>, Vec<String>) {
+pub fn cargo_manifest(text: &str) -> (Option<String>, Vec<String>) {
     let (mut section, mut name, mut deps) = (String::new(), None, Vec::new());
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
