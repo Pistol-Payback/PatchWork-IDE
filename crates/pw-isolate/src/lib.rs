@@ -1,0 +1,298 @@
+//! Isolation (ADR 0005, `docs/design/isolated-verification.md`): an **island** is a selection
+//! closed under containment; every **crossing** (a block whose type declares a `provider` and a
+//! `consumer` endpoint link — a Stitch's owner and caller) is classified against it as inbound
+//! (an entry point), outbound (a dependency), internal or external.
+//!
+//! Lean model: `proofs/PatchWorkProofs/Isolation.lean` (`classify`, `inIsland`, partition and
+//! duality theorems). Nothing here knows a concept type by name: endpoints and containment are
+//! block-pack data.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+use pw_core::acf::{Block, ConceptFile};
+use pw_core::registry::{Registry, Role};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// How a multi-selection becomes islands (ADR 0005 decision 2: `together` by default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// One island: the union of the selection. Crossings between selected blocks stay live.
+    #[default]
+    Together,
+    /// One island per selected block.
+    Separately,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "together" => Some(Mode::Together),
+            "separately" => Some(Mode::Separately),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Inbound,
+    Outbound,
+    Internal,
+    External,
+}
+
+/// Lean `Isolation.classify`.
+pub fn classify(provider_in: bool, consumer_in: bool) -> Side {
+    match (provider_in, consumer_in) {
+        (true, false) => Side::Inbound,
+        (false, true) => Side::Outbound,
+        (true, true) => Side::Internal,
+        (false, false) => Side::External,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Crossing {
+    pub block: String,
+    pub provider: String,
+    pub consumer: String,
+    pub side: Side,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandPlan {
+    /// The selected blocks this island was closed from.
+    pub roots: Vec<String>,
+    /// Every block in the island (roots and their forward-link descendants), sorted.
+    pub members: Vec<String>,
+    /// Entry points: provider inside, consumer outside.
+    pub inbound: Vec<Crossing>,
+    /// Dependencies: consumer inside, provider outside. Policies apply here first (V2).
+    pub outbound: Vec<Crossing>,
+    pub internal: Vec<Crossing>,
+    /// Crossings with neither end in the island (not listed).
+    pub external: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub mode: Mode,
+    /// The captured selection, in the order given (`isolate.selection-captured`).
+    pub selection: Vec<String>,
+    /// Selected ids that cannot root an island: unknown, or not the end of any crossing type.
+    pub ignored: Vec<String>,
+    pub islands: Vec<IslandPlan>,
+}
+
+/// Forward-link closure of `roots` (containment), bounded by the number of blocks.
+pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
+    let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut members = BTreeSet::new();
+    let mut queue: VecDeque<&str> = roots
+        .iter()
+        .copied()
+        .filter(|r| by_id.contains_key(r))
+        .collect();
+    while let Some(id) = queue.pop_front() {
+        if members.len() > acf.blocks.len() || !members.insert(id.to_owned()) {
+            continue;
+        }
+        let b = by_id[id];
+        for (label, targets) in &b.links {
+            if reg
+                .link(&b.ty, label)
+                .is_some_and(|l| l.role == Role::Forward)
+            {
+                queue.extend(
+                    targets
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|t| by_id.contains_key(t)),
+                );
+            }
+        }
+    }
+    members
+}
+
+/// Every crossing in the ACF with its provider and consumer ids.
+fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<(String, String, String)> {
+    acf.blocks
+        .iter()
+        .filter_map(|b| {
+            let (p, c) = reg.endpoints(&b.ty)?;
+            let end = |label: &str| b.links.get(label).and_then(|t| t.first()).cloned();
+            Some((b.id.clone(), end(&p.label)?, end(&c.label)?))
+        })
+        .collect()
+}
+
+fn island_plan(
+    acf: &ConceptFile,
+    reg: &Registry,
+    roots: &[&str],
+    all: &[(String, String, String)],
+) -> IslandPlan {
+    let members = island(acf, reg, roots);
+    let (mut inbound, mut outbound, mut internal, mut external) = (vec![], vec![], vec![], 0);
+    for (block, provider, consumer) in all {
+        let side = classify(members.contains(provider), members.contains(consumer));
+        let c = Crossing {
+            block: block.clone(),
+            provider: provider.clone(),
+            consumer: consumer.clone(),
+            side,
+        };
+        match side {
+            Side::Inbound => inbound.push(c),
+            Side::Outbound => outbound.push(c),
+            Side::Internal => internal.push(c),
+            Side::External => external += 1,
+        }
+    }
+    IslandPlan {
+        roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+        members: members.into_iter().collect(),
+        inbound,
+        outbound,
+        internal,
+        external,
+    }
+}
+
+/// Plan the islands for a selection. Only blocks that can be the end of a crossing type (e.g.
+/// Systems) root islands; anything else selected is reported in `ignored`.
+pub fn plan(acf: &ConceptFile, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
+    let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut roots = Vec::new();
+    let mut ignored = Vec::new();
+    for id in selection {
+        match by_id.get(id.as_str()) {
+            Some(b) if reg.is_endpoint_target(&b.ty) => {
+                if !roots.contains(&id.as_str()) {
+                    roots.push(id.as_str());
+                }
+            }
+            _ => ignored.push(id.clone()),
+        }
+    }
+    let all = crossings(acf, reg);
+    let islands = if roots.is_empty() {
+        vec![]
+    } else {
+        match mode {
+            Mode::Together => vec![island_plan(acf, reg, &roots, &all)],
+            Mode::Separately => roots
+                .iter()
+                .map(|r| island_plan(acf, reg, &[r], &all))
+                .collect(),
+        }
+    };
+    Plan {
+        mode,
+        selection: selection.to_vec(),
+        ignored,
+        islands,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn fixture(file: &str) -> (ConceptFile, Registry) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let loaded = pw_plugins::load(&[root.join("plugins"), root.join("examples/plugins")]);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        (serde_json::from_str(&text).unwrap(), loaded.registry)
+    }
+
+    fn ids(cs: &[Crossing]) -> Vec<&str> {
+        cs.iter().map(|c| c.block.as_str()).collect()
+    }
+
+    #[test]
+    fn classify_matches_the_lean_table() {
+        assert_eq!(classify(true, false), Side::Inbound);
+        assert_eq!(classify(false, true), Side::Outbound);
+        assert_eq!(classify(true, true), Side::Internal);
+        assert_eq!(classify(false, false), Side::External);
+    }
+
+    #[test]
+    fn owner_island_sees_an_entry_point_and_caller_island_a_dependency() {
+        let (acf, reg) = fixture("examples/aws-shop.acf");
+        let orders = plan(&acf, &reg, &["sys.orders".into()], Mode::Together);
+        assert_eq!(ids(&orders.islands[0].inbound), ["st.enqueue-order"]);
+        assert!(orders.islands[0].outbound.is_empty());
+        let fulfilment = plan(&acf, &reg, &["sys.fulfilment".into()], Mode::Together);
+        assert_eq!(ids(&fulfilment.islands[0].outbound), ["st.enqueue-order"]);
+    }
+
+    #[test]
+    fn together_keeps_crossings_between_selected_blocks_internal_separately_splits() {
+        let (acf, reg) = fixture("examples/aws-shop.acf");
+        let sel = vec!["sys.orders".into(), "sys.fulfilment".into()];
+        let t = plan(&acf, &reg, &sel, Mode::Together);
+        assert_eq!(t.islands.len(), 1);
+        assert_eq!(ids(&t.islands[0].internal), ["st.enqueue-order"]);
+        let s = plan(&acf, &reg, &sel, Mode::Separately);
+        assert_eq!(s.islands.len(), 2);
+        assert_eq!(ids(&s.islands[0].inbound), ["st.enqueue-order"]);
+        assert_eq!(ids(&s.islands[1].outbound), ["st.enqueue-order"]);
+    }
+
+    #[test]
+    fn islands_close_over_containment_and_ignore_non_endpoints() {
+        let (acf, reg) = fixture("examples/aws-shop.acf");
+        // sys.shop contains both Systems, so the Stitch between them is internal.
+        let p = plan(
+            &acf,
+            &reg,
+            &["sys.shop".into(), "fn.place-order".into(), "nope".into()],
+            Mode::Together,
+        );
+        assert_eq!(p.ignored, ["fn.place-order", "nope"]);
+        let i = &p.islands[0];
+        assert!(
+            i.members.contains(&"sys.orders".to_owned())
+                && i.members.contains(&"sys.fulfilment".to_owned())
+        );
+        assert_eq!(ids(&i.internal), ["st.enqueue-order"]);
+        assert!(i.inbound.is_empty() && i.outbound.is_empty());
+    }
+
+    #[test]
+    fn every_crossing_is_classified_exactly_once() {
+        // Contract isolate.boundary-partition, checked on PatchWork's own architecture.
+        let (acf, reg) = fixture("architecture/patchwork.acf");
+        let total = crossings(&acf, &reg).len();
+        for sel in [
+            vec!["sys.workspace"],
+            vec!["sys.ui", "sys.cli"],
+            vec!["sys.patchwork"],
+        ] {
+            let sel: Vec<String> = sel.into_iter().map(Into::into).collect();
+            let i = &plan(&acf, &reg, &sel, Mode::Together).islands[0];
+            assert_eq!(
+                i.inbound.len() + i.outbound.len() + i.internal.len() + i.external,
+                total
+            );
+        }
+        let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
+        assert_eq!(
+            ws.inbound.len(),
+            6,
+            "the Workspace Store owns six Stitches, all called from outside"
+        );
+        assert!(ws.outbound.is_empty());
+    }
+}

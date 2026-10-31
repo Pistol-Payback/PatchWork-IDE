@@ -209,8 +209,22 @@ pub struct Label {
 /// What the window highlights.
 #[derive(Debug, Clone, Default)]
 pub struct Highlight<'a> {
+    /// The primary selection (last clicked).
     pub selected: Option<&'a str>,
+    /// Every selected block (Nif Kit multi-selection), including the primary.
+    pub multi: &'a [String],
     pub hovered: Option<&'a Hit>,
+    /// The isolation island for the current selection (ADR 0005), if any.
+    pub island: Option<&'a IslandView>,
+}
+
+/// What the render window needs from an isolation plan: who is inside, and which crossing
+/// blocks are entry points (inbound) or dependencies (outbound).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IslandView {
+    pub members: std::collections::HashSet<String>,
+    pub inbound: std::collections::HashSet<String>,
+    pub outbound: std::collections::HashSet<String>,
 }
 
 /// Nif Kit tokens (`tokens.css`) as linear-free sRGB floats.
@@ -220,6 +234,10 @@ pub mod palette {
     pub const YELLOW: [f32; 4] = [0.969, 0.816, 0.427, 1.0];
     pub const CHARCOAL: [f32; 4] = [0.161, 0.161, 0.180, 1.0];
     pub const EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.32];
+    /// Inbound crossings (entry points): Nif Kit green.
+    pub const GREEN: [f32; 4] = [0.482, 0.914, 0.671, 1.0];
+    /// Outbound crossings (dependencies): Nif Kit red.
+    pub const RED: [f32; 4] = [0.953, 0.455, 0.416, 1.0];
     pub const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
 }
 
@@ -241,14 +259,34 @@ pub fn frame(
         };
         let selected = hl.selected.is_some_and(|s| e.blocks.iter().any(|x| x == s));
         let hovered = hl.hovered == Some(&Hit::Edge(k));
+        let crossing =
+            |set: &std::collections::HashSet<String>| e.blocks.iter().any(|x| set.contains(x));
+        let (outbound, inbound) = hl.island.map_or((false, false), |i| {
+            (crossing(&i.outbound), crossing(&i.inbound))
+        });
+        let outside = hl
+            .island
+            .is_some_and(|i| !i.members.contains(&e.from) && !i.members.contains(&e.to));
         let color = if selected {
             YELLOW
         } else if hovered {
             CREAM
+        } else if outbound {
+            RED
+        } else if inbound {
+            GREEN
+        } else if outside {
+            [1.0, 1.0, 1.0, 0.1]
         } else {
             EDGE
         };
-        let width = if selected || hovered { 3.0 } else { 1.5 };
+        let width = if selected || hovered {
+            3.0
+        } else if inbound || outbound {
+            2.5
+        } else {
+            1.5
+        };
         let (p, q) = (positions[a], positions[b]);
         prims.push(Prim::line(p, q, width, color));
         // Direction marker just outside the target node.
@@ -278,13 +316,21 @@ pub fn frame(
     }
     for (i, n) in scene.nodes.iter().enumerate() {
         let p = positions[i];
-        let selected = hl.selected == Some(n.id.as_str());
+        let selected = hl.selected == Some(n.id.as_str()) || hl.multi.contains(&n.id);
         let hovered = hl.hovered == Some(&Hit::Node(i));
+        let dimmed = hl.island.is_some_and(|isl| !isl.members.contains(&n.id));
+        let fade = |c: [f32; 4]| {
+            if dimmed {
+                [c[0], c[1], c[2], c[3] * 0.3]
+            } else {
+                c
+            }
+        };
         if n.enterable {
             prims.push(Prim::circle(
                 p,
                 r + 3.0,
-                if selected { YELLOW } else { CREAM },
+                fade(if selected { YELLOW } else { CREAM }),
             ));
             prims.push(Prim::circle(p, r + 1.5, [0.0, 0.0, 0.0, 1.0]));
         }
@@ -295,13 +341,17 @@ pub fn frame(
         } else {
             BLUE
         };
-        prims.push(Prim::circle(p, r, fill));
+        prims.push(Prim::circle(p, r, fade(fill)));
         let s = cam.to_screen(p);
         labels.push(Label {
             text: n.label.clone(),
             pos: [s[0], s[1] + r + 6.0],
             size: 13.0,
-            color: CREAM,
+            color: if dimmed {
+                [CREAM[0], CREAM[1], CREAM[2], 0.4]
+            } else {
+                CREAM
+            },
             centered: true,
         });
     }
@@ -383,6 +433,8 @@ mod tests {
             &pos,
             cam,
             &Highlight {
+                multi: &[],
+                island: None,
                 selected: Some("s2"),
                 hovered: None,
             },
@@ -390,5 +442,35 @@ mod tests {
         assert_eq!(prims[0].kind, 1);
         assert_eq!(prims[0].color, palette::YELLOW);
         assert!(labels.iter().any(|l| l.text == "×2"));
+    }
+
+    #[test]
+    fn island_colours_crossings_and_dims_outsiders() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let island = IslandView {
+            members: ["a".to_owned()].into(),
+            inbound: Default::default(),
+            outbound: ["s1".to_owned()].into(),
+        };
+        let multi = vec!["a".to_owned()];
+        let hl = Highlight {
+            selected: None,
+            multi: &multi,
+            hovered: None,
+            island: Some(&island),
+        };
+        let (prims, _) = frame(&s, &pos, cam, &hl);
+        assert_eq!(
+            prims[0].color,
+            palette::RED,
+            "edge carrying an outbound crossing"
+        );
+        let nodes: Vec<_> = prims
+            .iter()
+            .filter(|p| p.kind == 0 && p.size > 5.0)
+            .collect();
+        assert_eq!(nodes[0].color, palette::YELLOW, "selected island root");
+        assert!(nodes[1].color[3] < 0.5, "node outside the island is dimmed");
     }
 }

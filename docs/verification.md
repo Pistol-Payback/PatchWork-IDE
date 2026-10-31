@@ -32,7 +32,9 @@ Rules:
   `check_iff` theorem, so the Rust port only has to match a tiny, proved spec.
 - Current theorems (`PatchWorkProofs/SystemGraph.lean`): `Stitch.check_iff`,
   `SystemGraph.check_iff`, `addStitch_wellFormed`, `addSystem_wellFormed`,
-  `removeSystem_wellFormed`.
+  `removeSystem_wellFormed`. (`PatchWorkProofs/Isolation.lean`): `side_*_iff`,
+  `side_exhaustive`, `crosses_iff`, `side_complement`, `selected_in_island`,
+  `island_mono_fuel`, `child_in_island`, `island_mono_sel`.
 
 ## Statistical control-flow analysis — `analysis/`
 

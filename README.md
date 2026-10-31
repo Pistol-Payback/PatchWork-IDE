@@ -44,11 +44,12 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 cargo run -p patchwork-desktop
 ```
 
-Opens the current folder as the Work Space: pick an `.acf` in the explorer (try
+Opens the current folder as the Work Space. The Explorer shows the whole repository; the Concepts
+rail button lists its `.acf` files. Open one (try
 `architecture/patchwork.acf`, PatchWork's own architecture). In the render window: click to
 select, double-click a ringed System to enter it, Backspace to go up, wheel to zoom, drag to pan,
-Home to fit. Clicking a Stitch (an edge, or a row on a System's card) selects it in the Concept
-Tree and shows it in Block Details. Pass folders or an `.acf` to choose the Work Space:
+Home to fit. Clicking a Stitch (an edge, or a row in a System's Stitches tab) selects it in the
+Concept Tree and shows it in Block Details. Pass folders or an `.acf` to choose the Work Space:
 `cargo run -p patchwork-desktop -- path/to/folder`.
 
 ## Quick start (CLI)

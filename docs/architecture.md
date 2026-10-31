@@ -31,6 +31,7 @@ the ACF wins and this page is wrong.
 | `sys.script` | `crates/pw-script` *(planned)* | PatchScript parser, compiler, bounded VM | Run host code |
 | `sys.plugins` | `crates/pw-plugins`, `plugins/` | Manifest validation, discovery, block packs; default concept plugins | Bypass admission |
 | `sys.verify` | `proofs/`, `architecture/contracts/` | Lean model, contracts, evidence ledger | — |
+| `sys.isolate` | `crates/pw-isolate` | Islands of selected blocks and their boundary (inbound / outbound / internal); Lean-mirrored | Run anything (that is `pw-run`, V3) |
 | `sys.render` | `crates/pw-render` | Scene projection, layout, render plugins, picking; wgpu drawing (next) | Touch the DOM |
 | `sys.cli` | `apps/cli` | `patchwork` binary | Hold state between calls |
 | `sys.ui` | `apps/desktop`, `crates/pw-ui` | Tauri shell, session state, Rust-generated HTML fragments; thin JS DOM glue | Compute anything Rust can |

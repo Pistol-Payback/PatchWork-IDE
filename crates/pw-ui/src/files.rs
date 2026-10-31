@@ -1,5 +1,6 @@
-//! Work Space explorer: the ACF files under every root (Nif Kit Work Spaces: many folders from
-//! anywhere on disk, worked on as one). Discovery is bounded; filtering happens here, not in JS.
+//! Concepts panel: the ACF files under every Work Space root (Nif Kit Work Spaces: many folders
+//! from anywhere on disk, worked on as one), one click from the render window. The full file
+//! tree is [`crate::explorer`]. Discovery is bounded; filtering happens here, not in JS.
 
 use std::path::{Path, PathBuf};
 
@@ -96,7 +97,7 @@ pub fn render(files: &[FileEntry], truncated: bool, query: &str, open: Option<&P
         html.push_str(&format!(
             r#"<div class="file-row{active}" title="{}" {}><span class="file-name">{}</span><span class="file-dir">{}</span></div>"#,
             esc(&f.abs.to_string_lossy()),
-            cmd("open_file", json!({ "path": f.abs })),
+            cmd("open_path", json!({ "path": f.abs })),
             esc(name),
             esc(dir)
         ));

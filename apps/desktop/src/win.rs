@@ -22,8 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
-    Down(f32, f32),
-    Up(f32, f32),
+    /// Position and whether Ctrl was held (additive selection).
+    Down(f32, f32, bool),
+    Up(f32, f32, bool),
     Move(f32, f32),
     DoubleClick(f32, f32),
     /// Position (client px) and notches (positive = away from the user).
@@ -33,6 +34,12 @@ pub enum Input {
 
 /// Input queued by the child's window procedure, drained by the render thread.
 pub static INPUT: Mutex<Vec<Input>> = Mutex::new(Vec::new());
+
+/// `MK_CONTROL` in mouse-message `wParam`.
+const MK_CONTROL_BIT: usize = 0x0008;
+/// `MK_LBUTTON | MK_CONTROL`, for posting a Ctrl-click (self-test).
+pub const WP_CTRL_DOWN: usize = 0x0009;
+pub const WP_CTRL_UP: usize = 0x0008;
 
 fn xy(lp: LPARAM) -> (f32, f32) {
     (
@@ -50,7 +57,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetCapture(hwnd);
             }
             let (x, y) = xy(lp);
-            push(Input::Down(x, y));
+            push(Input::Down(x, y, wp.0 & MK_CONTROL_BIT != 0));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -58,7 +65,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = ReleaseCapture();
             }
             let (x, y) = xy(lp);
-            push(Input::Up(x, y));
+            push(Input::Up(x, y, wp.0 & MK_CONTROL_BIT != 0));
             LRESULT(0)
         }
         WM_MOUSEMOVE => {

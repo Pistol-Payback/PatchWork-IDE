@@ -55,6 +55,9 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
 - `distinctLinks`: groups of `one` links whose targets must differ on a block (a Stitch's
   `owner` and `caller`). Inherited.
+- `endpoint: "provider" | "consumer"` on a `one` link marks the block as a **crossing** (a
+  Stitch: owner = provider, caller = consumer). Isolation classifies crossings against an island
+  (ADR 0005). A type with endpoints declares exactly one of each.
 - Packs may reference other packs' types in any order; the registry resolves them as a set.
 
 ### Pack rules (`patchwork plugins`)
@@ -71,6 +74,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |
 | `link.has-targets` | Every link names at least one target type. |
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
+| `link.endpoint-single`, `type.endpoints-paired` | Endpoint links have cardinality `one`; a crossing type has one provider and one consumer. |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.

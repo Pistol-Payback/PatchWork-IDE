@@ -2634,6 +2634,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "pw-core",
+ "pw-isolate",
  "pw-plugins",
  "pw-render",
  "schemars 0.8.22",
@@ -2646,6 +2647,7 @@ name = "patchwork-desktop"
 version = "0.1.0"
 dependencies = [
  "pw-core",
+ "pw-isolate",
  "pw-plugins",
  "pw-render",
  "pw-ui",
@@ -2874,6 +2876,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-isolate"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-plugins",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-plugins"
 version = "0.1.0"
 dependencies = [
@@ -2902,6 +2915,7 @@ name = "pw-ui"
 version = "0.1.0"
 dependencies = [
  "pw-core",
+ "pw-isolate",
  "pw-plugins",
  "pw-render",
  "serde_json",

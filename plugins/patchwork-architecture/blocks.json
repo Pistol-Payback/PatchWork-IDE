@@ -81,7 +81,8 @@
           "role": "back",
           "delete": "back",
           "cardinality": "one",
-          "required": true
+          "required": true,
+          "endpoint": "provider"
         },
         {
           "label": "caller",
@@ -92,7 +93,8 @@
           "role": "back",
           "delete": "back",
           "cardinality": "one",
-          "required": true
+          "required": true,
+          "endpoint": "consumer"
         },
         {
           "label": "implementation",

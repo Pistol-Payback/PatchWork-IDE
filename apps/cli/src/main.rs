@@ -75,6 +75,26 @@ enum Command {
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
+    /// Isolation sessions (ADR 0005): islands of selected blocks and their boundary.
+    Session {
+        #[command(subcommand)]
+        action: SessionCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Plan islands for a selection: members and inbound / outbound / internal crossings.
+    Plan {
+        /// Comma-separated block ids (e.g. `sys.workspace,sys.index`).
+        #[arg(long, value_delimiter = ',', required = true)]
+        select: Vec<String>,
+        /// `together` (one island, default) or `separately` (one per selected block).
+        #[arg(long, default_value = "together")]
+        mode: String,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -299,6 +319,23 @@ fn run(cmd: Command, plugin_dirs: &[PathBuf]) -> Result<(bool, Value), String> {
                 }
             }
             Ok((true, json!({ "block": id, "children": children })))
+        }
+        Command::Session {
+            action: SessionCommand::Plan { select, mode, file },
+        } => {
+            let mode = pw_isolate::Mode::parse(&mode).ok_or_else(|| {
+                format!("unknown mode `{mode}` (expected `together` or `separately`)")
+            })?;
+            let acf: ConceptFile = load(&file)?;
+            let reg = pw_plugins::load(plugin_dirs).registry;
+            let plan = pw_isolate::plan(&acf, &reg, &select, mode);
+            if plan.islands.is_empty() {
+                return Err(format!(
+                    "no selected block can root an island (ignored: {})",
+                    plan.ignored.join(", ")
+                ));
+            }
+            Ok((true, json!(plan)))
         }
         Command::Links { block, file } => {
             let acf: ConceptFile = load(&file)?;

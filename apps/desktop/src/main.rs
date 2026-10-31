@@ -47,20 +47,16 @@ fn refresh(app: Cmd) -> Out {
     Ok(with(&app, |s| s.refresh()))
 }
 
+/// `ctrl`: Ctrl/Cmd-click toggles the block in the multi-selection (Nif Kit selection).
 #[tauri::command]
-fn open_file(app: Cmd, path: PathBuf) -> Out {
-    with(&app, |s| match s.open(&path) {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            s.last_error = Some(e);
-            Ok(s.patch_selection())
-        }
-    })
+fn select_block(app: Cmd, id: String, ctrl: Option<bool>) -> Out {
+    Ok(with(&app, |s| s.select_with(&id, ctrl.unwrap_or(false))))
 }
 
 #[tauri::command]
-fn select_block(app: Cmd, id: String) -> Out {
-    Ok(with(&app, |s| s.select(&id)))
+fn iso_mode(app: Cmd, mode: String) -> Out {
+    let mode = pw_isolate::Mode::parse(&mode).ok_or("unknown isolation mode")?;
+    Ok(with(&app, |s| s.set_iso_mode(mode)))
 }
 
 #[tauri::command]
@@ -106,6 +102,21 @@ fn set_profile(app: Cmd, id: String) -> Out {
 }
 
 #[tauri::command]
+fn explorer_search(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.explorer_search(&query)))
+}
+
+#[tauri::command]
+fn toggle_dir(app: Cmd, path: PathBuf) -> Out {
+    Ok(with(&app, |s| s.toggle_dir(&path)))
+}
+
+#[tauri::command]
+fn open_path(app: Cmd, path: PathBuf) -> Out {
+    Ok(with(&app, |s| s.open_path(&path)))
+}
+
+#[tauri::command]
 fn search_files(app: Cmd, query: String) -> Out {
     Ok(with(&app, |s| s.search(&query)))
 }
@@ -113,9 +124,11 @@ fn search_files(app: Cmd, query: String) -> Out {
 #[tauri::command]
 fn left_panel(app: Cmd, panel: String) -> Out {
     let p = match panel.as_str() {
-        "files" => LeftPanel::Files,
+        "explorer" => LeftPanel::Explorer,
+        "concepts" => LeftPanel::Concepts,
         "types" => LeftPanel::Types,
         "profiles" => LeftPanel::Profiles,
+        "isolation" => LeftPanel::Isolation,
         _ => return Err("unknown panel".into()),
     };
     Ok(with(&app, |s| s.set_left(p)))
@@ -124,7 +137,7 @@ fn left_panel(app: Cmd, panel: String) -> Out {
 #[tauri::command]
 fn main_tab(app: Cmd, tab: String) -> Out {
     let t = match tab.as_str() {
-        "concept" => MainTab::Concept,
+        "workspace" => MainTab::Workspace,
         "scripts" => MainTab::Scripts,
         "plugins" => MainTab::Plugins,
         "settings" => MainTab::Settings,
@@ -194,8 +207,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ui_init,
             refresh,
-            open_file,
             select_block,
+            iso_mode,
             toggle_row,
             tree_search,
             tree_mode,
@@ -205,6 +218,9 @@ fn main() {
             fit_view,
             set_profile,
             search_files,
+            explorer_search,
+            toggle_dir,
+            open_path,
             left_panel,
             main_tab,
             region

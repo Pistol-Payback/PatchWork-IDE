@@ -30,7 +30,7 @@ struct Pointer {
 
 fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
     match input {
-        Input::Down(x, y) => {
+        Input::Down(x, y, _) => {
             *ptr = Pointer {
                 press: Some([x, y]),
                 last: [x, y],
@@ -57,12 +57,12 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
             }
             Patch::new()
         }
-        Input::Up(x, y) => {
+        Input::Up(x, y, ctrl) => {
             let click = ptr.press.is_some() && !ptr.dragging;
             *ptr = Pointer::default();
             if click {
                 let hit = s.hit([x, y]);
-                s.click(hit)
+                s.click_with(hit, ctrl)
             } else {
                 Patch::new()
             }
@@ -105,7 +105,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
         }
         let built = {
             let s = session.lock().unwrap();
-            if s.tab != MainTab::Concept || s.region[2] < 2.0 {
+            if s.tab != MainTab::Workspace || s.region[2] < 2.0 {
                 None
             } else {
                 let size = (s.region[2] as u32, s.region[3] as u32);
@@ -113,6 +113,8 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                     (Some(d), Some(cam)) => {
                         let hl = Highlight {
                             selected: d.selected.as_deref(),
+                            multi: &d.selection,
+                            island: s.island_view.as_ref(),
                             hovered: s.hovered.as_ref(),
                         };
                         let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);

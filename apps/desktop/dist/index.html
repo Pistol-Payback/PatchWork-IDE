@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchWork</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-tab="workspace">
+<header class="app-header">
+  <button class="icon-btn" title="Rescan the Work Space and reload plugins" data-cmd="refresh" data-args="{}">⟳</button>
+  <div class="workspace-select" id="workspace"></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="header-right">
+    <span class="stats" id="stats"></span>
+    <button class="icon-btn warn-btn" title="Problems" data-toggle="problems-drop">⚠<span class="count" id="problem-count"></span></button>
+    <div class="dropdown hidden" id="problems-drop"><div class="dropdown-title">Problems</div><div id="problems"></div></div>
+  </div>
+</header>
+
+<main class="workspace" id="workspace-main">
+  <nav class="tool-rail" id="rail"></nav>
+  <section class="left-lane">
+    <div class="lane-head" id="left-head"></div>
+    <div class="lane-body" id="left"></div>
+  </section>
+  <section class="center-lane">
+    <div class="render-host" id="render"></div>
+    <div class="render-toolbar" id="toolbar"></div>
+    <div class="info" id="info"></div>
+  </section>
+  <section class="right-lane">
+    <div class="tree-head" id="tree-head"></div>
+    <div class="pane tree-pane" id="tree"></div>
+    <div class="pane details-pane" id="details"></div>
+  </section>
+</main>
+
+<main class="tab-page" id="tab-page"></main>
+
+<footer class="status-bar"><span id="status"></span><span class="status-right">Desktop</span></footer>
+<script src="glue.js"></script>
+</body>
+</html>

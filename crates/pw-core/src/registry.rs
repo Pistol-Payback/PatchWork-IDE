@@ -89,6 +89,18 @@ pub struct LinkDecl {
     /// Every block of the type must set this link to at least one target.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
+    /// Marks a crossing: the block connects a `provider` (what it is defined by) and a
+    /// `consumer` (what uses it), e.g. a Stitch's owner and caller. Isolation classifies such
+    /// blocks against an island (ADR 0005). Requires cardinality `one`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointRole>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EndpointRole {
+    Provider,
+    Consumer,
 }
 
 /// Forward links build the tree; back links are navigational only.
@@ -244,6 +256,23 @@ impl Registry {
 
     pub fn link(&self, id: &str, label: &str) -> Option<&LinkDecl> {
         self.links(id).into_iter().find(|l| l.label == label)
+    }
+
+    /// The `(provider, consumer)` endpoint links of `id`, if its type is a crossing.
+    pub fn endpoints(&self, id: &str) -> Option<(&LinkDecl, &LinkDecl)> {
+        let links = self.links(id);
+        let role = |r: EndpointRole| links.iter().copied().find(|l| l.endpoint == Some(r));
+        Some((role(EndpointRole::Provider)?, role(EndpointRole::Consumer)?))
+    }
+
+    /// Whether blocks of type `id` can be the end of some crossing type (a System can; a file
+    /// usually cannot). Isolation only roots islands at such blocks.
+    pub fn is_endpoint_target(&self, id: &str) -> bool {
+        self.types().any(|t| {
+            self.links(&t.id).iter().any(|l| {
+                l.endpoint.is_some() && l.targets.iter().any(|target| self.is_a(id, target))
+            })
+        })
     }
 
     /// `distinctLinks` groups declared on `id` and its ancestors.
@@ -407,6 +436,38 @@ impl Registry {
                 ));
             }
         }
+        let endpoint_links: Vec<&LinkDecl> = self
+            .links(id)
+            .into_iter()
+            .filter(|l| l.endpoint.is_some())
+            .collect();
+        for l in &endpoint_links {
+            if l.cardinality != Cardinality::One {
+                d.push(diag(
+                    "link.endpoint-single",
+                    plugin,
+                    format!(
+                        "`{id}.{}` is an endpoint and must have cardinality `one`",
+                        l.label
+                    ),
+                ));
+            }
+        }
+        if !endpoint_links.is_empty() {
+            let count = |r| {
+                endpoint_links
+                    .iter()
+                    .filter(|l| l.endpoint == Some(r))
+                    .count()
+            };
+            if count(EndpointRole::Provider) != 1 || count(EndpointRole::Consumer) != 1 {
+                d.push(diag(
+                    "type.endpoints-paired",
+                    plugin,
+                    format!("`{id}` must declare exactly one provider and one consumer endpoint"),
+                ));
+            }
+        }
         for group in self.distinct_links(id) {
             for label in group {
                 match self.link(id, label) {
@@ -482,6 +543,35 @@ mod tests {
         assert_eq!(diags[0].rule, "link.owned-is-forward");
         assert!(reg.get("bad.x").is_none());
         assert!(reg.get("good.y").is_some());
+    }
+
+    #[test]
+    fn endpoints_must_be_single_and_paired() {
+        let p = pack(
+            r#"{"namespace":"e","types":[
+                {"id":"s","title":"S"},
+                {"id":"x","title":"X","links":[
+                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","endpoint":"provider"}]},
+                {"id":"y","title":"Y","links":[
+                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"provider"},
+                  {"label":"c","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"consumer"}]}]}"#,
+        );
+        let (_, diags) = Registry::build([("p".into(), p)]);
+        let rules: Vec<_> = diags.iter().map(|d| d.rule).collect();
+        assert_eq!(rules, ["link.endpoint-single", "type.endpoints-paired"]);
+
+        let ok = pack(
+            r#"{"namespace":"e","types":[
+                {"id":"s","title":"S"},
+                {"id":"y","title":"Y","links":[
+                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"provider"},
+                  {"label":"c","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"consumer"}]}]}"#,
+        );
+        let (reg, diags) = Registry::build([("p".into(), ok)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let (p, c) = reg.endpoints("e.y").unwrap();
+        assert_eq!((p.label.as_str(), c.label.as_str()), ("p", "c"));
+        assert!(reg.is_endpoint_target("e.s") && !reg.is_endpoint_target("e.y"));
     }
 
     #[test]

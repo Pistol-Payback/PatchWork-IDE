@@ -32,6 +32,8 @@ fn state(s: &Session) -> Value {
         "focus": d.and_then(|d| d.focus.clone()),
         "selected": d.and_then(|d| d.selected.clone()),
         "detailsTab": format!("{:?}", s.details_tab),
+        "selection": d.map(|d| d.selection.clone()),
+        "islands": s.island_plan.as_ref().map(|p| p.islands.iter().map(|i| json!({ "roots": i.roots, "inbound": i.inbound.len(), "outbound": i.outbound.len(), "internal": i.internal.len() })).collect::<Vec<_>>()),
         "nodes": d.map_or(0, |d| d.scene.nodes.len()),
         "edges": d.map_or(0, |d| d.scene.edges.len()),
         "problems": d.map_or(0, |d| d.problems.len()),
@@ -95,6 +97,30 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     let _ = app.emit("patch", p);
     wait(600);
     step("03-stitches-tab", &mut steps);
+
+    // 3b. Ctrl-click a second System (real window messages with MK_CONTROL): one island with
+    //     its boundary drawn in the graph; show the Isolation panel.
+    if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.index") {
+        win::post(child, win::MSG_DOWN, win::WP_CTRL_DOWN, x, y);
+        win::post(child, win::MSG_UP, win::WP_CTRL_UP, x, y);
+    }
+    wait(700);
+    {
+        let p = session
+            .lock()
+            .unwrap()
+            .set_left(crate::session::LeftPanel::Isolation);
+        let _ = app.emit("patch", p);
+    }
+    wait(700);
+    step("03b-island", &mut steps);
+    {
+        let p = session
+            .lock()
+            .unwrap()
+            .set_left(crate::session::LeftPanel::Explorer);
+        let _ = app.emit("patch", p);
+    }
 
     // 4. Click on an edge leaving CLI (a point the hit test resolves to the edge, not a node
     //    lying on it): selects a Stitch on that edge.

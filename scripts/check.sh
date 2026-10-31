@@ -16,6 +16,7 @@ step "patchwork plugins"; cargo run -q --locked -p patchwork-cli -- plugins --pl
 step "example documents"; cargo run -q --locked -p patchwork-cli -- validate examples/aws-shop.acf --plugins plugins --plugins examples/plugins
 step "architecture scene"; cargo run -q --locked -p patchwork-cli -- scene architecture/patchwork.acf --focus sys.patchwork > /dev/null
 step "render scene"; cargo run -q --locked -p patchwork-cli -- scene examples/aws-shop.acf --focus sys.shop --plugins plugins --plugins examples/plugins > /dev/null
+step "isolation plan"; cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index > /dev/null
 step "render profiles"; cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins plugins --plugins examples/plugins
 step "lean (lake build)"; (cd proofs && "$LAKE" build)
 step "bend kernels"

@@ -25,6 +25,7 @@ Every invocation prints **exactly one** JSON object on stdout
 | `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules plus `contracts` ids. |
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
+| `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005). |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |

@@ -26,3 +26,7 @@ analysis/bend/*.cu
 # Tauri build output (generated ACL schemas)
 spikes/*/gen/
 apps/*/gen/
+
+# Hand-written front ends (not build output), despite the dist/ rule above
+!apps/desktop/dist/
+!spikes/wgpu-tauri/dist/

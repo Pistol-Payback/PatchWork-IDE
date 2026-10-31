@@ -18,6 +18,7 @@ pw-core.workspace = true
 pw-plugins.workspace = true
 pw-render = { workspace = true, features = ["gpu"] }
 pw-ui.workspace = true
+pw-isolate.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.11", features = [] }
 wgpu = "30"

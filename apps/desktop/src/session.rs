@@ -17,14 +17,20 @@ use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftPanel {
-    Files,
+    /// The whole Work Space as a file tree.
+    Explorer,
+    /// The Work Space's ACF files, one click from the render window.
+    Concepts,
     Types,
     Profiles,
+    /// The island planned from the selection and its boundary (ADR 0005).
+    Isolation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
-    Concept,
+    /// The main IDE workspace: explorer, render window, Concept Tree, Block Details.
+    Workspace,
     Scripts,
     Plugins,
     Settings,
@@ -37,6 +43,8 @@ pub struct Doc {
     pub profile: String,
     pub focus: Option<String>,
     pub selected: Option<String>,
+    /// Every selected block (Nif Kit multi-selection); `selected` is the primary (last clicked).
+    pub selection: Vec<String>,
     pub expanded: HashSet<String>,
     pub scene: Scene,
     pub positions: Vec<Point>,
@@ -49,7 +57,14 @@ pub struct Session {
     pub loaded: Loaded,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
+    /// Concepts panel filter.
     pub query: String,
+    /// Explorer: expanded folders, search, and the selected non-ACF file.
+    pub explorer_open: HashSet<PathBuf>,
+    pub explorer_query: String,
+    pub explorer_selected: Option<PathBuf>,
+    /// Transient status-bar message (not an error).
+    pub notice: Option<String>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
     pub tree_query: String,
     pub tree_full: bool,
@@ -60,6 +75,11 @@ pub struct Session {
     /// Render surface rectangle in its own pixels (`[0, 0, w, h]`).
     pub region: Rect,
     pub hovered: Option<Hit>,
+    /// Isolation: how a multi-selection becomes islands, the plan for the current selection,
+    /// and its render view (members, inbound, outbound).
+    pub iso_mode: pw_isolate::Mode,
+    pub island_plan: Option<pw_isolate::Plan>,
+    pub island_view: Option<pw_render::view::IslandView>,
     pub last_error: Option<String>,
 }
 
@@ -102,20 +122,27 @@ impl Session {
         let loaded = pw_plugins::load(&plugin_dirs);
         let (files, files_truncated) = pw_ui::files::discover(&roots);
         Session {
-            roots,
+            roots: roots.clone(),
             plugin_dirs,
             loaded,
             files,
             files_truncated,
             query: String::new(),
+            explorer_open: roots.iter().cloned().collect(),
+            explorer_query: String::new(),
+            explorer_selected: None,
+            notice: None,
             doc: None,
-            left: LeftPanel::Files,
-            tab: MainTab::Concept,
+            left: LeftPanel::Explorer,
+            tab: MainTab::Workspace,
             details_tab: Tab::Details,
             tree_query: String::new(),
             tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
             hovered: None,
+            iso_mode: pw_isolate::Mode::Together,
+            island_plan: None,
+            island_view: None,
             last_error: None,
         }
     }
@@ -145,6 +172,7 @@ impl Session {
             profile,
             focus: None,
             selected: None,
+            selection: vec![],
             expanded: HashSet::new(),
             scene: empty_scene(),
             positions: vec![],
@@ -156,7 +184,9 @@ impl Session {
         }
         self.doc = Some(doc);
         self.reproject();
+        self.replan();
         self.last_error = None;
+        self.notice = None;
         Ok(self.patch_all())
     }
 
@@ -196,7 +226,22 @@ impl Session {
 
     // ---- actions -------------------------------------------------------------------------
 
+    #[cfg(test)]
     pub fn select(&mut self, id: &str) -> Patch {
+        self.select_with(id, false)
+    }
+
+    /// Select `id`; with `additive` (Ctrl-click) toggle it in the multi-selection instead of
+    /// replacing it (Nif Kit selection). The island is re-planned from the new selection.
+    pub fn select_with(&mut self, id: &str, additive: bool) -> Patch {
+        if let Some(d) = self.doc.as_mut() {
+            if additive && d.selection.iter().any(|s| s == id) {
+                d.selection.retain(|s| s != id);
+                d.selected = d.selection.last().cloned();
+                self.replan();
+                return self.patch_selection();
+            }
+        }
         let Some(profile) = self.profile().cloned() else {
             return Patch::new();
         };
@@ -208,6 +253,11 @@ impl Session {
             return Patch::new();
         }
         d.selected = Some(id.to_owned());
+        if additive {
+            d.selection.push(id.to_owned());
+        } else {
+            d.selection = vec![id.to_owned()];
+        }
         let visible = d.scene.nodes.iter().any(|n| n.id == id);
         let is_node = profile.profile.nodes.iter().any(|r| {
             d.acf
@@ -224,6 +274,32 @@ impl Session {
             d.expanded.insert(k);
         }
         self.reproject();
+        self.replan();
+        self.patch_selection()
+    }
+
+    /// Re-plan the isolation island(s) for the current selection.
+    pub fn replan(&mut self) {
+        let plan = self
+            .doc
+            .as_ref()
+            .map(|d| pw_isolate::plan(&d.acf, &self.loaded.registry, &d.selection, self.iso_mode));
+        self.island_plan = plan.filter(|p| !p.islands.is_empty());
+        self.island_view = self.island_plan.as_ref().map(|p| {
+            let mut v = pw_render::view::IslandView::default();
+            for i in &p.islands {
+                v.members.extend(i.members.iter().cloned());
+                v.inbound.extend(i.inbound.iter().map(|c| c.block.clone()));
+                v.outbound
+                    .extend(i.outbound.iter().map(|c| c.block.clone()));
+            }
+            v
+        });
+    }
+
+    pub fn set_iso_mode(&mut self, mode: pw_isolate::Mode) -> Patch {
+        self.iso_mode = mode;
+        self.replan();
         self.patch_selection()
     }
 
@@ -325,6 +401,47 @@ impl Session {
         p
     }
 
+    pub fn explorer_search(&mut self, query: &str) -> Patch {
+        self.explorer_query = query.to_owned();
+        let mut p = Patch::new();
+        p.insert("left", self.left_body());
+        p
+    }
+
+    pub fn toggle_dir(&mut self, path: &Path) -> Patch {
+        if !self.explorer_open.remove(path) {
+            self.explorer_open.insert(path.to_path_buf());
+        }
+        let mut p = Patch::new();
+        p.insert("left", self.left_body());
+        p
+    }
+
+    /// Open a file from the Explorer or Concepts: ACF files render; anything else is selected
+    /// in the Explorer until code tabs (Nif Kit's shared text editor) exist.
+    pub fn open_path(&mut self, path: &Path) -> Patch {
+        if pw_ui::explorer::is_acf(path) {
+            self.explorer_selected = None;
+            self.notice = None;
+            return match self.open(path) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.last_error = Some(e);
+                    self.patch_selection()
+                }
+            };
+        }
+        self.explorer_selected = Some(path.to_path_buf());
+        let name = path
+            .file_name()
+            .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+        self.notice = Some(format!("{name}: code tabs (the shared text editor) are not built yet; ACF files open in the render window."));
+        let mut p = Patch::new();
+        p.insert("left", self.left_body());
+        p.insert("status", self.status_html());
+        p
+    }
+
     pub fn set_left(&mut self, panel: LeftPanel) -> Patch {
         self.left = panel;
         let mut p = Patch::new();
@@ -341,8 +458,8 @@ impl Session {
         p.insert("tab-page", self.tab_page());
         p.insert(
             "@tab",
-            if tab == MainTab::Concept {
-                "concept".into()
+            if tab == MainTab::Workspace {
+                "workspace".into()
             } else {
                 "page".into()
             },
@@ -352,21 +469,29 @@ impl Session {
 
     /// Render-window click (already hit-tested).
     pub fn click(&mut self, hit: Option<Hit>) -> Patch {
+        self.click_with(hit, false)
+    }
+
+    /// Render-window click; `additive` is Ctrl-click (toggle in the multi-selection).
+    pub fn click_with(&mut self, hit: Option<Hit>, additive: bool) -> Patch {
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
         match hit {
             Some(Hit::Node(i)) => {
                 let id = d.scene.nodes[i].id.clone();
-                self.select(&id)
+                self.select_with(&id, additive)
             }
             Some(Hit::Edge(k)) => match d.scene.edges[k].blocks.first().cloned() {
-                Some(id) => self.select(&id),
+                Some(id) => self.select_with(&id, additive),
                 None => Patch::new(),
             },
+            None if additive => Patch::new(),
             None => {
                 d.selected = None;
+                d.selection.clear();
                 self.reproject();
+                self.replan();
                 self.patch_selection()
             }
         }
@@ -411,8 +536,8 @@ impl Session {
         p.insert("tab-page", self.tab_page());
         p.insert(
             "@tab",
-            if self.tab == MainTab::Concept {
-                "concept".into()
+            if self.tab == MainTab::Workspace {
+                "workspace".into()
             } else {
                 "page".into()
             },
@@ -430,7 +555,7 @@ impl Session {
         p.insert("status", self.status_html());
         p.insert("problems", self.problems_html());
         p.insert("problem-count", self.problem_count());
-        if self.left == LeftPanel::Profiles {
+        if matches!(self.left, LeftPanel::Profiles | LeftPanel::Isolation) {
             p.insert("left", self.left_body());
         }
         p
@@ -458,7 +583,7 @@ impl Session {
 
     fn tabs_html(&self) -> String {
         [
-            (MainTab::Concept, "Concept Tree", "concept"),
+            (MainTab::Workspace, "Workspace", "workspace"),
             (MainTab::Scripts, "Scripts", "scripts"),
             (MainTab::Plugins, "Plugins", "plugins"),
             (MainTab::Settings, "Settings", "settings"),
@@ -484,9 +609,11 @@ impl Session {
 
     fn rail_html(&self) -> String {
         [
-            (LeftPanel::Files, "🗀", "Explorer", "files"),
+            (LeftPanel::Explorer, "🗀", "Explorer", "explorer"),
+            (LeftPanel::Concepts, "◈", "Concepts (ACF files)", "concepts"),
             (LeftPanel::Types, "◇", "Block types", "types"),
             (LeftPanel::Profiles, "◎", "Render profiles", "profiles"),
+            (LeftPanel::Isolation, "⊘", "Isolation", "isolation"),
         ]
         .iter()
         .map(|(p, icon, title, id)| {
@@ -501,18 +628,41 @@ impl Session {
 
     fn left_head(&self) -> String {
         match self.left {
-            LeftPanel::Files => format!(
-                r#"<input id="file-search" class="search" placeholder="Search name or path" value="{}" data-input-cmd="search_files">"#,
+            LeftPanel::Explorer => format!(
+                r#"<input class="search" placeholder="Search files and folders" value="{}" data-input-cmd="explorer_search">"#,
+                esc(&self.explorer_query)
+            ),
+            LeftPanel::Concepts => format!(
+                r#"<input class="search" placeholder="Filter ACF files" value="{}" data-input-cmd="search_files">"#,
                 esc(&self.query)
             ),
             LeftPanel::Types => r#"<div class="lane-title">Block types</div>"#.into(),
             LeftPanel::Profiles => r#"<div class="lane-title">Render profiles</div>"#.into(),
+            LeftPanel::Isolation => r#"<div class="lane-title">Isolation</div>"#.into(),
         }
     }
 
     fn left_body(&self) -> String {
         match self.left {
-            LeftPanel::Files => pw_ui::files::render(
+            LeftPanel::Explorer => {
+                let active = self
+                    .explorer_selected
+                    .as_deref()
+                    .or(self.doc.as_ref().map(|d| d.path.as_path()));
+                if self.explorer_query.trim().is_empty() {
+                    pw_ui::explorer::render(&self.roots, &self.explorer_open, active)
+                } else {
+                    let (hits, truncated) =
+                        pw_ui::explorer::search(&self.roots, &self.explorer_query);
+                    pw_ui::explorer::render_search(&hits, truncated, active)
+                }
+            }
+            LeftPanel::Isolation => pw_ui::isolation::render(
+                self.doc.as_ref().map(|d| &d.acf),
+                self.island_plan.as_ref(),
+                self.iso_mode,
+            ),
+            LeftPanel::Concepts => pw_ui::files::render(
                 &self.files,
                 self.files_truncated,
                 &self.query,
@@ -531,7 +681,7 @@ impl Session {
 
     fn tab_page(&self) -> String {
         match self.tab {
-            MainTab::Concept => String::new(),
+            MainTab::Workspace => String::new(),
             MainTab::Plugins => format!(r#"<div class="page"><h2>Plugins</h2>{}</div>"#, pw_ui::panels::plugins(&self.loaded)),
             MainTab::Scripts => r#"<div class="page"><h2>Scripts</h2><div class="panel-notice">PatchScript (Nif Script for ACF block trees) runs here once <code>pw-script</code> lands: actions from plugins, scoped to block types, against a candidate revision.</div></div>"#.into(),
             MainTab::Settings => {
@@ -584,11 +734,23 @@ impl Session {
 
     fn info_html(&self) -> String {
         let d = self.doc.as_ref();
-        pw_ui::panels::info(
+        let mut html = pw_ui::panels::info(
             d.map(|d| &d.acf),
             d.map(|d| &d.scene),
             d.and_then(|d| d.selected.as_deref()),
-        )
+        );
+        if let Some(p) = &self.island_plan {
+            let sum =
+                |f: fn(&pw_isolate::IslandPlan) -> usize| p.islands.iter().map(f).sum::<usize>();
+            html.push_str(&format!(
+                r#" · <span class="iso-sum">{} island{} · <span class="iso-in-t">{} inbound</span> · <span class="iso-out-t">{} outbound</span></span>"#,
+                p.islands.len(),
+                if p.islands.len() == 1 { "" } else { "s" },
+                sum(|i| i.inbound.len()),
+                sum(|i| i.outbound.len()),
+            ));
+        }
+        html
     }
 
     fn toolbar_html(&self) -> String {
@@ -608,6 +770,9 @@ impl Session {
     fn status_html(&self) -> String {
         if let Some(e) = &self.last_error {
             return format!(r#"<span class="warn">{}</span>"#, esc(e));
+        }
+        if let Some(n) = &self.notice {
+            return esc(n);
         }
         let d = self.doc.as_ref();
         pw_ui::panels::status(
@@ -659,6 +824,72 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_click_builds_an_island_and_mode_splits_it() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        s.enter("sys.patchwork");
+        s.select("sys.workspace");
+        let p = s.select_with("sys.index", true);
+        assert_eq!(
+            s.doc.as_ref().unwrap().selection,
+            ["sys.workspace", "sys.index"]
+        );
+        let plan = s.island_plan.as_ref().unwrap();
+        assert_eq!(plan.islands.len(), 1);
+        assert_eq!(
+            plan.islands[0].internal.len(),
+            1,
+            "Snapshot Stitch stays live inside the island"
+        );
+        assert!(p["info"].contains("1 island") && p["info"].contains("8 inbound"));
+        let view = s.island_view.as_ref().unwrap();
+        assert!(
+            view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
+        );
+
+        let p = s.set_iso_mode(pw_isolate::Mode::Separately);
+        assert_eq!(s.island_plan.as_ref().unwrap().islands.len(), 2);
+        assert!(p["info"].contains("2 islands"));
+
+        let p = s.set_left(LeftPanel::Isolation);
+        assert!(
+            p["left"].contains("Inbound · entry points") && p["left"].contains("Workspace Store")
+        );
+
+        // Ctrl-click again removes; a plain click on empty space clears everything.
+        s.select_with("sys.index", true);
+        assert_eq!(s.doc.as_ref().unwrap().selection, ["sys.workspace"]);
+        s.click(None);
+        assert!(s.island_plan.is_none() && s.doc.as_ref().unwrap().selection.is_empty());
+    }
+
+    #[test]
+    fn explorer_shows_the_whole_repo_and_concepts_list_acf_files() {
+        let mut s = session();
+        let root = s.roots[0].clone();
+        let all = s.patch_all();
+        assert!(all["left"].contains("Cargo.toml") && all["left"].contains("README.md"));
+        assert!(all["tabs"].contains(">Workspace<") && !all["tabs"].contains("Concept Tree"));
+
+        // Folders expand in place; an ACF file in them is marked and opens in the render window.
+        let p = s.toggle_dir(&root.join("architecture"));
+        assert!(p["left"].contains("patchwork.acf") && p["left"].contains("ex-badge"));
+        let p = s.open_path(&root.join("architecture/patchwork.acf"));
+        assert!(p["status"].contains("patchwork.acf") && s.doc.is_some());
+
+        // Other files are selected in the Explorer, with a note until code tabs exist.
+        let p = s.open_path(&root.join("Cargo.toml"));
+        assert!(p["status"].contains("code tabs") && p["left"].contains("ex-row active"));
+        assert!(s.doc.is_some(), "the open ACF stays open");
+
+        // Explorer search reaches any file; the Concepts panel lists only ACF files.
+        assert!(s.explorer_search("session.rs")["left"].contains("apps/desktop/src/session.rs"));
+        let p = s.set_left(LeftPanel::Concepts);
+        assert!(p["left"].contains("aws-shop.acf") && !p["left"].contains("Cargo.toml"));
+    }
+
+    #[test]
     fn workspace_finds_plugins_and_acf_files() {
         let s = session();
         let names: Vec<_> = s
@@ -693,7 +924,7 @@ mod tests {
         assert_eq!(d.scene.nodes.len(), 1);
 
         s.enter("sys.patchwork");
-        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 10);
+        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 11);
 
         // A System's Stitches are a Block Details tab, not a render-window card.
         s.select("sys.cli");

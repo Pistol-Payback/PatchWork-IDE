@@ -167,11 +167,10 @@ pub fn render(
         Tab::Connections => connections_tab(acf, reg, b),
         Tab::Scripts => r#"<div class="panel-notice">PatchScript actions scoped to this block type appear here once <code>pw-script</code> lands.</div>"#.into(),
     };
+    // The tab row is the panel's header (Nif Kit): no title bar above it.
     format!(
-        r#"<div class="details"><div class="details-head"><span class="details-name">{}</span><span class="details-meta" title="{}">{}</span></div><div class="details-tabs">{tabs}</div><div class="details-body">{body}</div></div>"#,
-        esc(label(b)),
-        esc(&format!("{} · {}", b.ty, b.id)),
-        esc(type_title(reg, &b.ty)),
+        r#"<div class="details" title="{}"><div class="details-tabs">{tabs}</div><div class="details-body">{body}</div></div>"#,
+        esc(&format!("{} · {} · {}", label(b), b.ty, b.id)),
     )
 }
 

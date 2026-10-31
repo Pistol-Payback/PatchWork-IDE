@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 
 pub mod details;
+pub mod explorer;
 pub mod files;
+pub mod isolation;
 pub mod panels;
 pub mod tree;
 

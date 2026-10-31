@@ -10,7 +10,9 @@ behaviour takes VS Code as the reference.
 Implemented as an MVP in `apps/desktop` (state and fragments in Rust: `apps/desktop/src/session.rs`,
 `crates/pw-ui`; render window: `crates/pw-render` `view` + `gpu`, child window in
 `apps/desktop/src/win.rs`; DOM glue: `apps/desktop/dist/glue.js`). Built: header (Work Space,
-tabs, FPS, problems), tool rail (explorer, block types, render profiles), explorer with search,
+tabs (Workspace, Scripts, Plugins, Settings), FPS, problems), tool rail (Explorer over the whole Work
+Space with lazy folders and search, Concepts list of ACF files, block types, render profiles,
+Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
 Block Details (Connections, Details, the profile's related tab such as Stitches, Scripts),
@@ -34,9 +36,10 @@ chrome, code tabs (shared text editor), PatchScript, Linux/macOS surfaces. Self-
 - **Authority split:** Rust owns the ACF, selection, undo, view state that affects output
   (focus, filters, layout) and all computation. TS owns DOM nodes and nothing else.
 
-## Layout (Concept Tree context)
+## Layout (Workspace tab)
 
-Same lanes and placement as Nif Kit's Block Tree context:
+The **Workspace** tab is PatchWork's main IDE surface (Nif Kit's Block Tree tab). Same lanes and
+placement as Nif Kit's Block Tree context:
 
 ```
 ┌ header: Work Space selector · document rail (open ACFs and code tabs) · activity · warnings ─┐
@@ -52,6 +55,21 @@ Same lanes and placement as Nif Kit's Block Tree context:
 
 Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel registry keyed by
 `PanelKey` from `host-contracts`. Each context remembers its active lane.
+
+## Explorer and Concepts (left rail)
+
+- **Explorer** — the whole Work Space as a file tree, like any IDE: every root, folders first,
+  lazily expanded, `.git` hidden, bounded listings. Search matches any file or folder path (build
+  output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
+  other files are selected (code tabs on the shared text editor are not built yet).
+- **Concepts** — just the Work Space's ACF files, filterable, one click from the render window.
+- **Block types**, **Render profiles** — as before.
+- **Isolation** (ADR 0005) — the island planned from the selection: a Together / Separately
+  toggle, then per island its blocks and three sections — **Inbound · entry points**,
+  **Outbound · dependencies**, **Internal** — one Stitch per row with `caller → owner`.
+
+Filtering the Explorer by the selected concept is an open design:
+[`docs/design/concept-file-linking.md`](../design/concept-file-linking.md).
 
 ## Render window
 
@@ -85,6 +103,12 @@ With the default `patchwork-architecture:knowledge-graph` profile:
   in the same place Nif Kit shows a selected NIF block** (fields, links, scripts, connections).
 - Double-click a System → enter it; its sub-Systems become the nodes. Breadcrumb to go up.
 
+**Selection (Nif Kit model).** Click selects one block; **Ctrl-click** adds or removes a block
+(graph and Concept Tree). The multi-selection plans an isolation island (ADR 0005): nodes outside
+it are dimmed, edges carrying **inbound** crossings (entry points) are green and **outbound**
+(dependencies) red; the Information bar sums islands, inbound and outbound. Box selection in the
+graph and Shift-range in the tree are not built yet.
+
 Picking is done by the Rust render core on the laid-out scene and reported as block ids; Rust owns the selection, so the
 render window, Concept Tree and Block Details always agree (Nif Kit selection rule).
 
@@ -99,7 +123,8 @@ cli` (same key ORed, different keys and free text ANDed) — results are a flat 
 
 ## Block Details
 
-Nif Kit's shared inspector: a one-line header (name, type title; id in the tooltip) and tabs:
+Nif Kit's shared inspector. Its tab row is the panel's header (no title bar; the Concept Tree's
+search row is likewise its header):
 
 - **Connections** — derived incoming links ("Linked from"), grouped by link label.
 - **Details** (default) — *Fields* (declared fields, `None` when unset, open fields after), then
