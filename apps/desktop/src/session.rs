@@ -52,6 +52,14 @@ pub struct Doc {
     pub scene: Scene,
     pub positions: Vec<Point>,
     pub view: ViewState,
+    /// The live layout (d3-force with Neo4j's settings for the knowledge graph; a fixed layout
+    /// whose nodes can still be dragged otherwise). `positions` follows it every frame.
+    pub sim: Option<pw_render::sim::Simulation>,
+    /// What the camera is fitted to: the settled layout, not the moving one, so the view stays
+    /// still while nodes move (refitted by Fit and on changing level).
+    pub frame: Vec<Point>,
+    /// Nodes pinned by dragging, per graph level (focus) and block id.
+    pub pins: std::collections::HashMap<(Option<String>, String), Point>,
 }
 
 /// A file open in a code tab (the shared text editor). The text lives in the editor; Rust keeps
@@ -488,6 +496,9 @@ impl Session {
             scene: empty_scene(),
             positions: vec![],
             view: ViewState::default(),
+            sim: None,
+            frame: vec![],
+            pins: Default::default(),
         };
         // Expand the roots so the tree is not a single collapsed line.
         for r in pw_ui::tree::roots(&doc.acf, &self.loaded.registry) {
@@ -557,8 +568,96 @@ impl Session {
         }
         let plugin = pw_render::builtin(&profile.profile.plugin)
             .unwrap_or_else(|| Box::new(pw_render::BlockGraph));
-        d.positions = plugin.layout(&scene);
+        let pins: Vec<(usize, Point)> = scene
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                d.pins
+                    .get(&(d.focus.clone(), n.id.clone()))
+                    .map(|p| (i, *p))
+            })
+            .collect();
+        let (sim, frame) = match plugin.live() {
+            // Neo4j: precompute most of the cooling so the first frame is readable, animate the
+            // rest; the camera fits the fully settled layout.
+            Some(params) => {
+                let mut sim = pw_render::sim::Simulation::new(&scene, None, &pins, params);
+                let mut settled = sim.clone();
+                settled.precompute(params.alpha_min, 400);
+                sim.precompute(0.25, 400);
+                (sim, settled.pos)
+            }
+            None => {
+                let fixed = pw_render::sim::Params {
+                    forces: false,
+                    ..Default::default()
+                };
+                let layout = plugin.layout(&scene);
+                let sim =
+                    pw_render::sim::Simulation::new(&scene, Some(layout.clone()), &pins, fixed);
+                let frame = sim.pos.clone();
+                (sim, frame)
+            }
+        };
+        d.positions = sim.pos.clone();
+        d.frame = frame;
+        d.sim = Some(sim);
         d.scene = scene;
+    }
+
+    /// Advance the live layout one frame. Returns whether anything moved.
+    pub fn step_layout(&mut self) -> bool {
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
+        let Some(sim) = d.sim.as_mut() else {
+            return false;
+        };
+        if !sim.running() {
+            return false;
+        }
+        // Neo4j ticks several times per frame; two keeps the motion visible but brisk.
+        sim.tick();
+        sim.tick();
+        d.positions.clone_from(&sim.pos);
+        true
+    }
+
+    /// Drag node `i` of the scene to surface point `px`, pinned to the pointer; `start` (the
+    /// first move of a drag) reheats the graph so its neighbours follow.
+    pub fn drag_node(&mut self, i: usize, px: [f32; 2], start: bool) {
+        let Some(cam) = self.camera() else { return };
+        let Some(d) = self.doc.as_mut() else { return };
+        let Some(sim) = d.sim.as_mut() else { return };
+        let p = cam.to_world(px);
+        if start {
+            sim.drag_start(i);
+        }
+        sim.drag_to(i, p);
+        if i < d.positions.len() {
+            d.positions[i] = p;
+        }
+    }
+
+    /// Drop the dragged node `i`: it stays pinned (also when returning to this level).
+    pub fn drop_node(&mut self, i: usize) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let Some(sim) = d.sim.as_mut() else { return };
+        sim.drag_end();
+        if let (Some(n), Some(p)) = (d.scene.nodes.get(i), sim.pos.get(i)) {
+            d.pins.insert((d.focus.clone(), n.id.clone()), *p);
+        }
+    }
+
+    /// Release the pins at this level and let the graph lay itself out again (key R).
+    pub fn relayout(&mut self) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let focus = d.focus.clone();
+        d.pins.retain(|(f, _), _| *f != focus);
+        if let Some(sim) = d.sim.as_mut() {
+            sim.unpin_all();
+        }
     }
 
     // ---- actions -------------------------------------------------------------------------
@@ -696,6 +795,7 @@ impl Session {
     pub fn fit(&mut self) {
         if let Some(d) = self.doc.as_mut() {
             d.view = ViewState::default();
+            d.frame.clone_from(&d.positions);
         }
     }
 
@@ -1019,7 +1119,7 @@ impl Session {
 
     pub fn camera(&self) -> Option<view::Camera> {
         let d = self.doc.as_ref()?;
-        Some(view::camera(self.region, &d.positions, d.view))
+        Some(view::camera(self.region, &d.frame, d.view))
     }
 
     pub fn hit(&self, px: [f32; 2]) -> Option<Hit> {
@@ -1410,6 +1510,89 @@ mod tests {
         // A planned Stitch has no definition to view.
         let p = s.select("stitch.index.query.cli");
         assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
+    }
+
+    #[test]
+    fn the_knowledge_graph_is_live_and_nodes_can_be_dragged_and_pinned() {
+        let mut s = session();
+        s.region = [0.0, 0.0, 1000.0, 800.0];
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/patchwork.acf")).unwrap();
+        s.enter("sys.patchwork");
+        // The remainder of the cooling animates, then stops; the camera holds still meanwhile.
+        let cam = s.camera().unwrap();
+        let mut frames = 0;
+        while s.step_layout() {
+            frames += 1;
+            assert!(frames < 1000, "the layout keeps moving");
+        }
+        assert!(frames > 0, "the first frames animate");
+        assert_eq!(
+            s.camera().unwrap(),
+            cam,
+            "the view does not rescale while nodes move"
+        );
+
+        // Drag the Block Model 300 px right: it follows the pointer, a neighbour follows it.
+        let d = s.doc.as_ref().unwrap();
+        let i = d
+            .scene
+            .nodes
+            .iter()
+            .position(|n| n.id == "sys.core")
+            .unwrap();
+        let neighbour = d
+            .scene
+            .edges
+            .iter()
+            .find_map(|e| {
+                let other = if e.from == "sys.core" {
+                    &e.to
+                } else if e.to == "sys.core" {
+                    &e.from
+                } else {
+                    return None;
+                };
+                d.scene.nodes.iter().position(|n| &n.id == other)
+            })
+            .unwrap();
+        let (before, nb_before) = (d.positions[i], d.positions[neighbour]);
+        let from = cam.to_screen(before);
+        let to = [from[0] + 300.0, from[1]];
+        s.drag_node(i, [from[0] + 5.0, from[1]], true);
+        for k in 1..=30 {
+            s.drag_node(i, [from[0] + 10.0 * k as f32, from[1]], false);
+            s.step_layout();
+        }
+        let d = s.doc.as_ref().unwrap();
+        let at = d.positions[i];
+        assert!(
+            (cam.to_screen(at)[0] - to[0]).abs() < 0.5,
+            "the node is under the pointer"
+        );
+        let moved = ((d.positions[neighbour].x - nb_before.x).powi(2)
+            + (d.positions[neighbour].y - nb_before.y).powi(2))
+        .sqrt();
+        assert!(moved > 5.0, "a linked neighbour followed ({moved})");
+
+        // Drop: it stays pinned while the graph cools, and when coming back to this level.
+        s.drop_node(i);
+        while s.step_layout() {}
+        assert_eq!(s.doc.as_ref().unwrap().positions[i], at);
+        s.up();
+        s.enter("sys.patchwork");
+        let d = s.doc.as_ref().unwrap();
+        let i = d
+            .scene
+            .nodes
+            .iter()
+            .position(|n| n.id == "sys.core")
+            .unwrap();
+        assert_eq!(d.positions[i], at, "pins survive leaving the level");
+        // R: release the pins and lay out again.
+        s.relayout();
+        assert!(s.doc.as_ref().unwrap().pins.is_empty());
+        assert!(s.step_layout(), "the graph lays itself out again");
     }
 
     #[test]

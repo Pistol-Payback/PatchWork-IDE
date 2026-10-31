@@ -8,6 +8,7 @@
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod scene;
+pub mod sim;
 pub mod view;
 
 use scene::{Point, Scene};
@@ -18,19 +19,25 @@ pub trait RenderPlugin {
     fn id(&self) -> &'static str;
     /// Node positions in scene units, one per `scene.nodes` entry, deterministic for a scene.
     fn layout(&self, scene: &Scene) -> Vec<Point>;
+    /// Parameters of a live force simulation the render window keeps running (nodes move,
+    /// settle and follow drags), or `None` for a fixed layout whose nodes can only be dragged.
+    fn live(&self) -> Option<sim::Params> {
+        None
+    }
 }
 
 /// Layered layout: nodes in rows by forward-link depth. The fallback for any ACF.
 pub struct BlockGraph;
 
-/// Force-directed layout (Fruchterman–Reingold, fixed iterations, deterministic start).
+/// Force-directed layout: a d3-force simulation with Neo4j Browser's settings ([`sim`]), run
+/// live in the render window. `iterations` caps the ticks of a static layout.
 pub struct KnowledgeGraph {
     pub iterations: u32,
 }
 
 impl Default for KnowledgeGraph {
     fn default() -> Self {
-        KnowledgeGraph { iterations: 200 }
+        KnowledgeGraph { iterations: 400 }
     }
 }
 
@@ -47,10 +54,6 @@ pub fn builtin(id: &str) -> Option<Box<dyn RenderPlugin>> {
 const SPACING: f32 = 120.0;
 /// Minimum distance between laid-out nodes, enforced by the overlap-removal pass.
 const MIN_SEPARATION: f32 = SPACING * 0.5;
-/// Repulsion acts only within this many spacings, so loners are not pushed away forever.
-const REPULSION_RANGE: f32 = 3.0;
-/// Pull towards the centroid per unit distance (a weak spring).
-const GRAVITY: f32 = 0.06;
 
 impl RenderPlugin for BlockGraph {
     fn id(&self) -> &'static str {
@@ -96,73 +99,19 @@ impl RenderPlugin for KnowledgeGraph {
         "knowledge-graph@1"
     }
 
+    /// The live simulation run until it cools (d3-force with Neo4j's settings, see [`sim`]),
+    /// then an overlap check: the layout the render window starts from and the CLI reports.
     fn layout(&self, scene: &Scene) -> Vec<Point> {
-        let n = scene.nodes.len();
-        if n == 0 {
-            return vec![];
-        }
-        let index = |id: &str| scene.nodes.iter().position(|x| x.id == id);
-        let edges: Vec<(usize, usize)> = scene
-            .edges
-            .iter()
-            .filter_map(|e| Some((index(&e.from)?, index(&e.to)?)))
-            .collect();
-        // Deterministic start on a circle.
-        let radius = SPACING * (n as f32).sqrt();
-        let mut pos: Vec<Point> = (0..n)
-            .map(|i| {
-                let a = std::f32::consts::TAU * i as f32 / n as f32;
-                Point {
-                    x: radius * a.cos(),
-                    y: radius * a.sin(),
-                }
-            })
-            .collect();
-        let k = SPACING;
-        let mut temperature = radius;
-        for _ in 0..self.iterations {
-            let mut disp = vec![Point { x: 0.0, y: 0.0 }; n];
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let (dx, dy) = (pos[i].x - pos[j].x, pos[i].y - pos[j].y);
-                    let d2 = (dx * dx + dy * dy).max(0.01);
-                    if d2 > REPULSION_RANGE * REPULSION_RANGE * k * k {
-                        continue; // grid-variant FR: no push beyond a few spacings
-                    }
-                    let f = k * k / d2; // repulsion k²/d, applied along (dx, dy)/d
-                    disp[i].x += dx * f;
-                    disp[i].y += dy * f;
-                    disp[j].x -= dx * f;
-                    disp[j].y -= dy * f;
-                }
-            }
-            for &(a, b) in &edges {
-                let (dx, dy) = (pos[a].x - pos[b].x, pos[a].y - pos[b].y);
-                let d = (dx * dx + dy * dy).sqrt().max(0.1);
-                let f = d / k; // attraction d²/k, applied along (dx, dy)/d
-                disp[a].x -= dx * f;
-                disp[a].y -= dy * f;
-                disp[b].x += dx * f;
-                disp[b].y += dy * f;
-            }
-            // Gravity towards the centroid keeps disconnected nodes and components from
-            // drifting off (which would shrink everything else when the camera fits the view).
-            let (cx, cy) = pos.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x, a.1 + p.y));
-            let (cx, cy) = (cx / n as f32, cy / n as f32);
-            for (p, d) in pos.iter().zip(disp.iter_mut()) {
-                d.x -= (p.x - cx) * GRAVITY;
-                d.y -= (p.y - cy) * GRAVITY;
-            }
-            for (p, d) in pos.iter_mut().zip(&disp) {
-                let len = (d.x * d.x + d.y * d.y).sqrt().max(0.01);
-                let step = len.min(temperature);
-                p.x += d.x / len * step;
-                p.y += d.y / len * step;
-            }
-            temperature *= 0.97;
-        }
+        let p = sim::Params::default();
+        let mut s = sim::Simulation::new(scene, None, &[], p);
+        s.precompute(p.alpha_min, self.iterations as usize);
+        let mut pos = s.pos;
         separate(&mut pos, MIN_SEPARATION);
         pos
+    }
+
+    fn live(&self) -> Option<sim::Params> {
+        Some(sim::Params::default())
     }
 }
 

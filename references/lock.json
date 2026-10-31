@@ -1,4 +1,22 @@
 ﻿{
+    "d3-force":  {
+                     "url":  "https://github.com/d3/d3-force",
+                     "commit":  "c3e73cf641813c1d6490e6acc8b8f5aa3c239ea9",
+                     "date":  "2023-10-06",
+                     "path":  "J:\\PatchWork\\references\\d3-force"
+                 },
+    "d3-quadtree":  {
+                        "url":  "https://github.com/d3/d3-quadtree",
+                        "commit":  "d01b12a024b6dad931c51d288a8ba394478949b4",
+                        "date":  "2023-10-06",
+                        "path":  "J:\\PatchWork\\references\\d3-quadtree"
+                    },
+    "neo4j-browser":  {
+                          "url":  "https://github.com/neo4j/neo4j-browser",
+                          "commit":  "f0a62183d3efcb98f9051fb4e1fbd07e5e21cf96",
+                          "date":  "2026-10-16",
+                          "path":  "J:\\PatchWork\\references\\neo4j-browser"
+                      },
     "bend1":  {
                   "url":  "https://github.com/HigherOrderCO/Bend1",
                   "commit":  "814453670d0e0d6777c1313c972764dba0491b7f",

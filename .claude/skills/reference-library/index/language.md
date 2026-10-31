@@ -79,6 +79,22 @@ Translates Charon LLBC to F*/Coq/HOL4/**Lean**; OCaml (dune). Apache-2.0.
 - `documentation/{getting-started,aeneas-overview,emit-json,proof-strategies}.md`.
 - Gotchas: OCaml 5 + opam; a Charon checkout must sit at the commit in `charon-pin` (`7b462d91…`, `make setup-charon`); inputs via `charon cargo --preset=aeneas`.
 
+## d3-force — force-directed simulation
+JavaScript; ISC. The model for `pw_render::sim` (the live knowledge graph).
+- `src/simulation.js` — alpha cooling (`alphaDecay`, `alphaTarget`, `alphaMin`), velocity decay, pinned `fx`/`fy`, `tick`.
+- `src/{manyBody,link,collide,x,y}.js` — the forces: Barnes–Hut charge, degree-weighted springs with bias, collision radii, axis pulls.
+- `src/{jiggle,lcg}.js` — deterministic jitter for coincident nodes.
+
+## d3-quadtree — spatial index for d3-force
+JavaScript; ISC.
+- `src/quadtree.js`, `src/visit.js`, `src/visitAfter.js` — the Barnes–Hut traversal `manyBody.js` and `collide.js` use (for graphs larger than PatchWork's exact O(n²) forces handle).
+
+## neo4j-browser — the Neo4j graph feel
+TypeScript/React; **GPL-3.0: read, don't vendor**.
+- `src/neo4j-arc/graph-visualization/constants.ts` — velocity decay 0.4, charge −400, centre 0.03, collide r+25, link r+r+90, drag alpha 0.8 / target 0.09.
+- `src/neo4j-arc/graph-visualization/GraphVisualizer/Graph/visualization/ForceSimulation.ts` — precompute ≤ 300 ticks / 250 ms, then animate.
+- `src/neo4j-arc/graph-visualization/GraphVisualizer/Graph/visualization/mouseEventHandlers.ts` — drag tolerance, reheat, pin on drop, hover pin.
+
 ## vscode — IDE reference
 Code - OSS; TypeScript/Electron; MIT. Very large.
 - `src/vscode-dts/vscode.d.ts` — stable extension API (`registerTreeDataProvider` ~line 11695; `workspace.fs` / `FileSystemProvider`).

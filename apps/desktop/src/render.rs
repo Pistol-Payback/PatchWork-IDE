@@ -19,6 +19,7 @@ const VK_BACK: u32 = 0x08;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_HOME: u32 = 0x24;
 const VK_F: u32 = 0x46;
+const VK_R: u32 = 0x52;
 const DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Default)]
@@ -26,29 +27,41 @@ struct Pointer {
     press: Option<[f32; 2]>,
     last: [f32; 2],
     dragging: bool,
+    /// The node pressed on: moving drags it (Neo4j) instead of panning.
+    node: Option<usize>,
 }
 
 fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
     match input {
         Input::Down(x, y, _) => {
+            let node = match s.hit([x, y]) {
+                Some(view::Hit::Node(i)) => Some(i),
+                _ => None,
+            };
             *ptr = Pointer {
                 press: Some([x, y]),
                 last: [x, y],
                 dragging: false,
+                node,
             };
             Patch::new()
         }
         Input::Move(x, y) => {
             if let Some(p) = ptr.press {
-                if !ptr.dragging
-                    && ((x - p[0]).powi(2) + (y - p[1]).powi(2)).sqrt() > DRAG_THRESHOLD
-                {
+                let start = !ptr.dragging
+                    && ((x - p[0]).powi(2) + (y - p[1]).powi(2)).sqrt() > DRAG_THRESHOLD;
+                if start {
                     ptr.dragging = true;
                 }
                 if ptr.dragging {
-                    if let Some(d) = s.doc.as_mut() {
-                        d.view.pan[0] += x - ptr.last[0];
-                        d.view.pan[1] += y - ptr.last[1];
+                    match ptr.node {
+                        Some(i) => s.drag_node(i, [x, y], start),
+                        None => {
+                            if let Some(d) = s.doc.as_mut() {
+                                d.view.pan[0] += x - ptr.last[0];
+                                d.view.pan[1] += y - ptr.last[1];
+                            }
+                        }
                     }
                 }
                 ptr.last = [x, y];
@@ -59,6 +72,9 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
         }
         Input::Up(x, y, ctrl) => {
             let click = ptr.press.is_some() && !ptr.dragging;
+            if let (true, Some(i)) = (ptr.dragging, ptr.node) {
+                s.drop_node(i);
+            }
             *ptr = Pointer::default();
             if click {
                 let hit = s.hit([x, y]);
@@ -74,7 +90,7 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
         Input::Wheel(x, y, notches) => {
             let region = s.region;
             if let Some(d) = s.doc.as_mut() {
-                let positions = d.positions.clone();
+                let positions = d.frame.clone();
                 d.view
                     .zoom_at(region, &positions, [x, y], 1.15f32.powf(notches));
             }
@@ -86,6 +102,10 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
             Patch::new()
         }
         Input::Key(VK_ESCAPE) => s.click(None),
+        Input::Key(VK_R) => {
+            s.relayout();
+            Patch::new()
+        }
         Input::Key(_) => Patch::new(),
     }
 }
@@ -103,6 +123,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                 let _ = app.emit("patch", patch);
             }
         }
+        session.lock().unwrap().step_layout();
         let built = {
             let s = session.lock().unwrap();
             if s.tab != MainTab::Workspace || s.region[2] < 2.0 {

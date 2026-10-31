@@ -35,6 +35,7 @@ The source of every researched project is cloned locally so you can read real co
 | Fuzzing, property tests, stub conformance | [index/verification.md](index/verification.md) | `cargo-fuzz/src/options/`, `proptest/proptest-state-machine/src/` |
 | ZAP adapter (Automation Framework plans) | [index/verification.md](index/verification.md) | `zap-extensions/addOns/automation/.../help/contents/automation.html`, `*-min.yaml` templates |
 | Stitch fault/block at the network (E3), VFS | [index/verification.md](index/verification.md) | `toxiproxy/README.md`, `toxiproxy/toxics/`, `winfsp/doc/` |
+| Render window graph feel: live force layout, dragging, pinning (Neo4j) | [index/language.md](index/language.md) (d3-force, neo4j-browser) | `d3-force/src/simulation.js`, `neo4j-browser/src/neo4j-arc/graph-visualization/constants.ts` |
 | IDE behaviour (explorer, tree views, virtual FS) | [index/language.md](index/language.md) (vscode) | `vscode/src/vscode-dts/vscode.d.ts` |
 | Anything Nif Kit already does (blocks, scripts, plugins, renderer, UI) | `J:\NifKit\NifKit\AGENTS.md` | its `docs/contracts/` and `docs/specs/` |
 

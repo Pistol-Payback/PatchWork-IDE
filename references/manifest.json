@@ -228,6 +228,24 @@
       "url": "https://github.com/winfsp/winfsp",
       "area": "isolation",
       "purpose": "Windows user-mode file systems: VFS projection of the workspace store."
+    },
+    {
+      "id": "d3-force",
+      "url": "https://github.com/d3/d3-force",
+      "area": "ui",
+      "purpose": "Force-directed simulation (alpha cooling, velocity Verlet, many-body / link / collide / center forces, drag reheating): the model for the knowledge-graph render's live layout. ISC."
+    },
+    {
+      "id": "d3-quadtree",
+      "url": "https://github.com/d3/d3-quadtree",
+      "area": "ui",
+      "purpose": "Quadtree behind d3-force's Barnes-Hut many-body force and collision detection. ISC."
+    },
+    {
+      "id": "neo4j-browser",
+      "url": "https://github.com/neo4j/neo4j-browser",
+      "area": "ui",
+      "purpose": "Neo4j Browser's graph view (d3-force based): force parameters, node drag and pinning, relationship drawing. GPL-3.0: read, don't vendor."
     }
   ],
   "documentationOnly": [

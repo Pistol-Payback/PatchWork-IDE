@@ -64,9 +64,18 @@ and draws it. Rules:
   contributing block id — every Stitch between two Systems is reachable from one arrow.
 - **Breadcrumb:** the focus's ancestors through `enter` links.
 - A profile with no node rules (the fallback) shows every block, forward links as edges.
-- Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`:
-  force-directed, deterministic start, fixed iterations), so the same input always draws the
+- Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`: the
+  `pw_render::sim` force simulation run until it cools), so the same input always draws the
   same picture, and agents can read it with `patchwork scene`.
+- **Live graph (knowledge graph):** the render window keeps the simulation running, a port of
+  d3-force with Neo4j Browser's settings (velocity decay 0.4, charge −400, centre 0.03, collide
+  r+25, link r+r+90). Most of the cooling is precomputed so the first frame is readable; the
+  rest animates and stops when cool. **Dragging a node** pins it to the pointer and reheats the
+  graph so linked nodes follow; **dropped nodes stay pinned**, per graph level, also after
+  leaving and re-entering it. **R** releases the pins at this level and lays it out again.
+  Dragging empty space pans. The camera fits the settled layout and holds still while nodes
+  move (**F** / Home refits). In fixed layouts (`block-graph@1`) nodes can be dragged and
+  pinned but nothing moves by itself.
 
 ## Rules (`patchwork plugins`, `patchwork render-profiles`)
 

@@ -14,6 +14,14 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Surface pixels → world.
+    pub fn to_world(&self, px: [f32; 2]) -> Point {
+        Point {
+            x: (px[0] - self.offset[0]) / self.scale,
+            y: (px[1] - self.offset[1]) / self.scale,
+        }
+    }
+
     pub fn to_screen(&self, p: Point) -> [f32; 2] {
         [
             p.x * self.scale + self.offset[0],
