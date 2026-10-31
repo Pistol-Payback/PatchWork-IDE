@@ -139,14 +139,12 @@ pub fn session_block(
 ) -> Result<Block, String> {
     require_types(reg)?;
     for s in selects {
-        let b = acf
-            .blocks
-            .iter()
-            .find(|b| &b.id == s)
-            .ok_or_else(|| format!("no block `{s}`"))?;
-        if !reg.is_endpoint_target(&b.ty) {
+        if !acf.blocks.iter().any(|b| &b.id == s) {
+            return Err(format!("no block `{s}`"));
+        }
+        if !crate::can_root(acf, reg, s) {
             return Err(format!(
-                "`{s}` is not a System (not the end of any Stitch type)"
+                "`{s}` is not a System or a group of Systems (not the end of any Stitch type)"
             ));
         }
     }

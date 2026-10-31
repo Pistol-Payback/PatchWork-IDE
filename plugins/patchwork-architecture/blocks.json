@@ -36,7 +36,8 @@
           "label": "subsystems",
           "kind": "child",
           "targets": [
-            "architecture.system"
+            "architecture.system",
+            "architecture.group"
           ],
           "role": "forward",
           "delete": "owned"
@@ -58,6 +59,29 @@
           ],
           "role": "forward",
           "delete": "owned"
+        }
+      ]
+    },
+    {
+      "id": "group",
+      "title": "Group",
+      "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it includes Systems owned elsewhere and owns no code itself. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
+      "fields": [
+        {
+          "name": "summary",
+          "type": "string"
+        }
+      ],
+      "links": [
+        {
+          "label": "includes",
+          "kind": "child",
+          "targets": [
+            "architecture.system",
+            "architecture.group"
+          ],
+          "role": "forward",
+          "delete": "back"
         }
       ]
     },

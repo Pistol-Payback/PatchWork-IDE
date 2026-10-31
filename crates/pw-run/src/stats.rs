@@ -299,6 +299,47 @@ pub fn rollup_rust(ctx: &Context, stats: &[SystemStats]) -> Vec<Rollup> {
     out
 }
 
+/// Totals of blocks that own no code but contain Systems through forward links — groups
+/// (ADR 0011). A group sums the own counters of the **distinct** Systems it contains, so a
+/// System reached through two paths counts once. Computed in Rust only: the Bend kernel folds
+/// the ownership tree, where every System has one parent.
+pub fn group_rollups(
+    acf: &pw_core::acf::ConceptFile,
+    reg: &pw_core::registry::Registry,
+    stats: &[SystemStats],
+) -> Vec<Rollup> {
+    let by: BTreeMap<&str, &SystemStats> = stats.iter().map(|s| (s.system.as_str(), s)).collect();
+    let systems: BTreeSet<&str> = acf
+        .blocks
+        .iter()
+        .filter(|b| reg.is_endpoint_target(&b.ty))
+        .map(|b| b.id.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for b in acf
+        .blocks
+        .iter()
+        .filter(|b| !systems.contains(b.id.as_str()))
+    {
+        let inside: Vec<String> = pw_isolate::island(acf, reg, &[b.id.as_str()])
+            .into_iter()
+            .filter(|x| systems.contains(x.as_str()))
+            .collect();
+        if inside.is_empty() || !pw_isolate::is_group(acf, reg, &b.id) {
+            continue;
+        }
+        let mut v = [0; FIELDS];
+        for s in &inside {
+            let o = own(by.get(s.as_str()).copied());
+            for i in 0..FIELDS {
+                v[i] += o[i];
+            }
+        }
+        out.push(to_rollup(&b.id, v));
+    }
+    out
+}
+
 const KERNEL: &str = include_str!("../../../analysis/bend/rollup.bend");
 
 /// The Bend program for this System tree: the kernel plus a `main` holding the tree as a
@@ -422,5 +463,41 @@ mod tests {
         assert_eq!(r[0].status(), "error");
         assert_eq!(r[1].status(), "warning");
         assert!(parse_bend("nothing", &ids).is_err());
+    }
+
+    #[test]
+    fn a_group_counts_each_system_it_contains_once() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let reg = pw_plugins::load(&[root.join("plugins")]).registry;
+        // B is in both groups, and the outer group includes the inner one as well as B.
+        let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.top", "grp.outer"], "blocks": [
+            { "id": "sys.top", "type": "architecture.system", "links": { "subsystems": ["sys.a", "sys.b", "grp.inner"] } },
+            { "id": "grp.inner", "type": "architecture.group", "links": { "includes": ["sys.a", "sys.b"] } },
+            { "id": "grp.outer", "type": "architecture.group", "links": { "includes": ["grp.inner", "sys.b"] } },
+            { "id": "sys.a", "type": "architecture.system" },
+            { "id": "sys.b", "type": "architecture.system" }
+        ] })).unwrap();
+        let errors = |system: &str, error: u32| SystemStats {
+            system: system.into(),
+            tests: None,
+            fuzz: None,
+            zap: None,
+            faults: None,
+            proofs: None,
+            findings: Counts {
+                error,
+                warning: 0,
+                info: 0,
+            },
+        };
+        let g = group_rollups(&acf, &reg, &[errors("sys.a", 1), errors("sys.b", 2)]);
+        let of = |id: &str| g.iter().find(|r| r.system == id).map(|r| r.errors);
+        assert_eq!(of("grp.inner"), Some(3));
+        assert_eq!(of("grp.outer"), Some(3), "B reached twice counts once");
+        assert_eq!(
+            of("sys.top"),
+            None,
+            "Systems roll up through the ownership tree"
+        );
     }
 }

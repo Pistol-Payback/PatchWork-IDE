@@ -67,6 +67,15 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
 
+## Groups (ADR 0011)
+
+- Groups are pills in the knowledge graph. At their owner's level they replace the Systems they
+  include, and their arrows are the Stitches crossing their edge; double-click enters a group.
+  Selecting a System from the tree navigates to the level it is drawn at (its group), and Up
+  and the breadcrumb follow the same parents.
+- Selecting a group in the Isolation panel plans the island of its Systems; sessions and runs
+  accept groups. Run halos and the Errors tab show a group's totals (each System counted once).
+
 ## Runs (ADR 0008)
 
 - **Runs** rail panel (▶): suite toggles (Tests, Fuzz, ZAP, Faults), the scope (the selected

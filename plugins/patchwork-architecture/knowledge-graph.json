@@ -2,11 +2,13 @@
   "id": "knowledge-graph",
   "label": "Knowledge graph",
   "plugin": "knowledge-graph@1",
-  "description": "Systems as circular nodes, Stitches as arrows from caller to owner. Select a System to list its Stitches in Block Details; double-click to enter its sub-Systems.",
+  "description": "Systems as circular nodes, Stitches as arrows from caller to owner. Select a System to list its Stitches in Block Details; double-click to enter its sub-Systems. Groups (pills) gather Systems owned elsewhere: at their owner's level they stand in for the Systems they include.",
   "admits": ["architecture.system"],
   "nodes": [
     { "type": "architecture.system", "shape": "circle", "enter": "subsystems",
-      "related": ["ownedStitches"], "relatedIncoming": ["caller"], "relatedTitle": "Stitches" }
+      "related": ["ownedStitches"], "relatedIncoming": ["caller"], "relatedTitle": "Stitches" },
+    { "type": "architecture.group", "shape": "pill", "enter": "includes",
+      "related": ["includes"], "relatedTitle": "Includes" }
   ],
   "edges": [
     { "type": "architecture.stitch", "from": "caller", "to": "owner" }

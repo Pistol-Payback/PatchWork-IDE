@@ -56,13 +56,17 @@ The render core turns *ACF + profile + focus* into a scene; the plugin lays it o
 and draws it. Rules:
 
 - **Nodes** are blocks matching a node rule (`hidden` excluded). Top level: matching blocks that
-  no `enter` link points at. With a focus: the focus's `enter` targets.
-- **Lifting:** each edge end is replaced by its nearest visible ancestor through `enter` links.
-  Ends that lift to the same node make an internal edge (hidden at this level, visible once you
-  enter); an end outside the focus omits the edge.
+  no `enter` link points at. With a focus: the focus's `enter` targets. A block may have several
+  parents (one through an owning link, others through non-owning ones such as a group's
+  `includes`); a node drawn inside another node of the same level is hidden there, so a group
+  stands in for what it includes (ADR 0011).
+- **Lifting:** each edge end is replaced by its nearest visible ancestors through `enter` links —
+  all of them, owning parents first. Ends that lift to the same node make an internal edge
+  (hidden at this level, visible once you enter); an end outside the focus omits the edge.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
-- **Breadcrumb:** the focus's ancestors through `enter` links.
+- **Breadcrumb:** the focus's ancestors through `enter` links, each step the parent at whose
+  level the block is drawn (owning parent first, unless a group there stands in for it).
 - A profile with no node rules (the fallback) shows every block, forward links as edges.
 - Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`: the
   `pw_render::sim` force simulation run until it cools), so the same input always draws the

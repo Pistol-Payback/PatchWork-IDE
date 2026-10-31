@@ -11,7 +11,7 @@
         { "name": "summary", "type": "string" }
       ],
       "links": [
-        { "label": "selects", "kind": "reference", "targets": ["architecture.system"], "role": "back", "delete": "back" },
+        { "label": "selects", "kind": "reference", "targets": ["architecture.system", "architecture.group"], "role": "back", "delete": "back" },
         { "label": "policies", "kind": "child", "targets": ["testing.stitch-policy"], "role": "forward", "delete": "owned" }
       ]
     },

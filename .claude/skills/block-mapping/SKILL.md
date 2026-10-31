@@ -22,6 +22,7 @@ Add `--plugins <dir>` (repeatable) to include more plugin folders, e.g. `--plugi
 | Situation | Do |
 |---|---|
 | A default type fits | Use it (`architecture.system`, `code.function`, `distributed.channel`, ...). |
+| A container that carries meaning for readers ("Plugins", "Rendering") and may overlap others | `architecture.group` under the owning System's `subsystems`, `includes` the Systems (ADR 0011). It owns no code; never give it `paths` or move ownership into it. |
 | One-off or still-forming concept | `core.abstract` block: any `fields`, `children` / `references` links. |
 | A concept that recurs, needs validation or UI | New type in a plugin pack, `extends` the closest existing type. |
 | Provider/language specialisation | Extend the general type (`aws.lambda extends distributed.function`), add fields only. |

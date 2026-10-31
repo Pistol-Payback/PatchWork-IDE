@@ -108,6 +108,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   It is syntax tier: Cargo manifests and Rust item definitions, no call sites or other
   languages' dependencies until language packs land.
 
+- Groups (ADR 0011): group totals are Rust only (the Bend kernel folds the ownership tree);
+  no Lean model of groups, many-parent scenes or `runs.group-distinct` yet.
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
   acyclicity). The Lean `SystemGraph` treats `systems` as a list without a uniqueness invariant.
 - No CI workflow yet; `scripts/check.*` is the gate.

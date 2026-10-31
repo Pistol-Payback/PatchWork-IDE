@@ -42,7 +42,7 @@ Script and block plugins run no host code, so they need no enable step.
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
-| `patchwork-architecture` | `architecture` | `system`, `stitch` — boundaries and cross-boundary calls; `knowledge-graph` render profile |
+| `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; `knowledge-graph` render profile |
 | `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
 | `patchwork-evidence` | `evidence` | `contract`, `record`, `workload`, `observation`, `criticality` — verification and statistics |

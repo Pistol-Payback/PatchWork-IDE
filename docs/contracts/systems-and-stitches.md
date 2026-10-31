@@ -14,6 +14,11 @@ Systems and Stitches are the default `patchwork-architecture` plugin's block typ
   package, a microservice, a module, or be purely conceptual (`kind: "abstract"`). Users and
   agents declare Systems so that any context window can understand where code belongs.
 - **Sub-System** — a System whose `parent` is another System. Containment forms a forest.
+- **Group** (ADR 0011) — an abstract container for readers ("Plugins", "Rendering"). A System
+  owns it through `subsystems`; it `includes` Systems or groups without owning them, so a System
+  can be in several groups while keeping one owner. A group owns no code and no Stitch names it.
+  Its code, crossings, island and evidence are derived from the distinct Systems it contains,
+  and at its owner's level it stands in for them in the render window.
 - **Stitch** — a function or API call that crosses a System boundary. A Stitch has exactly
   one **owner** (the System that defines/exports the callable) and one **caller** (the
   System that invokes it). The same callable used by two callers is two Stitches with the

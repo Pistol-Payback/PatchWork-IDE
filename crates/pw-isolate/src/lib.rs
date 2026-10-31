@@ -88,7 +88,8 @@ pub struct Plan {
     pub mode: Mode,
     /// The captured selection, in the order given (`isolate.selection-captured`).
     pub selection: Vec<String>,
-    /// Selected ids that cannot root an island: unknown, or not the end of any crossing type.
+    /// Selected ids that cannot root an island: unknown, or neither the end of a crossing type
+    /// nor a group of such ends.
     pub ignored: Vec<String>,
     pub islands: Vec<IslandPlan>,
 }
@@ -171,13 +172,38 @@ fn island_plan(
 
 /// Plan the islands for a selection. Only blocks that can be the end of a crossing type (e.g.
 /// Systems) root islands; anything else selected is reported in `ignored`.
+/// A **group** (ADR 0011): a block that is not itself a crossing end (it owns no code and no
+/// Stitch names it) but contains crossing ends through forward links — e.g. a container of
+/// Systems owned elsewhere. Its code, crossings and evidence are those of what it contains.
+pub fn is_group(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
+    let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
+        return false;
+    };
+    !reg.is_endpoint_target(&b.ty)
+        && island(acf, reg, &[id]).iter().any(|m| {
+            m != id
+                && acf
+                    .blocks
+                    .iter()
+                    .any(|x| &x.id == m && reg.is_endpoint_target(&x.ty))
+        })
+}
+
+/// Whether `id` can root an island: a crossing end (a System) or a group of them.
+pub fn can_root(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
+    acf.blocks
+        .iter()
+        .any(|b| b.id == id && reg.is_endpoint_target(&b.ty))
+        || is_group(acf, reg, id)
+}
+
 pub fn plan(acf: &ConceptFile, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let mut roots = Vec::new();
     let mut ignored = Vec::new();
     for id in selection {
         match by_id.get(id.as_str()) {
-            Some(b) if reg.is_endpoint_target(&b.ty) => {
+            Some(_) if can_root(acf, reg, id) => {
                 if !roots.contains(&id.as_str()) {
                     roots.push(id.as_str());
                 }
@@ -220,6 +246,38 @@ mod tests {
 
     fn ids(cs: &[Crossing]) -> Vec<&str> {
         cs.iter().map(|c| c.block.as_str()).collect()
+    }
+
+    #[test]
+    fn a_group_roots_an_island_of_the_systems_it_includes() {
+        let (acf, reg) = fixture("architecture/patchwork.acf");
+        assert!(is_group(&acf, &reg, "grp.evidence") && can_root(&acf, &reg, "grp.evidence"));
+        assert!(!is_group(&acf, &reg, "sys.core") && can_root(&acf, &reg, "sys.core"));
+        assert!(!can_root(&acf, &reg, "stitch.isolate.plan.cli"));
+        let p = plan(&acf, &reg, &["grp.evidence".into()], Mode::Together);
+        assert!(p.ignored.is_empty());
+        let members = &p.islands[0].members;
+        for m in [
+            "sys.isolate",
+            "sys.verify",
+            "sys.run",
+            "sys.fuzz",
+            "sys.fault",
+        ] {
+            assert!(members.iter().any(|x| x == m), "{m} in {members:?}");
+        }
+        // The group's island equals the island of the Systems it includes.
+        let direct = plan(
+            &acf,
+            &reg,
+            &["sys.isolate".into(), "sys.verify".into()],
+            Mode::Together,
+        );
+        assert_eq!(ids(&p.islands[0].inbound), ids(&direct.islands[0].inbound));
+        assert_eq!(
+            ids(&p.islands[0].outbound),
+            ids(&direct.islands[0].outbound)
+        );
     }
 
     #[test]

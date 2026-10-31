@@ -41,6 +41,7 @@ A run executes suites against selected Systems and stores
 | `runs.rollup-checked` | The Bend roll-up is kept only when the Rust mirror agrees; otherwise the run says the Rust numbers were kept and why. |
 
 | `runs.session-isolated` | A session run (ADR 0010) builds each crate owned inside an island against facades of the Systems outside it, under the session's policies, and records per boundary Stitch the policy and the tier achieved (E1 outbound, E0 inbound, E2 faults where a fault point exists). A failure at a stub is a stub hit, not an error. |
+| `runs.group-distinct` | A group's totals (ADR 0011) sum the own counters of the distinct Systems it contains through forward links; a System reached through two paths counts once. Systems keep rolling up through the ownership tree (Bend, checked by Rust). |
 | `runs.proofs-named` | The proofs suite builds exactly the Lean modules named by `proof` verifications of contracts constraining the island's blocks, and grades each theorem `passing`, `failing`, `missing`, `incomplete` (`sorry`) or `planned`; only `passing` counts as a checked proof. |
 
 Severities: test failing in every run, fuzz panic/hang/abort, ZAP High/Medium, a server that

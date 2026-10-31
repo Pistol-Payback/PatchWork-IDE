@@ -632,7 +632,8 @@ fn run_inner(
         });
     }
     let stats = stats::per_system(&ctx, &raw, &findings);
-    let (rollup, engine) = stats::rollup(&ctx, &stats, &dir);
+    let (mut rollup, engine) = stats::rollup(&ctx, &stats, &dir);
+    rollup.extend(stats::group_rollups(&ctx.acf, &ctx.registry, &stats));
     let run = Run {
         id,
         revision: revision(&opts.root),

@@ -387,9 +387,17 @@ impl Session {
             .map(|r| pw_run::plain(r).join(".patchwork/runs"))
     }
 
-    /// Show a run: its roll-up becomes the render window's halos and the Errors tabs.
-    pub fn set_run(&mut self, run: Option<pw_run::Run>) {
+    /// Show a run: its roll-up becomes the render window's halos and the Errors tabs. Groups
+    /// of the open ACF get their totals here too, so runs stored before a group existed show
+    /// on it (ADR 0011).
+    pub fn set_run(&mut self, mut run: Option<pw_run::Run>) {
         use pw_render::view::Status;
+        if let (Some(r), Some(d)) = (run.as_mut(), &self.doc) {
+            r.rollup
+                .retain(|x| !pw_isolate::is_group(&d.acf, &self.loaded.registry, &x.system));
+            let groups = pw_run::stats::group_rollups(&d.acf, &self.loaded.registry, &r.stats);
+            r.rollup.extend(groups);
+        }
         self.status_view = run
             .iter()
             .flat_map(|r| &r.rollup)
@@ -420,17 +428,12 @@ impl Session {
         Some(opts)
     }
 
-    /// Selected blocks that are Systems with code (ends of crossings); empty = everything.
+    /// Selected Systems and groups of Systems (ADR 0011); empty = everything.
     pub fn run_scope(&self) -> Vec<String> {
         let Some(d) = &self.doc else { return vec![] };
         d.selection
             .iter()
-            .filter(|id| {
-                d.acf
-                    .blocks
-                    .iter()
-                    .any(|b| &b.id == *id && self.loaded.registry.is_endpoint_target(&b.ty))
-            })
+            .filter(|id| pw_isolate::can_root(&d.acf, &self.loaded.registry, id))
             .cloned()
             .collect()
     }
@@ -526,6 +529,8 @@ impl Session {
         }
         self.doc = Some(doc);
         self.active_code = None;
+        let run = self.run.take();
+        self.set_run(run);
         self.reproject();
         self.replan();
         self.last_error = None;
@@ -1741,22 +1746,22 @@ mod tests {
             "the view does not rescale while nodes move"
         );
 
-        // Drag the Block Model 300 px right: it follows the pointer, a neighbour follows it.
+        // Drag the Model & Plugins group 300 px right: it follows the pointer, a neighbour follows it.
         let d = s.doc.as_ref().unwrap();
         let i = d
             .scene
             .nodes
             .iter()
-            .position(|n| n.id == "sys.core")
+            .position(|n| n.id == "grp.model")
             .unwrap();
         let neighbour = d
             .scene
             .edges
             .iter()
             .find_map(|e| {
-                let other = if e.from == "sys.core" {
+                let other = if e.from == "grp.model" {
                     &e.to
-                } else if e.to == "sys.core" {
+                } else if e.to == "grp.model" {
                     &e.from
                 } else {
                     return None;
@@ -1794,7 +1799,7 @@ mod tests {
             .scene
             .nodes
             .iter()
-            .position(|n| n.id == "sys.core")
+            .position(|n| n.id == "grp.model")
             .unwrap();
         assert_eq!(d.positions[i], at, "pins survive leaving the level");
         // R: release the pins and lay out again.
@@ -2172,8 +2177,14 @@ mod tests {
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
         assert_eq!(d.scene.nodes.len(), 1);
 
+        // PatchWork's level shows its groups in place of the Systems they include (ADR 0011).
         s.enter("sys.patchwork");
-        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 15);
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(d.scene.nodes.len(), 8);
+        assert!(d.scene.nodes.iter().any(|n| n.id == "grp.surfaces"));
+        assert!(!d.scene.nodes.iter().any(|n| n.id == "sys.cli"));
+        s.enter("grp.surfaces");
+        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 4);
 
         // A System's Stitches are a Block Details tab, not a render-window card.
         s.select("sys.cli");
@@ -2207,6 +2218,12 @@ mod tests {
         assert_eq!(d.focus.as_deref(), Some("sys.ui"));
         assert!(d.scene.nodes.iter().any(|n| n.id == "sys.ui.tree"));
 
+        s.up();
+        assert_eq!(
+            s.doc.as_ref().unwrap().focus.as_deref(),
+            Some("grp.surfaces"),
+            "up goes to the group the System is drawn in"
+        );
         s.up();
         assert_eq!(
             s.doc.as_ref().unwrap().focus.as_deref(),
