@@ -24,6 +24,11 @@
           "name": "packages",
           "type": "stringList",
           "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned System's code does not exist yet; its paths are not checked."
         }
       ],
       "links": [

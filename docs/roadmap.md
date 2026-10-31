@@ -102,7 +102,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   24-bit, so the roll-up carries counts, not execution totals.
 
 - Code membership (`system.code-owned`, `system.paths-partition`, `stitch.symbol-resolves`,
-  `stitch.crossing-declared`) has a Rust check only; no Lean model of file ownership yet.
+  `stitch.crossing-declared`, `stitch.symbol-called`) has a Rust check only; methods are
+  matched to Stitches by name, and only Rust code is checked (desktop JS glue, Lean and Bend
+  files are owned but their dependencies are not read); no Lean model of file ownership yet.
   It is syntax tier: Cargo manifests and Rust item definitions, no call sites or other
   languages' dependencies until language packs land.
 

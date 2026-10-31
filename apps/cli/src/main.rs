@@ -414,7 +414,13 @@ fn run(
                     "carved": m.carved,
                     "calls": m.calls.len(),
                     "callsNamingStitches": m.calls.iter().filter(|c| c.stitch.is_some()).count(),
+                    "stitchUse": {
+                        "called": m.stitch_use.iter().filter(|u| u.status == "called").count(),
+                        "byName": m.stitch_use.iter().filter(|u| u.status == "by-name").map(|u| &u.block).collect::<Vec<_>>(),
+                        "uncalled": m.stitch_use.iter().filter(|u| u.status == "uncalled").map(|u| &u.block).collect::<Vec<_>>(),
+                    },
                     "lost": m.lost,
+                    "plannedSystems": m.planned_systems,
                     "files": m.files.values().map(Vec::len).sum::<usize>(),
                     "unowned": m.unowned.len(),
                     "crates": m.crates.len(),

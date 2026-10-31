@@ -286,6 +286,68 @@ impl Walker<'_> {
         });
     }
 
+    /// A bare type name (`ConceptFile` after `use …::ConceptFile`): kept only when it resolves,
+    /// so generic parameters and prelude types add no noise.
+    fn type_name(&mut self, n: Node, written: &str, ctx: &Ctx) {
+        if let Some(resolved) = self.resolve(written, &ctx.module, &ctx.uses, &ctx.locals) {
+            self.out.references.push(Reference {
+                file: ctx.file.clone(),
+                line: n.start_position().row as u32 + 1,
+                from: ctx.function.clone(),
+                kind: "type".to_owned(),
+                text: written.to_owned(),
+                resolved: Some(resolved),
+            });
+        }
+    }
+
+    /// Calls written inside a macro's arguments (`json!(a::b(x))`, `format!("{}", f())`):
+    /// tree-sitter leaves them as flat tokens, so `path ( … )` and `.name ( … )` are read off
+    /// the token sequence. What the macro expands to is still not modelled.
+    fn macro_calls(&mut self, tt: Node, src: &[u8], ctx: &Ctx) {
+        let mut c = tt.walk();
+        let kids: Vec<Node> = tt.children(&mut c).collect();
+        let (mut path, mut after_sep, mut after_dot, mut method) =
+            (Vec::<Node>::new(), false, false, false);
+        for k in kids {
+            match k.kind() {
+                "identifier" | "self" | "super" | "crate" => {
+                    if after_sep && !path.is_empty() {
+                        path.push(k);
+                    } else {
+                        path = vec![k];
+                        method = after_dot;
+                    }
+                    after_sep = false;
+                    after_dot = false;
+                }
+                "::" => after_sep = true,
+                "." => {
+                    path.clear();
+                    after_sep = false;
+                    after_dot = true;
+                }
+                "token_tree" => {
+                    if !path.is_empty() && !after_sep && k.child(0).is_some_and(|o| o.kind() == "(")
+                    {
+                        let written: Vec<&str> = path.iter().map(|n| text(*n, src)).collect();
+                        if method {
+                            self.reference(path[0], "method", &format!(".{}", written[0]), ctx);
+                        } else {
+                            self.reference(path[0], "call", &written.join("::"), ctx);
+                        }
+                    }
+                    path.clear();
+                    (after_sep, after_dot, method) = (false, false, false);
+                }
+                _ => {
+                    path.clear();
+                    (after_sep, after_dot, method) = (false, false, false);
+                }
+            }
+        }
+    }
+
     /// References inside a body or type.
     fn refs(&mut self, n: Node, src: &[u8], ctx: &Ctx) {
         let mut stack = vec![n];
@@ -322,6 +384,13 @@ impl Walker<'_> {
                     }
                 }
                 "scoped_type_identifier" => self.reference(x, "type", text(x, src), ctx),
+                "type_identifier"
+                    if x.parent()
+                        .is_none_or(|p| p.kind() != "scoped_type_identifier") =>
+                {
+                    self.type_name(x, text(x, src), ctx)
+                }
+                "token_tree" => self.macro_calls(x, src, ctx),
                 "scoped_identifier"
                     if x.parent().is_some_and(|p| {
                         p.kind() != "call_expression"
@@ -411,10 +480,7 @@ impl Walker<'_> {
                     let n = name.unwrap_or_default();
                     let path = child_path(&n);
                     self.entity(k, "fn", path.clone(), &n, src, &ctx);
-                    let inner = Ctx {
-                        function: Some(path),
-                        ..ctx.clone()
-                    };
+                    let inner = body_ctx(&ctx, path, k, src);
                     self.refs(k, src, &inner);
                 }
                 "struct_item" | "enum_item" | "union_item" | "trait_item" | "const_item"
@@ -463,10 +529,7 @@ impl Walker<'_> {
                                     .unwrap_or_default();
                                 let path = format!("{}::{ty}::{mn}", ctx.module);
                                 self.entity(m, "method", path.clone(), &mn, src, &ctx);
-                                let inner = Ctx {
-                                    function: Some(path),
-                                    ..ctx.clone()
-                                };
+                                let inner = body_ctx(&ctx, path, m, src);
                                 self.refs(m, src, &inner);
                             }
                         }
@@ -562,6 +625,30 @@ impl Walker<'_> {
             }
         }
     }
+}
+
+/// The context inside function `f` (`path`): the module's, plus `use` declarations written in
+/// its body (nested items keep their own).
+fn body_ctx(ctx: &Ctx, path: String, f: Node, src: &[u8]) -> Ctx {
+    let mut inner = Ctx {
+        function: Some(path),
+        ..ctx.clone()
+    };
+    let mut stack: Vec<Node> = f.child_by_field_name("body").into_iter().collect();
+    while let Some(x) = stack.pop() {
+        if x.kind() == "use_declaration" {
+            if let Some(arg) = x.child_by_field_name("argument") {
+                collect_use(arg, "", src, &mut inner.uses);
+            }
+            continue;
+        }
+        let mut c = x.walk();
+        stack.extend(
+            x.named_children(&mut c)
+                .filter(|k| k.kind() == "use_declaration" || !is_item(k.kind())),
+        );
+    }
+    inner
 }
 
 fn is_item(kind: &str) -> bool {
@@ -697,7 +784,7 @@ mod tests {
     #[test]
     fn module_tree_items_and_resolved_references() {
         let dir = fixture("tree");
-        write(&dir, "src/lib.rs", "pub mod store;\nmod util { pub fn helper() {} }\nuse store::{write as put, Record};\n/// doc\npub fn main_api(r: Record) { put(r); util::helper(); crate::store::read(); dep::go(); r.save(); vec![1]; }\n");
+        write(&dir, "src/lib.rs", "pub mod store;\nmod util { pub fn helper() {} }\nuse store::{write as put, Record};\n/// doc\npub fn main_api(r: Record) { put(r); util::helper(); crate::store::read(); dep::go(); r.save(); vec![1]; }\npub fn in_macros<T>(_t: T) { assert!(util::helper() == (), \"{}\", format!(\"{:?}\", crate::store::read())); println!(\"{}\", r.save()); }\npub fn local_use() { use store::inner::deep as d; d(); }\n");
         write(&dir, "src/store.rs", "pub struct Record;\nimpl Record { pub fn save(&self) {} }\npub fn write(_r: Record) {}\npub fn read() {}\npub(crate) mod inner;\n");
         write(
             &dir,
@@ -743,6 +830,37 @@ mod tests {
         assert!(
             refs.contains(&(".save", None)),
             "method calls stay unresolved"
+        );
+        assert!(
+            refs.contains(&("Record", Some("app::store::Record"))),
+            "a bare type name resolves through `use`: {refs:?}"
+        );
+        let in_macros: Vec<(&str, Option<&str>)> = cut
+            .references
+            .iter()
+            .filter(|r| r.from.as_deref() == Some("app::in_macros"))
+            .map(|r| (r.text.as_str(), r.resolved.as_deref()))
+            .collect();
+        for want in [
+            ("util::helper", Some("app::util::helper")),
+            ("crate::store::read", Some("app::store::read")),
+            (".save", None),
+        ] {
+            assert!(
+                in_macros.contains(&want),
+                "calls inside macro arguments: {in_macros:?}"
+            );
+        }
+        assert!(
+            cut.references
+                .iter()
+                .any(|r| r.from.as_deref() == Some("app::local_use")
+                    && r.resolved.as_deref() == Some("app::store::inner::deep")),
+            "a `use` inside a function body applies to it"
+        );
+        assert!(
+            !in_macros.iter().any(|(t, _)| *t == "T"),
+            "generic parameters are not references"
         );
         let deep: Vec<_> = cut
             .references

@@ -22,7 +22,7 @@ Every invocation prints **exactly one** JSON object on stdout
 
 | Command | Status | Purpose |
 |---|---|---|
-| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules, `contracts` ids and, when blocks declare `paths`, code membership (`code`: files, unowned, crates, crossings, undeclared, symbols, planned, externals, unmappedExternals, `emptyGlobs`; with a language pack also `pack`, `entities`, `carved`, `calls`, `callsNamingStitches`, `lost`; saves bindings to `.patchwork/index/bindings.json`; rules in [systems-and-stitches](systems-and-stitches.md#code-membership)). |
+| `check [file.acf]` | ✅ | Validate an architecture ACF (default `architecture/patchwork.acf`): block rules, `contracts` ids and, when blocks declare `paths`, code membership (`code`: files, unowned, crates, crossings, undeclared, symbols, planned, externals, unmappedExternals, `emptyGlobs`; with a language pack also `pack`, `entities`, `carved`, `calls`, `callsNamingStitches`, `stitchUse` (`called`, `byName`, `uncalled`), `lost`, `plannedSystems`; saves bindings to `.patchwork/index/bindings.json`; rules in [systems-and-stitches](systems-and-stitches.md#code-membership)). |
 | `children [block] [--file]` | ✅ | A block's forward-link children, or the ACF's roots. |
 | `links <block> [--file]` | ✅ | A block's outgoing and derived incoming links by label. |
 | `session plan --select a,b [--mode together\|separately] [--file]` | ✅ | Plan isolation islands for a selection: members, inbound / outbound / internal crossings (ADR 0005), and per island its `code` (files, crates, undeclared crossings, unmapped members, external crossings with tier; `analysis: "syntax"`). |
