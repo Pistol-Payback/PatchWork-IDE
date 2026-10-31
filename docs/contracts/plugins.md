@@ -57,7 +57,8 @@ types, and `examples/aws-shop.acf` maps a small backend with it.
 `platform`, `architecture`, `files[{path, sha256, byteLength}]`; admission checks exact bytes;
 enablement is stored apart (Nif Kit protocol 1). Adapters:
 
-- `languageAnalyzer` — emits blocks (via SCIP or ACF files) for a language.
+- `languagePack` — per-language *cut*, *build* and *flow* over JSON-RPC (ADR 0006,
+  [language-packs](../design/language-packs.md)), wrapping tree-sitter, SCIP, Charon, Clang, Joern.
 - `evidenceSource` — imports tests, coverage, traces, scans as `evidence.*` blocks.
 - `renderPlugin` — new render plugin code joining the closed registry (profiles alone are a
   `renderer` component and need no native package).

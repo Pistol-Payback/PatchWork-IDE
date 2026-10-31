@@ -1,0 +1,224 @@
+﻿{
+    "bend1":  {
+                  "url":  "https://github.com/HigherOrderCO/Bend1",
+                  "commit":  "814453670d0e0d6777c1313c972764dba0491b7f",
+                  "date":  "2026-07-07",
+                  "path":  "J:\\PatchWork\\references\\bend1"
+              },
+    "bend2":  {
+                  "url":  "https://github.com/HigherOrderCO/Bend",
+                  "commit":  "9e8d7b7958ebb3bb72464dfb6b6b5f06949fbcad",
+                  "date":  "2026-10-30",
+                  "path":  "J:\\PatchWork\\references\\bend2"
+              },
+    "hvm2":  {
+                 "url":  "https://github.com/HigherOrderCO/HVM2",
+                 "commit":  "654276018084b8f44a22b562dd68ab18583bfb5b",
+                 "date":  "2024-08-21",
+                 "path":  "J:\\PatchWork\\references\\hvm2"
+             },
+    "hegel":  {
+                  "url":  "https://github.com/hegeldev/hegel",
+                  "commit":  "a4887a544e0f6724cd87119b71c26cb065b42642",
+                  "date":  "2026-10-30",
+                  "path":  "J:\\PatchWork\\references\\hegel"
+              },
+    "vscode":  {
+                   "url":  "https://github.com/microsoft/vscode",
+                   "commit":  "0861b77b3fe8d0d4e2b47c121ef0d2b68fa35992",
+                   "date":  "2026-10-31",
+                   "path":  "J:\\PatchWork\\references\\vscode"
+               },
+    "tree-sitter":  {
+                        "url":  "https://github.com/tree-sitter/tree-sitter",
+                        "commit":  "ef95bde0db0ddb83db7a099e4a5328a769775afd",
+                        "date":  "2026-10-31",
+                        "path":  "J:\\PatchWork\\references\\tree-sitter"
+                    },
+    "scip":  {
+                 "url":  "https://github.com/scip-code/scip",
+                 "commit":  "bbec5345bfae602b31286a9ec74e2c2042713f50",
+                 "date":  "2026-10-28",
+                 "path":  "J:\\PatchWork\\references\\scip"
+             },
+    "scip-typescript":  {
+                            "url":  "https://github.com/sourcegraph/scip-typescript",
+                            "commit":  "a1acbee20613cffed2ee00666b092b48cd303a0b",
+                            "date":  "2026-10-30",
+                            "path":  "J:\\PatchWork\\references\\scip-typescript"
+                        },
+    "scip-clang":  {
+                       "url":  "https://github.com/sourcegraph/scip-clang",
+                       "commit":  "14423f07d164e640b7ffe2de937789653d63708c",
+                       "date":  "2026-10-22",
+                       "path":  "J:\\PatchWork\\references\\scip-clang"
+                   },
+    "scip-python":  {
+                        "url":  "https://github.com/sourcegraph/scip-python",
+                        "commit":  "3b50a0697bddf623f6d879b53bf66b0656309db3",
+                        "date":  "2026-10-22",
+                        "path":  "J:\\PatchWork\\references\\scip-python"
+                    },
+    "rust-analyzer":  {
+                          "url":  "https://github.com/rust-lang/rust-analyzer",
+                          "commit":  "9e0d1ec24eb81de12160ecfa7f31c89735bda951",
+                          "date":  "2026-10-30",
+                          "path":  "J:\\PatchWork\\references\\rust-analyzer"
+                      },
+    "salsa":  {
+                  "url":  "https://github.com/salsa-rs/salsa",
+                  "commit":  "7f4994038e7c7f420c0ee8b6c46565cbe1f69f0d",
+                  "date":  "2026-10-31",
+                  "path":  "J:\\PatchWork\\references\\salsa"
+              },
+    "charon":  {
+                   "url":  "https://github.com/AeneasVerif/charon",
+                   "commit":  "61123872e0442f7dc7ffc48603158c368eddb22b",
+                   "date":  "2026-10-30",
+                   "path":  "J:\\PatchWork\\references\\charon"
+               },
+    "aeneas":  {
+                   "url":  "https://github.com/AeneasVerif/aeneas",
+                   "commit":  "ab34bd28458a08c150b7cbf1873e59af74588138",
+                   "date":  "2026-10-30",
+                   "path":  "J:\\PatchWork\\references\\aeneas"
+               },
+    "joern":  {
+                  "url":  "https://github.com/joernio/joern",
+                  "commit":  "0c4100035a553bc6425426f88dea95562ef2516c",
+                  "date":  "2026-10-31",
+                  "path":  "J:\\PatchWork\\references\\joern"
+              },
+    "fraunhofer-cpg":  {
+                           "url":  "https://github.com/Fraunhofer-AISEC/cpg",
+                           "commit":  "ea05ac4993b389f199daf6009d6ef4390b3feb07",
+                           "date":  "2026-10-30",
+                           "path":  "J:\\PatchWork\\references\\fraunhofer-cpg"
+                       },
+    "codeql":  {
+                   "url":  "https://github.com/github/codeql",
+                   "commit":  "950734fc80d48083479843e2284039832eaf54c7",
+                   "date":  "2026-10-31",
+                   "path":  "J:\\PatchWork\\references\\codeql"
+               },
+    "glean":  {
+                  "url":  "https://github.com/facebookincubator/Glean",
+                  "commit":  "502c31472bfbb17501976f87eaabc1abfeb0e971",
+                  "date":  "2026-10-31",
+                  "path":  "J:\\PatchWork\\references\\glean"
+              },
+    "atlas":  {
+                  "url":  "https://github.com/LordCasser/atlas",
+                  "commit":  "0f8379ff61a6f5ea1ae888d331f21b8b44f6a5b7",
+                  "date":  "2026-09-17",
+                  "path":  "J:\\PatchWork\\references\\atlas"
+              },
+    "gitnexus":  {
+                     "url":  "https://github.com/abhigyanpatwari/GitNexus",
+                     "commit":  "347165dd594d256aa8c6d58c88ac836191f2d79f",
+                     "date":  "2026-10-31",
+                     "path":  "J:\\PatchWork\\references\\gitnexus"
+                 },
+    "codebase-memory-mcp":  {
+                                "url":  "https://github.com/DeusData/codebase-memory-mcp",
+                                "commit":  "747665d71fe8b002e334df287635d33ae236b0b8",
+                                "date":  "2026-10-31",
+                                "path":  "J:\\PatchWork\\references\\codebase-memory-mcp"
+                            },
+    "code-system-graph":  {
+                              "url":  "https://github.com/dertin/code-system-graph",
+                              "commit":  "d161502d8e6db606345f998574df10637591f9e8",
+                              "date":  "2026-10-04",
+                              "path":  "J:\\PatchWork\\references\\code-system-graph"
+                          },
+    "ladybug":  {
+                    "url":  "https://github.com/LadybugDB/ladybug",
+                    "commit":  "f1efdd6f260768d41848f2580783f4492005388a",
+                    "date":  "2026-10-29",
+                    "path":  "J:\\PatchWork\\references\\ladybug"
+                },
+    "lean4":  {
+                  "url":  "https://github.com/leanprover/lean4",
+                  "commit":  "842c518e9fd7b6610a2635ed93326d1a6d0b2490",
+                  "date":  "2026-10-31",
+                  "path":  "J:\\PatchWork\\references\\lean4"
+              },
+    "theorem-proving-in-lean4":  {
+                                     "url":  "https://github.com/leanprover/theorem_proving_in_lean4",
+                                     "commit":  "4e28129fdd58037f8f5857548d5e99fe4fb0cc57",
+                                     "date":  "2026-08-14",
+                                     "path":  "J:\\PatchWork\\references\\theorem-proving-in-lean4"
+                                 },
+    "tlaplus":  {
+                    "url":  "https://github.com/tlaplus/tlaplus",
+                    "commit":  "090e85c31a6d7fb3d34a33a9f1a46310cdc2aa7f",
+                    "date":  "2026-10-30",
+                    "path":  "J:\\PatchWork\\references\\tlaplus"
+                },
+    "quint":  {
+                  "url":  "https://github.com/quint-co/quint",
+                  "commit":  "4ccc17044da44dec637756c8277c5e5261c01d72",
+                  "date":  "2026-10-31",
+                  "path":  "J:\\PatchWork\\references\\quint"
+              },
+    "opentelemetry-specification":  {
+                                        "url":  "https://github.com/open-telemetry/opentelemetry-specification",
+                                        "commit":  "25ebe4003df8a9928701bbc15b2fa3534cd2dd84",
+                                        "date":  "2026-10-31",
+                                        "path":  "J:\\PatchWork\\references\\opentelemetry-specification"
+                                    },
+    "opentelemetry-semconv":  {
+                                  "url":  "https://github.com/open-telemetry/semantic-conventions",
+                                  "commit":  "026271d4e599737c02a8f3c19dfdb73a2f0163a5",
+                                  "date":  "2026-10-30",
+                                  "path":  "J:\\PatchWork\\references\\opentelemetry-semconv"
+                              },
+    "cargo-fuzz":  {
+                       "url":  "https://github.com/rust-fuzz/cargo-fuzz",
+                       "commit":  "bf2fc668dafda5295aa6fd01825ee67b885f0f2b",
+                       "date":  "2026-07-20",
+                       "path":  "J:\\PatchWork\\references\\cargo-fuzz"
+                   },
+    "proptest":  {
+                     "url":  "https://github.com/proptest-rs/proptest",
+                     "commit":  "70cf37d46b7d83393b6ed94c611f8c52209f585d",
+                     "date":  "2026-10-10",
+                     "path":  "J:\\PatchWork\\references\\proptest"
+                 },
+    "bombadil":  {
+                     "url":  "https://github.com/antithesishq/bombadil",
+                     "commit":  "832faf4d953e2c56d1d901aca1bb2c3c3170221d",
+                     "date":  "2026-10-21",
+                     "path":  "J:\\PatchWork\\references\\bombadil"
+                 },
+    "openthesis":  {
+                       "url":  "https://github.com/openthesis/openthesis",
+                       "commit":  "5516aaa07d0d594afde1a65f7a0478316228f3bd",
+                       "date":  "2026-06-09",
+                       "path":  "J:\\PatchWork\\references\\openthesis"
+                   },
+    "zaproxy":  {
+                    "url":  "https://github.com/zaproxy/zaproxy",
+                    "commit":  "3fc32cecdd6f31abbf5525ef72f0e6ad93f03e98",
+                    "date":  "2026-10-30",
+                    "path":  "J:\\PatchWork\\references\\zaproxy"
+                },
+    "zap-extensions":  {
+                           "url":  "https://github.com/zaproxy/zap-extensions",
+                           "commit":  "a32b570cc619f60f706675f808591325ee2442d3",
+                           "date":  "2026-10-31",
+                           "path":  "J:\\PatchWork\\references\\zap-extensions"
+                       },
+    "toxiproxy":  {
+                      "url":  "https://github.com/Shopify/toxiproxy",
+                      "commit":  "49299d8838525126e09c85ebe0ba89940a3261e5",
+                      "date":  "2026-10-14",
+                      "path":  "J:\\PatchWork\\references\\toxiproxy"
+                  },
+    "winfsp":  {
+                   "url":  "https://github.com/winfsp/winfsp",
+                   "commit":  "4425d4807aea4626affb151e38c1cc774ccd5e75",
+                   "date":  "2026-10-13",
+                   "path":  "J:\\PatchWork\\references\\winfsp"
+               }
+}

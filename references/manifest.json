@@ -1,0 +1,265 @@
+{
+  "$comment": "Reference library for building PatchWork. Clone or update with scripts/references.ps1 (or .sh). Clones are git-ignored; lock.json records the commit of each. Skill: .claude/skills/reference-library. Sources: the two design conversations (docs/references/design-conversations.md) and ADRs 0001-0006.",
+  "repos": [
+    {
+      "id": "nifkit",
+      "local": "J:/NifKit/NifKit",
+      "area": "base",
+      "purpose": "PatchWork's base (ADR 0002): block graph, Work Spaces, Nif Script, plugins, renderer, shared text editor, UI lanes. Local, not cloned."
+    },
+    {
+      "id": "vscode",
+      "url": "https://github.com/microsoft/vscode",
+      "area": "ide",
+      "purpose": "IDE reference: workbench layout, explorer, extension API, virtual file systems, language features."
+    },
+    {
+      "id": "tree-sitter",
+      "url": "https://github.com/tree-sitter/tree-sitter",
+      "area": "language",
+      "purpose": "Incremental parsing; syntax tier of language packs; queries for symbols and intra-procedural CFG."
+    },
+    {
+      "id": "scip",
+      "url": "https://github.com/scip-code/scip",
+      "area": "language",
+      "purpose": "SCIP protocol (symbols, occurrences, relationships); symbols tier of language packs."
+    },
+    {
+      "id": "scip-typescript",
+      "url": "https://github.com/sourcegraph/scip-typescript",
+      "area": "language",
+      "purpose": "SCIP indexer for TypeScript/JavaScript."
+    },
+    {
+      "id": "scip-clang",
+      "url": "https://github.com/sourcegraph/scip-clang",
+      "area": "language",
+      "purpose": "SCIP indexer for C/C++ (compile_commands.json)."
+    },
+    {
+      "id": "scip-python",
+      "url": "https://github.com/sourcegraph/scip-python",
+      "area": "language",
+      "purpose": "SCIP indexer for Python."
+    },
+    {
+      "id": "rust-analyzer",
+      "url": "https://github.com/rust-lang/rust-analyzer",
+      "area": "language",
+      "purpose": "Rust semantics, `rust-analyzer scip`, VFS and Salsa-based incremental architecture (the model for sys.index)."
+    },
+    {
+      "id": "salsa",
+      "url": "https://github.com/salsa-rs/salsa",
+      "area": "language",
+      "purpose": "Incremental recomputation framework (rust-analyzer's); candidate for derived-fact invalidation."
+    },
+    {
+      "id": "charon",
+      "url": "https://github.com/AeneasVerif/charon",
+      "area": "language",
+      "purpose": "Extracts rustc MIR as ULLBC/LLBC: Rust CFG for the flow tier of the Rust language pack."
+    },
+    {
+      "id": "aeneas",
+      "url": "https://github.com/AeneasVerif/aeneas",
+      "area": "proof",
+      "purpose": "Translates Rust (via Charon) to pure models in Lean: proofs about real island code."
+    },
+    {
+      "id": "joern",
+      "url": "https://github.com/joernio/joern",
+      "area": "analysis",
+      "purpose": "Code property graph (AST+CFG+PDG), many frontends, Flatgraph storage; heavy optional flow fallback."
+    },
+    {
+      "id": "fraunhofer-cpg",
+      "url": "https://github.com/Fraunhofer-AISEC/cpg",
+      "area": "analysis",
+      "purpose": "Multi-language code property graph library (Kotlin); extensible passes, data flow."
+    },
+    {
+      "id": "codeql",
+      "url": "https://github.com/github/codeql",
+      "area": "analysis",
+      "purpose": "Data-flow libraries and query design (DataFlow.qll, language guides); reference for flow semantics."
+    },
+    {
+      "id": "glean",
+      "url": "https://github.com/facebookincubator/Glean",
+      "area": "analysis",
+      "purpose": "Fact store with typed schemas and incremental database stacking; storage/indexing reference."
+    },
+    {
+      "id": "atlas",
+      "url": "https://github.com/LordCasser/atlas",
+      "area": "analysis",
+      "purpose": "Local agent-oriented code graph CLI (tree-sitter, SQLite, CFG, MCP); architecture reference for the CLI/index."
+    },
+    {
+      "id": "gitnexus",
+      "url": "https://github.com/abhigyanpatwari/GitNexus",
+      "area": "analysis",
+      "purpose": "Code knowledge graph with impact/blast-radius analysis and agent workflows."
+    },
+    {
+      "id": "codebase-memory-mcp",
+      "url": "https://github.com/DeusData/codebase-memory-mcp",
+      "area": "analysis",
+      "purpose": "Persistent local code graph with runtime trace import and test-impact features."
+    },
+    {
+      "id": "code-system-graph",
+      "url": "https://github.com/dertin/code-system-graph",
+      "area": "analysis",
+      "purpose": "Rust + SQLite system graph across contracts, events, tables, tests; evidence quality and unknowns."
+    },
+    {
+      "id": "ladybug",
+      "url": "https://github.com/LadybugDB/ladybug",
+      "area": "storage",
+      "purpose": "Embedded graph database (ex-Kuzu, Cypher); benchmark candidate vs SQLite for graph traversal."
+    },
+    {
+      "id": "lean4",
+      "url": "https://github.com/leanprover/lean4",
+      "area": "proof",
+      "purpose": "Lean 4 compiler, core library and Lake; tactic and core-lemma reference for proofs/."
+    },
+    {
+      "id": "theorem-proving-in-lean4",
+      "url": "https://github.com/leanprover/theorem_proving_in_lean4",
+      "area": "proof",
+      "purpose": "Lean 4 tutorial book."
+    },
+    {
+      "id": "tlaplus",
+      "url": "https://github.com/tlaplus/tlaplus",
+      "area": "proof",
+      "purpose": "TLA+ tools (TLC model checker) for concurrency and ordering contracts."
+    },
+    {
+      "id": "quint",
+      "url": "https://github.com/quint-co/quint",
+      "area": "proof",
+      "purpose": "Typed specification language over TLA+ semantics; executable specs and model checking."
+    },
+    {
+      "id": "bend1",
+      "url": "https://github.com/HigherOrderCO/Bend1",
+      "area": "statistics",
+      "purpose": "Bend 1 — the version installed (bend-lang 0.2.38) and used by analysis/bend kernels."
+    },
+    {
+      "id": "bend2",
+      "url": "https://github.com/HigherOrderCO/Bend",
+      "area": "statistics",
+      "purpose": "Bend 2 (TypeScript/bun; compiles to C/CUDA/Metal/JS; no Windows, WSL only). Successor; not what analysis/bend uses."
+    },
+    {
+      "id": "hvm2",
+      "url": "https://github.com/HigherOrderCO/HVM2",
+      "area": "statistics",
+      "purpose": "HVM2 — the runtime installed (hvm 2.0.22) under Bend 1."
+    },
+    {
+      "id": "opentelemetry-specification",
+      "url": "https://github.com/open-telemetry/opentelemetry-specification",
+      "area": "statistics",
+      "purpose": "Trace model for observed reach (spans per Stitch, RPC/DB boundaries)."
+    },
+    {
+      "id": "opentelemetry-semconv",
+      "url": "https://github.com/open-telemetry/semantic-conventions",
+      "area": "statistics",
+      "purpose": "RPC, DB and messaging span conventions for mapping spans to Stitches."
+    },
+    {
+      "id": "cargo-fuzz",
+      "url": "https://github.com/rust-fuzz/cargo-fuzz",
+      "area": "testing",
+      "purpose": "libFuzzer integration for Rust; fuzz adapter for island entry points."
+    },
+    {
+      "id": "proptest",
+      "url": "https://github.com/proptest-rs/proptest",
+      "area": "testing",
+      "purpose": "Property-based testing for Rust; stub-conformance and harness generation."
+    },
+    {
+      "id": "hegel",
+      "url": "https://github.com/hegeldev/hegel",
+      "area": "testing",
+      "purpose": "Hegel property-based testing (Rust frontend in frontends/rust; crate `hegeltest`). hegel-rust is archived and points here."
+    },
+    {
+      "id": "bombadil",
+      "url": "https://github.com/antithesishq/bombadil",
+      "area": "testing",
+      "purpose": "Autonomous UI/terminal exploration with correctness properties (client fuzzing)."
+    },
+    {
+      "id": "openthesis",
+      "url": "https://github.com/openthesis/openthesis",
+      "area": "testing",
+      "purpose": "Open deterministic simulation testing (Antithesis-like): fault scheduling, snapshots."
+    },
+    {
+      "id": "zaproxy",
+      "url": "https://github.com/zaproxy/zaproxy",
+      "area": "security",
+      "purpose": "OWASP ZAP core: scanning, API, headless operation."
+    },
+    {
+      "id": "zap-extensions",
+      "url": "https://github.com/zaproxy/zap-extensions",
+      "area": "security",
+      "purpose": "ZAP add-ons incl. the Automation Framework (addOns/automation): plans the zap adapter generates."
+    },
+    {
+      "id": "toxiproxy",
+      "url": "https://github.com/Shopify/toxiproxy",
+      "area": "isolation",
+      "purpose": "TCP fault-injection proxy: model for E3 network policies (fault, block)."
+    },
+    {
+      "id": "winfsp",
+      "url": "https://github.com/winfsp/winfsp",
+      "area": "isolation",
+      "purpose": "Windows user-mode file systems: VFS projection of the workspace store."
+    }
+  ],
+  "documentationOnly": [
+    {
+      "id": "llvm-coverage",
+      "url": "https://llvm.org/docs/CommandGuide/llvm-cov.html",
+      "purpose": "Source-based coverage for observed reach (llvm-project is too large to clone)."
+    },
+    {
+      "id": "clangd",
+      "url": "https://clangd.llvm.org/",
+      "purpose": "C/C++ language server, compile_commands.json handling."
+    },
+    {
+      "id": "lsp",
+      "url": "https://microsoft.github.io/language-server-protocol/",
+      "purpose": "Protocol model for language packs."
+    },
+    {
+      "id": "zap-automation",
+      "url": "https://www.zaproxy.org/docs/automate/automation-framework/",
+      "purpose": "ZAP Automation Framework plan format."
+    },
+    {
+      "id": "sqlite-wal",
+      "url": "https://www.sqlite.org/wal.html",
+      "purpose": "Concurrency model for the workspace store."
+    },
+    {
+      "id": "antithesis",
+      "url": "https://antithesis.com/docs/",
+      "purpose": "Deterministic simulation testing product (commercial)."
+    }
+  ]
+}

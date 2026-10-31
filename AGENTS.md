@@ -17,6 +17,9 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | PatchScript, plugins | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
+| Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
+| Language support: symbols, control flow, isolated builds | [language-packs](docs/design/language-packs.md) | `reference-library` |
+| Looking up how a researched project does something | `references/manifest.json` | `reference-library` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | — |
 
 ## Hard rules

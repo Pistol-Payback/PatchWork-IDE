@@ -23,6 +23,7 @@ Step 'architecture scene' { cargo run -q --locked -p patchwork-cli -- scene arch
 Step 'render scene' { cargo run -q --locked -p patchwork-cli -- scene examples/aws-shop.acf --focus sys.shop --plugins plugins --plugins examples/plugins | Out-Null }
 Step 'isolation plan' { cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index | Out-Null }
 Step 'render profiles' { cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins plugins --plugins examples/plugins }
+Step 'reference index' { python -I scripts/check_reference_index.py }
 Step 'lean (lake build)' { Push-Location proofs; & $lake build; $code = $LASTEXITCODE; Pop-Location; $global:LASTEXITCODE = $code }
 Step 'bend kernels' { Get-ChildItem analysis/bend -Filter *.bend | ForEach-Object { bend run-rs $_.FullName; if ($LASTEXITCODE -ne 0) { return } } }
 

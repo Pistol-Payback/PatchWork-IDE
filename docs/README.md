@@ -8,7 +8,8 @@
 | [`verification.md`](verification.md) | normative | Evidence ladder, Lean and Bend usage. |
 | [`decisions/`](decisions/) | normative | ADRs. Change an ADR by superseding it. |
 | [`roadmap.md`](roadmap.md) | tracking | Phases, known gaps. |
-| [`references/`](references/) | none | Research notes and prior art. |
+| [`design/`](design/) | none (proposals) | Open designs that need planning before an ADR. |
+| [`references/`](references/) | none | Research notes and prior art. Source of the researched projects: `../references/` (see `manifest.json`, skill `reference-library`). |
 
 ## Contracts
 

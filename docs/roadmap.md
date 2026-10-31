@@ -63,6 +63,16 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - Resident query daemon (optional), MCP bridge, demand-driven CFG/data flow, contract-driven
   test selection.
 
+## Open designs
+
+- [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
+  behind one plugin protocol wrapping tree-sitter, SCIP indexers, Charon, Clang, Joern. Phases L1–L6.
+- [Isolated verification](design/isolated-verification.md) (accepted, ADR 0005; V1 ✅ selection & boundary, V2 sessions next): select Systems, set
+  Stitch policies (block/stub/fault/observe), run tests, fuzzers, scanners, scripts and Lean
+  proofs against the isolated island; plugins adapt third-party tools. Phases V1–V9 inside.
+- [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
+  highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
+
 ## Known gaps
 
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
