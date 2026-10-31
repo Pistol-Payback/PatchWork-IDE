@@ -63,12 +63,42 @@ enablement is stored apart (Nif Kit protocol 1). Adapters:
 - `renderPlugin` — new render plugin code joining the closed registry (profiles alone are a
   `renderer` component and need no native package).
 
-## Extension points (VS Code analogues)
+## Extension points
 
-| PatchWork | VS Code analogue |
-|---|---|
-| Block packs | Language contributions / custom editors' data model |
-| Script actions scoped to a block type | Commands + context menus |
-| Language analyzers | Language servers / SCIP indexers |
-| Evidence sources | Test controllers, coverage providers |
-| Render profiles and plugins | Custom editors / webview views |
+Every way PatchWork is extended, how it is delivered, and where it stands. **Data components**
+(`blocks`, `renderer`, `scripts`, `tool`) run no host code and need no enable step; **native
+adapters** run code and are admitted and enabled explicitly (see *Native packages* above).
+Built-ins sit behind the same interface a plugin would use, so replacing or adding one never
+needs a core change. A point marked *built-in only* has its interface in Rust but no
+third-party delivery yet.
+
+| Extension point | What it plugs in | Delivered as | State | Owning decision / design | VS Code analogue |
+|---|---|---|---|---|---|
+| **Block packs** | Block types, fields and links for a concept domain (architecture, code, flow, evidence, distributed, a user's own) | `blocks` component | ✅ built | ADR 0002; [block-model](block-model.md) | Language contributions, custom editors' data model |
+| **Render profiles** | Which blocks become nodes and edges, entering, merged edges, the related tab | `renderer` component | ✅ built | ADR 0003; [renderer](renderer.md) | Custom editors / webview views |
+| **Render plugins** | Layout and drawing code (`block-graph@1`, live `knowledge-graph@1`) | `renderPlugin` native adapter | Built-in only (closed Rust registry); third-party planned as sandboxed native packages, never TypeScript | ADR 0003, ADR 0004; [renderer](renderer.md) | Custom editors |
+| **Language packs** | Per language: *cut* (code entities, symbols, dependencies → Systems and Stitches), *build* (compile an isolated selection), *flow* (control and data flow); ecosystem build units (Cargo, npm, …) | `languagePack` native adapter (JSON-RPC over stdio) | Designed; Rust pack is the next milestone. Today: syntax-tier membership in `pw-isolate` (whole files, Cargo manifest lines, item names) | ADR 0006; [language-packs](../design/language-packs.md); [code identity and externals](../design/code-identity-and-externals.md) | Language servers, SCIP indexers |
+| **Tool adapters** | A third-party tool run on an island, its invocation template and result parser (ZAP, cargo-test, cargo-fuzz, Lean, TLC, …) | `tool` component (data); custom parsers later as sandboxed WASM | Designed. Today: tests, structured fuzzing, ZAP and fault suites are built into `pw-run` | ADR 0005 §7, ADR 0008; [isolated-verification](../design/isolated-verification.md) | Test controllers, task providers |
+| **Evidence sources** | Imports external results (test reports, coverage, traces, scans) as evidence on Systems and Stitches | `evidenceSource` native adapter | Designed. Today: runs store their own evidence (`.patchwork/runs`) | ADR 0008; [evidence](evidence.md) | Test controllers, coverage providers |
+| **Stitch policy enforcers** | How pass / block / stub / fault / observe is enforced at a Stitch: E1 build (don't link), E2 in-process, E3 network proxy, E4 OS sandbox | Native adapter per mechanism (planned) | Partial: in-process fault points (`pw-fault`) at `serve`'s Stitches; E1, E3, E4 designed | ADR 0005 §5, ADR 0008 | Debug adapters (interposition) |
+| **PatchScript actions** | Nif Script–style functions and actions scoped to a block type; island layers in sessions | `scripts` component | Parsed; runs once `pw-script` exists | ADR 0002; [patchscript](patchscript.md) | Commands, context menus |
+| **Fuzz templates** | Structured-input layouts (fixed spans, holes, repeats, derived framing) attached to inbound Stitches | `blocks` component (types such as `fuzz.template`, `fuzz.hole`) | Engine built (`pw-fuzz`); template block types and attachment designed. Today: targets are Rust code in `pw-fuzz-targets` | ADR 0008; [verified-optimization](../design/verified-optimization.md) §5 | — |
+| **External System detectors** | Evidence tiers for code outside the Work Space: manifests, FFI and binary imports, dynamic loading, memory-level hooks | Part of language packs (`cut`) | Manifest tier for Cargo built in `pw-isolate`; other tiers designed | ADR 0007; [code identity and externals](../design/code-identity-and-externals.md) | — |
+| **Statistics kernels** | Parallel analytics over run data (Bend), each mirrored by a Rust implementation | Built-in kernels in `analysis/bend/` | Built-in only: `reach.bend`, `rollup.bend` | ADR 0001 (decision 6), ADR 0008 | — |
+| **Chunkers** | How file blobs become storage chunks (Xet-style content-defined, structured, syntax) | Native adapter (proposed) | Proposed; storage chunks are kept separate from ownership entities ([research](../references/system-code-mapping-research.md)) | No decision yet; [workspace-store](workspace-store.md) | — |
+| **Editor language support** | Highlighting, later diagnostics and navigation in code tabs | Upstream in Nif Kit's shared editor; later supplied by language packs | Fixed set: JSON, HTML, Nif Script / PatchScript, plain text | ADR 0004; [ui-workspace](ui-workspace.md) | Grammars, language features |
+
+Rules:
+
+- **State is honest.** A row says *built*, *built-in only*, *partial*, *designed* or *proposed*,
+  and names what exists today in its place; a capability is not claimed for a point that is only
+  designed. A change that builds or changes a point updates its row in the same change.
+- **One interface per point.** A built-in (a render plugin, a suite in `pw-run`, a Bend kernel)
+  uses the interface third-party plugins will use, so it can be replaced without a core change.
+- **Capabilities are per plugin.** A language pack or tool adapter declares what it supports
+  (constructs, dependency kinds, enforcement tiers); results outside that support are reported
+  as unknown or rejected, never silently approximated
+  ([research](../references/system-code-mapping-research.md)).
+- **Host code is opt-in.** Native adapters are admitted by exact bytes and enabled explicitly;
+  anything that can modify, attack or reach beyond the Work Space (`destructive` tools such as
+  an active ZAP scan) needs explicit enablement.
