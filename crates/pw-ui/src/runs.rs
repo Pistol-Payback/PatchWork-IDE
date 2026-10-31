@@ -61,11 +61,7 @@ fn finding_row(acf: &ConceptFile, f: &Finding, root: &Path, show_system: bool) -
             Some(l) => format!("{file}:{l}"),
             None => file.clone(),
         };
-        meta.push(format!(
-            r#"<button class="link inline mono" title="Open in a code tab" {}>{}</button>"#,
-            cmd("open_path", json!({ "path": root.join(file) })),
-            esc(&at)
-        ));
+        meta.push(crate::code_nav::location(root, file, f.line, &at));
     }
     format!(
         r#"<div class="finding {class}"><div class="finding-head"><span class="sev">{icon}</span><span class="finding-title">{}</span></div><div class="finding-meta">{}</div>{}</div>"#,

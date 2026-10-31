@@ -213,6 +213,104 @@ impl Session {
         s
     }
 
+    /// The Code section for a block naming a `symbol` (e.g. a Stitch): its definition in the
+    /// owner's code and its mentions in the caller's code (View Definition).
+    fn code_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
+        use pw_isolate::code::SymbolStatus;
+        let b = acf.blocks.iter().find(|b| b.id == id)?;
+        let symbol = b.fields.get("symbol")?.as_str()?;
+        let m = self.membership.as_ref()?;
+        let root = self.roots.first()?;
+        let reg = &self.loaded.registry;
+        let (status, definition) = match m.symbols.iter().find(|s| s.block == id).map(|s| &s.status)
+        {
+            Some(SymbolStatus::Resolved { file, line }) => {
+                ("resolved", Some((file.as_str(), *line as u32)))
+            }
+            Some(SymbolStatus::Elsewhere { file, line }) => {
+                ("elsewhere", Some((file.as_str(), *line as u32)))
+            }
+            Some(SymbolStatus::Planned) => ("planned", None),
+            Some(SymbolStatus::Missing) => ("missing", None),
+            _ => ("unknown", None),
+        };
+        let ends = reg.endpoints(&b.ty);
+        let end = |label: &str| b.links.get(label).and_then(|t| t.first()).cloned();
+        let owner = ends.and_then(|(p, _)| end(&p.label));
+        let caller = ends.and_then(|(_, c)| end(&c.label));
+        let name = |x: &Option<String>| {
+            x.as_deref().map(|i| {
+                acf.blocks
+                    .iter()
+                    .find(|b| b.id == i)
+                    .map_or(i, pw_ui::label)
+                    .to_owned()
+            })
+        };
+        let (references, truncated) = match &caller {
+            Some(c) if status != "planned" => {
+                let ids: std::collections::BTreeSet<String> =
+                    pw_isolate::island(acf, reg, &[c.as_str()])
+                        .into_iter()
+                        .collect();
+                let short = symbol.rsplit("::").next().unwrap_or(symbol);
+                pw_isolate::code::references(m, root, &ids, short, 30)
+            }
+            _ => (vec![], false),
+        };
+        let (owner, caller) = (name(&owner), name(&caller));
+        Some(pw_ui::code_nav::section(
+            &pw_ui::code_nav::CodeLinks {
+                symbol,
+                status,
+                definition,
+                owner: owner.as_deref().unwrap_or("the owner"),
+                caller: caller.as_deref(),
+                references: &references,
+                truncated,
+            },
+            root,
+        ))
+    }
+
+    /// View Definition: open `path` (a code tab, or the render window for an ACF), jump to
+    /// `line`, and reveal the file in the Explorer.
+    pub fn open_location(&mut self, path: &Path, line: Option<u32>) -> Patch {
+        let mut p = self.open_path(path);
+        if let Some(line) = line.filter(|_| self.code_tabs.iter().any(|t| t.path == path)) {
+            let mut msgs: Vec<serde_json::Value> = p
+                .get("@editor")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            msgs.push(json!({ "action": "reveal", "id": path, "line": line }));
+            p.insert("@editor", serde_json::Value::Array(msgs).to_string());
+        }
+        // Reveal: the Explorer, its tree (not search results), every folder above the file.
+        for root in &self.explorer_roots {
+            if !path.starts_with(&root.path) {
+                continue;
+            }
+            if root.reference {
+                self.explorer_open
+                    .insert(PathBuf::from(pw_ui::explorer::REFERENCES_GROUP));
+            }
+            for a in path.ancestors().skip(1) {
+                if !a.starts_with(&root.path) {
+                    break;
+                }
+                self.explorer_open.insert(a.to_path_buf());
+            }
+        }
+        self.explorer_selected = Some(path.to_path_buf());
+        self.explorer_query.clear();
+        self.left = LeftPanel::Explorer;
+        p.insert("rail", self.rail_html());
+        p.insert("left-head", self.left_head());
+        p.insert("left", self.left_body());
+        p.insert("@reveal", "1".into());
+        p
+    }
+
     /// Where runs are stored: `.patchwork/runs` in the first primary root.
     pub fn runs_dir(&self) -> Option<PathBuf> {
         self.roots
@@ -1119,6 +1217,10 @@ impl Session {
                             .unwrap_or_default();
                         pw_ui::runs::errors_tab(&d.acf, run, id, &ids, &root)
                     });
+                let code = d
+                    .selected
+                    .as_deref()
+                    .and_then(|id| self.code_html(&d.acf, id));
                 pw_ui::details::render(
                     &d.acf,
                     &self.loaded.registry,
@@ -1126,6 +1228,7 @@ impl Session {
                     self.details_tab,
                     related.as_ref(),
                     errors.as_ref(),
+                    code.as_deref(),
                 )
             }
         }
@@ -1225,6 +1328,39 @@ mod tests {
             .canonicalize()
             .unwrap();
         Session::new(Workspace::discover(&root))
+    }
+
+    #[test]
+    fn view_definition_opens_the_stitch_symbol_at_its_line_and_reveals_it() {
+        let mut s = session();
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/patchwork.acf")).unwrap();
+        s.enter("sys.patchwork");
+        let p = s.select("stitch.isolate.plan.cli");
+        let details = &p["details"];
+        assert!(details.contains("View Definition"), "{details}");
+        assert!(details.contains("crates/pw-isolate/src/lib.rs:"));
+        assert!(details.contains("Used in CLI") && details.contains("apps/cli/src/main.rs:"));
+
+        // Follow the definition: a code tab at the line, revealed in the Explorer.
+        let def = root.join("crates/pw-isolate/src/lib.rs");
+        let p = s.open_location(&def, Some(171));
+        assert_eq!(p["@center"], "code");
+        assert!(
+            p["@editor"].contains(r#""action":"reveal""#) && p["@editor"].contains(r#""line":171"#)
+        );
+        assert_eq!(p["@reveal"], "1");
+        assert!(p["left"].contains("ex-row active") && p["left"].contains(">lib.rs<"));
+        assert!(s
+            .explorer_open
+            .contains(&root.join("crates/pw-isolate/src")));
+        // Again on the open tab: switch and jump, no second tab.
+        let p = s.open_location(&def, Some(12));
+        assert_eq!(s.code_tabs.len(), 1);
+        assert!(p["@editor"].contains(r#""line":12"#));
+        // A planned Stitch has no definition to view.
+        let p = s.select("stitch.index.query.cli");
+        assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
     }
 
     #[test]

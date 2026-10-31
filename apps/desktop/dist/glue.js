@@ -11,12 +11,17 @@ function apply(patch) {
   for (const [id, html] of Object.entries(patch || {})) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
     if (id === '@center') { document.body.dataset.center = html; continue; }
-    if (id === '@editor') continue;
+    if (id === '@editor' || id === '@reveal') continue;
     const el = document.getElementById(id);
     if (el && el !== document.activeElement) el.innerHTML = html;
   }
   // After the bar is in place: editor messages may focus an editor and show its position.
   if (patch && patch['@editor']) PatchWorkEditor.apply(JSON.parse(patch['@editor']));
+  // View Definition: scroll the revealed file into view in the Explorer.
+  if (patch && patch['@reveal']) {
+    const row = document.querySelector('#left .ex-row.active');
+    if (row) row.scrollIntoView({ block: 'center' });
+  }
   const sel = document.querySelector('#tree .tree-row.selected');
   if (sel) sel.scrollIntoView({ block: 'nearest' });
   reportRegion();

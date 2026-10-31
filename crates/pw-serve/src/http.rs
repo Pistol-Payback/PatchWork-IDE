@@ -204,10 +204,14 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
+/// Sent with every response: no MIME sniffing (ZAP rule 10021), never cached (answers reflect
+/// the local Work Space), never framed, no referrer.
+pub const SECURITY_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
+
 impl Response {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{SECURITY_HEADERS}Connection: close\r\n\r\n",
             self.status,
             reason(self.status),
             self.content_type,
@@ -271,5 +275,18 @@ mod tests {
         );
         let big = vec![b'a'; MAX_HEAD + 10];
         assert_eq!(parse_request(&big).unwrap_err().status(), 431);
+    }
+
+    #[test]
+    fn responses_carry_security_headers() {
+        let r = Response {
+            status: 200,
+            content_type: "application/json",
+            body: b"{}".to_vec(),
+        };
+        let text = String::from_utf8(r.to_bytes()).unwrap();
+        assert!(text.contains("\r\nX-Content-Type-Options: nosniff\r\n"));
+        assert!(text.contains("\r\nCache-Control: no-store\r\n"));
+        assert!(text.ends_with("\r\n\r\n{}"));
     }
 }

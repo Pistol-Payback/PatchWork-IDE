@@ -215,6 +215,11 @@ fn start_run(app: Cmd, handle: tauri::AppHandle) -> Out {
 }
 
 #[tauri::command]
+fn open_location(app: Cmd, path: PathBuf, line: Option<u32>) -> Out {
+    Ok(with(&app, |s| s.open_location(&path, line)))
+}
+
+#[tauri::command]
 fn activate_tab(app: Cmd, path: Option<PathBuf>) -> Out {
     Ok(with(&app, |s| s.activate_tab(path.as_deref())))
 }
@@ -329,6 +334,7 @@ fn main() {
             main_tab,
             run_toggle_suite,
             start_run,
+            open_location,
             activate_tab,
             close_tab,
             editor_dirty,

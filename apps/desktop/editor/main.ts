@@ -4,6 +4,7 @@
 // survive tab switches) and reports dirty state and saves back through Tauri commands.
 // Bundled to apps/desktop/dist/editor.js by `npm run build:editor`.
 import '@mods-in-exile/text-editor/styles.css';
+import { EditorView } from '@codemirror/view';
 import {
   bindTextEditorToolbar,
   mountSourceEditor,
@@ -17,7 +18,8 @@ type Message =
   | { action: 'show'; id: string }
   | { action: 'hide' }
   | { action: 'close'; id: string }
-  | { action: 'saved'; id: string };
+  | { action: 'saved'; id: string }
+  | { action: 'reveal'; id: string; line: number };
 
 interface Host {
   /** Invoke a Tauri command and apply the patch it returns. */
@@ -91,6 +93,18 @@ function show(id: string | null): void {
   }
 }
 
+/** Put the cursor on a 1-based line and scroll it to the middle (View Definition). The shared
+ *  editor has no such call yet, so reach its CodeMirror view through the DOM it mounted. */
+function reveal(id: string, line: number): void {
+  const doc = docs.get(id);
+  const dom = doc?.pane.querySelector('.mie-editor-host')?.shadowRoot?.querySelector('.cm-editor');
+  const view = dom instanceof HTMLElement ? EditorView.findFromDOM(dom) : null;
+  if (!view) return;
+  const target = view.state.doc.line(Math.min(Math.max(1, line), view.state.doc.lines));
+  view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: 'center' }) });
+  view.focus();
+}
+
 /** Apply the `@editor` messages of one patch, in order. */
 export function apply(messages: Message[]): void {
   for (const m of messages) {
@@ -98,6 +112,7 @@ export function apply(messages: Message[]): void {
       case 'open': open(m); break;
       case 'show': show(m.id); break;
       case 'hide': show(null); break;
+      case 'reveal': reveal(m.id, m.line); break;
       case 'close': {
         const doc = docs.get(m.id);
         doc?.editor.destroy();

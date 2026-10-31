@@ -318,6 +318,12 @@ body[data-center="render"] .editor-root { display: none; }
 .link.inline { display: inline; width: auto; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-blue); cursor: pointer; font-size: 12px; }
 .link.inline:hover { text-decoration: underline; }
 .finding-detail { margin: 4px 0 0 17px; font-size: 12px; }
+.code-nav .sec-h .mono { font-weight: 400; }
+.code-def { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 12px 8px; font-size: 12px; }
+.small-btn { height: 22px; padding: 0 8px; border-radius: 4px; border: 1px solid var(--color-blue); background: transparent; color: var(--color-blue); cursor: pointer; font-size: 11px; }
+.small-btn:hover { background: var(--surface-raised); }
+.code-ref { padding: 3px 12px; }
+.code-line { margin-top: 1px; font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .finding-detail summary { cursor: pointer; color: var(--text-dim); }
 .finding-detail pre { margin: 4px 0 0; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: var(--surface-dark); border-radius: 4px; font-family: var(--font-mono); font-size: 11px; }
 .run-status { margin: 8px 12px; padding: 8px 10px; border-radius: 4px; background: var(--surface-dark); border-left: 3px solid var(--text-dim); }

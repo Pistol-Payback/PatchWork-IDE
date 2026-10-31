@@ -138,6 +138,7 @@ pub fn render(
     tab: Tab,
     related: Option<&Related>,
     errors: Option<&(usize, String)>,
+    code: Option<&str>,
 ) -> String {
     let Some(b) = selected.and_then(|id| find(acf, id)) else {
         return r#"<div class="panel-empty">Select a block to inspect its details.</div>"#.into();
@@ -178,7 +179,7 @@ pub fn render(
         })
         .collect();
     let body = match tab {
-        Tab::Details => details_tab(acf, reg, b),
+        Tab::Details => format!("{}{}", code.unwrap_or_default(), details_tab(acf, reg, b)),
         Tab::Related => related_tab(acf, reg, b, related.expect("checked above")),
         Tab::Connections => connections_tab(acf, reg, b),
         Tab::Errors => errors.map(|(_, body)| body.clone()).unwrap_or_default(),
@@ -361,7 +362,7 @@ mod tests {
     #[test]
     fn details_show_fields_and_hide_empty_core_links() {
         let (acf, reg) = fixture();
-        let html = render(&acf, &reg, Some("f"), Tab::Details, None, None);
+        let html = render(&acf, &reg, Some("f"), Tab::Details, None, None, None);
         assert!(html.contains("src/main.rs") && html.contains("main.rs"));
         assert!(
             html.contains(r#"<span class="none">None</span>"#),
@@ -371,7 +372,7 @@ mod tests {
             !html.contains(">Children<"),
             "empty inherited core links are hidden"
         );
-        let w = render(&acf, &reg, Some("w"), Tab::Details, None, None);
+        let w = render(&acf, &reg, Some("w"), Tab::Details, None, None, None);
         assert!(w.contains("References") && w.contains("link-name"));
     }
 
@@ -383,12 +384,12 @@ mod tests {
             outgoing: vec![],
             incoming: vec![("references".into(), vec!["w".into()])],
         };
-        let html = render(&acf, &reg, Some("f"), Tab::Related, Some(&r), None);
+        let html = render(&acf, &reg, Some("f"), Tab::Related, Some(&r), None, None);
         assert!(html.contains(">Stitches<") && html.contains("As references"));
-        let fallback = render(&acf, &reg, Some("f"), Tab::Related, None, None);
+        let fallback = render(&acf, &reg, Some("f"), Tab::Related, None, None, None);
         assert!(!fallback.contains(">Stitches<") && fallback.contains("details-tab active"));
-        let conn = render(&acf, &reg, Some("f"), Tab::Connections, None, None);
+        let conn = render(&acf, &reg, Some("f"), Tab::Connections, None, None, None);
         assert!(conn.contains("Linked from"));
-        assert!(render(&acf, &reg, None, Tab::Details, None, None).contains("Select a block"));
+        assert!(render(&acf, &reg, None, Tab::Details, None, None, None).contains("Select a block"));
     }
 }

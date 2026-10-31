@@ -129,28 +129,46 @@ pub struct Membership {
     pub external_systems: BTreeSet<String>,
 }
 
+/// Wildcard matching by dynamic programming: `m[i][j]` = pattern[i..] matches text[j..].
+/// O(|pattern| · |text|) cells, each O(1), so no input backtracks exponentially (the fuzz
+/// target `isolate.glob` found the recursive version hanging on `**/**/…` patterns).
+fn wildcard<P, T>(
+    pattern: &[P],
+    text: &[T],
+    is_star: impl Fn(&P) -> bool,
+    eq: impl Fn(&P, &T) -> bool,
+) -> bool {
+    let (np, nt) = (pattern.len(), text.len());
+    let mut next = vec![false; nt + 1];
+    next[nt] = true; // empty pattern matches only empty text
+    for i in (0..np).rev() {
+        let mut cur = vec![false; nt + 1];
+        for j in (0..=nt).rev() {
+            cur[j] = if is_star(&pattern[i]) {
+                // Match nothing, or consume one item and stay on the star.
+                next[j] || (j < nt && cur[j + 1])
+            } else {
+                j < nt && eq(&pattern[i], &text[j]) && next[j + 1]
+            };
+        }
+        next = cur;
+    }
+    next[0]
+}
+
 /// `*` and `?` within a segment, `**` across segments.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    fn seg(p: &[u8], s: &[u8]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => seg(&p[1..], s) || (!s.is_empty() && seg(p, &s[1..])),
-            (Some(b'?'), Some(_)) => seg(&p[1..], &s[1..]),
-            (Some(a), Some(b)) if a == b => seg(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    fn segs(p: &[&str], s: &[&str]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(&"**"), _) => segs(&p[1..], s) || (!s.is_empty() && segs(p, &s[1..])),
-            (Some(a), Some(b)) => seg(a.as_bytes(), b.as_bytes()) && segs(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
+    let seg = |p: &str, s: &str| {
+        wildcard(
+            p.as_bytes(),
+            s.as_bytes(),
+            |c| *c == b'*',
+            |a, b| *a == b'?' || a == b,
+        )
+    };
     let p: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
     let s: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    segs(&p, &s)
+    wildcard(&p, &s, |x| *x == "**", |a, b| seg(a, b))
 }
 
 /// Literal characters in a glob: the more, the more specific.
@@ -440,6 +458,64 @@ pub fn membership(
     m
 }
 
+/// A line of code that mentions a symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    /// Root-relative, `/`-separated.
+    pub file: String,
+    pub line: u32,
+    pub text: String,
+}
+
+/// Lines in the Rust files owned by `systems` that mention `name` as a whole identifier,
+/// skipping its definition. Syntax tier: textual, so it finds calls, imports and mentions alike
+/// (the Rust language pack replaces it with resolved references). At most `limit` lines; the
+/// flag says whether more were cut.
+pub fn references(
+    m: &Membership,
+    root: &std::path::Path,
+    systems: &BTreeSet<String>,
+    name: &str,
+    limit: usize,
+) -> (Vec<Reference>, bool) {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mentions = |line: &str| {
+        line.match_indices(name).any(|(i, _)| {
+            !line[..i].chars().next_back().is_some_and(ident)
+                && !line[i + name.len()..].chars().next().is_some_and(ident)
+        })
+    };
+    let mut out = Vec::new();
+    for (system, files) in &m.files {
+        if !systems.contains(system) {
+            continue;
+        }
+        for rel in files.iter().filter(|f| f.ends_with(".rs")) {
+            let f = SourceFile {
+                rel: rel.clone(),
+                abs: root.join(rel),
+            };
+            let Some(text) = read(&f) else { continue };
+            let def = rust_definition(&text, name);
+            for (i, line) in text.lines().enumerate() {
+                if Some(i + 1) == def || !mentions(line) {
+                    continue;
+                }
+                if out.len() == limit {
+                    return (out, true);
+                }
+                out.push(Reference {
+                    file: rel.clone(),
+                    line: (i + 1) as u32,
+                    text: line.trim().chars().take(160).collect(),
+                });
+            }
+        }
+    }
+    (out, false)
+}
+
 /// Violations for `patchwork check`.
 pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     let d = |rule: &'static str, subject: &str, message: String| Diagnostic {
@@ -606,6 +682,27 @@ mod tests {
     }
 
     #[test]
+    fn references_find_a_stitch_symbol_in_its_caller_code() {
+        let (acf, reg, files) = patchwork();
+        let m = membership(&acf, &reg, &files, false);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cli: BTreeSet<String> = ["sys.cli".to_owned()].into();
+        // `pw_isolate::plan` (stitch.isolate.plan.cli) is called from the CLI.
+        let (refs, _) = references(&m, &root, &cli, "plan", 50);
+        assert!(
+            refs.iter()
+                .any(|r| r.file == "apps/cli/src/main.rs" && r.text.contains("pw_isolate::plan(")),
+            "{refs:?}"
+        );
+        // Whole identifiers only: `plan` does not match `island_plan` or `plans`.
+        assert!(refs.iter().all(|r| r.text.contains("plan")));
+        let (none, _) = references(&m, &root, &cli, "island_plan_xyz", 50);
+        assert!(none.is_empty());
+        let (few, cut) = references(&m, &root, &cli, "plan", 1);
+        assert_eq!((few.len(), cut), (1, true));
+    }
+
+    #[test]
     fn a_missing_stitch_is_an_undeclared_crossing_on_the_island_boundary() {
         let (mut acf, reg, files) = patchwork();
         acf.blocks
@@ -679,6 +776,22 @@ mod tests {
         assert!(glob_match("proofs/**/*.lean", "proofs/A/B.lean"));
         assert!(glob_match("src/*.rs", "src/a.rs") && !glob_match("src/*.rs", "src/a/b.rs"));
         assert!(specificity("proofs/PatchWorkProofs/Isolation.lean") > specificity("proofs/**"));
+    }
+
+    #[test]
+    fn globs_never_backtrack_exponentially() {
+        // Shapes the fuzz target `isolate.glob` hung on: many `**` and `*` that cannot match.
+        let pattern = format!("{}x", "**/".repeat(40));
+        let path = "a/".repeat(60);
+        let started = std::time::Instant::now();
+        assert!(!glob_match(&pattern, &path));
+        let stars = format!("{}b", "*".repeat(60));
+        assert!(!glob_match(&stars, &"a".repeat(200)));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        // Semantics kept: `**` spans zero or more segments; `*` stays within one.
+        assert!(glob_match("**", "") && glob_match("a/**", "a") && glob_match("**/b", "a/x/b"));
+        assert!(glob_match("a*c", "abbc") && glob_match("a*", "a") && !glob_match("a*", "b"));
+        assert!(!glob_match("a/*", "a/b/c") && glob_match("a/*/c", "a/b/c"));
     }
 
     #[test]

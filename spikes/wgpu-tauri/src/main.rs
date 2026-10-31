@@ -100,7 +100,6 @@ fn build_scene(n: usize, m: usize) -> (SceneData, f64, f64) {
         profile_id: &profile.id,
         profile: &profile.profile,
         focus: Some("sys.root"),
-        selected: None,
     })
     .expect("scene");
     let project_ms = t0.elapsed().as_secs_f64() * 1e3;

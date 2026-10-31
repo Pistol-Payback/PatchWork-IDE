@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+pub mod code_nav;
 pub mod details;
 pub mod editor;
 pub mod explorer;

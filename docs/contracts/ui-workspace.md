@@ -81,6 +81,17 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   a code tab) and Stitch.
 - The latest run loads at start from `.patchwork/runs`.
 
+## View Definition
+
+- A block that names a `symbol` (a Stitch) shows a **Code** section at the top of its Details
+  tab: where the symbol is defined in the owner's code, with **View Definition**, and the lines
+  of the caller's code that mention it (syntax tier: matching identifiers, not resolved calls;
+  at most 30). Planned Stitches say so; unresolved ones say where they were looked for.
+- Every code location (definitions, references, run findings) opens the file in a code tab with
+  the cursor on that line, scrolled to the middle, and reveals it in the Explorer: the Explorer
+  panel opens, every folder above the file expands, and the row is selected and scrolled into
+  view.
+
 ## Code tabs (center lane)
 
 - The center lane has a document tab strip: the **render window** tab first (labelled with the
