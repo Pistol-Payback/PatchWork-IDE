@@ -1,0 +1,10 @@
+{
+  "id": "impact.unknowns-surfaced",
+  "category": "safety",
+  "constrains": ["sys.impact", "stitch.impact.report.cli"],
+  "statement": "An impact report lists every edge class or region it could not resolve; a report with unresolved dynamic calls and an empty `unknowns` array is a defect.",
+  "verification": [
+    { "kind": "test", "ref": "crates/pw-impact/tests/unknowns.rs", "status": "planned" },
+    { "kind": "statistical", "ref": "analysis/bend/reach.bend (unobserved count)", "status": "passing" }
+  ]
+}

@@ -1,0 +1,43 @@
+# AGENTS.md
+
+PatchWork is an AI-driven visual IDE: Systems + Stitches over a revisioned code graph, verified
+with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vision.md) once.
+
+## Routing
+
+| Work | Owning contract / spec | Skill |
+|---|---|---|
+| Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/systems.json` | `patchwork-architecture` |
+| Mapping a concept into blocks; new block types or plugins | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
+| New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
+| Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
+| Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md) | `blast-radius` |
+| Workspace store | [workspace-store](docs/contracts/workspace-store.md) | — |
+| CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
+| PatchScript, plugins | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md) | — |
+| Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
+| Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
+| How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | — |
+
+## Hard rules
+
+1. **Native Rust first (ADR 0004).** Anything that can run without a DOM is Rust — including
+   rendering (wgpu), layout and HTML fragment generation. TypeScript is only the Tauri/DOM glue
+   and the host for DOM-only libraries. Performance is a feature.
+2. **Types are plugin data.** Only the registry built from block packs describes how blocks
+   connect. Never hard-code a concept type in Rust or TS; add or extend a plugin type.
+3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
+   its Lean model (or the roadmap's known gaps) in the same change.
+4. **Architecture is code.** New boundaries or cross-System calls update
+   `architecture/systems.json`; `patchwork check` must pass.
+5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
+   their unknowns; stale evidence is marked stale.
+6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.
+7. **CLI output** is one JSON envelope on stdout; logs on stderr.
+8. Safe Rust; UTF-8 + LF; Windows and Linux are both first-class; `cargo` with `--locked` in CI.
+9. Nif Kit (`J:\NifKit\NifKit`) is the base (ADR 0002): port its Work Spaces, block graph,
+   Nif Script, plugins, UI and shared text editor with their tests, minus NIF specifics.
+
+## Gate
+
+`scripts/check.ps1` (Windows) / `scripts/check.sh` — must pass before finishing.

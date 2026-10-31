@@ -1,0 +1,11 @@
+{
+  "id": "architecture.check-matches-lean",
+  "category": "structure",
+  "constrains": ["sys.core", "stitch.core.check.cli"],
+  "statement": "pw_core::SystemGraph::check reports `stitch.endpoints-exist` exactly when the Lean `SystemGraph.check` returns false for the same document.",
+  "verification": [
+    { "kind": "proof", "ref": "proofs/PatchWorkProofs/SystemGraph.lean#SystemGraph.check_iff", "status": "passing" },
+    { "kind": "test", "ref": "crates/pw-core/src/lib.rs#tests", "status": "passing" },
+    { "kind": "test", "ref": "differential test: Lean-exported cases vs Rust check", "status": "planned" }
+  ]
+}

@@ -1,0 +1,100 @@
+{
+  "namespace": "code",
+  "types": [
+    {
+      "id": "symbol",
+      "title": "Symbol",
+      "description": "Base of every named code item.",
+      "fields": [
+        { "name": "qualifiedName", "type": "string", "required": true },
+        { "name": "language", "type": "string" },
+        { "name": "span", "type": "json", "description": "{ file, startByte, endByte } into a workspace revision." },
+        { "name": "visibility", "type": "string" }
+      ]
+    },
+    {
+      "id": "package",
+      "title": "Package",
+      "description": "A build unit: Rust crate, npm package, Python distribution, Go module.",
+      "fields": [{ "name": "manifest", "type": "string", "description": "Path of Cargo.toml / package.json / ..." }],
+      "links": [
+        { "label": "modules", "kind": "child", "targets": ["code.module"], "role": "forward", "delete": "owned" },
+        { "label": "dependsOn", "kind": "reference", "targets": ["code.package"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "module",
+      "title": "Module",
+      "links": [
+        { "label": "submodules", "kind": "child", "targets": ["code.module"], "role": "forward", "delete": "owned" },
+        { "label": "files", "kind": "child", "targets": ["code.source-file"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "source-file",
+      "title": "Source file",
+      "extends": "core.file",
+      "fields": [{ "name": "language", "type": "string" }],
+      "links": [
+        { "label": "items", "kind": "child", "targets": ["code.symbol"], "role": "forward", "delete": "owned" },
+        { "label": "imports", "kind": "reference", "targets": ["code.symbol", "code.module"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "function",
+      "title": "Function",
+      "extends": "code.symbol",
+      "fields": [{ "name": "signature", "type": "string" }],
+      "links": [
+        { "label": "callSites", "kind": "child", "targets": ["code.call-site"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "type",
+      "title": "Type",
+      "extends": "code.symbol",
+      "links": [
+        { "label": "members", "kind": "child", "targets": ["code.symbol"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "interface",
+      "title": "Interface / trait",
+      "extends": "code.symbol",
+      "links": [
+        { "label": "members", "kind": "child", "targets": ["code.function"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "impl",
+      "title": "Implementation",
+      "extends": "code.symbol",
+      "links": [
+        { "label": "forType", "kind": "reference", "targets": ["code.type"], "role": "back", "delete": "back", "cardinality": "one" },
+        { "label": "implements", "kind": "reference", "targets": ["code.interface"], "role": "back", "delete": "back", "cardinality": "one" },
+        { "label": "members", "kind": "child", "targets": ["code.symbol"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    { "id": "field", "title": "Field", "extends": "code.symbol", "fields": [{ "name": "fieldType", "type": "string" }] },
+    { "id": "constant", "title": "Constant", "extends": "code.symbol", "fields": [{ "name": "valueType", "type": "string" }] },
+    {
+      "id": "call-site",
+      "title": "Call site",
+      "fields": [
+        { "name": "span", "type": "json" },
+        { "name": "resolution", "type": "string", "description": "syntax | semantic | deep | unresolved" }
+      ],
+      "links": [
+        { "label": "target", "kind": "call", "targets": ["code.function", "architecture.stitch"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "test",
+      "title": "Test",
+      "extends": "code.function",
+      "links": [
+        { "label": "exercises", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back" }
+      ]
+    }
+  ]
+}

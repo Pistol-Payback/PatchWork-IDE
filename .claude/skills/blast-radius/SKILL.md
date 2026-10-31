@@ -1,0 +1,44 @@
+---
+name: blast-radius
+description: Use before modifying a function, Stitch or System that other code depends on, when asked what a change could break, when choosing which tests to run, or when working on statistical control-flow analysis or Bend kernels in analysis/.
+---
+
+# Blast radius
+
+Rules: `docs/contracts/evidence.md` (impact reports), `docs/verification.md`.
+
+## Today (before `patchwork impact` exists)
+
+1. `patchwork stitches <system>` for the System you are changing. Every **owned** Stitch whose
+   symbol you touch reaches its `caller` System.
+2. Repeat for each caller System (depth ≤ 3) to build the potential reach by hand.
+3. Read the `contracts` on those Stitches — they set criticality, not call frequency.
+4. Search callers with grep for symbols inside your System.
+5. Write down unknowns (dynamic dispatch, macros, FFI, unindexed languages) in your summary.
+
+## Once `patchwork impact` exists
+
+```bash
+patchwork impact <symbol|path:line|--diff HEAD>
+```
+
+Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential` with
+`criticality` → `observed` per workload → `recommendedTests`. Never drop an unknown from what
+you report.
+
+## Statistics rules
+
+- Frequency ≠ risk. A rarely hit authorization branch can be the most critical node.
+- Observed frequencies are only meaningful per named workload.
+- Never multiply edge probabilities along correlated paths.
+- Statistics choose where to look; proofs decide what is true.
+
+## Bend kernels (`analysis/bend/`)
+
+```bash
+bend run-rs analysis/bend/reach.bend
+```
+
+`run-rs` works everywhere; `run-c`/`run-cu` need gcc/nvcc. Shape kernels as `fold` over a
+tree or `bend` generators so HVM parallelises them. Kernels are accelerators: the Rust
+engine must give the same answer without them.

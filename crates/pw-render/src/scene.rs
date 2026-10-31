@@ -1,0 +1,341 @@
+//! Scene projection: what the render window shows for an ACF at one level.
+//!
+//! Rules (`docs/contracts/renderer.md`, "Scenes"):
+//! - Nodes are blocks matching a profile node rule. At the top level they are the matching
+//!   blocks no `enter` link points at; with a focus they are the focus's `enter` targets.
+//! - Every edge end is **lifted** to its nearest visible ancestor through `enter` links. An
+//!   edge whose ends lift to the same node is internal and hidden; one with an end outside
+//!   the focus is omitted. Parallel edges between the same pair are merged, keeping every
+//!   contributing block id (e.g. all Stitches between two Systems).
+//! - A profile with no node rules (the fallback) shows every block, with forward links as edges.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use pw_core::acf::{Block, ConceptFile};
+use pw_core::registry::{Registry, Role};
+use pw_plugins::render::{EdgeRule, NodeRule, NodeShape, RenderProfile};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene {
+    pub profile: String,
+    pub plugin: String,
+    pub focus: Option<String>,
+    /// Ancestors of the focus through `enter` links, outermost first, focus last.
+    pub breadcrumb: Vec<String>,
+    pub nodes: Vec<SceneNode>,
+    pub edges: Vec<SceneEdge>,
+    pub card: Option<Card>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneNode {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub label: String,
+    pub shape: NodeShape,
+    /// Double-click enters it (it has an `enter` link with at least one target).
+    pub enterable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneEdge {
+    pub from: String,
+    pub to: String,
+    /// Block edges: the blocks drawn on this edge (e.g. Stitch ids). Link edges: empty.
+    pub blocks: Vec<String>,
+    /// Link edges: the link label. Block edges: `None`.
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub node: String,
+    /// `(link label, target ids)` for the node rule's `card` links.
+    pub outgoing: Vec<(String, Vec<String>)>,
+    /// `(link label, source ids)` for the node rule's `cardIncoming` links.
+    pub incoming: Vec<(String, Vec<String>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneError {
+    UnknownFocus(String),
+    NotEnterable(String),
+}
+
+impl std::fmt::Display for SceneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SceneError::UnknownFocus(id) => write!(f, "focus `{id}` is not a block in this ACF"),
+            SceneError::NotEnterable(id) => {
+                write!(f, "focus `{id}` is not an enterable node for this profile")
+            }
+        }
+    }
+}
+
+pub struct SceneInput<'a> {
+    pub acf: &'a ConceptFile,
+    pub registry: &'a Registry,
+    /// Qualified profile id, for the output.
+    pub profile_id: &'a str,
+    pub profile: &'a RenderProfile,
+    pub focus: Option<&'a str>,
+    pub selected: Option<&'a str>,
+}
+
+pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
+    let SceneInput {
+        acf,
+        registry: reg,
+        profile,
+        ..
+    } = *input;
+    let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let generic = profile.nodes.is_empty();
+    let rule_for =
+        |b: &Block| -> Option<&NodeRule> { profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty)) };
+    let targets =
+        |b: &Block, label: &str| -> Vec<String> { b.links.get(label).cloned().unwrap_or_default() };
+
+    // Containment through `enter` links: child → parent.
+    let mut parent: HashMap<&str, &str> = HashMap::new();
+    for b in &acf.blocks {
+        if let Some(enter) = rule_for(b).and_then(|r| r.enter.as_deref()) {
+            for t in b.links.get(enter).into_iter().flatten() {
+                parent.entry(t.as_str()).or_insert(b.id.as_str());
+            }
+        }
+    }
+
+    let visible: Vec<&Block> = if generic {
+        acf.blocks.iter().collect()
+    } else if let Some(f) = input.focus {
+        let fb = by_id
+            .get(f)
+            .ok_or_else(|| SceneError::UnknownFocus(f.to_owned()))?;
+        let enter = rule_for(fb)
+            .and_then(|r| r.enter.as_deref())
+            .ok_or_else(|| SceneError::NotEnterable(f.to_owned()))?;
+        targets(fb, enter)
+            .iter()
+            .filter_map(|t| by_id.get(t.as_str()).copied())
+            .filter(|b| rule_for(b).is_some())
+            .collect()
+    } else {
+        acf.blocks
+            .iter()
+            .filter(|b| rule_for(b).is_some() && !parent.contains_key(b.id.as_str()))
+            .collect()
+    };
+    let visible: Vec<&Block> = visible
+        .into_iter()
+        .filter(|b| rule_for(b).is_none_or(|r| r.shape != NodeShape::Hidden))
+        .collect();
+    let shown: HashSet<&str> = visible.iter().map(|b| b.id.as_str()).collect();
+
+    let lift = |id: &str| -> Option<String> {
+        let mut cur = id;
+        for _ in 0..=acf.blocks.len() {
+            if shown.contains(cur) {
+                return Some(cur.to_owned());
+            }
+            cur = parent.get(cur)?;
+        }
+        None
+    };
+
+    let nodes = visible
+        .iter()
+        .map(|b| {
+            let rule = rule_for(b);
+            SceneNode {
+                id: b.id.clone(),
+                ty: b.ty.clone(),
+                label: b.name.clone().unwrap_or_else(|| b.id.clone()),
+                shape: rule.map_or(NodeShape::Box, |r| r.shape),
+                enterable: rule
+                    .and_then(|r| r.enter.as_deref())
+                    .is_some_and(|l| !targets(b, l).is_empty()),
+            }
+        })
+        .collect();
+
+    let mut merged: BTreeMap<(String, String, Option<String>), Vec<String>> = BTreeMap::new();
+    let mut add =
+        |from: Option<String>, to: Option<String>, link: Option<String>, block: Option<&str>| {
+            if let (Some(a), Some(b)) = (from, to) {
+                if a != b {
+                    let entry = merged.entry((a, b, link)).or_default();
+                    entry.extend(block.map(str::to_owned));
+                }
+            }
+        };
+    if generic {
+        for b in &acf.blocks {
+            for (label, ts) in &b.links {
+                if reg
+                    .link(&b.ty, label)
+                    .is_some_and(|l| l.role == Role::Forward)
+                {
+                    for t in ts {
+                        add(lift(&b.id), lift(t), Some(label.clone()), None);
+                    }
+                }
+            }
+        }
+    }
+    for rule in &profile.edges {
+        match rule {
+            EdgeRule::Block { ty, from, to } => {
+                for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, ty)) {
+                    let end = |label: &str| targets(b, label).first().and_then(|t| lift(t));
+                    add(end(from), end(to), None, Some(&b.id));
+                }
+            }
+            EdgeRule::Link { source, link } => {
+                for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, source)) {
+                    for t in targets(b, link) {
+                        add(lift(&b.id), lift(&t), Some(link.clone()), None);
+                    }
+                }
+            }
+        }
+    }
+    let edges = merged
+        .into_iter()
+        .map(|((from, to, link), blocks)| SceneEdge {
+            from,
+            to,
+            blocks,
+            link,
+        })
+        .collect();
+
+    let card = input.selected.filter(|s| shown.contains(s)).and_then(|s| {
+        let b = by_id[s];
+        let rule = rule_for(b)?;
+        Some(Card {
+            node: s.to_owned(),
+            outgoing: rule
+                .card
+                .iter()
+                .map(|l| (l.clone(), targets(b, l)))
+                .collect(),
+            incoming: rule
+                .card_incoming
+                .iter()
+                .map(|l| {
+                    let from = acf
+                        .blocks
+                        .iter()
+                        .filter(|o| o.links.get(l).is_some_and(|ts| ts.iter().any(|t| t == s)))
+                        .map(|o| o.id.clone())
+                        .collect();
+                    (l.clone(), from)
+                })
+                .collect(),
+        })
+    });
+
+    let mut breadcrumb = Vec::new();
+    let mut cur = input.focus;
+    while let Some(c) = cur {
+        if breadcrumb.len() > acf.blocks.len() {
+            break;
+        }
+        breadcrumb.push(c.to_owned());
+        cur = parent.get(c).copied();
+    }
+    breadcrumb.reverse();
+
+    Ok(Scene {
+        profile: input.profile_id.to_owned(),
+        plugin: profile.plugin.clone(),
+        focus: input.focus.map(str::to_owned),
+        breadcrumb,
+        nodes,
+        edges,
+        card,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn fixture() -> (ConceptFile, pw_plugins::Loaded) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let loaded = pw_plugins::load(&[root.join("plugins"), root.join("examples/plugins")]);
+        let text = std::fs::read_to_string(root.join("examples/aws-shop.acf")).unwrap();
+        (serde_json::from_str(&text).unwrap(), loaded)
+    }
+
+    fn scene(focus: Option<&str>, selected: Option<&str>) -> Scene {
+        let (acf, loaded) = fixture();
+        let kg = &loaded.profiles[0];
+        assert_eq!(kg.id, "patchwork-architecture:knowledge-graph");
+        project(&SceneInput {
+            acf: &acf,
+            registry: &loaded.registry,
+            profile_id: &kg.id,
+            profile: &kg.profile,
+            focus,
+            selected,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn top_level_hides_internal_stitches() {
+        let s = scene(None, None);
+        let ids: Vec<_> = s.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["sys.shop"]);
+        assert!(s.nodes[0].enterable);
+        // The Stitch connects two sub-Systems of sys.shop: both ends lift to it, so it is internal.
+        assert!(s.edges.is_empty());
+    }
+
+    #[test]
+    fn entering_shows_subsystems_and_their_stitch() {
+        let s = scene(Some("sys.shop"), Some("sys.fulfilment"));
+        let ids: Vec<_> = s.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["sys.orders", "sys.fulfilment"]);
+        assert_eq!(s.breadcrumb, ["sys.shop"]);
+        assert_eq!(s.edges.len(), 1);
+        let e = &s.edges[0];
+        assert_eq!(
+            (e.from.as_str(), e.to.as_str()),
+            ("sys.fulfilment", "sys.orders")
+        );
+        assert_eq!(e.blocks, ["st.enqueue-order"]);
+        let card = s.card.unwrap();
+        assert_eq!(
+            card.incoming,
+            [("caller".to_owned(), vec!["st.enqueue-order".to_owned()])]
+        );
+    }
+
+    #[test]
+    fn layouts_are_deterministic_and_sized() {
+        let s = scene(Some("sys.shop"), None);
+        let kg = crate::builtin("knowledge-graph@1").unwrap();
+        let a = kg.layout(&s);
+        assert_eq!(a.len(), s.nodes.len());
+        assert_eq!(a, kg.layout(&s));
+        assert!(a.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+}

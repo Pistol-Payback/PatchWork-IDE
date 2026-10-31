@@ -1,0 +1,167 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "BlockTypeDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "extends": {
+          "description": "Qualified id of the parent type. Defaults to `core.abstract`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/definitions/FieldDecl"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Local id; the registered id is `<namespace>.<id>`.",
+          "type": "string"
+        },
+        "links": {
+          "items": {
+            "$ref": "#/definitions/LinkDecl"
+          },
+          "type": "array"
+        },
+        "openFields": {
+          "description": "Accept fields that are not declared (not inherited by subtypes).",
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "Cardinality": {
+      "enum": [
+        "one",
+        "many"
+      ],
+      "type": "string"
+    },
+    "DeletePolicy": {
+      "description": "`owned`: target is deleted with the source. `back`: only the link is dropped.",
+      "enum": [
+        "owned",
+        "back"
+      ],
+      "type": "string"
+    },
+    "FieldDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/definitions/FieldType"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
+    "FieldType": {
+      "enum": [
+        "string",
+        "int",
+        "float",
+        "bool",
+        "stringList",
+        "json"
+      ],
+      "type": "string"
+    },
+    "LinkDecl": {
+      "additionalProperties": false,
+      "description": "A link field (Nif Kit `LinkField`). Links are values on the source block.",
+      "properties": {
+        "cardinality": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Cardinality"
+            }
+          ],
+          "default": "many"
+        },
+        "delete": {
+          "$ref": "#/definitions/DeletePolicy"
+        },
+        "kind": {
+          "description": "Edge class for UI and walks: `child`, `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, ...",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/definitions/Role"
+        },
+        "targets": {
+          "description": "Allowed target types (qualified); a target may be any subtype of one of them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "delete",
+        "kind",
+        "label",
+        "role",
+        "targets"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "Forward links build the tree; back links are navigational only.",
+      "enum": [
+        "forward",
+        "back"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "A set of block types declared by one plugin component.",
+  "properties": {
+    "namespace": {
+      "description": "Prefix of every type id in the pack: `<namespace>.<type id>`.",
+      "type": "string"
+    },
+    "types": {
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/BlockTypeDecl"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "namespace"
+  ],
+  "title": "BlockPack",
+  "type": "object",
+  "$id": "https://patchwork.local/schemas/block-pack.schema.json"
+}

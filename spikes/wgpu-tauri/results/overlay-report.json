@@ -1,0 +1,64 @@
+{
+  "adapter": "NVIDIA GeForce GTX 1070 Ti | Vulkan | Bgra8Unorm | Fifo | alpha Auto",
+  "capture1": {
+    "Ok": [
+      1296,
+      839
+    ]
+  },
+  "capture2": {
+    "Ok": [
+      1296,
+      839
+    ]
+  },
+  "capture3": {
+    "Ok": [
+      996,
+      699
+    ]
+  },
+  "clicksReceived": 1,
+  "errors": [],
+  "framesAfterResize": {
+    "count": 423,
+    "maxMs": 10.194499969482422,
+    "meanMs": 10.000505447387695,
+    "p50Ms": 9.997599601745605,
+    "p95Ms": 10.09939956665039,
+    "p99Ms": 10.152599334716797
+  },
+  "mode": "Overlay",
+  "region": [
+    240.0,
+    0.0,
+    420.0,
+    660.0
+  ],
+  "scaleFactor": 1.0,
+  "scenePerf": [
+    {
+      "layoutMs": 0.3626,
+      "projectMs": 0.1137,
+      "stitches": 80,
+      "systems": 40
+    },
+    {
+      "layoutMs": 21.7006,
+      "projectMs": 0.6911,
+      "stitches": 600,
+      "systems": 300
+    },
+    {
+      "layoutMs": 552.3185000000001,
+      "projectMs": 3.9632,
+      "stitches": 3000,
+      "systems": 1500
+    }
+  ],
+  "selectedAfterClick": "s0",
+  "surfaceSize": [
+    980,
+    660
+  ]
+}

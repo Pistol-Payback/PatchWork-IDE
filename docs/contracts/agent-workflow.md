@@ -1,0 +1,31 @@
+# Contract: Agent workflow
+
+How AI agents (Claude Code, Codex, others) work in this repo. Normative.
+
+## Before changing code
+
+1. Find the owning System: `patchwork systems` → `patchwork systems --parent <id>` until the
+   file's System is found (or read `architecture/systems.json`).
+2. List its Stitches: `patchwork stitches <system>`. A change to an **owned** Stitch's
+   signature or behaviour affects every caller — treat it as an API change.
+3. Read the contracts on that System/Stitch (`architecture/contracts/`).
+4. Once `patchwork impact` exists, run it on the symbol and keep its `unknowns` in mind.
+
+## While changing code
+
+- Changing a boundary (new crate, moved module, new cross-System call) means updating
+  `architecture/systems.json` in the same change, then `patchwork check`.
+- Changing a rule in `docs/contracts/` means updating its Rust mirror and Lean model in the
+  same change, or recording the gap in `docs/roadmap.md`.
+- New invariants get a Lean statement first when feasible (`skills: lean-proofs`).
+
+## Before finishing
+
+Run `scripts/check.ps1` (Windows) or `scripts/check.sh`. It runs fmt, clippy, cargo tests,
+`patchwork check`, `lake build` and the Bend kernels. Report failures verbatim; do not
+weaken a check to make it pass.
+
+## Delegation
+
+- Read-heavy surveys (many files, external repos) → subagent; keep the conclusion.
+- Do not hand an agent your hypothesis to confirm; give it the code and the question.

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "roots": ["sys.shop", "region.use1"],
+  "blocks": [
+    { "id": "sys.shop", "type": "architecture.system", "name": "Shop backend",
+      "fields": { "kind": "service", "summary": "Order intake and fulfilment." },
+      "links": { "subsystems": ["sys.orders", "sys.fulfilment"] } },
+    { "id": "sys.orders", "type": "architecture.system", "name": "Orders",
+      "fields": { "kind": "service" },
+      "links": { "members": ["fn.place-order"], "ownedStitches": ["st.enqueue-order"] } },
+    { "id": "sys.fulfilment", "type": "architecture.system", "name": "Fulfilment",
+      "fields": { "kind": "service" },
+      "links": { "members": ["fn.ship-order"] } },
+    { "id": "st.enqueue-order", "type": "architecture.stitch", "name": "Stitch_EnqueueOrder",
+      "fields": { "contracts": ["orders.enqueue-at-least-once"] },
+      "links": { "owner": ["sys.orders"], "caller": ["sys.fulfilment"], "implementation": ["q.orders"] } },
+
+    { "id": "region.use1", "type": "aws.region", "name": "us-east-1",
+      "fields": { "regionCode": "us-east-1", "provider": "aws" },
+      "links": { "contains": ["fn.place-order", "fn.ship-order", "q.orders", "tbl.orders"] } },
+    { "id": "route.post-orders", "type": "aws.api-route", "name": "POST /orders",
+      "fields": { "protocol": "https", "route": "/orders" } },
+    { "id": "fn.place-order", "type": "aws.lambda", "name": "place-order",
+      "fields": { "runtime": "nodejs22.x", "memoryMb": 512 },
+      "links": { "exposes": ["route.post-orders"], "publishes": ["q.orders"], "writes": ["tbl.orders"] } },
+    { "id": "fn.ship-order", "type": "aws.lambda", "name": "ship-order",
+      "fields": { "runtime": "nodejs22.x" },
+      "links": { "triggeredBy": ["q.orders"], "reads": ["tbl.orders"] } },
+    { "id": "q.orders", "type": "aws.sqs-queue", "name": "orders",
+      "fields": { "semantics": "at-least-once", "fifo": false } },
+    { "id": "tbl.orders", "type": "aws.dynamodb-table", "name": "orders",
+      "fields": { "partitionKey": "orderId", "consistency": "eventual" } },
+
+    { "id": "c.enqueue", "type": "evidence.contract", "name": "orders.enqueue-at-least-once",
+      "fields": { "category": "liveness", "statement": "Every accepted order is eventually delivered to ship-order at least once; ship-order is idempotent per orderId." },
+      "links": { "constrains": ["st.enqueue-order", "fn.ship-order"] } }
+  ]
+}

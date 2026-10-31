@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "EdgeRule": {
+      "anyOf": [
+        {
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "link": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "link",
+            "source"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "An edge drawn either for each block of a type (`from`/`to` are its single-target links, e.g. a Stitch from `caller` to `owner`) or for each target of a link on a node type."
+    },
+    "NodeRule": {
+      "additionalProperties": false,
+      "description": "Blocks of `type` (and subtypes) are drawn as nodes.",
+      "properties": {
+        "card": {
+          "description": "Links whose targets are listed on the node's card when it is selected.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cardIncoming": {
+          "description": "Link labels on *other* blocks that point at this node; their sources are listed on the card too (e.g. `caller`: the Stitches this System calls).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enter": {
+          "description": "Forward link whose targets become the nodes when this node is entered (double-click).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shape": {
+          "$ref": "#/definitions/NodeShape"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "shape",
+        "type"
+      ],
+      "type": "object"
+    },
+    "NodeShape": {
+      "enum": [
+        "circle",
+        "box",
+        "pill",
+        "hidden"
+      ],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "admits": {
+      "description": "The profile admits an ACF containing at least one block of one of these types (subtypes included). Empty admits every ACF.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "description": {
+      "type": "string"
+    },
+    "edges": {
+      "items": {
+        "$ref": "#/definitions/EdgeRule"
+      },
+      "type": "array"
+    },
+    "id": {
+      "description": "Local id; the registered id is `<plugin id>:<id>`.",
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/definitions/NodeRule"
+      },
+      "type": "array"
+    },
+    "plugin": {
+      "description": "Built-in render plugin that draws this profile, e.g. `knowledge-graph@1`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "label",
+    "plugin"
+  ],
+  "title": "RenderProfile",
+  "type": "object",
+  "$id": "https://patchwork.local/schemas/render-profile.schema.json"
+}

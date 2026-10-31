@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Component": {
+      "oneOf": [
+        {
+          "description": "Block types: `source` is a block pack (`schemas/block-pack.schema.json`).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "blocks"
+              ],
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "source",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A render profile (`schemas/render-profile.schema.json`) for the render window.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "renderer"
+              ],
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "source",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "PatchScript functions and actions (run once `pw-script` exists).",
+          "properties": {
+            "actions": {
+              "default": [],
+              "items": true,
+              "type": "array"
+            },
+            "functions": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "scripts"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "title"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "properties": {
+    "components": {
+      "items": {
+        "$ref": "#/definitions/Component"
+      },
+      "type": "array"
+    },
+    "context": {
+      "description": "Files people and agents should read to use the plugin.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "description": {
+      "type": "string"
+    },
+    "id": {
+      "description": "Must equal the folder name. Action ids are `<plugin id>:<action id>`.",
+      "type": "string"
+    },
+    "manifestVersion": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "components",
+    "id",
+    "manifestVersion",
+    "title",
+    "version"
+  ],
+  "title": "Manifest",
+  "type": "object",
+  "$id": "https://patchwork.local/schemas/plugin-manifest.schema.json"
+}

@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "patchwork-flow",
+  "title": "Control and data flow",
+  "version": "0.1.0",
+  "description": "Control-flow graphs, basic blocks and data-flow edges for functions.",
+  "context": ["README.md"],
+  "components": [
+    { "kind": "blocks", "id": "types", "title": "Flow blocks", "source": "blocks.json" }
+  ]
+}

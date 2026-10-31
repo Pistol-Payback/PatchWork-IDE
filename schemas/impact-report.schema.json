@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://patchwork.local/schemas/impact-report.schema.json",
+  "title": "Impact report",
+  "description": "`patchwork impact` payload. Reach, frequency, criticality and confidence stay separate. See docs/contracts/evidence.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["target", "revision", "analysis", "potential", "observed", "proofObligations", "recommendedTests", "unknowns"],
+  "properties": {
+    "target": { "type": "string", "description": "Symbol, Stitch, System or diff the report is about." },
+    "revision": { "type": "integer", "minimum": 0 },
+    "analysis": { "enum": ["syntax", "semantic", "deep"] },
+    "potential": {
+      "type": "array",
+      "description": "Statically reachable blocks.",
+      "items": {
+        "type": "object",
+        "required": ["block", "distance", "via"],
+        "properties": {
+          "block": { "type": "string" },
+          "system": { "type": "string" },
+          "distance": { "type": "integer", "minimum": 1 },
+          "via": { "type": "array", "items": { "type": "string" }, "description": "Edge path from the target." },
+          "criticality": { "enum": ["low", "medium", "high", "critical"] }
+        }
+      }
+    },
+    "observed": {
+      "type": "array",
+      "description": "Runtime evidence per named workload.",
+      "items": {
+        "type": "object",
+        "required": ["workload", "runs", "blocks"],
+        "properties": {
+          "workload": { "type": "string" },
+          "runs": { "type": "integer", "minimum": 0 },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["block", "hits"],
+              "properties": {
+                "block": { "type": "string" },
+                "hits": { "type": "integer", "minimum": 0 },
+                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "contracts": { "type": "array", "items": { "type": "string" } },
+    "proofObligations": { "type": "array", "items": { "type": "string" } },
+    "recommendedTests": { "type": "array", "items": { "type": "string" } },
+    "unknowns": {
+      "type": "array",
+      "description": "Edge classes or regions the analysis could not resolve. Never omitted; empty means none were found.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "detail"],
+        "properties": {
+          "kind": { "enum": ["dynamicDispatch", "reflection", "unindexedLanguage", "unobservedPath", "externalService", "staleEvidence"] },
+          "detail": { "type": "string" },
+          "at": { "type": "string" }
+        }
+      }
+    },
+    "truncated": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,72 @@
+# Roadmap
+
+Each phase ends with its contracts' verification entries moved from `planned` to `passing`.
+
+## Phase 0 — Foundations ✅ (2026-10-31)
+
+- Repo, docs, contracts, schemas, skills.
+- `pw-core`: plugin-driven block type registry, ACF files and their rules, `core.*` types,
+  System/Stitch checker. `pw-plugins`: manifest loading, block packs, per-plugin diagnostics.
+- Default plugins: architecture, code, flow, evidence, distributed. Example AWS user plugin.
+- ACF (Abstract Concept File) format; render profiles as plugin components with Rust-side
+  validation, admission and default choice; `knowledge-graph` profile for Systems/Stitches.
+- `pw-render`: scene projection (entering, lifting, merging, cards) and layouts for the two
+  built-in render plugins.
+- CLI: `check`, `schema`, `systems`, `stitches`, `plugins`, `blocks`, `validate`, `render-profiles`, `scene`.
+- Lean model of the System graph with preservation theorems; Bend reach kernel.
+- PatchWork's own System tree in `architecture/systems.json`, checked on every run.
+
+## Phase 1 — Workspace store (`pw-store`)
+
+- Port Nif Kit Work Spaces: named sets of folder roots from anywhere on disk.
+- SQLite WAL store, BLAKE3 blobs, revisions, optimistic concurrency.
+- `patchwork build / read / write / sync / publish`.
+- Lean `Store.lean`: `write_atomic`, conflict rule. Concurrency fuzz test.
+
+## Phase 2 — Code graph (`pw-index`)
+
+- Tree-sitter frontends (Rust, TypeScript first), SCIP import.
+- Symbols, call sites, derived Stitches (`stitch.undeclared` / `stitch.unused`).
+- `patchwork callers / query`; revision stamping.
+- Port Nif Kit `traversal.rs` bounded walks over the plugin registry (edge sets by link kind).
+- Indexers emit `code.*` / `flow.*` blocks; language packs extend `code.*`.
+
+## Phase 3 — Impact engine (`pw-impact`)
+
+- Potential reach, `patchwork impact <symbol|diff>` (first milestone from the design notes).
+- Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling.
+- Lean lemma `liftStitch` for level-lifted Stitch visibility.
+
+## Phase 4 — PatchScript and plugins
+
+- Port Nif Script parser/compiler/VM to `.pws` with registry-driven types (`this.Is`, `Incoming`).
+- Run plugin `scripts` components; native packages (analyzers, evidence sources, graph renderers).
+
+## Phase 5 — Desktop UI
+
+- ✅ Spike (Windows): wgpu + Tauri works as overlay and as a Rust-owned child window; child
+  window chosen (`spikes/wgpu-tauri`). Still to spike: Linux (X11/Wayland), macOS, DPI ≠ 1,
+  hover/wheel/keyboard focus, input latency.
+- Layout at scale: Barnes–Hut force layout off the UI path, incremental; overlap-removal pass
+  (1500 nodes take ~550 ms today).
+- Text rendering in wgpu (node labels, cards).
+- wgpu drawing, text, hit-testing and camera for `block-graph@1` / `knowledge-graph@1`.
+- Port Nif Kit's TS fragment renderers (tree, details, panes) to Rust HTML generation.
+- Tauri shell with Nif Kit lane layout; Concept Tree, render window, Block Details; code tabs on
+  Nif Kit's shared text editor over the workspace store.
+
+## Phase 6 — Agents at scale
+
+- Resident query daemon (optional), MCP bridge, demand-driven CFG/data flow, contract-driven
+  test selection.
+
+## Known gaps
+
+- `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
+  acyclicity). The Lean `SystemGraph` treats `systems` as a list without a uniqueness invariant.
+- No CI workflow yet; `scripts/check.*` is the gate.
+- `architecture/systems.json` still uses the specialised System/Stitch format; migrate it to a
+  ACF file using `architecture.*` types, with the `SystemGraph` rules as the plugin's
+  validator.
+- Lean models only the System graph; the registry and document rules (single owner, acyclic
+  forward links, subtype-checked targets) have no Lean model yet.

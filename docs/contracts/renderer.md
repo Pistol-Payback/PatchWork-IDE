@@ -1,0 +1,96 @@
+# Contract: Renderer (ACF render profiles)
+
+Normative for `crates/pw-render` and `crates/pw-plugins/src/render.rs`. Ported from
+Nif Kit's renderer (`docs/contracts/renderer.md`, `docs/specs/renderer-plugins.md`,
+`packages/render/src/core/pluginHost.ts` in Nif Kit). The one change: the render window's input
+is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and plugins are
+**native Rust** drawing through wgpu instead of TypeScript/WebGL2 (ADR 0004).
+
+## Model (unchanged from Nif Kit)
+
+| Nif Kit | PatchWork |
+|---|---|
+| Render window is passed a NIF | Render window is passed an ACF |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in a closed registry, `RENDER_PLUGIN_API = 1` |
+| WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
+| Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
+| Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
+| `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
+| Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile, else `core:block-graph` |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; fallback `core:block-graph` |
+| Core owns picking and selection; shading modules do not | Rust render core owns picking (hit-test on the laid-out scene) and selection |
+
+## Render profiles
+
+A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source": "profile.json" }`
+(`schemas/render-profile.schema.json`):
+
+```json
+{
+  "id": "knowledge-graph",
+  "label": "Knowledge graph",
+  "plugin": "knowledge-graph@1",
+  "admits": ["architecture.system"],
+  "nodes": [{ "type": "architecture.system", "shape": "circle", "enter": "subsystems",
+              "card": ["ownedStitches"], "cardIncoming": ["caller"] }],
+  "edges": [{ "type": "architecture.stitch", "from": "caller", "to": "owner" }]
+}
+```
+
+- `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden`; `enter`
+  is the forward link whose targets become the nodes on double-click; `card` / `cardIncoming`
+  are the outgoing / incoming link labels listed when the node is selected.
+- `edges[]`: either a **block edge** (`type`, `from`, `to`: one arrow per block of that type,
+  between the targets of two single-target links — a Stitch from `caller` to `owner`) or a
+  **link edge** (`source`, `link`: one arrow per target of that link).
+- Qualified id `<plugin id>:<profile id>`.
+
+Users get custom visuals for custom concepts by shipping a profile for their own block types
+(e.g. an `aws` plugin drawing `distributed.zone` as nested regions with `publishes` edges), and,
+later, new render plugins through native packages (Rust compiled to sandboxed WASM).
+
+## Scenes (`pw_render::scene`, `patchwork scene`)
+
+The render core turns *ACF + profile + focus + selection* into a scene; the plugin lays it out
+and draws it. Rules:
+
+- **Nodes** are blocks matching a node rule (`hidden` excluded). Top level: matching blocks that
+  no `enter` link points at. With a focus: the focus's `enter` targets.
+- **Lifting:** each edge end is replaced by its nearest visible ancestor through `enter` links.
+  Ends that lift to the same node make an internal edge (hidden at this level, visible once you
+  enter); an end outside the focus omits the edge.
+- **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
+  contributing block id — every Stitch between two Systems is reachable from one arrow.
+- **Card** for the selected node: the targets of its `card` links and the sources of its
+  `cardIncoming` links.
+- **Breadcrumb:** the focus's ancestors through `enter` links.
+- A profile with no node rules (the fallback) shows every block, forward links as edges.
+- Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`:
+  force-directed, deterministic start, fixed iterations), so the same input always draws the
+  same picture, and agents can read it with `patchwork scene`.
+
+## Rules (`patchwork plugins`, `patchwork render-profiles`)
+
+| Rule | Statement |
+|---|---|
+| `renderer.valid-json` | The profile file parses against the schema. |
+| `renderer.unique-id` | Qualified profile ids are unique. |
+| `renderer.plugin-known` | `plugin` is a built-in render plugin of this API version. |
+| `renderer.type-registered` | Every type in `admits`, `nodes`, `edges` is registered. |
+| `renderer.link-declared` | `enter`, `card`, `from`, `to`, `link` name links that exist (`cardIncoming`: some type has that link and it can target the node type). |
+| `renderer.enter-is-forward` | `enter` is a forward link. |
+| `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
+
+An invalid profile is dropped with diagnostics; its plugin's blocks still load.
+
+## Built-in render plugins
+
+| Plugin | Draws |
+|---|---|
+| `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
+| `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, cards, lifted and merged edges, force-directed layout. |
+
+Both live in `crates/pw-render`. Done today: profile validation, admission, default choice,
+scene projection, layouts. Next: wgpu drawing, hit-testing, and the Tauri surface (ADR 0004
+spike). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
+never as TypeScript.

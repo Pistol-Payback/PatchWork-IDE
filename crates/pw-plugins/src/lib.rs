@@ -1,0 +1,342 @@
+//! Plugin discovery and admission. Contract: `docs/contracts/plugins.md`.
+//!
+//! A plugin is a folder with `plugin.json` (Nif Kit script-plugin manifest, version 1) whose
+//! components are `blocks` (a block pack), `renderer` (a render profile for ACF files) or
+//! `scripts` (PatchScript actions). A broken plugin produces diagnostics for itself only;
+//! every other plugin still loads.
+
+use std::collections::HashMap;
+use std::path::{Component as PathPart, Path, PathBuf};
+
+use pw_core::registry::{BlockPack, Diagnostic, Registry};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub mod render;
+
+use render::RenderProfile;
+
+pub const MANIFEST_VERSION: u32 = 1;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub const MAX_PLUGINS_PER_DIR: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub manifest_version: u32,
+    /// Must equal the folder name. Action ids are `<plugin id>:<action id>`.
+    pub id: String,
+    pub title: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Files people and agents should read to use the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<String>,
+    pub components: Vec<Component>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Component {
+    /// Block types: `source` is a block pack (`schemas/block-pack.schema.json`).
+    Blocks {
+        id: String,
+        title: String,
+        source: String,
+    },
+    /// A render profile (`schemas/render-profile.schema.json`) for the render window.
+    Renderer {
+        id: String,
+        title: String,
+        source: String,
+    },
+    /// PatchScript functions and actions (run once `pw-script` exists).
+    #[serde(rename_all = "camelCase")]
+    Scripts {
+        id: String,
+        title: String,
+        #[serde(default)]
+        functions: Vec<String>,
+        #[serde(default)]
+        actions: Vec<serde_json::Value>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedPlugin {
+    pub path: PathBuf,
+    pub manifest: Manifest,
+    #[serde(skip)]
+    pub packs: Vec<BlockPack>,
+    #[serde(skip)]
+    pub profiles: Vec<RenderProfile>,
+}
+
+/// A render profile that passed validation, under its qualified id `<plugin>:<profile>`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredProfile {
+    pub id: String,
+    pub plugin: String,
+    pub profile: RenderProfile,
+}
+
+/// Plugins found in `dirs` (each a folder of plugin folders), the registry their packs build
+/// and their valid render profiles (the built-in fallback last).
+pub struct Loaded {
+    pub plugins: Vec<LoadedPlugin>,
+    pub registry: Registry,
+    pub profiles: Vec<RegisteredProfile>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Loaded {
+    /// Every profile with its admission for `acf`, in catalogue order, and the default:
+    /// the first admitting profile, else the fallback (Nif Kit's default-profile rule).
+    pub fn admissions(&self, acf: &pw_core::acf::ConceptFile) -> (Vec<render::Admission>, String) {
+        let list: Vec<_> = self
+            .profiles
+            .iter()
+            .map(|p| render::admits(&p.id, &p.profile, acf, &self.registry))
+            .collect();
+        let default = list
+            .iter()
+            .find(|a| a.admits == "full")
+            .map_or(render::FALLBACK_PROFILE.to_owned(), |a| a.profile.clone());
+        (list, default)
+    }
+}
+
+pub fn load(dirs: &[PathBuf]) -> Loaded {
+    let mut plugins = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut seen: HashMap<String, PathBuf> = HashMap::new();
+    for dir in dirs {
+        let mut folders: Vec<PathBuf> = match std::fs::read_dir(dir) {
+            Ok(rd) => rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.join("plugin.json").is_file())
+                .collect(),
+            Err(e) => {
+                diagnostics.push(diag(
+                    "plugins.dir-readable",
+                    dir.display().to_string(),
+                    e.to_string(),
+                ));
+                continue;
+            }
+        };
+        folders.sort();
+        if folders.len() > MAX_PLUGINS_PER_DIR {
+            diagnostics.push(diag(
+                "plugins.dir-limit",
+                dir.display().to_string(),
+                format!(
+                    "{} plugins; only the first {MAX_PLUGINS_PER_DIR} are loaded",
+                    folders.len()
+                ),
+            ));
+            folders.truncate(MAX_PLUGINS_PER_DIR);
+        }
+        for folder in folders {
+            match load_plugin(&folder) {
+                Ok(p) => {
+                    if let Some(prev) = seen.insert(p.manifest.id.clone(), folder.clone()) {
+                        diagnostics.push(diag(
+                            "plugin.unique-id",
+                            &p.manifest.id,
+                            format!("also declared at {}", prev.display()),
+                        ));
+                        continue;
+                    }
+                    plugins.push(p);
+                }
+                Err(d) => diagnostics.push(d),
+            }
+        }
+    }
+    let packs = plugins
+        .iter()
+        .flat_map(|p| p.packs.iter().map(|k| (p.manifest.id.clone(), k.clone())));
+    let (registry, pack_diags) = Registry::build(packs);
+    diagnostics.extend(pack_diags);
+
+    let mut profiles = Vec::new();
+    let mut profile_ids = std::collections::HashSet::new();
+    for p in &plugins {
+        for profile in &p.profiles {
+            let id = format!("{}:{}", p.manifest.id, profile.id);
+            if !profile_ids.insert(id.clone()) {
+                diagnostics.push(diag("renderer.unique-id", &id, "profile declared twice"));
+                continue;
+            }
+            let d = render::validate(&id, profile, &registry);
+            if d.is_empty() {
+                profiles.push(RegisteredProfile {
+                    id,
+                    plugin: p.manifest.id.clone(),
+                    profile: profile.clone(),
+                });
+            } else {
+                diagnostics.extend(d);
+            }
+        }
+    }
+    profiles.push(RegisteredProfile {
+        id: render::FALLBACK_PROFILE.to_owned(),
+        plugin: "core".to_owned(),
+        profile: render::fallback_profile(),
+    });
+    Loaded {
+        plugins,
+        registry,
+        profiles,
+        diagnostics,
+    }
+}
+
+fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
+    let subject = folder.display().to_string();
+    let manifest: Manifest = read_json(&folder.join("plugin.json"))
+        .map_err(|m| diag("plugin.manifest-valid", &subject, m))?;
+    if manifest.manifest_version != MANIFEST_VERSION {
+        return Err(diag(
+            "plugin.manifest-version",
+            &manifest.id,
+            format!(
+                "manifestVersion {} is not {MANIFEST_VERSION}",
+                manifest.manifest_version
+            ),
+        ));
+    }
+    if folder.file_name().and_then(|n| n.to_str()) != Some(manifest.id.as_str()) {
+        return Err(diag(
+            "plugin.id-matches-folder",
+            &manifest.id,
+            format!("folder is {subject}"),
+        ));
+    }
+    let mut packs = Vec::new();
+    let mut profiles = Vec::new();
+    for c in &manifest.components {
+        let (source, rule) = match c {
+            Component::Blocks { source, .. } => (source, "pack.valid-json"),
+            Component::Renderer { source, .. } => (source, "renderer.valid-json"),
+            Component::Scripts { .. } => continue,
+        };
+        let path = contained(folder, source).ok_or_else(|| {
+            diag(
+                "plugin.paths-contained",
+                &manifest.id,
+                format!("`{source}` must be a relative path inside the plugin"),
+            )
+        })?;
+        match c {
+            Component::Blocks { .. } => {
+                packs.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?)
+            }
+            _ => profiles.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?),
+        }
+    }
+    Ok(LoadedPlugin {
+        path: folder.to_path_buf(),
+        manifest,
+        packs,
+        profiles,
+    })
+}
+
+fn contained(folder: &Path, rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    p.components()
+        .all(|c| matches!(c, PathPart::Normal(_)))
+        .then(|| folder.join(p))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if len > MAX_FILE_BYTES {
+        return Err(format!(
+            "{}: {len} bytes exceeds the {MAX_FILE_BYTES}-byte limit",
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        rule,
+        subject: subject.into(),
+        message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_plugins_load_cleanly() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let loaded = load(&[root]);
+        assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+        assert!(loaded.plugins.len() >= 5);
+        assert!(loaded.registry.is_a("architecture.stitch", "core.abstract"));
+        let ids: Vec<_> = loaded.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "patchwork-architecture:knowledge-graph",
+                render::FALLBACK_PROFILE
+            ]
+        );
+    }
+
+    #[test]
+    fn knowledge_graph_admits_systems_and_falls_back_otherwise() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let loaded = load(&[root]);
+        let acf = |ty: &str| -> pw_core::acf::ConceptFile {
+            serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1, "blocks": [{ "id": "a", "type": ty }]
+            }))
+            .unwrap()
+        };
+        let (_, default) = loaded.admissions(&acf("architecture.system"));
+        assert_eq!(default, "patchwork-architecture:knowledge-graph");
+        let (list, default) = loaded.admissions(&acf("core.abstract"));
+        assert_eq!(default, render::FALLBACK_PROFILE);
+        assert_eq!(list[0].admits, "none");
+    }
+
+    #[test]
+    fn profiles_are_validated_against_the_registry() {
+        let reg = Registry::with_core();
+        let p: RenderProfile = serde_json::from_value(serde_json::json!({
+            "id": "x", "label": "X", "plugin": "nope@1",
+            "nodes": [{ "type": "core.workspace", "shape": "box", "enter": "missing" }],
+            "edges": [{ "type": "core.workspace", "from": "roots", "to": "roots" }]
+        }))
+        .unwrap();
+        let rules: Vec<_> = render::validate("p:x", &p, &reg)
+            .into_iter()
+            .map(|d| d.rule)
+            .collect();
+        assert!(rules.contains(&"renderer.plugin-known"));
+        assert!(rules.contains(&"renderer.link-declared"));
+        assert!(rules.contains(&"renderer.edge-ends-single"));
+    }
+
+    #[test]
+    fn escaping_paths_are_rejected() {
+        assert!(contained(Path::new("p"), "../x.json").is_none());
+        assert!(contained(Path::new("p"), "blocks/x.json").is_some());
+    }
+}

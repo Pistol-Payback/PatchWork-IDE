@@ -1,0 +1,47 @@
+# ADR 0004 — Native Rust first; TypeScript only as DOM glue
+
+- **Status:** accepted
+- **Date:** 2026-10-31
+- **Amends:** ADR 0001 decision 1, ADR 0003 (render plugins move from TypeScript to Rust).
+
+## Context
+
+PatchWork's priority is performance. TypeScript is only needed to touch the DOM inside the
+Tauri webview (and, later, a browser). Nif Kit keeps semantics in Rust but implements its
+render core, render plugins and HTML fragment renderers in TypeScript. A web/WASM build of
+PatchWork will exist eventually, but like Nif Kit's it is not first class.
+
+## Decisions
+
+1. **Rust owns everything that computes.** Block engine, ACF validation, scene projection,
+   graph layout, render plugins, hit-testing, HTML fragment generation, search/filtering,
+   scripts, impact analysis. If it can run without a DOM, it is Rust.
+2. **Rendering is native.** The render window is drawn by Rust render plugins through
+   **wgpu** onto a native surface in the Tauri window. The same code targets WebGPU/WebGL2
+   when compiled to WASM for the web build. Render plugins are a closed registry of Rust
+   types implementing `pw_render::RenderPlugin`; profiles stay data-only.
+3. **TypeScript is a thin shell.** Allowed: the Tauri bridge (invoke/events), swapping
+   Rust-generated HTML fragments into the DOM (htmx-style), forwarding DOM input events, and
+   hosting DOM-only libraries — chiefly Nif Kit's shared text editor (CodeMirror). Not allowed:
+   layout algorithms, document state, filtering, validation, or anything else Rust can do.
+4. **Web is second class.** The WASM build reuses the Rust crates; it may lack native-only
+   features (filesystem Work Spaces, native plugins) and must say so instead of emulating them in TS.
+
+## Consequences
+
+- New crate `pw-render`: scene projection (ACF + profile + focus → nodes, lifted edges, cards)
+  now, wgpu drawing next. The CLI can print the exact scene the window will draw.
+- Nif Kit's TS render core is ported to Rust rather than copied; its contracts (admission,
+  fallback, core-owned picking, Rust-owned selection) carry over unchanged.
+- **Risk:** compositing a wgpu surface with the Tauri webview differs per platform (child
+  window vs transparent webview over the surface). A spike on Windows and Linux comes before
+  UI work; fallback is a native child window owned by Rust hosting the render surface.
+
+## Spike result (Windows, 2026-10-31)
+
+[`spikes/wgpu-tauri`](../../spikes/wgpu-tauri/README.md): both a transparent-webview overlay
+and a Rust-owned child window work, at a steady vsync frame time (p95 ≈ 10.1 ms on a 100 Hz
+display), with resize and click → Rust selection → Block Details round trips. **Decision:**
+the desktop render window is a **Rust-owned child window** (native input, no JS hop); overlays
+on the canvas (cards, tooltips, menus) are drawn by wgpu. The transparent-overlay model is kept
+for the WASM build. Linux and macOS remain untested.

@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Stitch": {
+      "additionalProperties": false,
+      "description": "A Stitch: a function/API call across a System boundary. Owned (defined/exported) by `owner`, invoked by `caller`.",
+      "properties": {
+        "caller": {
+          "type": "string"
+        },
+        "contracts": {
+          "description": "Ids of architecture contracts that constrain this Stitch.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Symbol in the owner that implements the Stitch, e.g. `pw_store::write_file`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "caller",
+        "id",
+        "name",
+        "owner"
+      ],
+      "type": "object"
+    },
+    "System": {
+      "additionalProperties": false,
+      "description": "A System: an abstract block with a declared boundary (crate, service, module, ...).",
+      "properties": {
+        "id": {
+          "description": "Stable id, unique within the document, e.g. `sys.workspace`.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Free-form kind: `crate`, `service`, `module`, `package`, `abstract`, ...",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "description": "Containing System; `None` for roots.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "Path globs whose code belongs to this System.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "stitches": {
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/Stitch"
+      },
+      "type": "array"
+    },
+    "systems": {
+      "items": {
+        "$ref": "#/definitions/System"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "systems"
+  ],
+  "title": "SystemGraph",
+  "type": "object",
+  "$id": "https://patchwork.local/schemas/architecture.schema.json"
+}

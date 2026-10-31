@@ -1,0 +1,50 @@
+# Contract: CLI (`patchwork`)
+
+Normative for `sys.cli` (`apps/cli`). The CLI is the primary AI interface; an MCP bridge,
+when added, must call the same Rust functions and return the same `data` payloads.
+
+## Output envelope
+
+Every invocation prints **exactly one** JSON object on stdout
+(`schemas/cli-envelope.schema.json`):
+
+```json
+{ "patchwork": "0.1.0", "status": "ok" | "violations" | "error", "data": { ... } }
+```
+
+- Logs, progress and human text go to **stderr** only.
+- Exit codes: `0` ok · `1` ran and found violations · `2` usage, I/O or internal error.
+- Results that are cut off by a limit carry `"truncated": true` and the limit that applied.
+- Results derived from the code graph carry `"revision"` and `"analysis": "syntax" |
+  "semantic" | "deep"` describing how relationships were resolved.
+
+## Commands
+
+| Command | Status | Purpose |
+|---|---|---|
+| `check [path]` | ✅ | Validate an architecture document; violations use contract rule ids. |
+| `systems [--parent id]` | ✅ | List Systems at one level of the tree. |
+| `stitches <system>` | ✅ | Stitches a System owns and calls. |
+| `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
+| `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
+| `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
+| `render-profiles [file.acf]` | ✅ | List render profiles; with an ACF, each profile's admission and the default. |
+| `scene <file.acf> [--profile] [--focus] [--select]` | ✅ | The scene the render window draws: nodes with positions, lifted edges, breadcrumb, card. |
+| `schema <architecture\|block-pack\|acf\|render-profile\|plugin-manifest>` | ✅ | Emit a JSON Schema. |
+| `build <root>` | planned | Import a folder into the workspace store and index it. |
+| `sync` / `publish` | planned | Import external edits / project the workspace store to disk. |
+| `read <path>` / `write <path>` | planned | Read / write a file through the workspace store (optimistic concurrency). |
+| `callers <symbol> --depth n` | planned | Bounded caller walk. |
+| `cfg <symbol>` / `dataflow <file:line>` | planned | Demand-driven deep analysis. |
+| `impact <symbol\|diff>` | planned | Blast-radius report (`schemas/impact-report.schema.json`). |
+| `query --file q.sql` | planned | Read-only SQL over fact tables, with time/row limits. |
+| `script run <file.pws>` | planned | Run PatchScript against a candidate revision. |
+| `prove` | planned | Run `lake build` in `proofs/` and record evidence. |
+
+Global option: `--plugins <dir>` (repeatable, default `plugins`) — folders of plugin folders.
+
+## Rules
+
+- Commands are stateless; state lives in the workspace store.
+- Mutating commands accept `--base-revision` and refuse to write over a newer revision.
+- No interactive prompts. Missing input is an `error`, not a question.

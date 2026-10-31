@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "aws-shop",
+  "title": "Example: AWS mapping for a shop backend",
+  "version": "0.1.0",
+  "description": "A user-authored plugin that extends patchwork-distributed with AWS-specific blocks. Example only.",
+  "context": ["README.md"],
+  "components": [
+    { "kind": "blocks", "id": "types", "title": "AWS blocks", "source": "blocks.json" }
+  ]
+}

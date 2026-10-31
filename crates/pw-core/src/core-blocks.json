@@ -1,0 +1,49 @@
+{
+  "namespace": "core",
+  "types": [
+    {
+      "id": "abstract",
+      "title": "Abstract block",
+      "description": "The base of every block type. Instantiate it directly to map any concept that no plugin models yet; it accepts free-form fields and links to any block.",
+      "openFields": true,
+      "links": [
+        { "label": "children", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned" },
+        { "label": "references", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "workspace",
+      "title": "Workspace",
+      "description": "A collection of folder roots from anywhere on disk worked on as one (Nif Kit Work Space).",
+      "links": [
+        { "label": "roots", "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "root",
+      "title": "Root folder",
+      "fields": [
+        { "name": "path", "type": "string", "required": true, "description": "Absolute path on disk." }
+      ],
+      "links": [
+        { "label": "entries", "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "folder",
+      "title": "Folder",
+      "fields": [{ "name": "path", "type": "string", "required": true, "description": "Path relative to its root." }],
+      "links": [
+        { "label": "entries", "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "file",
+      "title": "File",
+      "fields": [
+        { "name": "path", "type": "string", "required": true, "description": "Path relative to its root." },
+        { "name": "hash", "type": "string", "description": "BLAKE3 of the stored bytes." }
+      ]
+    }
+  ]
+}

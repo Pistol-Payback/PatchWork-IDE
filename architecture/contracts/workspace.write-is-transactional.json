@@ -1,0 +1,12 @@
+{
+  "id": "workspace.write-is-transactional",
+  "category": "safety",
+  "constrains": ["sys.workspace", "stitch.workspace.write-file.editor", "stitch.workspace.write-file.cli", "stitch.workspace.delete-file.editor"],
+  "statement": "A write or delete either produces exactly one new revision whose tree differs from its parent only at the named path, or leaves the store unchanged; a write based on a stale revision of that path is rejected with `conflict`.",
+  "scenarios": ["concurrent agent writes to one file", "crash mid-transaction", "stale base revision"],
+  "verification": [
+    { "kind": "proof", "ref": "proofs/PatchWorkProofs/Store.lean#write_atomic", "status": "planned" },
+    { "kind": "test", "ref": "crates/pw-store/tests/write.rs", "status": "planned" },
+    { "kind": "fuzz", "ref": "crates/pw-store/fuzz/concurrent_write.rs", "status": "planned" }
+  ]
+}

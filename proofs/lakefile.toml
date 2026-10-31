@@ -1,0 +1,6 @@
+name = "PatchWorkProofs"
+version = "0.1.0"
+defaultTargets = ["PatchWorkProofs"]
+
+[[lean_lib]]
+name = "PatchWorkProofs"

@@ -1,0 +1,111 @@
+# Contract: Block model
+
+Normative. Rust: `crates/pw-core/src/registry.rs` (types), `document.rs` (instances),
+`core-blocks.json` (built-in types). Schemas: `schemas/block-pack.schema.json`,
+`schemas/acf.schema.json`. CLI: `patchwork blocks [type]`, `patchwork validate <doc>`.
+
+PatchWork is Nif Kit's block graph (`nif-core`: blocks, typed link fields with
+`Role`/`DeletePolicy`, derived incoming edges, `graph.rs` projection, `traversal.rs` bounded
+walks) with one change: **block types are data, not code.** Nif Kit's 57 NIF kinds are a
+static table; PatchWork's types are declared by plugins in *block packs*, so users and agents
+can map any concept — code, architecture, control flow, statistics, distributed systems,
+business processes — into a block tree.
+
+## Principle: mapping is open
+
+How a repository is mapped into blocks is left to the people and agents working on it and to
+the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
+
+1. **Abstract blocks always work.** `core.abstract` can be instantiated directly with any
+   fields and `children`/`references` links to any block. A concept nobody has modelled yet
+   is never blocked on writing a plugin.
+2. **Promote when it repeats.** Once a concept recurs, declare a type for it in a plugin
+   (`extends` the closest existing type) and get field validation, typed links and UI.
+3. **Extend, don't fork.** Provider- or language-specific types extend the default plugins'
+   types (`aws.lambda` extends `distributed.function`), so walks, scripts and impact rules
+   written against the general type keep working.
+
+## Built-in types (`core.*`)
+
+| Type | Purpose |
+|---|---|
+| `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
+| `core.workspace` | A Work Space: a set of folder roots from anywhere on disk (Nif Kit Work Spaces). |
+| `core.root`, `core.folder`, `core.file` | Physical structure under a workspace. |
+
+Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
+
+## Block packs
+
+```json
+{ "namespace": "architecture",
+  "types": [{ "id": "stitch", "title": "Stitch", "extends": "core.abstract",
+    "fields": [{ "name": "signature", "type": "string" }],
+    "links": [{ "label": "owner", "kind": "stitch", "targets": ["architecture.system"],
+                "role": "back", "delete": "back", "cardinality": "one" }] }] }
+```
+
+- Type ids are qualified `<namespace>.<id>`; `extends` defaults to `core.abstract`.
+- Fields: `string | int | float | bool | stringList | json`, optional `required`.
+  Fields and links are inherited. `openFields` accepts undeclared fields (not inherited).
+- Link fields (Nif Kit `LinkField`): `label`; `kind` (edge class for UI/walks: `child`,
+  `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
+  `targets` (a target may be any subtype); `role` (`forward` builds the tree, `back` is
+  navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
+  `cardinality` (`one | many`, default `many`).
+- Packs may reference other packs' types in any order; the registry resolves them as a set.
+
+### Pack rules (`patchwork plugins`)
+
+| Rule | Statement |
+|---|---|
+| `pack.namespace-valid` | Namespace matches `[a-z][a-z0-9-]*`. |
+| `pack.namespace-reserved` | `core` is reserved for built-ins. |
+| `pack.namespace-unique` | One plugin per namespace. |
+| `pack.references-resolve` | Every `extends`/`targets` type exists once all packs are loaded. |
+| `type.id-valid`, `type.unique-id` | Local ids are well formed and unique in the pack. |
+| `type.extends-acyclic` | Every type reaches `core.abstract`. |
+| `type.link-label-unique`, `type.field-name-unique` | No redeclaration, including inherited ones. |
+| `link.owned-is-forward` | An `owned` link is a `forward` link. |
+| `link.has-targets` | Every link names at least one target type. |
+
+A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
+every other pack still loads.
+
+## ACF files
+
+An **ACF (Abstract Concept File)**, extension `.acf`, is a JSON file of blocks — what a NIF is
+to Nif Kit. The render window draws ACFs ([renderer](renderer.md)); the Concept Tree and Block
+Details show and edit them.
+
+```json
+{ "schemaVersion": 1, "roots": ["sys.shop"],
+  "blocks": [{ "id": "sys.shop", "type": "architecture.system", "name": "Shop",
+               "fields": { "kind": "service" }, "links": { "subsystems": ["sys.orders"] } }] }
+```
+
+Links are values on the source block (`label → [blockId]`); incoming edges are always
+derived. Ids are stable across revisions where the producer can match them (symbol
+identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
+
+### Document rules (`patchwork validate`)
+
+| Rule | Statement |
+|---|---|
+| `acf.schema-version`, `acf.roots-exist` | Supported version; roots are blocks. |
+| `block.unique-id` | Block ids are unique. |
+| `block.type-registered` | The block's type is registered. |
+| `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). |
+| `block.link-declared`, `block.link-cardinality` | Link labels exist on the type; `one` links have ≤ 1 target. |
+| `block.link-target-exists`, `block.link-target-type` | Targets exist and are a subtype of an allowed target. |
+| `block.single-owner` | A block has at most one `owned` parent. |
+| `block.tree-acyclic` | Forward links never form a cycle. |
+
+Shared non-owned forward targets are allowed: the tree shows one row per *occurrence*, as in
+Nif Kit's grouped tree.
+
+## Walks
+
+Nif Kit `traversal.rs`: `walk(roots, edges, order, maxVisits, maxEdges, maxDepth)` with
+`Continue | SkipChildren | Stop`. `edges` is `tree` (forward links), `allReferences`, or a
+set of link `kind`s (`["call", "stitch"]`). Every walk is bounded and reports `truncated`.

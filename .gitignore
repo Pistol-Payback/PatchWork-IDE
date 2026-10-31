@@ -1,0 +1,27 @@
+target/
+node_modules/
+dist/
+.cache/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+
+# Lean build output
+proofs/.lake/
+proofs/lake-packages/
+
+# Bend / HVM build output
+analysis/bend/*.out
+analysis/bend/*.c
+analysis/bend/*.cu
+
+# Local PatchWork workspace databases (the workspace store is per-checkout, never committed)
+.patchwork/
+*.pwdb
+*.pwdb-wal
+*.pwdb-shm
+
+# Tauri build output (generated ACL schemas)
+spikes/*/gen/

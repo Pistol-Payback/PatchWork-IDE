@@ -1,0 +1,78 @@
+{
+  "namespace": "distributed",
+  "types": [
+    {
+      "id": "zone",
+      "title": "Deployment zone",
+      "description": "Account, region, cluster, VPC, namespace — any placement boundary. Nest freely.",
+      "fields": [{ "name": "provider", "type": "string" }],
+      "links": [
+        { "label": "contains", "kind": "child", "targets": ["distributed.zone", "distributed.component"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "component",
+      "title": "Component",
+      "description": "Base of every deployed thing.",
+      "fields": [
+        { "name": "provider", "type": "string" },
+        { "name": "resourceId", "type": "string", "description": "Provider identifier (ARN, resource id, URL...)." }
+      ],
+      "links": [
+        { "label": "code", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "service",
+      "title": "Service",
+      "extends": "distributed.component",
+      "links": [
+        { "label": "calls", "kind": "call", "targets": ["distributed.endpoint"], "role": "back", "delete": "back" },
+        { "label": "publishes", "kind": "dataFlow", "targets": ["distributed.channel"], "role": "back", "delete": "back" },
+        { "label": "subscribes", "kind": "dataFlow", "targets": ["distributed.channel"], "role": "back", "delete": "back" },
+        { "label": "reads", "kind": "dataFlow", "targets": ["distributed.datastore"], "role": "back", "delete": "back" },
+        { "label": "writes", "kind": "dataFlow", "targets": ["distributed.datastore"], "role": "back", "delete": "back" },
+        { "label": "exposes", "kind": "child", "targets": ["distributed.endpoint"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "function",
+      "title": "Serverless function",
+      "extends": "distributed.service",
+      "fields": [{ "name": "runtime", "type": "string" }],
+      "links": [
+        { "label": "triggeredBy", "kind": "dataFlow", "targets": ["distributed.channel", "distributed.endpoint", "distributed.schedule"], "role": "back", "delete": "back" }
+      ]
+    },
+    {
+      "id": "endpoint",
+      "title": "Endpoint",
+      "description": "An HTTP route, RPC method or gateway integration.",
+      "fields": [
+        { "name": "protocol", "type": "string" },
+        { "name": "route", "type": "string" }
+      ]
+    },
+    {
+      "id": "channel",
+      "title": "Channel",
+      "description": "Queue, topic, stream or event bus.",
+      "extends": "distributed.component",
+      "fields": [
+        { "name": "semantics", "type": "string", "description": "at-most-once | at-least-once | exactly-once" },
+        { "name": "ordering", "type": "string" }
+      ]
+    },
+    {
+      "id": "datastore",
+      "title": "Datastore",
+      "extends": "distributed.component",
+      "fields": [{ "name": "consistency", "type": "string", "description": "strong | eventual | ..." }]
+    },
+    {
+      "id": "schedule",
+      "title": "Schedule",
+      "fields": [{ "name": "expression", "type": "string", "required": true }]
+    }
+  ]
+}

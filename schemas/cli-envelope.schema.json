@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://patchwork.local/schemas/cli-envelope.schema.json",
+  "title": "PatchWork CLI envelope",
+  "description": "Exactly one per `patchwork` invocation, on stdout. See docs/contracts/cli.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["patchwork", "status", "data"],
+  "properties": {
+    "patchwork": { "type": "string", "description": "CLI version." },
+    "status": { "enum": ["ok", "violations", "error"] },
+    "data": {
+      "type": "object",
+      "description": "Command-specific payload. On `error`: { message }. Graph-derived payloads add `revision` and `analysis`; limited payloads add `truncated` and `limit`.",
+      "properties": {
+        "message": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "analysis": { "enum": ["syntax", "semantic", "deep"] },
+        "truncated": { "type": "boolean" },
+        "limit": { "type": "object" },
+        "violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "subject", "message"],
+            "properties": {
+              "rule": { "type": "string" },
+              "subject": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

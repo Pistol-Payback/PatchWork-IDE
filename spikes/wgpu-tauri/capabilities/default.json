@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Spike window: core APIs (events) for the thin DOM glue.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
