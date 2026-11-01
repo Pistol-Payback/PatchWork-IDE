@@ -46,6 +46,12 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Phase 4 — PatchScript and plugins
 
+- The master registry ([ADR 0017](decisions/0017-master-registry.md),
+  [design](design/master-registry.md)): registry in process with `patchwork functions` /
+  `patchwork call`; render plugins own the right rail (text viewer by default); native loading
+  with a whitelist and consent, block-graph and knowledge-graph moving into their plugin
+  folders as libraries; PatchScript resolving calls through the registry; events.
+
 - Port Nif Script parser/compiler/VM to `.pws` with registry-driven types (`this.Is`, `Incoming`).
 - Run plugin `scripts` components; native packages (analyzers, evidence sources, graph renderers).
 

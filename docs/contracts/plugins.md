@@ -58,6 +58,13 @@ types, and `examples/aws-shop.acf` maps a small backend with it.
 
 ## Native packages (explicit enable, later)
 
+**Direction ([ADR 0017](../decisions/0017-master-registry.md), [design](../design/master-registry.md)):**
+one master registry every capability registers into (block types, render plugins, script
+functions — exposed to PatchScript and the CLI alike); a plugin that is not scripts-only owns
+its code; render plugins own the render window and the right rail and are never scripted;
+native code loads from a whitelist, or with the user's confirmation, by exact bytes. The
+closed-registry wording below is the state before ADR 0017 is built.
+
 `plugins/<id>/<version>/manifest.json` with `protocolVersion`, `adapter`, `entrypoint`,
 `platform`, `architecture`, `files[{path, sha256, byteLength}]`; admission checks exact bytes;
 enablement is stored apart (Nif Kit protocol 1). Adapters:

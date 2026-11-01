@@ -1,6 +1,8 @@
 # Design (proposed): render plugins for any file, owning the right rail
 
-- **Status:** proposed — direction agreed 2026-11-01; nothing here is built yet.
+- **Status:** proposed — direction agreed 2026-11-01; nothing here is built yet. Folded into
+  the [master registry](master-registry.md) (ADR 0017): render plugins are code that owns the
+  render window and the right rail, registered like every other capability.
 - **Builds on:** ADR 0016 (plain text when nothing renders an ACF), ADR 0003 (ACF and render
   profiles), ADR 0004 (render plugins in Rust), [renderer](../contracts/renderer.md),
   [ui-workspace](../contracts/ui-workspace.md).
