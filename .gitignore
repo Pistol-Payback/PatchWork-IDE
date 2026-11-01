@@ -24,7 +24,6 @@ analysis/bend/*.cu
 *.pwdb-shm
 
 # Tauri build output (generated ACL schemas)
-spikes/*/gen/
 apps/*/gen/
 
 # Reference library clones (manifest, lock and README are committed)
@@ -35,4 +34,3 @@ references/*
 
 # Hand-written front ends (not build output), despite the dist/ rule above
 !apps/desktop/dist/
-!spikes/wgpu-tauri/dist/

@@ -45,8 +45,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 ## Phase 5 — Desktop UI
 
 - ✅ Spike (Windows): wgpu + Tauri works as overlay and as a Rust-owned child window; child
-  window chosen (`spikes/wgpu-tauri`). Still to spike: Linux (X11/Wayland), macOS, DPI ≠ 1,
-  hover/wheel/keyboard focus, input latency.
+  window chosen (results in ADR 0004; the spike app was removed once the desktop superseded
+  it). Still to try, in the desktop app: Linux (X11/Wayland), macOS, DPI ≠ 1, keyboard focus,
+  input latency.
 - ✅ Overlap removal, repulsion range and gravity in the force layout.
 - Layout at scale: Barnes–Hut force layout off the UI path, incremental (1500 nodes take ~550 ms).
 - Text rendering in wgpu: ✅ node labels; edge labels and tooltips next.

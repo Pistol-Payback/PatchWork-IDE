@@ -1,4 +1,4 @@
-//! The render window's native surface (ADR 0004, spike `spikes/wgpu-tauri`): a Rust-owned child
+//! The render window's native surface (ADR 0004, child-window decision): a Rust-owned child
 //! window over the centre lane. Its window procedure queues input for the render thread; no
 //! JavaScript is involved. Also screen capture for the self-test.
 

@@ -287,15 +287,77 @@ mod tests {
     }
 
     #[test]
-    fn patchwork_units_include_standalone_workspaces_and_dep_kinds() {
-        let root = repo();
+    fn standalone_workspaces_are_found_beside_the_root_one() {
+        let root = std::env::temp_dir().join(format!("pw-pack-cargo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |rel: &str, body: &str| {
+            let f = root.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        w(
+            "Cargo.toml",
+            "[workspace]
+members = [\"crates/a\"]
+resolver = \"2\"
+",
+        );
+        w(
+            "crates/a/Cargo.toml",
+            "[package]
+name = \"a\"
+version = \"0.1.0\"
+edition = \"2021\"
+",
+        );
+        w(
+            "crates/a/src/lib.rs",
+            "pub fn a() {}
+",
+        );
+        // A tool with its own `[workspace]`, outside the root workspace's members.
+        w(
+            "tools/t/Cargo.toml",
+            "[package]
+name = \"t\"
+version = \"0.1.0\"
+edition = \"2021\"
+[workspace]
+",
+        );
+        w(
+            "tools/t/src/main.rs",
+            "fn main() {}
+",
+        );
         let (units, problems) = units(
             &root,
             &[
                 "Cargo.toml".into(),
-                "crates/pw-core/Cargo.toml".into(),
-                "spikes/wgpu-tauri/Cargo.toml".into(),
+                "crates/a/Cargo.toml".into(),
+                "tools/t/Cargo.toml".into(),
             ],
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let ws = |p: &str| {
+            units
+                .iter()
+                .find(|u| u.package == p)
+                .unwrap()
+                .workspace
+                .clone()
+        };
+        assert_eq!(ws("a"), "");
+        assert_eq!(ws("t"), "tools/t", "standalone workspaces are found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn patchwork_units_carry_dep_kinds_and_targets() {
+        let root = repo();
+        let (units, problems) = units(
+            &root,
+            &["Cargo.toml".into(), "crates/pw-core/Cargo.toml".into()],
         );
         assert!(problems.is_empty(), "{problems:?}");
         let core = units.iter().find(|u| u.package == "pw-core").unwrap();
@@ -323,14 +385,6 @@ mod tests {
             .deps
             .iter()
             .any(|d| d.package == "windows" && d.target.as_deref() == Some("cfg(windows)")));
-        let spike = units
-            .iter()
-            .find(|u| u.package == "pw-spike-wgpu-tauri")
-            .unwrap();
-        assert_eq!(
-            spike.workspace, "spikes/wgpu-tauri",
-            "standalone workspaces are found"
-        );
         assert_eq!(
             units.iter().filter(|u| u.package == "pw-core").count(),
             1,

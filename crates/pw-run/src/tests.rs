@@ -81,7 +81,7 @@ struct Tally {
     failure: String,
 }
 
-/// The crate's manifest: works for workspace members and standalone crates (a spike with its
+/// The crate's manifest: works for workspace members and standalone crates (a tool with its
 /// own `[workspace]`) alike, where `-p` only finds members.
 fn manifest(opts: &Options, c: &pw_isolate::code::Crate) -> std::path::PathBuf {
     opts.root.join(&c.dir).join("Cargo.toml")

@@ -2222,14 +2222,14 @@ mod tests {
         // An edit made elsewhere: a new group at this level, and a renamed one.
         let edited = pw_core::edit::upsert(
             &text,
-            &[serde_json::from_value(serde_json::json!({ "id": "grp.tools", "type": "architecture.group", "name": "Tools", "links": { "includes": ["sys.tooling", "sys.spikes"] } })).unwrap()],
+            &[serde_json::from_value(serde_json::json!({ "id": "grp.tools", "type": "architecture.group", "name": "Tools", "links": { "includes": ["sys.tooling"] } })).unwrap()],
             &[],
         )
         .unwrap()
         .replace(r#""name": "Code Understanding""#, r#""name": "Code Insight""#);
         let edited = edited.replace(
-            r#""sys.spikes", "grp.model""#,
-            r#""sys.spikes", "grp.tools", "grp.model""#,
+            r#""sys.tooling", "grp.model""#,
+            r#""sys.tooling", "grp.tools", "grp.model""#,
         );
         std::fs::write(&path, &edited).unwrap();
         assert!(
@@ -2444,7 +2444,7 @@ mod tests {
         s.enter("sys.patchwork");
         let d = s.doc.as_ref().unwrap();
         let inside = |d: &Doc| d.scene.nodes.iter().filter(|n| !n.outside).count();
-        assert_eq!(inside(d), 7);
+        assert_eq!(inside(d), 6);
         assert!(d.scene.nodes.iter().any(|n| n.id == "grp.surfaces"));
         assert!(!d.scene.nodes.iter().any(|n| n.id == "sys.cli"));
         assert!(d
@@ -2487,7 +2487,7 @@ mod tests {
 
         // Tree search narrows to matching blocks.
         let p = s.tree_search("type:stitch name:projectscene");
-        assert_eq!(p["tree"].matches("tree-row").count(), 3);
+        assert_eq!(p["tree"].matches("tree-row").count(), 2);
         s.tree_search("");
 
         // Picking a deeper System from the tree navigates the graph to its level.

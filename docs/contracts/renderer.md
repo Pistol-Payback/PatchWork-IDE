@@ -114,6 +114,6 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
 Both live in `crates/pw-render`. Done today: profile validation, admission, default choice,
-scene projection, layouts. Next: wgpu drawing, hit-testing, and the Tauri surface (ADR 0004
-spike). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
+scene projection, layouts, wgpu drawing (`gpu`), hit-testing, and the Tauri child-window surface
+(ADR 0004). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

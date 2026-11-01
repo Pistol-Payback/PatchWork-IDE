@@ -155,7 +155,7 @@ Filtering the Explorer by the selected concept is an open design:
 ## Render window
 
 On desktop the render window is a **Rust-owned child window** with a wgpu surface over the
-center lane (spike: `spikes/wgpu-tauri`); its input goes straight to Rust, and anything drawn
+center lane (ADR 0004); its input goes straight to Rust, and anything drawn
 over the canvas (tooltips, context menus) is drawn by wgpu, since HTML cannot overlap it.
 Lists about the selection live in Block Details, not over the graph. The WASM build instead draws a canvas under a transparent DOM.
 

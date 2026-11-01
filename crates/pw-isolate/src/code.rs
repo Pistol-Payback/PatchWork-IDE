@@ -1565,7 +1565,7 @@ mod tests {
             .iter()
             .filter(|u| u.block.starts_with("stitch.ext."))
             .collect();
-        assert_eq!(ext.len(), 22);
+        assert_eq!(ext.len(), 18);
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
         assert!(matches!(

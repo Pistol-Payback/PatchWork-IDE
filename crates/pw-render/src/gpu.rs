@@ -1,5 +1,5 @@
 //! wgpu drawing for the render window (feature `gpu`). Uploads the [`Prim`]s and [`Label`]s
-//! that [`crate::view::frame`] built; owns no scene logic. Proven in `spikes/wgpu-tauri`.
+//! that [`crate::view::frame`] built; owns no scene logic. Proven on Windows by the ADR 0004 spike.
 
 use wgpu_text::glyph_brush::ab_glyph::FontArc;
 use wgpu_text::glyph_brush::{HorizontalAlign, Layout, Section, Text};

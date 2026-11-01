@@ -361,7 +361,7 @@ mod tests {
         );
         // PatchWork as a whole depends only on external Systems.
         let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];
-        assert_eq!(all.outbound.len(), 22);
+        assert_eq!(all.outbound.len(), 18);
         assert!(all
             .outbound
             .iter()

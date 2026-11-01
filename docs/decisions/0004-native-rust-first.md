@@ -39,9 +39,39 @@ PatchWork will exist eventually, but like Nif Kit's it is not first class.
 
 ## Spike result (Windows, 2026-10-31)
 
-[`spikes/wgpu-tauri`](../../spikes/wgpu-tauri/README.md): both a transparent-webview overlay
+A throwaway spike app (`spikes/wgpu-tauri`, removed once the desktop superseded it; its code,
+screenshots and raw reports are in git history up to commit `9645a86`): both a transparent-webview overlay
 and a Rust-owned child window work, at a steady vsync frame time (p95 ≈ 10.1 ms on a 100 Hz
 display), with resize and click → Rust selection → Block Details round trips. **Decision:**
 the desktop render window is a **Rust-owned child window** (native input, no JS hop); overlays
 on the canvas (tooltips, menus) are drawn by wgpu; lists about the selection live in Block Details. The transparent-overlay model is kept
 for the WASM build. Linux and macOS remain untested.
+
+Run on Windows 10 Pro 19045, NVIDIA GTX 1070 Ti, WebView2 156, Tauri 2.11, wgpu 30.0.1, 100 Hz
+display, scale factor 1.0, drawing the real `pw-render` knowledge-graph scene (40 Systems,
+80 Stitches):
+
+| | **overlay** | **child** |
+|---|---|---|
+| How | wgpu surface on the Tauri window; webview `transparent: true`, centre lane transparent | Rust creates a child `HWND` over the centre lane; wgpu surface on it |
+| Backend wgpu picked | Vulkan | DX12 |
+| wgpu visible under/next to HTML | ✅ through transparent WebView2 | ✅ child sits above the webview |
+| Click → Rust hit-test → selection | ✅ via JS `pointerdown` → `invoke` | ✅ via the child's own `WndProc`, no JS |
+| Rust → Block Details (HTML) | ✅ command return value | ✅ `emit` (needs the `core:default` capability) |
+| Resize | ✅ one `Outdated` frame, recovered | ✅ no errors |
+| Frame time after resize (Fifo) | p50 10.00 ms, p95 10.10, max 10.19 | p50 10.00 ms, p95 10.12, max 10.27 |
+| HTML can overlay the canvas | ✅ (menus, tooltips) | ❌ airspace: popups must be native or separate windows |
+
+Scene pipeline cost (release): `scene::project` 0.10 / 0.69 / 4.0 ms and a 200-iteration
+layout 0.4 / 21.7 / 551 ms for 40/80, 300/600 and 1500/3000 Systems/Stitches — projection
+scales; layout is O(n²) per iteration and needs Barnes–Hut and to run off the UI path for
+thousands of nodes.
+
+Other findings: the backend differs by mode (not investigated); Tauri 2's JS `listen()` needs a
+capability granting `core:default`; Tauri emits no mouse events for native regions, so the child
+must own its `WndProc`; colours authored in sRGB need a non-sRGB surface format.
+
+Not covered: Linux (X11/Wayland) and macOS, DPI ≠ 1 and per-monitor moves, input-to-photon
+latency, keyboard focus between webview and child, occlusion, GPU-less fallback. These are now
+tried in the desktop app itself (`apps/desktop`: `win.rs`, `render.rs`; `pw-render`'s `gpu`),
+which implements the child-window decision.
