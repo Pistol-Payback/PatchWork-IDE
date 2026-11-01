@@ -103,7 +103,7 @@ fn serve_state() -> &'static pw_serve::State {
         let ws = pw_store::workspace::Workspace::implicit(&dir);
         pw_serve::State::load(
             ws,
-            &[repo().join("plugins")],
+            &pw_store::workspace::plugin_dirs_near(&repo()),
             &repo().join("architecture/patchwork.acf"),
         )
         .expect("serve fixture state")
@@ -240,7 +240,7 @@ fn acf() -> Node {
 
 fn registry() -> &'static pw_core::registry::Registry {
     static REG: OnceLock<pw_core::registry::Registry> = OnceLock::new();
-    REG.get_or_init(|| pw_plugins::load(&[repo().join("plugins")]).registry)
+    REG.get_or_init(|| pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&repo())).registry)
 }
 
 fn run_acf(bytes: &[u8]) {

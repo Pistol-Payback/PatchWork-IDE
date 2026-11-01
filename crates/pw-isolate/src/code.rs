@@ -1237,6 +1237,22 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             ),
         ));
     }
+    // A built System whose code is not in the Work Space (its globs match no file).
+    let mut empty: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (system, glob) in &m.empty_globs {
+        empty.entry(system).or_default().push(glob);
+    }
+    for (system, globs) in empty {
+        out.push(d(
+            "system.code-present",
+            system,
+            format!(
+                "its code is not in the Work Space: {} match{} no file (add the root that holds it, or mark the System `status: \"planned\"`)",
+                globs.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>().join(", "),
+                if globs.len() == 1 { "es" } else { "" }
+            ),
+        ));
+    }
     for f in &m.unowned {
         out.push(d(
             "system.code-owned",
@@ -1552,7 +1568,7 @@ mod tests {
     fn patchwork() -> (ConceptFile, Registry, Vec<SourceFile>) {
         use pw_store::workspace::{Role, Workspace};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let loaded = pw_plugins::load(&[root.join("plugins")]);
+        let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));
         let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
         let ws = Workspace::discover(&root);
         let (files, truncated) = pw_store::search::list_files(&ws, Some(Role::Primary), 100_000);
@@ -1650,9 +1666,9 @@ mod tests {
             acf: &ConceptFile,
             previous: &BTreeMap<String, Binding>,
         ) -> Membership {
-            let reg = pw_plugins::load(&[
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
-            ])
+            let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            ))
             .registry;
             let rels: Vec<String> = self.files().into_iter().map(|f| f.rel).collect();
             let facts = pw_index::rust_facts(&self.dir, &rels).unwrap();
@@ -1707,9 +1723,9 @@ mod tests {
             "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
         );
         let acf = Fixture::acf(None);
-        let reg = pw_plugins::load(&[
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
-        ])
+        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        ))
         .registry;
         let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
         let before = pw_index::rust_facts(&fx.dir, &rels).unwrap();
@@ -1922,6 +1938,28 @@ mod tests {
             .any(|d| d.rule == "endpoint.symbol-resolves"
                 && d.subject == "ep.external.tauri"
                 && d.message.contains("does not claim")));
+    }
+
+    #[test]
+    fn a_system_whose_code_is_not_here_says_so() {
+        let m = Membership {
+            empty_globs: vec![
+                ("sys.a".into(), "crates/a/**".into()),
+                ("sys.a".into(), "docs/a.md".into()),
+                ("sys.b".into(), "crates/b/**".into()),
+            ],
+            ..Membership::default()
+        };
+        let d: Vec<_> = diagnostics(&m)
+            .into_iter()
+            .filter(|d| d.rule == "system.code-present")
+            .collect();
+        assert_eq!(d.len(), 2, "one per System");
+        assert_eq!(d[0].subject, "sys.a");
+        assert!(d[0]
+            .message
+            .contains("`crates/a/**`, `docs/a.md` match no file"));
+        assert!(d[1].message.contains("`crates/b/**` matches no file"));
     }
 
     #[test]

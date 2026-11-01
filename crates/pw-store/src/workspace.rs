@@ -5,6 +5,10 @@
 //! **Reference** roots are read-only material — the reference library (`references/manifest.json`
 //! expands to one root per repository, carrying its purpose and area), a sibling project, docs.
 //! Like Nif Kit's Additional paths, they are browsable and searchable but never written.
+//!
+//! Roots are arranged in **groups** with any name (`Patchwork`, `Plugins`, `References`,
+//! `External Dependencies`): the Explorer's top-level dropdowns, in definition order. A group is
+//! placement only — what a root *is* (primary or reference) is its `role`.
 
 use std::path::{Path, PathBuf};
 
@@ -51,15 +55,40 @@ pub struct ReferenceManifest {
     pub clones: String,
 }
 
+/// A named group of roots: one top-level dropdown in the Explorer. Its roots, and the roots a
+/// reference manifest expands to, are listed under it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupDecl {
+    /// Any name, shown as written.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<RootDecl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_manifest: Option<ReferenceManifest>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Definition {
     pub workspace_version: u32,
     pub name: String,
+    /// The roots, by group, in the order the Explorer shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupDecl>,
+    /// Ungrouped roots (the older form): each primary root is its own group, named after it;
+    /// reference roots go to `References`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<RootDecl>,
+    /// Ungrouped reference manifest (the older form): its roots go to `References`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_manifest: Option<ReferenceManifest>,
 }
+
+/// The group ungrouped reference roots fall into.
+pub const REFERENCES: &str = "References";
 
 /// A resolved root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -67,6 +96,8 @@ pub struct Definition {
 pub struct Root {
     pub id: String,
     pub name: String,
+    /// The group it is listed under.
+    pub group: String,
     pub path: PathBuf,
     pub role: Role,
     pub read_only: bool,
@@ -92,15 +123,45 @@ impl Root {
     }
 }
 
+/// A resolved group: its name and description; its roots name it in `group`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub name: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub name: String,
+    /// Groups in the order the Explorer shows them.
+    pub groups: Vec<Group>,
     /// The definition file, or `None` for an implicit single-root Work Space.
     pub file: Option<PathBuf>,
     pub roots: Vec<Root>,
     /// Problems found while resolving (unreadable manifest, duplicate ids, …).
     pub problems: Vec<String>,
+}
+
+/// Whether `dir` directly holds plugin folders (sub-folders with a `plugin.json`).
+fn holds_plugins(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten()
+            .take(4096)
+            .any(|e| e.path().join("plugin.json").is_file())
+    })
+}
+
+/// The plugin folders of the Work Space at or above `dir` (the nearest folder holding a
+/// `patchwork.workspace.json`; without one, `dir` as one primary root). How tests and tools
+/// find PatchWork's plugins: through the Work Space, never a fixed path.
+pub fn plugin_dirs_near(dir: &Path) -> Vec<PathBuf> {
+    let at = dir
+        .ancestors()
+        .find(|d| d.join(FILE_NAME).is_file())
+        .unwrap_or(dir);
+    Workspace::discover(at).plugin_dirs()
 }
 
 fn resolve(base: &Path, p: &str) -> PathBuf {
@@ -122,9 +183,14 @@ impl Workspace {
             .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned());
         Workspace {
             name: name.clone(),
+            groups: vec![Group {
+                name: name.clone(),
+                description: String::new(),
+            }],
             file: None,
             roots: vec![Root {
                 id: name.to_lowercase(),
+                group: name.clone(),
                 name,
                 exists: path.is_dir(),
                 path,
@@ -165,14 +231,48 @@ impl Workspace {
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let mut problems = Vec::new();
-        let mut roots: Vec<Root> = def
-            .roots
-            .iter()
-            .map(|r| {
+        // The older, ungrouped form becomes groups: each primary root its own, references in
+        // `References`.
+        let mut groups = def.groups.clone();
+        for r in &def.roots {
+            let name = match r.role {
+                Role::Primary => r.name.clone().unwrap_or_else(|| r.id.clone()),
+                Role::Reference => REFERENCES.to_owned(),
+            };
+            let at = match groups.iter().position(|g| g.name == name) {
+                Some(i) => i,
+                None => {
+                    groups.push(GroupDecl {
+                        name,
+                        description: String::new(),
+                        roots: vec![],
+                        reference_manifest: None,
+                    });
+                    groups.len() - 1
+                }
+            };
+            groups[at].roots.push(r.clone());
+        }
+        if let Some(m) = &def.reference_manifest {
+            match groups.iter_mut().find(|g| g.name == REFERENCES) {
+                Some(g) if g.reference_manifest.is_none() => g.reference_manifest = Some(m.clone()),
+                Some(_) => problems.push(format!("`{REFERENCES}` has two reference manifests")),
+                None => groups.push(GroupDecl {
+                    name: REFERENCES.to_owned(),
+                    description: String::new(),
+                    roots: vec![],
+                    reference_manifest: Some(m.clone()),
+                }),
+            }
+        }
+        let mut roots: Vec<Root> = Vec::new();
+        for g in &groups {
+            for r in &g.roots {
                 let path = resolve(base, &r.path);
-                Root {
+                roots.push(Root {
                     id: r.id.clone(),
                     name: r.name.clone().unwrap_or_else(|| r.id.clone()),
+                    group: g.name.clone(),
                     exists: path.is_dir(),
                     read_only: r.role == Role::Reference,
                     path,
@@ -180,17 +280,26 @@ impl Workspace {
                     description: r.description.clone(),
                     area: None,
                     exclude: r.exclude.clone(),
+                });
+            }
+            if let Some(m) = &g.reference_manifest {
+                let clones = match std::env::var("PW_REFERENCES_DIR") {
+                    Ok(d) if !d.is_empty() => PathBuf::from(d),
+                    _ => resolve(base, &m.clones),
+                };
+                match reference_roots(&resolve(base, &m.path), &clones) {
+                    Ok(refs) => roots.extend(refs.into_iter().map(|mut r| {
+                        r.group = g.name.clone();
+                        r
+                    })),
+                    Err(e) => problems.push(e),
                 }
-            })
-            .collect();
-        if let Some(m) = &def.reference_manifest {
-            let clones = match std::env::var("PW_REFERENCES_DIR") {
-                Ok(d) if !d.is_empty() => PathBuf::from(d),
-                _ => resolve(base, &m.clones),
-            };
-            match reference_roots(&resolve(base, &m.path), &clones) {
-                Ok(refs) => roots.extend(refs),
-                Err(e) => problems.push(e),
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        for g in &groups {
+            if !names.insert(g.name.as_str()) {
+                problems.push(format!("duplicate group `{}`", g.name));
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -208,6 +317,13 @@ impl Workspace {
         }
         Ok(Workspace {
             name: def.name,
+            groups: groups
+                .iter()
+                .map(|g| Group {
+                    name: g.name.clone(),
+                    description: g.description.clone(),
+                })
+                .collect(),
             file: Some(file.to_path_buf()),
             roots,
             problems,
@@ -234,11 +350,17 @@ impl Workspace {
             .max_by_key(|r| r.path.components().count())
     }
 
-    /// Plugin folders: every directory named `plugins` within two levels of a **primary** root
-    /// (excluded paths skipped). Reference roots never contribute plugins.
+    /// Plugin folders: a **primary** root that directly holds plugin folders (a plugins
+    /// repository), else every directory named `plugins` within two levels of it (excluded
+    /// paths skipped). Reference roots never contribute plugins.
     pub fn plugin_dirs(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for root in self.primary() {
+            // A root that is itself a folder of plugin folders (a plugins repository).
+            if holds_plugins(&root.path) {
+                out.push(root.path.clone());
+                continue;
+            }
             let mut level = vec![root.path.clone()];
             for _ in 0..3 {
                 let mut next = Vec::new();
@@ -293,6 +415,7 @@ fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> 
             Some(Root {
                 id: id.to_owned(),
                 name: id.to_owned(),
+                group: REFERENCES.to_owned(),
                 exists: path.is_dir(),
                 path,
                 role: Role::Reference,
@@ -321,8 +444,13 @@ mod tests {
         let ws = Workspace::discover(&repo());
         assert_eq!(ws.name, "PatchWork");
         assert!(ws.problems.is_empty(), "{:?}", ws.problems);
+        let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
-        assert_eq!(primary, ["patchwork"]);
+        assert_eq!(primary, ["patchwork", "plugins"]);
+        // The plugins repository is itself a folder of plugin folders.
+        let plugins = ws.root("plugins").unwrap();
+        assert!(ws.plugin_dirs().contains(&plugins.path));
         let scip = ws.root("scip").expect("scip reference root");
         assert!(scip.read_only && scip.role == Role::Reference);
         assert_eq!(scip.area.as_deref(), Some("language"));
@@ -352,6 +480,33 @@ mod tests {
             let owner = ws.owner_of(&scip.path.join("scip.proto")).unwrap();
             assert_eq!(owner.id, "scip");
         }
+    }
+
+    #[test]
+    fn groups_take_any_name_and_order_and_hold_any_role() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-groups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["main", "plugs", "dep"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "W", "groups": [
+                { "name": "External Dependencies", "roots": [{ "id": "dep", "path": "dep", "role": "reference" }] },
+                { "name": "Patchwork", "roots": [{ "id": "main", "path": "main", "role": "primary" }] },
+                { "name": "Plugins", "description": "Default plugins", "roots": [{ "id": "plugs", "path": "plugs", "role": "primary" }] }
+            ] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::discover(&dir);
+        assert!(ws.problems.is_empty(), "{:?}", ws.problems);
+        let names: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["External Dependencies", "Patchwork", "Plugins"]);
+        assert_eq!(ws.root("plugs").unwrap().group, "Plugins");
+        assert_eq!(ws.root("dep").unwrap().role, Role::Reference);
+        let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
+        assert_eq!(primary, ["main", "plugs"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

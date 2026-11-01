@@ -1,6 +1,6 @@
 # Contract: Systems and Stitches
 
-Normative. Types: `plugins/patchwork-architecture/blocks.json`. Lean model:
+Normative. Types: `patchwork-architecture/blocks.json` in the PatchWork-Plugins repository. Lean model:
 `proofs/PatchWorkProofs/SystemGraph.lean`. PatchWork's own System tree:
 `architecture/patchwork.acf`, checked by `patchwork check`.
 

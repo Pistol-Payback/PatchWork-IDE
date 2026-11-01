@@ -285,6 +285,9 @@ pub struct Session {
     /// node of the current scene, every block it contains (to light the node it lifts to).
     pub activity: Vec<ActivityEvent>,
     pub node_reach: Vec<(String, HashSet<String>)>,
+    /// Per node of the current scene, a note on the data it holds that the Work Space cannot
+    /// place ("code missing", "3 missing"): the render window's missing marker.
+    pub missing_view: HashMap<String, String>,
     /// Blast radius of recent changes (pw-impact): when, the Systems and the Stitches reached;
     /// and the latest one's System names for the status bar.
     pub blast: Vec<Blast>,
@@ -321,10 +324,39 @@ pub struct Session {
     pub last_reported: std::cell::RefCell<Option<String>>,
 }
 
+/// Problems that mean data in the ACF is not found in the Work Space: code a System names, a
+/// type no loaded plugin defines, a block a link names, a function an Endpoint names.
+const MISSING_RULES: &[&str] = &[
+    "system.code-present",
+    "block.type-registered",
+    "block.link-target-exists",
+    "endpoint.symbol-resolves",
+];
+
 /// Recent errors the Warnings dropdown keeps.
 const MAX_REPORTS: usize = 50;
 
-/// The Explorer's view of every Work Space root (primary first, then references).
+/// The Explorer's Work Space groups, in definition order (ADR 0007).
+fn explorer_groups(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerGroup> {
+    ws.groups
+        .iter()
+        .map(|g| pw_ui::explorer::ExplorerGroup {
+            name: g.name.clone(),
+            description: g.description.clone(),
+        })
+        .collect()
+}
+
+/// Groups open at start: those holding a primary root (the code being worked on); groups of
+/// read-only material start closed.
+fn open_groups(ws: &Workspace) -> impl Iterator<Item = PathBuf> + '_ {
+    ws.groups
+        .iter()
+        .filter(|g| ws.primary().any(|r| r.group == g.name))
+        .map(|g| pw_ui::explorer::group_key(&g.name))
+}
+
+/// The Explorer's view of every Work Space root, each under its group.
 fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
     ws.roots
         .iter()
@@ -332,6 +364,7 @@ fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
         .map(|r| pw_ui::explorer::ExplorerRoot {
             path: r.path.clone(),
             label: r.name.clone(),
+            group: r.group.clone(),
             reference: r.role == Role::Reference,
             description: r.description.clone(),
             exclude: r.exclude.clone(),
@@ -354,6 +387,8 @@ impl Session {
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
+        let explorer_open: HashSet<PathBuf> =
+            roots.iter().cloned().chain(open_groups(&ws)).collect();
         let mut s = Session {
             explorer_roots: explorer_roots(&ws),
             ws,
@@ -363,7 +398,7 @@ impl Session {
             files,
             files_truncated,
             query: String::new(),
-            explorer_open: roots.iter().cloned().collect(),
+            explorer_open,
             explorer_query: String::new(),
             explorer_selected: None,
             notice: None,
@@ -385,6 +420,7 @@ impl Session {
             draft_policies: BTreeMap::new(),
             activity: vec![],
             node_reach: vec![],
+            missing_view: HashMap::new(),
             blast: vec![],
             blast_names: vec![],
             outgoing: vec![],
@@ -563,10 +599,8 @@ impl Session {
             if !path.starts_with(&root.path) {
                 continue;
             }
-            if root.reference {
-                self.explorer_open
-                    .insert(PathBuf::from(pw_ui::explorer::REFERENCES_GROUP));
-            }
+            self.explorer_open
+                .insert(pw_ui::explorer::group_key(&root.group));
             for a in path.ancestors().skip(1) {
                 if !a.starts_with(&root.path) {
                     break;
@@ -862,7 +896,17 @@ impl Session {
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
         }
-        let profile = self.loaded.admissions(&acf).1;
+        let Some(profile) = self.loaded.admissions(&acf).1 else {
+            // No render plugin draws it: it is shown as what it is, plain text.
+            let p = self.open_code(path);
+            self.notice = Some(format!(
+                "No loaded render profile admits {}: shown as plain text. Add the plugin that renders it to the Work Space.",
+                path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ));
+            let mut p = p;
+            p.insert("status", self.status_html());
+            return Ok(p);
+        };
         let stamp = Stamp {
             seen: file_meta(path),
             pending: None,
@@ -1131,6 +1175,42 @@ impl Session {
                 (n.id.clone(), reach.into_iter().collect())
             })
             .collect();
+        self.refresh_missing();
+    }
+
+    /// The missing marker per node: every problem of the open ACF that says its data is not in
+    /// the Work Space (`MISSING_RULES`), counted on each node that contains its block.
+    fn refresh_missing(&mut self) {
+        let Some(d) = self.doc.as_ref() else {
+            self.missing_view.clear();
+            return;
+        };
+        let missing: Vec<&Diagnostic> = d
+            .problems
+            .iter()
+            .filter(|p| MISSING_RULES.contains(&p.rule))
+            .collect();
+        self.missing_view = self
+            .node_reach
+            .iter()
+            .filter_map(|(node, reach)| {
+                let here: Vec<&&Diagnostic> = missing
+                    .iter()
+                    .filter(|p| p.subject == *node || reach.contains(&p.subject))
+                    .collect();
+                let note = match here.as_slice() {
+                    [] => return None,
+                    [one] => match one.rule {
+                        "system.code-present" => "code missing".to_owned(),
+                        "block.type-registered" => "type unknown".to_owned(),
+                        "block.link-target-exists" => "link target missing".to_owned(),
+                        _ => "symbol missing".to_owned(),
+                    },
+                    many => format!("{} missing", many.len()),
+                };
+                Some((node.clone(), note))
+            })
+            .collect();
     }
 
     /// Live activity at the current level for the render window: each touched System lights
@@ -1221,6 +1301,7 @@ impl Session {
         if membership.is_some() {
             self.membership = membership;
         }
+        self.refresh_missing();
         self.refresh_stale();
         self.replan();
         self.record_activity(touches);
@@ -2979,7 +3060,12 @@ impl Session {
                     .as_deref()
                     .or(self.doc.as_ref().map(|d| d.path.as_path()));
                 if self.explorer_query.trim().is_empty() {
-                    pw_ui::explorer::render(&self.explorer_roots, &self.explorer_open, active)
+                    pw_ui::explorer::render(
+                        &explorer_groups(&self.ws),
+                        &self.explorer_roots,
+                        &self.explorer_open,
+                        active,
+                    )
                 } else {
                     // The same bounded Work Space search as `patchwork search --paths-only`.
                     let mut q = pw_store::search::Query::new(&self.explorer_query);
@@ -3101,6 +3187,16 @@ impl Session {
                     .and_then(|(id, p)| {
                         scene::related(&d.acf, &self.loaded.registry, &p.profile, id)
                     });
+                let here = d.selected.as_deref().and_then(|id| {
+                    let ids = pw_isolate::island(&d.acf, &self.loaded.registry, &[id]);
+                    let mine: Vec<&Diagnostic> = d
+                        .problems
+                        .iter()
+                        .filter(|p| p.subject == id || ids.contains(&p.subject))
+                        .collect();
+                    (!mine.is_empty())
+                        .then(|| (mine.len(), pw_ui::runs::workspace_problems(&d.acf, &mine)))
+                });
                 let errors = d
                     .selected
                     .as_deref()
@@ -3124,6 +3220,11 @@ impl Session {
                         pw_ui::runs::errors_tab(&d.acf, run, id, &ids, &root)
                             .map(|(n, html)| (n, pw_ui::runs::stale_notice(&d.acf, &stale) + &html))
                     });
+                let errors = match (here, errors) {
+                    (None, e) => e,
+                    (Some(h), None) => Some(h),
+                    (Some((a, h)), Some((b, e))) => Some((a + b, h + &e)),
+                };
                 let calls = d
                     .selected
                     .as_deref()
@@ -3714,7 +3815,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("13 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.cli.index@sys.cli")
@@ -4399,7 +4500,7 @@ mod tests {
             return; // reference library not cloned here
         }
         assert!(p["left"].contains(">References<") && !p["left"].contains(r#"class="ex-ro""#));
-        let p = s.toggle_dir(Path::new(pw_ui::explorer::REFERENCES_GROUP));
+        let p = s.toggle_dir(&pw_ui::explorer::group_key(pw_store::workspace::REFERENCES));
         assert!(p["left"].contains(r#"class="ex-ro""#));
         if s.ws.root("scip").is_some_and(|r| r.exists) {
             assert!(s.explorer_search("scip.proto")["left"].contains("scip/scip.proto"));
@@ -4436,6 +4537,34 @@ mod tests {
             message: "namespace".into(),
         });
         assert!(s.problems_html().contains("<b>worse</b>"));
+    }
+
+    #[test]
+    fn missing_data_marks_the_node_that_holds_it_and_lists_in_errors() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        s.enter("sys.patchwork");
+        let d = s.doc.as_mut().unwrap();
+        d.problems.push(Diagnostic {
+            rule: "system.code-present",
+            subject: "sys.cli".into(),
+            message: "its code is not in the Work Space".into(),
+        });
+        s.refresh_missing();
+        // CLI is drawn inside its Group at PatchWork's level: the Group carries the marker.
+        assert_eq!(
+            s.missing_view.get("grp.surfaces").map(String::as_str),
+            Some("code missing")
+        );
+        assert!(!s.missing_view.contains_key("grp.model"));
+        s.select("sys.cli");
+        s.set_details_tab(Tab::Errors);
+        let html = s.details_html();
+        assert!(
+            html.contains("In this Work Space · 1")
+                && html.contains("its code is not in the Work Space")
+        );
     }
 
     #[test]

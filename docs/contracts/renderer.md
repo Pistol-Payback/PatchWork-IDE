@@ -11,13 +11,13 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Nif Kit | PatchWork |
 |---|---|
 | Render window is passed a NIF | Render window is passed an ACF |
-| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in a closed registry, `RENDER_PLUGIN_API = 1` |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin`, one module each (`pw-render/src/plugins/`); the one registry is the enum `pw_plugins::render::RenderPluginId`, which `pw_render::plugin` maps to implementations by an exhaustive match. `RENDER_PLUGIN_API = 1` |
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
 | `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
 | Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile, else `core:block-graph` |
-| Plugin failure → revert, diagnostic, `flat` fallback | Same; fallback `core:block-graph` |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `core:block-graph` (the `core` plugin in the PatchWork-Plugins repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
 | Core owns picking and selection; shading modules do not | Rust render core owns picking (hit-test on the laid-out scene) and selection |
 
 ## Render profiles

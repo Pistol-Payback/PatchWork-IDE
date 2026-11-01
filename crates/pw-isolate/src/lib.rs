@@ -314,7 +314,9 @@ mod tests {
 
     fn fixture(file: &str) -> (ConceptFile, Registry) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let loaded = pw_plugins::load(&[root.join("plugins"), root.join("examples/plugins")]);
+        let mut dirs = pw_store::workspace::plugin_dirs_near(&root);
+        dirs.push(root.join("examples/plugins"));
+        let loaded = pw_plugins::load(&dirs);
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         (serde_json::from_str(&text).unwrap(), loaded.registry)
@@ -453,8 +455,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            7,
-            "seven Systems call the Workspace Store's Endpoints, each through its own Stitch"
+            8,
+            "eight Systems call the Workspace Store's Endpoints, each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),

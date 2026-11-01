@@ -235,6 +235,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                             activity: Some(&activity),
                             stale: Some(&stale),
                             blocked: Some(&blocked),
+                            missing: Some(&s.missing_view),
                         };
                         let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);
                         (p, l, cam)

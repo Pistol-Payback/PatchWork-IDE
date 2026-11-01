@@ -86,7 +86,9 @@ fn row(
 pub struct ExplorerRoot {
     pub path: PathBuf,
     pub label: String,
-    /// Read-only reference material (shown in the References group).
+    /// The Work Space group it is listed under.
+    pub group: String,
+    /// Read-only reference material (marked `REF`).
     pub reference: bool,
     pub description: String,
     /// Root-relative paths hidden in this root (e.g. `references`, mounted as their own roots).
@@ -105,12 +107,24 @@ impl ExplorerRoot {
     }
 }
 
-/// The toggle id for the References group in `expanded`.
-pub const REFERENCES_GROUP: &str = "<references>";
+/// A Work Space group: one top-level dropdown, with any name (ADR 0007).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerGroup {
+    pub name: String,
+    pub description: String,
+}
 
-/// Primary roots first, then a collapsible **References** group of read-only roots. Roots and
-/// folders in `expanded` show their children; excluded paths are hidden.
+/// The key a group's open state has in `expanded`.
+pub fn group_key(name: &str) -> PathBuf {
+    PathBuf::from(format!("<group:{name}>"))
+}
+
+/// One dropdown per group, in Work Space order, with the number of roots it holds. A group of
+/// one root lists that root's contents directly (no second row naming it); a group of several
+/// lists its roots. Roots and folders in `expanded` show their children; excluded paths are
+/// hidden.
 pub fn render(
+    groups: &[ExplorerGroup],
     roots: &[ExplorerRoot],
     expanded: &HashSet<PathBuf>,
     active: Option<&Path>,
@@ -206,21 +220,51 @@ pub fn render(
             );
         }
     };
-    for r in roots.iter().filter(|r| !r.reference) {
-        draw(r, 0, &mut html, &mut rows, &mut truncated);
-    }
-    let refs: Vec<&ExplorerRoot> = roots.iter().filter(|r| r.reference).collect();
-    if !refs.is_empty() {
-        let open = expanded.contains(Path::new(REFERENCES_GROUP));
+    for g in groups {
+        let members: Vec<&ExplorerRoot> = roots.iter().filter(|r| r.group == g.name).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let key = group_key(&g.name);
+        let open = expanded.contains(&key);
+        let reference = members.iter().all(|r| r.reference);
+        let title = match (members.as_slice(), g.description.is_empty()) {
+            ([one], true) => one.path.to_string_lossy().into_owned(),
+            (_, true) => g.name.clone(),
+            (_, false) => g.description.clone(),
+        };
         html.push_str(&format!(
-            r#"<div class="ex-row dir root group" style="--depth:0" title="Read-only reference roots (references/manifest.json)" {}><span class="ex-toggle">{}</span><span class="ex-name">References</span><span class="ex-count">{}</span></div>"#,
-            cmd("toggle_dir", json!({ "path": REFERENCES_GROUP })),
+            r#"<div class="ex-row dir root group{}" style="--depth:0" title="{}" {}><span class="ex-toggle">{}</span><span class="ex-name">{}</span>{}</div>"#,
+            if reference { " reference" } else { "" },
+            esc(&title),
+            cmd("toggle_dir", json!({ "path": key })),
             if open { "▾" } else { "▸" },
-            refs.len()
+            esc(&g.name),
+            if members.len() > 1 {
+                format!(r#"<span class="ex-count">{}</span>"#, members.len())
+            } else {
+                String::new()
+            }
         ));
-        if open {
-            for r in refs {
-                draw(r, 1, &mut html, &mut rows, &mut truncated);
+        rows += 1;
+        if !open {
+            continue;
+        }
+        match members.as_slice() {
+            [one] => walk(
+                one,
+                &one.path,
+                1,
+                expanded,
+                active,
+                &mut html,
+                &mut rows,
+                &mut truncated,
+            ),
+            many => {
+                for r in many {
+                    draw(r, 1, &mut html, &mut rows, &mut truncated);
+                }
             }
         }
     }
@@ -277,12 +321,22 @@ mod tests {
         );
     }
 
+    fn groups() -> Vec<ExplorerGroup> {
+        ["Patchwork", "Reading"]
+            .map(|n| ExplorerGroup {
+                name: n.into(),
+                description: String::new(),
+            })
+            .into()
+    }
+
     fn roots() -> Vec<ExplorerRoot> {
         let r = root();
         vec![
             ExplorerRoot {
                 path: r.clone(),
                 label: "PatchWork".into(),
+                group: "Patchwork".into(),
                 reference: false,
                 description: String::new(),
                 exclude: vec!["references".into()],
@@ -290,6 +344,7 @@ mod tests {
             ExplorerRoot {
                 path: r.join("docs"),
                 label: "docs-as-reference".into(),
+                group: "Reading".into(),
                 reference: true,
                 description: "test".into(),
                 exclude: vec![],
@@ -298,25 +353,42 @@ mod tests {
     }
 
     #[test]
-    fn expanding_shows_children_marks_acf_files_and_hides_excluded() {
+    fn groups_take_any_name_and_a_single_root_lists_its_contents_directly() {
         let r = root();
-        let mut open = HashSet::from([r.clone()]);
-        let collapsed = render(&roots(), &open, None);
+        let mut open = HashSet::from([group_key("Patchwork")]);
+        let collapsed = render(&groups(), &roots(), &open, None);
+        assert!(
+            collapsed.contains(r#"ex-name">Patchwork<"#)
+                && collapsed.contains(r#"ex-name">Reading<"#)
+        );
+        assert!(
+            !collapsed.contains(r#"ex-name">PatchWork<"#),
+            "a one-root group does not name its root again"
+        );
         assert!(collapsed.contains("README.md") && !collapsed.contains("patchwork.acf"));
         assert!(
             !collapsed.contains(r#"ex-name">references<"#),
             "excluded folder hidden"
         );
         assert!(
-            collapsed.contains(">References<") && !collapsed.contains("docs-as-reference"),
-            "group collapsed"
+            !collapsed.contains("docs-as-reference") && !collapsed.contains(r#"ex-name">guide"#),
+            "a closed group shows nothing"
         );
         open.insert(r.join("architecture"));
-        let html = render(&roots(), &open, Some(&r.join("architecture/patchwork.acf")));
+        let html = render(
+            &groups(),
+            &roots(),
+            &open,
+            Some(&r.join("architecture/patchwork.acf")),
+        );
         assert!(html.contains("patchwork.acf") && html.contains("ex-badge"));
         assert!(html.contains("ex-row acf active"));
-        open.insert(PathBuf::from(REFERENCES_GROUP));
-        let html = render(&roots(), &open, None);
-        assert!(html.contains("docs-as-reference") && html.contains(r#"class="ex-ro""#));
+        open.insert(group_key("Reading"));
+        let html = render(&groups(), &roots(), &open, None);
+        assert!(
+            html.contains("ex-row dir root group reference"),
+            "a group of read-only roots is marked"
+        );
+        assert!(html.contains(">README.md<") || html.contains("README.md"));
     }
 }

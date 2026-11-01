@@ -84,7 +84,8 @@ pub struct RegisteredProfile {
 }
 
 /// Plugins found in `dirs` (each a folder of plugin folders), the registry their packs build
-/// and their valid render profiles (the built-in fallback last).
+/// and their valid render profiles: those naming the types they admit first, those that admit
+/// any ACF (`admits` empty, e.g. `core:block-graph`) last.
 pub struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
     pub registry: Registry,
@@ -93,9 +94,13 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// Every profile with its admission for `acf`, in catalogue order, and the default:
-    /// the first admitting profile, else the fallback (Nif Kit's default-profile rule).
-    pub fn admissions(&self, acf: &pw_core::acf::ConceptFile) -> (Vec<render::Admission>, String) {
+    /// Every profile with its admission for `acf`, in catalogue order, and the default: the
+    /// first admitting profile (Nif Kit's default-profile rule). `None` when no loaded profile
+    /// admits it: the ACF is then shown as plain text.
+    pub fn admissions(
+        &self,
+        acf: &pw_core::acf::ConceptFile,
+    ) -> (Vec<render::Admission>, Option<String>) {
         let list: Vec<_> = self
             .profiles
             .iter()
@@ -104,7 +109,7 @@ impl Loaded {
         let default = list
             .iter()
             .find(|a| a.admits == "full")
-            .map_or(render::FALLBACK_PROFILE.to_owned(), |a| a.profile.clone());
+            .map(|a| a.profile.clone());
         (list, default)
     }
 }
@@ -113,7 +118,12 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
     let mut plugins = Vec::new();
     let mut diagnostics = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
+    // A folder named twice (the Work Space's and an explicit `--plugins`) loads once.
+    let mut dirs_seen = std::collections::HashSet::new();
     for dir in dirs {
+        if !dirs_seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
+            continue;
+        }
         let mut folders: Vec<PathBuf> = match std::fs::read_dir(dir) {
             Ok(rd) => rd
                 .flatten()
@@ -185,11 +195,8 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
         }
     }
-    profiles.push(RegisteredProfile {
-        id: render::FALLBACK_PROFILE.to_owned(),
-        plugin: "core".to_owned(),
-        profile: render::fallback_profile(),
-    });
+    // Stable: catalogue order within each kind.
+    profiles.sort_by_key(|p| p.profile.admits.is_empty());
     Loaded {
         plugins,
         registry,
@@ -284,8 +291,9 @@ mod tests {
 
     #[test]
     fn default_plugins_load_cleanly() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let loaded = load(&[root]);
+        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))));
         assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
         assert!(loaded.plugins.len() >= 5);
         assert!(loaded.registry.is_a("architecture.stitch", "core.abstract"));
@@ -300,9 +308,37 @@ mod tests {
     }
 
     #[test]
+    fn profiles_that_admit_any_acf_come_last_and_without_one_nothing_is_the_default() {
+        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))));
+        let generic: Vec<_> = loaded
+            .profiles
+            .iter()
+            .map(|p| p.profile.admits.is_empty())
+            .collect();
+        assert!(
+            generic.windows(2).all(|w| w[0] <= w[1]),
+            "generic profiles last"
+        );
+        // Without any plugin folder there is no profile, so no default: plain text.
+        let empty = std::env::temp_dir().join(format!("pw-plugins-none-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let none = load(std::slice::from_ref(&empty));
+        assert!(none.profiles.is_empty());
+        let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "blocks": [{ "id": "a", "type": "core.abstract" }]
+        }))
+        .unwrap();
+        assert_eq!(none.admissions(&acf).1, None);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
     fn knowledge_graph_admits_systems_and_falls_back_otherwise() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let loaded = load(&[root]);
+        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))));
         let acf = |ty: &str| -> pw_core::acf::ConceptFile {
             serde_json::from_value(serde_json::json!({
                 "schemaVersion": 1, "blocks": [{ "id": "a", "type": ty }]
@@ -310,9 +346,12 @@ mod tests {
             .unwrap()
         };
         let (_, default) = loaded.admissions(&acf("architecture.system"));
-        assert_eq!(default, "patchwork-architecture:knowledge-graph");
+        assert_eq!(
+            default.as_deref(),
+            Some("patchwork-architecture:knowledge-graph")
+        );
         let (list, default) = loaded.admissions(&acf("core.abstract"));
-        assert_eq!(default, render::FALLBACK_PROFILE);
+        assert_eq!(default.as_deref(), Some(render::FALLBACK_PROFILE));
         assert_eq!(list[0].admits, "none");
     }
 

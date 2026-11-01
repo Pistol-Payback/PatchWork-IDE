@@ -268,6 +268,10 @@ pub struct Highlight<'a> {
     pub stale: Option<&'a std::collections::HashSet<String>>,
     /// Stitches blocked for isolated testing: their edges are red.
     pub blocked: Option<&'a std::collections::HashSet<String>>,
+    /// Nodes holding data the Work Space cannot place (code not there, a type no plugin
+    /// defines, a missing target), with a short note ("code missing", "3 missing"): a dotted
+    /// yellow ring and the note under the name.
+    pub missing: Option<&'a std::collections::HashMap<String, String>>,
 }
 
 /// How long a change pulses, then how long its heat fades (seconds).
@@ -906,6 +910,24 @@ pub fn frame(
             }
             None => {}
         }
+        // Missing data: a dotted ring just outside the rim, in the warning token.
+        let missing = hl.missing.and_then(|m| m.get(&n.id));
+        if missing.is_some() {
+            // Centres are world units, radii screen pixels: 6 px outside the outline.
+            let ring = (r + 6.0) / cam.scale.max(1e-3);
+            let dots = 24;
+            for k in 0..dots {
+                let a = k as f32 / dots as f32 * std::f32::consts::TAU;
+                prims.push(Prim::circle(
+                    Point {
+                        x: p.x + ring * a.cos(),
+                        y: p.y + ring * a.sin(),
+                    },
+                    1.6,
+                    fade(YELLOW),
+                ));
+            }
+        }
         let name_color = if dimmed {
             [CREAM[0], CREAM[1], CREAM[2], 0.4]
         } else {
@@ -945,6 +967,7 @@ pub fn frame(
             )),
             _ => None,
         };
+        let mut below = below;
         if let Some((text, color)) = count {
             let (text, color) = if stale {
                 (format!("{text} · stale"), grey(color))
@@ -956,6 +979,16 @@ pub fn frame(
                 pos: [s[0], below],
                 size: 11.0,
                 color: fade(color),
+                centered: true,
+            });
+            below += 14.0;
+        }
+        if let Some(note) = missing {
+            labels.push(Label {
+                text: note.clone(),
+                pos: [s[0], below],
+                size: 11.0,
+                color: fade(YELLOW),
                 centered: true,
             });
         }
@@ -1264,6 +1297,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_data_rings_the_node_and_says_what() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let missing: std::collections::HashMap<String, String> =
+            [("a".to_owned(), "code missing".to_owned())].into();
+        let yellow = |hl: &Highlight| {
+            frame(&s, &pos, cam, hl)
+                .0
+                .iter()
+                .filter(|p| p.color == palette::YELLOW)
+                .count()
+        };
+        let marked = Highlight {
+            missing: Some(&missing),
+            ..Highlight::default()
+        };
+        assert_eq!(yellow(&Highlight::default()), 0);
+        assert_eq!(yellow(&marked), 24, "a dotted ring");
+        let (_, labels) = frame(&s, &pos, cam, &marked);
+        assert!(labels.iter().any(|l| l.text == "code missing"));
+    }
+
+    #[test]
     fn activity_pulses_nodes_and_stitch_edges_then_fades() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
@@ -1453,6 +1509,7 @@ mod tests {
                 time: 0.0,
                 activity: None,
                 stale: None,
+                missing: None,
                 blocked: None,
             },
         );
@@ -1563,6 +1620,7 @@ mod tests {
             activity: None,
             stale: None,
             blocked: None,
+            missing: None,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(

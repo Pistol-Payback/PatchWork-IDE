@@ -295,6 +295,44 @@ pub fn stale_notice(acf: &ConceptFile, stale: &[String]) -> String {
 }
 
 /// The Errors tab for block `id` and the blocks it contains (`ids`): `None` when the last run
+/// The Errors tab's first section: problems of the open ACF in this Work Space for the
+/// selected block and what it contains — data it names that is not here (code, a type, a link
+/// target, a function) and rules it breaks. Each row names its block (which selects it), the
+/// message and the rule.
+pub fn workspace_problems(
+    acf: &ConceptFile,
+    problems: &[&pw_core::registry::Diagnostic],
+) -> String {
+    let rows: String = problems
+        .iter()
+        .take(200)
+        .map(|p| {
+            let name = acf
+                .blocks
+                .iter()
+                .find(|b| b.id == p.subject)
+                .map_or(p.subject.as_str(), label);
+            format!(
+                r#"<div class="finding sev-warning"><div class="finding-head"><button class="link" {}><span class="link-name">{}</span></button></div><div class="finding-detail">{}</div><div class="finding-meta"><code>{}</code></div></div>"#,
+                cmd("select_block", json!({ "id": p.subject })),
+                esc(name),
+                esc(&p.message),
+                esc(p.rule)
+            )
+        })
+        .collect();
+    let more = problems.len().saturating_sub(200);
+    let more = if more > 0 {
+        format!(r#"<div class="panel-footer">{more} more not listed.</div>"#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="sec"><div class="sec-h">In this Work Space · {}</div>{rows}{more}</div>"#,
+        problems.len()
+    )
+}
+
 /// has no evidence there. Returns (problem count, body).
 pub fn errors_tab(
     acf: &ConceptFile,

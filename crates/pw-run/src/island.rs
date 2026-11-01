@@ -382,8 +382,9 @@ mod qualification {
     }
 
     fn island(fx: &Fixture, policy: &str) -> IslandRun {
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let mut opts = Options::new(&fx.dir, &fx.dir.join("architecture.acf"), vec![plugins]);
+        let plugins =
+            pw_store::workspace::plugin_dirs_near(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+        let mut opts = Options::new(&fx.dir, &fx.dir.join("architecture.acf"), plugins);
         opts.target_dir = fx.dir.join("target");
         let ws = pw_store::workspace::Workspace::implicit(&fx.dir);
         let ctx = Context::load(&opts, &ws).unwrap();

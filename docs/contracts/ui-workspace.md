@@ -67,7 +67,8 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 
 ## Explorer and Concepts (left rail)
 
-- **Explorer** — the whole Work Space as a file tree, like any IDE: every root, folders first,
+- **Explorer** — the whole Work Space as a file tree, like any IDE, under its **groups** (ADR
+  0016: one top-level dropdown per group, any name, in Work Space order): every root, folders first,
   lazily expanded, `.git` hidden, bounded listings. Search matches any file or folder path (build
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
@@ -165,6 +166,12 @@ render lane closes them like a press anywhere else.
   each Stitch to its caller, shrinking and fading as it goes; on impact the caller bursts in
   turn (fainter) and the stream goes on, until the last reached Systems. The edges keep a faint
   glow. The status bar adds "could affect …".
+- **Missing data** (ADR 0016): data in the open ACF that the Work Space cannot place — a
+  System's code (`system.code-present`), a type no loaded plugin defines
+  (`block.type-registered`), a link target, an Endpoint's function — puts a dotted yellow ring
+  on the node that holds it (a Group or parent System carries it for what it contains) with a
+  note under the name ("code missing", "type unknown", "3 missing"), and an **In this Work
+  Space** section at the top of the block's Errors tab lists each problem with its rule.
 - Run results for a System whose code changed after the run are **stale**: its status icon greys
   (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
 - **Runs started elsewhere** (`patchwork run` from the CLI, an agent) are followed live: each run

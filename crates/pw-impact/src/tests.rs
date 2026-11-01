@@ -63,8 +63,10 @@ impl Fixture {
         let rels: Vec<String> = rels.iter().map(|r| (*r).to_owned()).collect();
         let dir = dir.canonicalize().unwrap();
         let facts = pw_index::rust_facts(&dir, &rels).unwrap();
-        let reg = pw_plugins::load(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")])
-            .registry;
+        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))))
+        .registry;
         let membership = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         Fixture {
             dir,

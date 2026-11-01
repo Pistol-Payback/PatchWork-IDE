@@ -11,3 +11,6 @@ pw-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+
+[dev-dependencies]
+pw-store.workspace = true

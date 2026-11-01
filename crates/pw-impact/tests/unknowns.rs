@@ -39,9 +39,10 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
     .unwrap();
     let root = dir.canonicalize().unwrap();
     let facts = pw_index::rust_facts(&root, &rels).unwrap();
-    let reg =
-        pw_plugins::load(&[std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")])
-            .registry;
+    let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    ))
+    .registry;
     let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
     let input = Input {
         acf: &acf,

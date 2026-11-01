@@ -901,7 +901,7 @@ mod tests_lib {
         let mut opts = Options::new(
             &root,
             &root.join("architecture/patchwork.acf"),
-            vec![root.join("plugins")],
+            pw_store::workspace::plugin_dirs_near(&root),
         );
         opts.systems = vec!["sys.ui".into()];
         let ws = pw_store::workspace::Workspace::discover(&root);

@@ -15,10 +15,37 @@ use serde::{Deserialize, Serialize};
 /// Render plugin API the profiles in this build target (Nif Kit `RENDER_PLUGIN_API`).
 pub const RENDER_PLUGIN_API: u32 = 1;
 
-/// Closed registry of built-in render plugins (`pw_render::builtin`).
-pub const BUILTIN_RENDER_PLUGINS: &[&str] = &["block-graph@1", "knowledge-graph@1"];
+/// The render plugins this build has: the one registry (Nif Kit's closed registry). A profile
+/// names one by id (`knowledge-graph@1`); `pw_render::plugin` gives each its implementation by
+/// an exhaustive match, so a plugin listed here without one does not compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenderPluginId {
+    /// Layered layout of any ACF: every block a box, forward links as edges.
+    BlockGraph,
+    /// Force-directed, live layout (Neo4j Browser's settings).
+    KnowledgeGraph,
+}
 
-/// Profile used when no other profile admits an ACF (Nif Kit's `flat` fallback).
+impl RenderPluginId {
+    pub const ALL: [RenderPluginId; 2] =
+        [RenderPluginId::BlockGraph, RenderPluginId::KnowledgeGraph];
+
+    /// `<name>@<version>`, as profiles name it.
+    pub fn id(self) -> &'static str {
+        match self {
+            RenderPluginId::BlockGraph => "block-graph@1",
+            RenderPluginId::KnowledgeGraph => "knowledge-graph@1",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<RenderPluginId> {
+        Self::ALL.into_iter().find(|p| p.id() == id)
+    }
+}
+
+/// The generic profile (Nif Kit's `flat`): it admits any ACF, so it is chosen when no other
+/// profile does. It is plugin data like any other (the `core` plugin in PatchWork's plugins
+/// repository); without it, an ACF no profile admits is shown as plain text.
 pub const FALLBACK_PROFILE: &str = "core:block-graph";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,19 +145,6 @@ pub struct Admission {
     pub reason: Option<String>,
 }
 
-/// The built-in fallback: every block a box, forward links as edges.
-pub fn fallback_profile() -> RenderProfile {
-    RenderProfile {
-        id: "block-graph".into(),
-        label: "Block graph".into(),
-        plugin: "block-graph@1".into(),
-        description: "Generic view of any ACF; used when no other profile admits it.".into(),
-        admits: vec![],
-        nodes: vec![],
-        edges: vec![],
-    }
-}
-
 /// Validate one profile against the registry. `subject` is the qualified profile id.
 pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnostic> {
     let mut d = Vec::new();
@@ -141,13 +155,11 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             message,
         })
     };
-    if !BUILTIN_RENDER_PLUGINS.contains(&p.plugin.as_str()) {
+    if RenderPluginId::parse(&p.plugin).is_none() {
+        let known: Vec<&str> = RenderPluginId::ALL.iter().map(|r| r.id()).collect();
         err(
             "renderer.plugin-known",
-            format!(
-                "render plugin `{}` is not built in ({BUILTIN_RENDER_PLUGINS:?})",
-                p.plugin
-            ),
+            format!("render plugin `{}` is not built in ({known:?})", p.plugin),
         );
     }
     let mut types: Vec<&str> = p.admits.iter().map(String::as_str).collect();

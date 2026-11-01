@@ -38,7 +38,11 @@ Rules: `id` equals the folder name; component paths are relative and stay inside
 people and agents read to use the plugin. A broken plugin yields diagnostics for itself only.
 Script and block plugins run no host code, so they need no enable step.
 
-## Default plugins (`plugins/`)
+## Default plugins (the PatchWork-Plugins repository)
+
+PatchWork's default plugins live in their own repository, `J:\PatchWork-Plugins` next to
+PatchWork (ADR 0016), mounted as a primary root under the Work Space's **Plugins** group. Its
+`core` plugin holds the generic render profile `core:block-graph`.
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
@@ -62,7 +66,13 @@ enablement is stored apart (Nif Kit protocol 1). Adapters:
   [language-packs](../design/language-packs.md)), wrapping tree-sitter, SCIP, Charon, Clang, Joern.
 - `evidenceSource` — imports tests, coverage, traces, scans as `evidence.*` blocks.
 - `renderPlugin` — new render plugin code joining the closed registry (profiles alone are a
-  `renderer` component and need no native package).
+  `renderer` component and need no native package). The registry is
+  `pw_plugins::render::RenderPluginId`; each plugin is a module in `pw-render/src/plugins/`.
+
+Nothing about plugins is compiled into PatchWork except the render plugin *code* (the
+registry above). Profiles are plugin data: the generic `core:block-graph` admits any ACF and
+sorts after profiles that name their types; with no profile admitting an ACF, it opens as
+plain text (ADR 0016).
 
 ## Extension points
 

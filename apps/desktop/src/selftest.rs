@@ -75,7 +75,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
         let p = session
             .lock()
             .unwrap()
-            .toggle_dir(std::path::Path::new(pw_ui::explorer::REFERENCES_GROUP));
+            .toggle_dir(&pw_ui::explorer::group_key(pw_store::workspace::REFERENCES));
         let _ = app.emit("patch", p);
     }
     wait(600);
@@ -98,7 +98,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     step("00d-code-tab", &mut steps);
     {
         let mut s = session.lock().unwrap();
-        s.toggle_dir(std::path::Path::new(pw_ui::explorer::REFERENCES_GROUP));
+        s.toggle_dir(&pw_ui::explorer::group_key(pw_store::workspace::REFERENCES));
         let p = s.explorer_search("");
         let _ = app.emit("patch", p);
     }

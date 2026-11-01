@@ -26,8 +26,9 @@ const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile` or `plugin-manifest
     about = "PatchWork CLI (agent-first, JSON on stdout)"
 )]
 struct Cli {
-    /// Folders of plugin folders to load block types from. Repeatable.
-    #[arg(long = "plugins", global = true, default_value = "plugins")]
+    /// More folders of plugin folders, loaded after the Work Space's own (its primary roots'
+    /// plugin folders, e.g. the Plugins group). Repeatable.
+    #[arg(long = "plugins", global = true)]
     plugin_dirs: Vec<PathBuf>,
     /// Work Space definition file, or a folder holding `patchwork.workspace.json`
     /// (default: the current folder; without a definition it is one primary root).
@@ -453,7 +454,16 @@ fn edit_acf(
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command, &cli.plugin_dirs, &cli.workspace) {
+    // Plugins come from the Work Space (ADR 0007), then any extra `--plugins` folders.
+    let plugin_dirs = match workspace(&cli.workspace) {
+        Ok(ws) => ws
+            .plugin_dirs()
+            .into_iter()
+            .chain(cli.plugin_dirs)
+            .collect(),
+        Err(_) => cli.plugin_dirs,
+    };
+    match run(cli.command, &plugin_dirs, &cli.workspace) {
         Ok((true, data)) => {
             emit("ok", data);
             ExitCode::SUCCESS
@@ -672,7 +682,9 @@ fn run(
             let file: ConceptFile = load(&acf)?;
             let id = match profile {
                 Some(id) => id,
-                None => loaded.admissions(&file).1,
+                None => loaded.admissions(&file).1.ok_or(
+                    "no loaded render profile admits this ACF (the desktop shows it as plain text)",
+                )?,
             };
             let reg = loaded
                 .profiles

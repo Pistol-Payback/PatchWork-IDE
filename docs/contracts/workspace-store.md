@@ -19,12 +19,27 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 
 ```json
 { "workspaceVersion": 1, "name": "PatchWork",
-  "roots": [ { "id": "patchwork", "path": ".", "role": "primary",
-               "exclude": ["references", "target"] } ],
-  "referenceManifest": { "path": "references/manifest.json", "clones": "references" } }
+  "groups": [
+    { "name": "Patchwork", "roots": [ { "id": "patchwork", "path": ".", "role": "primary",
+                                        "exclude": ["references", "target"] } ] },
+    { "name": "Plugins", "roots": [ { "id": "plugins", "path": "../PatchWork-Plugins",
+                                      "role": "primary" } ] },
+    { "name": "References",
+      "referenceManifest": { "path": "references/manifest.json", "clones": "references" } } ] }
 ```
 
+- **Groups** (ADR 0016): roots are arranged in named groups — any string (`Patchwork`,
+  `Plugins`, `References`, `External Dependencies`) — which are the Explorer's top-level
+  dropdowns, in definition order. A group of one root lists that root's contents directly; a
+  group of several lists its roots. Groups holding a primary root start open. A group is
+  placement only: what a root *is* comes from its `role`. The older ungrouped form (`roots` and
+  `referenceManifest` at the top level) still loads: each primary root becomes its own group,
+  reference roots go to `References`.
+
 - **Roles:** `primary` — the code being built; ACF files and plugins are discovered only here.
+  A primary root that directly holds plugin folders (a plugins repository) is itself a plugin
+  folder; otherwise folders named `plugins` within two levels are. Tools and tests find
+  plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
   `reference` — read-only material; shown and searched, never discovered, built or written.
 - `referenceManifest` adds one reference root per manifest entry (clones folder overridable with
   `PW_REFERENCES_DIR`; a `local` path in the manifest is used as is).

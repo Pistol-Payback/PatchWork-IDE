@@ -622,7 +622,9 @@ mod tests {
 
     fn fixture() -> (ConceptFile, pw_plugins::Loaded) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let loaded = pw_plugins::load(&[root.join("plugins"), root.join("examples/plugins")]);
+        let mut dirs = pw_store::workspace::plugin_dirs_near(&root);
+        dirs.push(root.join("examples/plugins"));
+        let loaded = pw_plugins::load(&dirs);
         let text = std::fs::read_to_string(root.join("examples/aws-shop.acf")).unwrap();
         (serde_json::from_str(&text).unwrap(), loaded)
     }

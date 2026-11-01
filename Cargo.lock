@@ -2919,6 +2919,7 @@ dependencies = [
  "pw-index",
  "pw-isolate",
  "pw-plugins",
+ "pw-store",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2962,6 +2963,7 @@ name = "pw-plugins"
 version = "0.1.0"
 dependencies = [
  "pw-core",
+ "pw-store",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2974,6 +2976,7 @@ dependencies = [
  "bytemuck",
  "pw-core",
  "pw-plugins",
+ "pw-store",
  "schemars 0.8.22",
  "serde",
  "serde_json",

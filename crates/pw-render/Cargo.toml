@@ -19,3 +19,6 @@ schemars.workspace = true
 wgpu = { version = "30", optional = true }
 wgpu_text = { version = "30", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+pw-store.workspace = true

@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn a_group_counts_each_system_it_contains_once() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let reg = pw_plugins::load(&[root.join("plugins")]).registry;
+        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
         // B is in both groups, and the outer group includes the inner one as well as B.
         let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.top", "grp.outer"], "blocks": [
             { "id": "sys.top", "type": "architecture.system", "links": { "subsystems": ["sys.a", "sys.b", "grp.inner"] } },
