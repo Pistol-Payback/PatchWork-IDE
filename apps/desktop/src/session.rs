@@ -640,32 +640,29 @@ impl Session {
             let dir = format!("{} → {}", name(&from), name(&to));
             if pw_isolate::session::external_direction(acf, reg, &key) {
                 body.push_str(&format!(
-                    r#"<div class="rel-row"><span class="end"><b>{}</b> · External: isolated builds keep external packages real, so this always calls the real code and cannot be blocked or stubbed.</span></div>"#,
+                    r#"<div class="test-row"><span class="test-dir">{}</span><span class="test-state">External: stays real</span></div>"#,
                     pw_ui::esc(&dir)
                 ));
                 continue;
             }
             let blocked = self.draft_policies.get(&key).is_some_and(|p| p == "block");
             body.push_str(&format!(
-                r#"<div class="rel-row stitch-testing{}"><span class="end"><b>{}</b> · {}</span><button class="btn{}" {}>{} {}</button></div>"#,
+                r#"<div class="test-row{}"><span class="test-dir">{}</span><span class="test-state">{}</span><button class="btn{}" title="{} {}" {}>{}</button></div>"#,
                 if blocked { " blocked" } else { "" },
                 pw_ui::esc(&dir),
-                if blocked {
-                    "Blocked: isolated builds compile a stand-in that fails at once instead of the real code, and set aside the tests that reach it."
-                } else {
-                    "Live: isolated builds call the real code (or a stub, by the session's policy)."
-                },
+                if blocked { "Blocked" } else { "Live" },
                 if blocked { "" } else { " danger" },
+                if blocked { "Unblock" } else { "Block" },
+                pw_ui::esc(&dir),
                 cmd(
                     "iso_policy",
                     json!({ "stitch": key, "policy": if blocked { "pass" } else { "block" } })
                 ),
                 if blocked { "Unblock" } else { "Block" },
-                pw_ui::esc(&dir),
             ));
         }
         format!(
-            r#"<div class="sec stitch-testing"><div class="sec-h">Isolated testing</div>{body}</div>"#
+            r#"<div class="sec stitch-testing"><div class="sec-h">Isolated testing</div>{body}<div class="test-note">A blocked direction's real code is not built into the caller's isolated build: a stand-in fails at once, and tests that reach it are set aside.</div></div>"#
         )
     }
 
@@ -3826,7 +3823,7 @@ mod tests {
         );
         // Hover actions block a direction or one function (Nif Kit's hover row actions).
         assert!(d.contains(r#"title="Block CLI → Isolation""#), "{d}");
-        assert!(d.contains(r#"title="Block CLI → PlanIsland""#));
+        assert!(d.contains(r#"title="Block CLI → plan""#));
         let key = pw_isolate::direction_key("stitch.cli.isolate", "sys.cli");
         let p = s.set_policy(&key, "block").unwrap();
         assert!(p["details"].contains(r#"row-action on" title="Unblock CLI → Isolation""#));
@@ -3875,10 +3872,7 @@ mod tests {
         ] {
             assert!(m.contains(item), "{item}: {m}");
         }
-        assert!(
-            m.contains(r#"data-copy="pw_isolate::plan""#)
-                && m.contains("Block calls to PlanIsland")
-        );
+        assert!(m.contains(r#"data-copy="pw_isolate::plan""#) && m.contains("Block calls to plan"));
         // The render window: a System at its level offers Explode and blocking all its callers.
         s.set_focus(Some("grp.evidence".into()));
         let i = s
@@ -3982,14 +3976,14 @@ mod tests {
         let p = s.set_details_tab(Tab::Details);
         assert!(
             p["details"].contains("Isolated testing")
-                && p["details"].contains(">Block Isolation → Code Graph Indexer<"),
+                && p["details"].contains(r#"title="Block Isolation → Code Graph Indexer""#),
             "{}",
             p["details"]
         );
         let key = pw_isolate::direction_key("stitch.index.isolate", "sys.isolate");
         let p = s.set_policy(&key, "block").unwrap();
         assert!(
-            p["details"].contains(">Unblock Isolation → Code Graph Indexer<")
+            p["details"].contains(r#"title="Unblock Isolation → Code Graph Indexer""#)
                 && p["details"].contains("stand-in")
         );
         assert!(s.blocked_keys().contains(&key));
@@ -4006,10 +4000,7 @@ mod tests {
         let ext = pw_isolate::direction_key("stitch.external.workspace", "sys.workspace");
         s.select("stitch.external.workspace");
         let p = s.set_details_tab(Tab::Details);
-        assert!(
-            p["details"].contains("External: isolated builds keep")
-                && !p["details"].contains(">Block ")
-        );
+        assert!(p["details"].contains("External: stays real") && !p["details"].contains(">Block "));
         assert!(s.set_policy(&ext, "block").is_err());
         assert!(s.set_policy(&ext, "pass").is_ok());
         assert!(s.blocked_keys().is_empty());
@@ -4201,9 +4192,10 @@ mod tests {
         s.select("sys.cli");
         s.set_details_tab(Tab::Connections);
         let p = s.toggle_link("in");
+        // Placed by its Group only (not by PatchWork, which owns it through its owner slot).
         assert!(
             p["details"].contains(">Referenced By<")
-                && p["details"].contains(">Parent</span>")
+                && !p["details"].contains(">Placed under</span>")
                 && p["details"].contains(">In groups</span>")
                 && p["details"].contains(">Render Core</button>"),
             "{}",
@@ -4248,7 +4240,7 @@ mod tests {
 
         // Tree search narrows to matching blocks.
         // (Two callers once meant two call-level Stitches; now it is one Endpoint.)
-        let p = s.tree_search("type:endpoint name:projectscene");
+        let p = s.tree_search("type:endpoint name:project");
         assert_eq!(p["tree"].matches("tree-row").count(), 1);
         s.tree_search("");
 

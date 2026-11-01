@@ -246,8 +246,9 @@ sits (`menu_hole`), and any press in the render window closes the menu.
 - **Block types**, **Render profiles** — as before.
 - **Isolation** (ADR 0005) — the island planned from the selection: a Together / Separately
   toggle, then per island its blocks and three sections — **Inbound · entry points**,
-  **Outbound · dependencies**, **Internal** — one Stitch direction per row with `caller → owner`
-  (a two-way Stitch is two rows).
+  **Outbound · dependencies**, **Internal** — one Stitch direction per row, named the way it runs
+  (`CLI → Workspace Store`, which selects the Stitch) with its policy control under it (a
+  two-way Stitch is two rows).
   Sessions (ADR 0010): the ACF's sessions at the top (click to load: selection, mode, suites,
   policies); a pass / stub / block / fault control on every inbound and outbound row; **Save
   session** (writes the session and its policies into the ACF, line-preserving) and **Run
@@ -310,8 +311,10 @@ detection. **Simple** rows show type title and name (`System Block Model`); **Fu
 and qualified type. Simple mode also abstracts away block types a plugin marks `concealInSimple`
 (Nif Kit's `concealSupporting`): they get no row and their children take their place — so
 Stitches, which sit inside both of their Systems, show only in Full mode. The selected row has a
-dot. Forward links build the tree; back links (owner,
-caller, references) appear in Block Details. Search with UniQuery terms: `type:stitch name:write
+dot. Forward links build the tree — they are *placement*, for people (ADR 0014): a System in a
+Group shows under the Group, not again under its owner; back links (the `owner` slot, caller,
+references) appear in Block Details. The tree scrolls to the selected row only when the
+selection changes, so it can be scrolled freely while a block is selected. Search with UniQuery terms: `type:stitch name:write
 cli` (same key ORed, different keys and free text ANDed) — results are a flat list.
 
 ## Block Details
@@ -329,8 +332,9 @@ search row is likewise its header):
 - **Details** (default) — the block itself: *Identity* (name, type, id); the actions the app
   offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this level* Expand /
   Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —
-  single-target links (a Stitch's owner and caller), `None` when unset. Multi-target links are
-  not listed here.
+  single-target links that are set (unset ones are left out). Multi-target links are not listed
+  here. *Isolated testing* on a Stitch is one row per direction (`CLI → Isolation`), its state
+  (*Live*, *Blocked*, *External: stays real*) and its Block / Unblock button, then one note.
 - **Connections** — every link, both ways, as Nif Kit's collapsible groups: one per outgoing
   link (*Stitches*, *Endpoints*, *Subsystems*, …), then Nif Kit's single **Referenced By** list
   of the blocks linking here, each row tagged with how it links here — the link's `incoming`
@@ -338,9 +342,10 @@ search row is likewise its header):
   outgoing group already lists (a System's Stitches, which also name it) are not repeated
   there. Each group header has a disclosure, its title, its count and, with
   more than one row, a filter (UniQuery terms, as in the Concept Tree search; only that group's
-  rows are re-rendered, so the box keeps focus). Rows: icon, name, type title, and the block's
-  far ends. The render profile's `related` / `relatedIncoming` groups come first and start
-  open; the others start closed; open / closed and filters are kept while the app runs. Links a
+  rows are re-rendered, so the box keeps focus). Every row reads `Name · Type` with no icon (the
+  name selects the block), plus the block's far ends where it has them. The render profile's
+  `related` / `relatedIncoming` groups come first and start open and the others closed; a type
+  the profile says nothing about (a Stitch, an Endpoint) starts with all its groups open; open / closed and filters are kept while the app runs. Links a
   plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
   expands in place to what matters about it. A link to crossings (a System's `stitches`) is
   split by direction into **Calling** (the Stitches this System calls through) and **Callers**

@@ -252,8 +252,9 @@ fn row_html(
         ""
     };
     format!(
-        r#"<div class="tree-row{}" role="treeitem" style="--depth:{depth}" title="{} · {}{}" {}>{toggle}{id}<span class="tree-type">{}</span><span class="tree-name">{}</span>{dot}</div>"#,
+        r#"<div class="tree-row{}" role="treeitem" style="--depth:{depth}" data-id="{}" title="{} · {}{}" {}>{toggle}{id}<span class="tree-type">{}</span><span class="tree-name">{}</span>{dot}</div>"#,
         if selected { " selected" } else { "" },
+        esc(&b.id),
         esc(&b.id),
         esc(&b.ty),
         esc(via),

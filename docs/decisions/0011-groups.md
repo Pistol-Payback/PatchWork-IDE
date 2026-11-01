@@ -3,6 +3,8 @@
 - **Status:** accepted
 - **Date:** 2026-10-31
 - **Refines:** ADR 0003 (ACF and render profiles), ADR 0005 (isolation), ADR 0008 (runs).
+- **Refined by:** ADR 0014 — ownership moved from `subsystems` to an owner slot; `subsystems`
+  now only places.
 
 ## Context
 

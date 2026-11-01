@@ -7,6 +7,8 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+// The tree row last brought into view (its block id).
+let shownSel = null;
 function apply(patch) {
   for (const [id, html] of Object.entries(patch || {})) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
@@ -31,8 +33,12 @@ function apply(patch) {
     const row = document.querySelector('#left .ex-row.active');
     if (row) row.scrollIntoView({ block: 'center' });
   }
+  // Bring the selected row into view only when the selection changes, so other updates (the
+  // activity line, a hover) never pull the tree back while the user scrolls it.
   const sel = document.querySelector('#tree .tree-row.selected');
-  if (sel) sel.scrollIntoView({ block: 'nearest' });
+  const selId = sel ? sel.dataset.id : null;
+  if (sel && selId !== shownSel) sel.scrollIntoView({ block: 'nearest' });
+  shownSel = selId;
   reportRegion();
 }
 

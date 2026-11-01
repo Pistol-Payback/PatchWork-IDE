@@ -13,14 +13,21 @@ Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin'
 - **System** — an abstract block with a declared boundary. It may correspond to a crate, a
   package, a microservice, a module, or be purely conceptual (`kind: "abstract"`). Users and
   agents declare Systems so that any context window can understand where code belongs.
-- **Sub-System** — a System whose `parent` is another System. Containment forms a forest.
+- **Sub-System** — a System whose `owner` is another System. Ownership forms a forest (ADR
+  0014): a System three levels down, placed inside Groups, is still its owner's sub-System.
+- **Placement vs ownership** (ADR 0014) — `subsystems` and a Group's `includes` only *place*
+  blocks in the tree, for people; each System's and Group's `owner` slot says whose it is, for
+  agents and tools. A System sits under PatchWork's `subsystems` only when no Group there
+  includes it.
 - **Group** (ADR 0011) — an abstract container for readers ("Plugins", "Rendering"). A System
-  owns it through `subsystems`; it `includes` Systems or groups without owning them, so a System
-  can be in several groups while keeping one owner. A group owns no code and no Stitch names it.
+  places it (`subsystems`) and owns it (`owner`); it `includes` Systems or groups without owning
+  them, so a System can be in several groups while keeping one owner. A group owns no code and no Stitch names it.
   Its code, crossings, island and evidence are derived from the distinct Systems it contains,
   and at its owner's level it stands in for them in the render window.
 - **Endpoint** — a function or API in a System's code (`symbol`) that another System reaches.
-  It belongs to the System whose code defines it (`endpoints` on the System). Endpoints are what
+  It belongs to the System whose code defines it (`endpoints` on the System). It is named after
+  its function (`plan`, `Workspace::discover`; an external one after its crate), so the tree,
+  Block Details and every function row agree. Endpoints are what
   exists in the code.
 - **Stitch** — the connection between two Systems (`systems`: exactly two): the Endpoints of
   either one that the other uses (`endpoints`, references). There is **one Stitch per pair**. It
@@ -52,7 +59,7 @@ Every invariant is plain pack data enforced by the generic ACF rules
 | Invariant | Pack data | Rule id(s) | Also proved |
 |---|---|---|---|
 | Ids are unique | — | `block.unique-id` | |
-| A sub-System's parent exists; containment is a tree | `subsystems`: forward, owned | `block.link-target-exists`, `block.single-owner`, `block.tree-acyclic` | |
+| A sub-System's owner exists; ownership is a forest and each block is placed under its owner | System / Group `owner`: owner slot (`back`, `one`); `subsystems`, `includes`: forward, not owned | `block.link-target-exists`, `block.single-owner`, `block.owner-acyclic`, `block.owner-placed`, `block.tree-acyclic` | Lean `SystemGraph.parent` is the owner slot (single owner by construction) |
 | A Stitch joins exactly two different declared Systems | `systems`: `required`, `crossing: sides`, target `architecture.system` | `block.required-link`, `block.link-target-type`, `block.crossing-two-sides` | Lean `SystemGraph.check_iff` |
 | Each Endpoint a Stitch references is owned by one of its two Systems | `endpoints`: `crossing: via`; System `endpoints`: forward, owned | `block.crossing-via-owned` | Lean `SystemGraph.check_iff` |
 | One Stitch per pair of Systems | — (crossing types) | `block.crossing-unique` | Lean `SystemGraph.check_iff` |

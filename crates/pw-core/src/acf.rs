@@ -87,20 +87,46 @@ impl ConceptFile {
     }
 }
 
+/// Every ownership in `doc`, as `(owned, owner)` pairs in block order: a block's owner slot
+/// (`owner: true`, Nif Skope's `Ptr`), and the targets of owned forward links (`delete:
+/// owned`, e.g. a System's `endpoints`). Placement alone (a Group's `includes`) owns nothing.
+/// A valid ACF gives each block at most one owner (`block.single-owner`).
+pub fn ownerships<'a>(reg: &Registry, doc: &'a ConceptFile) -> Vec<(&'a str, &'a str)> {
+    let mut out = Vec::new();
+    for b in &doc.blocks {
+        if let Some(slot) = reg.owner_slot(&b.ty) {
+            for o in b.links.get(&slot.label).into_iter().flatten() {
+                out.push((b.id.as_str(), o.as_str()));
+            }
+        }
+        for (label, targets) in &b.links {
+            if reg
+                .link(&b.ty, label)
+                .is_some_and(|l| l.role == Role::Forward && l.delete == DeletePolicy::Owned)
+            {
+                out.extend(targets.iter().map(|t| (t.as_str(), b.id.as_str())));
+            }
+        }
+    }
+    out
+}
+
+/// Each block's owner (the first one, should a broken ACF give it several): what scope,
+/// isolation and delete read. See [`ownerships`].
+pub fn owners<'a>(reg: &Registry, doc: &'a ConceptFile) -> HashMap<&'a str, &'a str> {
+    let mut out = HashMap::new();
+    for (owned, owner) in ownerships(reg, doc) {
+        out.entry(owned).or_insert(owner);
+    }
+    out
+}
+
 /// Crossings (ADR 0013): `block.crossing-two-sides` (a crossing joins exactly two different
-/// blocks), `block.crossing-via-owned` (each item it goes through is owned, through a forward
-/// link, by one of its two sides) and `block.crossing-unique` (one crossing of a type per pair).
+/// blocks), `block.crossing-via-owned` (each item it goes through is owned by one of its two
+/// sides) and `block.crossing-unique` (one crossing of a type per pair).
 fn check_crossings(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
-    let by_id: HashMap<&str, &Block> = doc.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let owns = |side: &str, item: &str| {
-        by_id.get(side).is_some_and(|s| {
-            s.links.iter().any(|(label, ts)| {
-                reg.link(&s.ty, label)
-                    .is_some_and(|l| l.role == Role::Forward)
-                    && ts.iter().any(|t| t == item)
-            })
-        })
-    };
+    let owner = owners(reg, doc);
+    let owns = |side: &str, item: &str| owner.get(item) == Some(&side);
     let mut pairs: HashMap<(&str, [&str; 2]), &str> = HashMap::new();
     for b in &doc.blocks {
         let Some((sides, via)) = reg.crossing(&b.ty) else {
@@ -255,32 +281,35 @@ fn check_link_constraints(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
     }
 }
 
-/// `block.single-owner` and `block.tree-acyclic`: owned forward links form a forest.
+/// Placement and ownership (`block-model.md`): `block.tree-acyclic` (forward links, which
+/// place blocks in the tree, form no cycle), `block.single-owner` (one owner per block, from
+/// its owner slot or an owned forward link), `block.owner-acyclic` (no block owns itself
+/// through its owners) and `block.owner-placed` (a block shows somewhere under its owner, so
+/// a reader of the tree finds it in its owner's scope).
 fn check_ownership(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
-    let mut owner: HashMap<&str, &str> = HashMap::new();
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     for b in &doc.blocks {
         for (label, targets) in &b.links {
-            let Some(decl) = reg.link(&b.ty, label) else {
-                continue;
-            };
-            if decl.role != Role::Forward {
-                continue;
+            if reg
+                .link(&b.ty, label)
+                .is_some_and(|l| l.role == Role::Forward)
+            {
+                children
+                    .entry(&b.id)
+                    .or_default()
+                    .extend(targets.iter().map(String::as_str));
             }
-            for t in targets {
-                children.entry(&b.id).or_default().push(t);
-                if decl.delete == DeletePolicy::Owned {
-                    if let Some(prev) = owner.insert(t, &b.id) {
-                        if prev != b.id {
-                            d.push(diag(
-                                "block.single-owner",
-                                t,
-                                format!("owned by both `{prev}` and `{}`", b.id),
-                            ));
-                        }
-                    }
-                }
-            }
+        }
+    }
+    let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+    for (owned, by) in ownerships(reg, doc) {
+        match owner.insert(owned, by) {
+            Some(prev) if prev != by => d.push(diag(
+                "block.single-owner",
+                owned,
+                format!("owned by both `{prev}` and `{by}`"),
+            )),
+            _ => {}
         }
     }
     // Forward links may share targets (multiple occurrences) but must not form a cycle.
@@ -292,6 +321,49 @@ fn check_ownership(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
             return;
         }
     }
+    let bound = doc.blocks.len();
+    for b in &doc.blocks {
+        let mut cur = b.id.as_str();
+        for _ in 0..=bound {
+            match owner.get(cur) {
+                Some(&o) if o == b.id => {
+                    d.push(diag(
+                        "block.owner-acyclic",
+                        &b.id,
+                        "owns itself through its owners",
+                    ));
+                    break;
+                }
+                Some(&o) => cur = o,
+                None => break,
+            }
+        }
+    }
+    for (&owned, &by) in &owner {
+        if !reaches(&children, by, owned, bound) {
+            d.push(diag(
+                "block.owner-placed",
+                owned,
+                format!("owned by `{by}` but not placed under it (no forward-link path)"),
+            ));
+        }
+    }
+}
+
+/// Whether forward links lead from `from` to `to` (bounded by `bound` blocks).
+fn reaches(children: &HashMap<&str, Vec<&str>>, from: &str, to: &str, bound: usize) -> bool {
+    let mut seen = HashSet::new();
+    let mut queue: Vec<&str> = vec![from];
+    while let Some(x) = queue.pop() {
+        if x == to {
+            return true;
+        }
+        if seen.len() > bound || !seen.insert(x) {
+            continue;
+        }
+        queue.extend(children.get(x).into_iter().flatten().copied());
+    }
+    false
 }
 
 fn find_cycle<'a>(
@@ -466,5 +538,52 @@ mod tests {
                 {"id":"c","type":"core.abstract"}]}"#,
         );
         assert_eq!(r, vec!["block.single-owner"]);
+    }
+
+    #[test]
+    fn owner_slots_own_without_placing() {
+        // Nif Skope's Ref / Ptr: `subsystems` and `includes` place, `owner` owns.
+        let pack: crate::registry::BlockPack = serde_json::from_str(
+            r#"{"namespace":"a","types":[
+                {"id":"sys","title":"S","links":[
+                  {"label":"subsystems","kind":"child","targets":["a.sys","a.grp"],"role":"forward","delete":"back"},
+                  {"label":"owner","kind":"owner","targets":["a.sys"],"role":"back","delete":"back","cardinality":"one","owner":true}]},
+                {"id":"grp","title":"G","links":[
+                  {"label":"includes","kind":"child","targets":["a.sys"],"role":"forward","delete":"back"},
+                  {"label":"owner","kind":"owner","targets":["a.sys"],"role":"back","delete":"back","cardinality":"one","owner":true}]}]}"#,
+        )
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let check = |blocks: &str| -> Vec<&'static str> {
+            doc(&format!(r#"{{"schemaVersion":1,"blocks":[{blocks}]}}"#))
+                .validate(&reg)
+                .into_iter()
+                .map(|d| d.rule)
+                .collect()
+        };
+        // Root places a Group, the Group places `a`; the root owns both.
+        let ok = r#"{"id":"r","type":"a.sys","links":{"subsystems":["g"]}},
+                    {"id":"g","type":"a.grp","links":{"includes":["a"],"owner":["r"]}},
+                    {"id":"a","type":"a.sys","links":{"owner":["r"]}}"#;
+        assert!(check(ok).is_empty(), "{:?}", check(ok));
+        let d = doc(&format!(r#"{{"schemaVersion":1,"blocks":[{ok}]}}"#));
+        let owners = owners(&reg, &d);
+        assert_eq!(owners.get("a"), Some(&"r"), "placement in `g` owns nothing");
+        assert_eq!(owners.get("g"), Some(&"r"));
+        // Owned by a block it is not placed under.
+        assert_eq!(
+            check(
+                r#"{"id":"r","type":"a.sys"},
+                   {"id":"a","type":"a.sys","links":{"owner":["r"]}}"#
+            ),
+            ["block.owner-placed"]
+        );
+        // Owners in a loop.
+        assert!(check(
+            r#"{"id":"a","type":"a.sys","links":{"owner":["b"],"subsystems":["b"]}},
+               {"id":"b","type":"a.sys","links":{"owner":["a"]}}"#
+        )
+        .contains(&"block.owner-acyclic"));
     }
 }

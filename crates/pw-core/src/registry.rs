@@ -105,10 +105,16 @@ pub struct LinkDecl {
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline: bool,
     /// The name of this link seen from its targets: how Block Details titles the blocks that
-    /// link to a block through it (`subsystems` → `Parent`, `includes` → `In groups`). Without
+    /// link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without
     /// one, Nif Kit's `Referenced by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incoming: Option<String>,
+    /// The **owner slot** (Nif Skope's `Ptr`): a back link to the one block that owns this
+    /// one. Ownership without placement: where a block shows in the tree (its forward links,
+    /// e.g. a Group's `includes`) is for people; who owns it (scope, isolation, delete) is
+    /// this slot. Role `back`, cardinality `one`, at most one per type.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -277,6 +283,11 @@ impl Registry {
             .iter()
             .flat_map(|t| self.types[*t].decl.links.iter())
             .collect()
+    }
+
+    /// The owner slot of type `id` (declared on it or an ancestor), if it has one.
+    pub fn owner_slot(&self, id: &str) -> Option<&LinkDecl> {
+        self.links(id).into_iter().find(|l| l.owner)
     }
 
     pub fn link(&self, id: &str, label: &str) -> Option<&LinkDecl> {
@@ -454,6 +465,16 @@ impl Registry {
                     format!("`{id}.{}` owns targets but is a back link", l.label),
                 ));
             }
+            if l.owner && (l.role != Role::Back || l.cardinality != Cardinality::One) {
+                d.push(diag(
+                    "link.owner-slot",
+                    plugin,
+                    format!(
+                        "`{id}.{}` is an owner slot and must be a back link of cardinality `one`",
+                        l.label
+                    ),
+                ));
+            }
             if l.targets.is_empty() {
                 d.push(diag(
                     "link.has-targets",
@@ -461,6 +482,13 @@ impl Registry {
                     format!("`{id}.{}` declares no target types", l.label),
                 ));
             }
+        }
+        if self.links(id).iter().filter(|l| l.owner).count() > 1 {
+            d.push(diag(
+                "type.one-owner-slot",
+                plugin,
+                format!("`{id}` declares more than one owner slot (incl. inherited)"),
+            ));
         }
         let crossing_links: Vec<&LinkDecl> = self
             .links(id)
@@ -569,6 +597,37 @@ mod tests {
         assert_eq!(diags[0].rule, "link.owned-is-forward");
         assert!(reg.get("bad.x").is_none());
         assert!(reg.get("good.y").is_some());
+    }
+
+    #[test]
+    fn owner_slots_are_single_back_links() {
+        let build = |links: &str| {
+            let pack: BlockPack = serde_json::from_str(&format!(
+                r#"{{"namespace":"a","types":[{{"id":"t","title":"T","links":[{links}]}}]}}"#
+            ))
+            .unwrap();
+            Registry::build([("p".to_owned(), pack)])
+                .1
+                .into_iter()
+                .map(|d| d.rule)
+                .collect::<Vec<_>>()
+        };
+        let slot = |label: &str, role: &str, card: &str| {
+            format!(
+                r#"{{"label":"{label}","kind":"owner","targets":["core.abstract"],"role":"{role}","delete":"back","cardinality":"{card}","owner":true}}"#
+            )
+        };
+        assert!(build(&slot("o", "back", "one")).is_empty());
+        assert_eq!(build(&slot("o", "forward", "one")), ["link.owner-slot"]);
+        assert_eq!(build(&slot("o", "back", "many")), ["link.owner-slot"]);
+        assert_eq!(
+            build(&format!(
+                "{},{}",
+                slot("o", "back", "one"),
+                slot("p", "back", "one")
+            )),
+            ["type.one-owner-slot"]
+        );
     }
 
     #[test]

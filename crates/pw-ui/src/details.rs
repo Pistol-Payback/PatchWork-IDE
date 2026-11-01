@@ -98,20 +98,19 @@ fn find<'a>(acf: &'a ConceptFile, id: &str) -> Option<&'a Block> {
     acf.blocks.iter().find(|b| b.id == id)
 }
 
-/// One link value: icon, name, type title (Nif Kit `#7 BSShaderPPLightingProperty` row).
+/// One link value: `Name · Type` (Nif Kit's `#7 BSShaderPPLightingProperty` row), the same
+/// identity every Connections row shows; the name selects the block.
 fn link_value(acf: &ConceptFile, reg: &Registry, id: &str) -> String {
     match find(acf, id) {
         Some(b) => format!(
-            r#"<button class="link" title="{}" {}><span class="link-ic">{}</span><span class="link-name">{}</span><span class="link-type">{}</span></button>"#,
+            r#"<button class="link" title="{}" {}><span class="link-name">{}</span><span class="link-type">· {}</span></button>"#,
             esc(&b.id),
             cmd("select_block", json!({ "id": b.id })),
-            crate::icons::icon(crate::icons::Icon::Link, 14),
             esc(label(b)),
             esc(type_title(reg, &b.ty))
         ),
         None => format!(
-            r#"<span class="link missing"><span class="link-ic">{}</span>{} <span class="link-type">missing</span></span>"#,
-            crate::icons::icon(crate::icons::Icon::Link, 14),
+            r#"<span class="link missing">{} <span class="link-type">· missing</span></span>"#,
             esc(id)
         ),
     }
@@ -269,22 +268,20 @@ fn details_tab(acf: &ConceptFile, reg: &Registry, b: &Block, actions: &str) -> S
     if !rows.is_empty() {
         html.push_str(&section("Fields", Some(b.fields.len()), &rows));
     }
-    // Single slots (Nif Kit's fixed slots): links holding one block, e.g. a Stitch's ends.
+    // Single slots (Nif Kit's fixed slots): links holding one block. Unset ones are left out,
+    // like empty Connections groups.
     let rows: String = reg
         .links(&b.ty)
         .into_iter()
         .filter(|l| l.cardinality == Cardinality::One)
-        .map(|l| {
-            let v = b
-                .links
-                .get(&l.label)
-                .and_then(|t| t.first())
-                .map_or_else(|| NONE.to_owned(), |t| link_value(acf, reg, t));
-            row(
+        .filter_map(|l| {
+            let t = b.links.get(&l.label).and_then(|t| t.first())?;
+            let v = link_value(acf, reg, t);
+            Some(row(
                 &humanize(&l.label),
                 &format!("{} · {:?} · {:?}", l.kind, l.role, l.delete),
                 &v,
-            )
+            ))
         })
         .collect();
     if !rows.is_empty() {
@@ -390,7 +387,10 @@ fn groups(
     let mut gs: Vec<Group> = Vec::new();
     for l in out_links {
         let ids = b.links.get(&l.label).cloned().unwrap_or_default();
-        let open = prefix.is_empty() && (l.inline || first(&l.label, rel_out()) != usize::MAX);
+        // The profile's related groups (and inline ones) start open; a type the profile says
+        // nothing about (a Stitch, an Endpoint) opens them all — it has only a few.
+        let open = prefix.is_empty()
+            && (related.is_none() || l.inline || first(&l.label, rel_out()) != usize::MAX);
         let crossing = ids
             .iter()
             .any(|t| find(acf, t).is_some_and(|x| reg.crossing(&x.ty).is_some()));
@@ -467,7 +467,8 @@ fn groups(
         gs.push(Group {
             key: format!("{prefix}in"),
             title: "Referenced By".to_owned(),
-            open: prefix.is_empty() && refs.iter().any(|(rank, _, _)| *rank != usize::MAX),
+            open: prefix.is_empty()
+                && (related.is_none() || refs.iter().any(|(rank, _, _)| *rank != usize::MAX)),
             ids: refs.iter().map(|(_, id, _)| id.clone()).collect(),
             views: refs.iter().map(|(_, id, _)| id.clone()).collect(),
             inline: false,
@@ -810,9 +811,14 @@ mod tests {
     #[test]
     fn connections_list_links_both_ways() {
         let (acf, reg) = fixture();
-        // Groups start closed (Nif Kit), with their count; opening one shows its rows.
+        // A type the render profile says nothing about opens its groups; closing one hides
+        // its rows (the count stays).
         let w = render(&acf, &reg, Some("w"), Tab::Connections, &Extras::default());
-        assert!(w.contains(">References<") && !w.contains("main.rs"));
+        assert!(w.contains(">References<") && w.contains("main.rs"));
+        assert!(
+            w.contains(r#"<span class="link-type">· File</span>"#),
+            "Name · Type"
+        );
         let open: std::collections::HashSet<String> = ["out:references".to_owned()].into();
         let x = Extras {
             links: LinkState {
@@ -822,20 +828,15 @@ mod tests {
             ..Extras::default()
         };
         let w = render(&acf, &reg, Some("w"), Tab::Connections, &x);
-        assert!(w.contains(">References<") && w.contains("main.rs"));
+        assert!(
+            w.contains(">References<") && !w.contains("main.rs"),
+            "closed"
+        );
         assert!(
             !w.contains(">Children<"),
             "empty inherited core links are hidden"
         );
-        let open_in: std::collections::HashSet<String> = ["in".to_owned()].into();
-        let x = Extras {
-            links: LinkState {
-                toggled: Some(&open_in),
-                ..LinkState::default()
-            },
-            ..Extras::default()
-        };
-        let f = render(&acf, &reg, Some("f"), Tab::Connections, &x);
+        let f = render(&acf, &reg, Some("f"), Tab::Connections, &Extras::default());
         // One Referenced By list (Nif Kit), each row tagged with the link's name from this side.
         assert!(
             f.contains(">Referenced By<")

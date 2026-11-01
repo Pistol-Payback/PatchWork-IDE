@@ -160,23 +160,19 @@ pub fn sides(reg: &Registry, b: &Block) -> Option<[String; 2]> {
     }
 }
 
-/// Which of `sides` owns `item` through a forward link (`block.crossing-via-owned`).
+/// Which of `sides` owns `item` (`block.crossing-via-owned`; ownership as
+/// [`pw_core::acf::owners`] reads it).
 pub fn owning_side<'a>(
     acf: &ConceptFile,
     reg: &Registry,
     sides: &'a [String; 2],
     item: &str,
 ) -> Option<&'a String> {
-    sides.iter().find(|s| {
-        acf.blocks.iter().any(|b| {
-            &b.id == *s
-                && b.links.iter().any(|(label, ts)| {
-                    reg.link(&b.ty, label)
-                        .is_some_and(|l| l.role == Role::Forward)
-                        && ts.iter().any(|t| t == item)
-                })
-        })
-    })
+    let owner = pw_core::acf::ownerships(reg, acf)
+        .into_iter()
+        .find(|(owned, _)| *owned == item)
+        .map(|(_, by)| by)?;
+    sides.iter().find(|s| s.as_str() == owner)
 }
 
 /// Every direction of every crossing: per crossing block, one direction for each side that
@@ -184,6 +180,7 @@ pub fn owning_side<'a>(
 /// direction (nothing to call).
 pub fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<Direction> {
     let mut out = Vec::new();
+    let owner = pw_core::acf::owners(reg, acf);
     for b in &acf.blocks {
         let (Some((_, via)), Some(sides)) = (reg.crossing(&b.ty), sides(reg, b)) else {
             continue;
@@ -194,7 +191,7 @@ pub fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<Direction> {
                 .get(&via.label)
                 .into_iter()
                 .flatten()
-                .filter(|item| owning_side(acf, reg, &sides, item) == Some(provider))
+                .filter(|item| owner.get(item.as_str()) == Some(&provider.as_str()))
                 .cloned()
                 .collect();
             if !items.is_empty() {

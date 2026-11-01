@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use pw_core::acf::{Block, ConceptFile};
-use pw_core::registry::{DeletePolicy, Registry, Role};
+use pw_core::registry::{Registry, Role};
 use pw_plugins::render::{EdgeRule, NodeIcon, NodeRule, NodeShape, RenderProfile};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -115,12 +115,13 @@ pub struct SceneInput<'a> {
     pub exploded: &'a [String],
 }
 
-/// Containment through a profile's `enter` links. A block may have several parents: owning
-/// parents (its place in the tree) are listed first, then non-owning ones (groups).
+/// Containment through a profile's `enter` links. A block may have several parents: its owner
+/// (if it places the block) is listed first, then the others (groups).
 struct Containment<'a> {
     children: HashMap<&'a str, Vec<&'a str>>,
     parents: HashMap<&'a str, Vec<&'a str>>,
-    /// The owning parent of each block that has one (its place in the tree).
+    /// The owner of each block that has one (`acf::owners`: its owner slot or owning link),
+    /// whether or not the owner also places it.
     owner: HashMap<&'a str, &'a str>,
     bound: usize,
 }
@@ -128,6 +129,7 @@ struct Containment<'a> {
 impl<'a> Containment<'a> {
     fn new(acf: &'a ConceptFile, reg: &Registry, profile: &RenderProfile) -> Self {
         let ids: HashSet<&str> = acf.blocks.iter().map(|b| b.id.as_str()).collect();
+        let owners = pw_core::acf::owners(reg, acf);
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut parents: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
         for b in &acf.blocks {
@@ -139,20 +141,16 @@ impl<'a> Containment<'a> {
             else {
                 continue;
             };
-            let owned = reg
-                .link(&b.ty, enter)
-                .is_some_and(|l| l.delete == DeletePolicy::Owned);
             for t in b.links.get(enter).into_iter().flatten() {
                 if let Some(t) = ids.get(t.as_str()) {
+                    // The parent that owns it (`acf::owners`) is its place in the tree.
+                    let owned = owners.get(t) == Some(&b.id.as_str());
                     children.entry(b.id.as_str()).or_default().push(t);
                     parents.entry(t).or_default().push((b.id.as_str(), owned));
                 }
             }
         }
-        let owner = parents
-            .iter()
-            .filter_map(|(k, v)| v.iter().find(|(_, owned)| *owned).map(|(p, _)| (*k, *p)))
-            .collect();
+        let owner = owners;
         let parents = parents
             .into_iter()
             .map(|(k, mut v)| {
@@ -438,16 +436,8 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                 let Some((sides, via)) = reg.crossing(ty) else {
                     continue;
                 };
-                // A side owns an item through one of its forward links.
-                let owns = |side: &str, item: &str| {
-                    by_id.get(side).is_some_and(|s| {
-                        s.links.iter().any(|(label, ts)| {
-                            reg.link(&s.ty, label)
-                                .is_some_and(|l| l.role == Role::Forward)
-                                && ts.iter().any(|t| t == item)
-                        })
-                    })
-                };
+                // A side owns an item (`acf::owners`).
+                let owns = |side: &str, item: &str| tree.owner.get(item) == Some(&side);
                 for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, ty)) {
                     let ends_of = targets(b, &sides.label);
                     let [x, y] = &ends_of[..] else {
@@ -598,8 +588,8 @@ pub fn exploded_parent(
         .cloned()
 }
 
-/// The owning parent of `id` under `profile` (its place in the tree, not a group), if any:
-/// what an exploded outside neighbour collapses back into.
+/// The owner of `id` (`acf::owners`, never a group that only places it), if any: what an
+/// exploded outside neighbour collapses back into.
 pub fn owner_of(
     acf: &ConceptFile,
     reg: &Registry,
@@ -652,20 +642,20 @@ mod tests {
         .unwrap()
     }
 
-    /// `sys.top` owns a, b, c and the group `grp.ab` (a, b); the root group `grp.bc` includes
-    /// b and c as well: b has one owner and two groups.
+    /// `sys.top` owns (owner slots) and places a, b, c and the group `grp.ab` (a, b); the root
+    /// group `grp.bc` includes b and c as well: b has one owner and two groups.
     fn grouped() -> ConceptFile {
         // A Stitch from `caller` into an Endpoint `endpoint` that A owns.
         let st = |id: &str, caller: &str, endpoint: &str| serde_json::json!({ "id": id, "type": "architecture.stitch", "name": id, "links": { "systems": [caller, "sys.a"], "endpoints": [endpoint] } });
         serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.top", "grp.bc"], "blocks": [
             { "id": "sys.top", "type": "architecture.system", "name": "Top", "links": { "subsystems": ["sys.a", "sys.b", "sys.c", "grp.ab"], "stitches": ["st.a.c", "st.a.b"] } },
-            { "id": "grp.ab", "type": "architecture.group", "name": "AB", "links": { "includes": ["sys.a", "sys.b"] } },
+            { "id": "grp.ab", "type": "architecture.group", "name": "AB", "links": { "includes": ["sys.a", "sys.b"], "owner": ["sys.top"] } },
             { "id": "grp.bc", "type": "architecture.group", "name": "BC", "links": { "includes": ["sys.b", "sys.c"] } },
-            { "id": "sys.a", "type": "architecture.system", "name": "A", "links": { "endpoints": ["ep.a.x", "ep.a.y"] } },
+            { "id": "sys.a", "type": "architecture.system", "name": "A", "links": { "endpoints": ["ep.a.x", "ep.a.y"], "owner": ["sys.top"] } },
             { "id": "ep.a.x", "type": "architecture.endpoint", "name": "X" },
             { "id": "ep.a.y", "type": "architecture.endpoint", "name": "Y" },
-            { "id": "sys.b", "type": "architecture.system", "name": "B" },
-            { "id": "sys.c", "type": "architecture.system", "name": "C" },
+            { "id": "sys.b", "type": "architecture.system", "name": "B", "links": { "owner": ["sys.top"] } },
+            { "id": "sys.c", "type": "architecture.system", "name": "C", "links": { "owner": ["sys.top"] } },
             st("st.a.c", "sys.c", "ep.a.x"),
             st("st.a.b", "sys.b", "ep.a.y")
         ] }))
@@ -747,9 +737,9 @@ mod tests {
         // Top also owns V, whose sub-Systems R and F both call A from outside group AB.
         let mut acf = grouped();
         let extra: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": [], "blocks": [
-            { "id": "sys.v", "type": "architecture.system", "name": "V", "links": { "subsystems": ["sys.v.r", "sys.v.f"] } },
-            { "id": "sys.v.r", "type": "architecture.system", "name": "R" },
-            { "id": "sys.v.f", "type": "architecture.system", "name": "F" },
+            { "id": "sys.v", "type": "architecture.system", "name": "V", "links": { "subsystems": ["sys.v.r", "sys.v.f"], "owner": ["sys.top"] } },
+            { "id": "sys.v.r", "type": "architecture.system", "name": "R", "links": { "owner": ["sys.v"] } },
+            { "id": "sys.v.f", "type": "architecture.system", "name": "F", "links": { "owner": ["sys.v"] } },
             { "id": "st.a.r", "type": "architecture.stitch", "name": "st.a.r", "links": { "systems": ["sys.v.r", "sys.a"], "endpoints": ["ep.a.x"] } },
             { "id": "st.a.f", "type": "architecture.stitch", "name": "st.a.f", "links": { "systems": ["sys.v.f", "sys.a"], "endpoints": ["ep.a.x"] } }
         ] }))

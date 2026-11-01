@@ -125,5 +125,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,
   acyclicity). The Lean `SystemGraph` treats `systems` as a list without a uniqueness invariant.
 - No CI workflow yet; `scripts/check.*` is the gate.
-- Lean models only the System graph; the registry and document rules (single owner, acyclic
-  forward links, subtype-checked targets) have no Lean model yet.
+- Lean models only the System graph (its `parent` is the owner slot, so one owner holds by
+  construction); the registry and document rules (acyclic forward links and owners,
+  `block.owner-placed`, subtype-checked targets) have no Lean model yet.
+- Owner slots (ADR 0014): an island is still the forward-link closure of its roots (what is
+  placed under them), which equals ownership while every System places only what it owns
+  (`block.owner-placed` checks the other direction). Delete does not cascade through owner
+  slots yet (`acf remove` refuses blocks others link to).

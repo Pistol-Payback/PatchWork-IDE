@@ -53,11 +53,19 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   `targets` (a target may be any subtype); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
   `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
+- **Placement and ownership are separate facts** (ADR 0014). Forward links *place* a block in
+  the tree: what a person sees. Ownership is what scope, isolation, Runs and delete read: what
+  an agent reads. A block is owned through its type's **owner slot** (`owner: true` on a `back`
+  link of cardinality `one`, Nif Skope's `Ptr`: e.g. a System's `owner`), or through an `owned`
+  forward link (e.g. a System's `endpoints`, which places and owns at once). A link that only
+  places (`subsystems`, a Group's `includes`) owns nothing. Rust reads ownership through
+  `pw_core::acf::ownerships` / `owners` only.
 - `distinctLinks`: groups of `one` links whose targets must differ on a block (e.g. a
   plugin's `from` and `to`). Inherited.
 - `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
   `concealSupporting`): no row, their forward-link children in their place. Inherited.
-- `incoming` on a link: its name seen from its targets (`subsystems` → `Parent`, `includes` →
+- `incoming` on a link: its name seen from its targets (`subsystems` → `Placed under`, `owner`
+  → `Owns`, `includes` →
   `In groups`, `systems` → `Stitches`). Block Details tags each row of its **Referenced By**
   list with it; without one, the link's label is the tag.
 - `inline` on a link: Block Details' Connections shows its targets inline — each row expands in
@@ -84,6 +92,8 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `type.link-label-unique`, `type.field-name-unique` | No redeclaration, including inherited ones. |
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |
 | `link.has-targets` | Every link names at least one target type. |
+| `link.owner-slot` | An owner slot is a `back` link of cardinality `one`. |
+| `type.one-owner-slot` | A type has at most one owner slot, including inherited ones. |
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 
@@ -118,8 +128,10 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `block.link-target-exists`, `block.link-target-type` | Targets exist and are a subtype of an allowed target. |
 | `block.required-link` | Every `required` link is set. |
 | `block.links-distinct` | Links in a `distinctLinks` group point at different blocks. |
-| `block.single-owner` | A block has at most one `owned` parent. |
+| `block.single-owner` | A block has at most one owner (its owner slot or an `owned` link). |
 | `block.tree-acyclic` | Forward links never form a cycle. |
+| `block.owner-acyclic` | No block owns itself through its chain of owners. |
+| `block.owner-placed` | A block is placed somewhere under its owner (a forward-link path leads from the owner to it), so a reader finds it in its owner's scope. |
 
 Shared non-owned forward targets are allowed: the tree shows one row per *occurrence*, as in
 Nif Kit's grouped tree.

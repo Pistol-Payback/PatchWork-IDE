@@ -40,8 +40,20 @@
             "architecture.group"
           ],
           "role": "forward",
-          "delete": "owned",
-          "incoming": "Parent"
+          "delete": "back",
+          "incoming": "Placed under"
+        },
+        {
+          "label": "owner",
+          "kind": "owner",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
         },
         {
           "label": "members",
@@ -79,7 +91,7 @@
     {
       "id": "group",
       "title": "Group",
-      "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it includes Systems owned elsewhere and owns no code itself. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
+      "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
       "fields": [
         {
           "name": "summary",
@@ -97,6 +109,18 @@
           "role": "forward",
           "delete": "back",
           "incoming": "In groups"
+        },
+        {
+          "label": "owner",
+          "kind": "owner",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
         }
       ]
     },

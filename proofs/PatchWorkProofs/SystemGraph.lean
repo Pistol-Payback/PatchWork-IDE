@@ -2,8 +2,9 @@
 # System graph — formal model
 
 The Lean model of the `patchwork-architecture` plugin (`architecture.system`,
-`architecture.endpoint`, `architecture.stitch`; ADR 0013). Systems form a tree (via `parent`)
-and own **Endpoints** (functions in their code). A **Stitch** joins two Systems — one Stitch per
+`architecture.endpoint`, `architecture.stitch`; ADR 0013). Systems form a tree (via `parent`,
+the System's `owner` slot — ADR 0014: ownership, not placement, so a function gives each System
+one owner by construction) and own **Endpoints** (functions in their code). A **Stitch** joins two Systems — one Stitch per
 pair — and references Endpoints owned by either of them. Each side whose Endpoints a Stitch
 references gives one directed **crossing**: from the other side (caller) into it (owner).
 Isolation and lifting reason about crossings. Every mutating operation the CLI exposes gets a

@@ -152,7 +152,7 @@
           "$ref": "#/definitions/DeletePolicy"
         },
         "incoming": {
-          "description": "The name of this link seen from its targets: how Block Details tags the blocks that link to a block through it (`subsystems` → `Parent`, `includes` → `In groups`). Without one, the link's own label.",
+          "description": "The name of this link seen from its targets: how Block Details tags the blocks that link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without one, the link's own label.",
           "type": [
             "string",
             "null"
@@ -168,6 +168,10 @@
         },
         "label": {
           "type": "string"
+        },
+        "owner": {
+          "description": "The owner slot (Nif Skope's `Ptr`): a back link to the one block that owns this one. Ownership without placement: where a block shows in the tree (its forward links, e.g. a Group's `includes`) is for people; who owns it (scope, isolation, delete) is this slot. Role `back`, cardinality `one`, at most one per type.",
+          "type": "boolean"
         },
         "required": {
           "description": "Every block of the type must set this link to at least one target.",

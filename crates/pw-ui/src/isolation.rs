@@ -84,7 +84,6 @@ fn policy_control(stitch: &str, current: &str) -> String {
 fn crossing_rows(
     acf: &ConceptFile,
     cs: &[Crossing],
-    arrow: &str,
     policies: Option<&BTreeMap<String, String>>,
 ) -> String {
     if cs.is_empty() {
@@ -93,9 +92,11 @@ fn crossing_rows(
     cs.iter()
         .map(|c| {
             format!(
-                r#"<div class="rel-row"><button class="link" {}><span class="link-ic">{arrow}</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} → <b>{}</b></span></div>{}</div>"#,
-                cmd("select_block", json!({ "id": c.block })),
+                // One direction of a Stitch, named the way it runs (`CLI → Workspace Store`);
+                // the name selects the Stitch.
+                r#"<div class="rel-row iso-row"><button class="link" title="{}" {}><span class="link-name">{} → {}</span></button>{}</div>"#,
                 esc(name(acf, &c.block)),
+                cmd("select_block", json!({ "id": c.block })),
                 esc(name(acf, &c.consumer)),
                 esc(name(acf, &c.provider)),
                 match policies {
@@ -163,9 +164,8 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             None => r#"<b class="iso-warn">unmapped</b>"#.to_owned(),
         };
         body.push_str(&format!(
-            r#"<div class="rel-row{}"><span class="link-ic">{}</span><span class="end">External: {} → {target} · <code>{}</code> · manifest</span></div>"#,
+            r#"<div class="rel-row{}"><span class="end">External: {} → {target} · <code>{}</code> · manifest</span></div>"#,
             if external.is_none() { " iso-unknown" } else { "" },
-            icon(Icon::Outbound, 14),
             esc(name(acf, consumer)),
             esc(&packages.join(", ")),
         ));
@@ -202,19 +202,19 @@ fn island(
             "Inbound · entry points",
             "iso-in",
             i.inbound.len(),
-            &crossing_rows(acf, &i.inbound, &icon(Icon::Inbound, 14), Some(policies))
+            &crossing_rows(acf, &i.inbound, Some(policies))
         ),
         section(
             "Outbound · dependencies",
             "iso-out",
             i.outbound.len(),
-            &crossing_rows(acf, &i.outbound, &icon(Icon::Outbound, 14), Some(policies))
+            &crossing_rows(acf, &i.outbound, Some(policies))
         ),
         section(
             "Internal",
             "",
             i.internal.len(),
-            &crossing_rows(acf, &i.internal, &icon(Icon::Link, 14), None)
+            &crossing_rows(acf, &i.internal, None)
         ),
     )
 }
@@ -352,7 +352,7 @@ mod tests {
                 && html.contains("Undeclared: <code>pw-a</code>")
         );
         assert!(html.contains("External: A → <b>B</b> · <code>cargo:serde</code>"));
-        assert!(html.contains("B → <b>A</b>"), "consumer → provider");
+        assert!(html.contains(">B → A<"), "consumer → provider");
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
         // Each boundary row carries its policy; the default is pass.
         assert!(html.contains(r#"seg active" title="pass" data-cmd="iso_policy""#));

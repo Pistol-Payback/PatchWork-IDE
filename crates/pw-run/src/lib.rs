@@ -26,7 +26,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use pw_core::acf::ConceptFile;
-use pw_core::registry::{Registry, Role as LinkRole};
+use pw_core::registry::Registry;
 use pw_isolate::code::Membership;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -258,7 +258,7 @@ pub struct Context {
     pub acf: ConceptFile,
     pub registry: Registry,
     pub membership: Membership,
-    /// System → direct sub-Systems (forward links between crossing ends, e.g. `subsystems`).
+    /// System → the sub-Systems it owns (`acf::ownerships`).
     pub children: BTreeMap<String, Vec<String>>,
     pub roots: Vec<String>,
     /// Selected Systems and everything they contain.
@@ -314,25 +314,19 @@ impl Context {
             })
             .collect();
         let systems: BTreeSet<&str> = membership.mappable.iter().map(String::as_str).collect();
+        // The System tree is ownership (`acf::ownerships`), not placement: a System placed
+        // in a Group is still its owner's sub-System.
         let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut has_parent = BTreeSet::new();
-        for b in acf
-            .blocks
-            .iter()
-            .filter(|b| systems.contains(b.id.as_str()))
-        {
-            for (label, targets) in &b.links {
-                if registry
-                    .link(&b.ty, label)
-                    .is_some_and(|l| l.role == LinkRole::Forward)
-                {
-                    for t in targets.iter().filter(|t| systems.contains(t.as_str())) {
-                        children.entry(b.id.clone()).or_default().push(t.clone());
-                        has_parent.insert(t.clone());
-                    }
-                }
+        for (owned, owner) in pw_core::acf::ownerships(&registry, &acf) {
+            if systems.contains(owned) && systems.contains(owner) && has_parent.insert(owned) {
+                children
+                    .entry(owner.to_owned())
+                    .or_default()
+                    .push(owned.to_owned());
             }
         }
+        let has_parent: BTreeSet<String> = has_parent.into_iter().map(str::to_owned).collect();
         let roots = acf
             .blocks
             .iter()
