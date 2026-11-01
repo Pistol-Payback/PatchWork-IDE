@@ -77,7 +77,8 @@ block names its implementation in `symbol` and may be `status: "planned"`.
   path as its `symbol` (`tauri` for `cargo:tauri`; another crate is a `stitch.symbol-resolves`
   violation). With a language pack it is *used* when code its caller owns refers into any
   package its owner claims — calls, types, paths and imports alike, since a derive needs only its
-  `use`. External Systems are roots under an `External` group; E1 builds keep them real (E0).
+  `use`. External Systems are roots (one, or several under an `External` group — the ACF's
+  choice); E1 builds keep them real (E0).
 
 - **Item selectors** (with a language pack, ADR 0009): `crates/x/src/lib.rs#helper` (items named
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`

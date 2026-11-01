@@ -1565,17 +1565,17 @@ mod tests {
             .iter()
             .filter(|u| u.block.starts_with("stitch.ext."))
             .collect();
-        assert_eq!(ext.len(), 18);
+        assert_eq!(ext.len(), 12, "one per System that uses anything external");
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
         assert!(matches!(
-            &m.symbols.iter().find(|s| s.block == "stitch.ext.treesitter.index-rust").unwrap().status,
+            &m.symbols.iter().find(|s| s.block == "stitch.ext.index-rust").unwrap().status,
             SymbolStatus::Package { package } if package == "cargo:tree-sitter"
         ));
 
         // No Stitch to clap: the CLI's use of it is undeclared.
         let mut without = acf.clone();
-        without.blocks.retain(|b| b.id != "stitch.ext.clap.cli");
+        without.blocks.retain(|b| b.id != "stitch.ext.cli");
         let m = membership(
             &without,
             &reg,
@@ -1595,14 +1595,15 @@ mod tests {
         let b = wrong
             .blocks
             .iter_mut()
-            .find(|b| b.id == "stitch.ext.tauri.ui")
+            .find(|b| b.id == "stitch.ext.ui")
             .unwrap();
-        b.fields.insert("symbol".into(), serde_json::json!("serde"));
+        b.fields
+            .insert("symbol".into(), serde_json::json!("serde_yaml"));
         let m = membership(&wrong, &reg, &files, false, Some(&facts), &BTreeMap::new());
         assert!(diagnostics(&m)
             .iter()
             .any(|d| d.rule == "stitch.symbol-resolves"
-                && d.subject == "stitch.ext.tauri.ui"
+                && d.subject == "stitch.ext.ui"
                 && d.message.contains("does not claim")));
     }
 

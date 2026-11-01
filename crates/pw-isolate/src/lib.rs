@@ -356,15 +356,12 @@ mod tests {
         );
         assert_eq!(
             ids(&ws.outbound),
-            ["stitch.ext.serde.workspace"],
+            ["stitch.ext.workspace"],
             "its only dependency is outside the Work Space"
         );
         // PatchWork as a whole depends only on external Systems.
         let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];
-        assert_eq!(all.outbound.len(), 18);
-        assert!(all
-            .outbound
-            .iter()
-            .all(|c| c.provider.starts_with("sys.ext.")));
+        assert_eq!(all.outbound.len(), 12);
+        assert!(all.outbound.iter().all(|c| c.provider == "sys.external"));
     }
 }

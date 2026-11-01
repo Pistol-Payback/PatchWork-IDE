@@ -26,8 +26,10 @@ survives edits, renames and moves, including in code we may not modify.
 Code we do not own is a System with `kind: "external"`: no `paths`, an identity instead —
 `packages` (`cargo:serde`, `npm:react`, `nuget:…`), a DLL name, a repository, or a target
 binary with its hash. External Systems are **roots**: the Work Space's Systems do not own
-them. An `External` **group** (ADR 0011) includes them, so the knowledge graph shows them as one
-boundary next to the project, and every Stitch into them lifts onto that boundary.
+them. How finely to split them is the ACF author's choice: one external System per project the
+reader needs to reason about, or — when the dependencies are few and trusted — **one** external
+System claiming every package, as `architecture/patchwork.acf` does. When there are several, an
+`External` **group** (ADR 0011) can include them so the graph shows one boundary.
 
 ### 2.2 How an external crossing is known
 
@@ -116,7 +118,7 @@ symbol vanished, new undeclared crossings, stale memory-level Stitches.
 | Phase | Scope | Done when |
 |---|---|---|
 | **X1 Manifest externals** ✅ | Cargo runtime dependencies outside the Work Space → external crossings; `packages` on Systems; rule `external.mapped`; islands list externals | PatchWork maps its externals; `session plan` shows them per island |
-| **X1b External Stitches** ✅ | External Systems as roots under an `External` group; a Stitch per consumer × external System; rules `external.crossing-declared`, `stitch.symbol-resolves` (claimed package), `stitch.symbol-called` (resolved references, imports included); E1 builds keep externals real and say so | PatchWork's 22 external uses are declared, drawn and verified |
+| **X1b External Stitches** ✅ | External Systems as roots; a Stitch per consumer × external System; rules `external.crossing-declared`, `stitch.symbol-resolves` (claimed package), `stitch.symbol-called` (resolved references, imports included); E1 builds keep externals real and say so | PatchWork's one External System has a declared, drawn and verified Stitch from each of the 12 Systems that use it |
 | X2 Other manifests | `package.json`, `.csproj`, `go.mod`, CMake | A mixed repo reports every manifest dependency |
 | X3 FFI and binaries | `extern`/P/Invoke via language packs; PE/ELF import tables | A DLL's imports appear as `ffi` crossings |
 | X4 Dynamic and memory | `dynamic`/`memory` tiers; target hashes; staleness | A mod's hooks show as memory Stitches that go stale on a game update |

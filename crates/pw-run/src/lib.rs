@@ -762,9 +762,8 @@ mod tests_lib {
         let ws = pw_store::workspace::Workspace::discover(&root);
         let ctx = Context::load(&opts, &ws).unwrap();
         assert!(ctx.selected.contains("sys.ui.editor") && !ctx.selected.contains("sys.core"));
-        // The project and, as roots of their own, the external Systems it depends on.
-        assert_eq!(ctx.roots[0], "sys.patchwork");
-        assert!(ctx.roots[1..].iter().all(|r| r.starts_with("sys.ext.")));
+        // The project and, as a root of its own, everything it uses from outside.
+        assert_eq!(ctx.roots, ["sys.patchwork", "sys.external"]);
         let (sys, rel) = ctx
             .system_of_file(
                 &root.join("crates/pw-isolate/src/code.rs").to_string_lossy(),

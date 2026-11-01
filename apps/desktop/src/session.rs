@@ -2146,7 +2146,7 @@ mod tests {
         );
         assert!(!p["left"].contains("Undeclared:"));
         assert!(s.island_code.iter().all(|c| c.undeclared.is_empty()));
-        assert!(p["left"].contains("External: Workspace Store → <b>Serde &amp; JSON Schema</b>"));
+        assert!(p["left"].contains("External: Workspace Store → <b>External</b>"));
 
         // Ctrl-click again removes; a plain click on empty space clears everything.
         s.select_with("sys.index", true);
@@ -2437,7 +2437,7 @@ mod tests {
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
         // PatchWork and what it depends on outside the Work Space.
         let top: Vec<&str> = d.scene.nodes.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(top, ["sys.patchwork", "grp.external"]);
+        assert_eq!(top, ["sys.patchwork", "sys.external"]);
 
         // PatchWork's level shows its groups in place of the Systems they include (ADR 0011).
         // Its outside neighbours are the external Systems the groups use.
@@ -2452,7 +2452,7 @@ mod tests {
             .nodes
             .iter()
             .filter(|n| n.outside)
-            .all(|n| n.id.starts_with("sys.ext.")));
+            .all(|n| n.id == "sys.external"));
         s.enter("grp.surfaces");
         let d = s.doc.as_ref().unwrap();
         assert_eq!(inside(d), 4);
@@ -2460,8 +2460,8 @@ mod tests {
             d.scene
                 .edges
                 .iter()
-                .any(|e| e.from == "sys.ui" && e.to == "sys.ext.tauri"),
-            "Desktop UI uses Tauri"
+                .any(|e| e.from == "sys.ui" && e.to == "sys.external"),
+            "Desktop UI uses External (Tauri among it)"
         );
 
         // A System's Stitches are a Block Details tab, not a render-window card.
