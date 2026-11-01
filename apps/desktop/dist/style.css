@@ -347,9 +347,28 @@ body[data-center="render"] .editor-root { display: none; }
 .inline-value { padding: 1px 0; word-break: break-word; }
 .fn-dir { font-weight: 700; font-size: 12px; padding: 8px 0 2px; color: var(--text-dim); }
 .fn-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
-.fn-name { width: auto; flex: none; }
-.fn-symbol { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+.fn-name {
+  flex: none; border: 0; padding: 0; background: transparent; font: inherit; font-weight: 600;
+  color: inherit;
+}
+.fn-def { color: var(--color-blue); cursor: pointer; }
+.fn-def:hover { text-decoration: underline; }
+.fn-note { font-size: 12px; }
 .fn-row .btn { flex: none; }
+.fn-dir { display: flex; align-items: center; gap: 8px; }
+/* Nif Kit's hover row actions (its trash cans): hidden until the row is hovered or focused; a
+   blocked row keeps its action visible, in red. */
+.row-action {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px;
+  height: 24px; margin-left: auto; border: 0; border-radius: 4px; background: transparent;
+  color: var(--color-red); cursor: pointer; opacity: 0;
+}
+.fn-row .row-action { margin-left: auto; }
+.inline-head:hover .row-action, .fn-row:hover .row-action, .fn-dir:hover .row-action,
+.row-action:focus-visible { opacity: 1; }
+.row-action:hover { background: var(--surface-raised); }
+.row-action.on { opacity: 1; background: color-mix(in srgb, var(--color-red) 16%, transparent); }
+.inline-head { align-items: center; padding-right: 8px; }
 
 /* Problems, plugins page */
 .diag { padding: 6px 4px; border-bottom: 1px solid var(--hairline); font-size: 12px; cursor: pointer; }

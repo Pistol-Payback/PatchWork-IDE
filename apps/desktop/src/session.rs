@@ -1687,14 +1687,28 @@ impl Session {
         p
     }
 
-    /// What each inline Stitch of block `id` shows when opened in Connections: its functions
-    /// per direction, each with View Definition (ADR 0013) — nothing else.
-    fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> BTreeMap<String, String> {
+    /// What each inline Stitch of block `id` shows when opened in Connections — its functions
+    /// per direction, each with View Definition (ADR 0013) — and the hover block actions: on the
+    /// Stitch row (block `id` calling the other side, else the other side calling `id`), on each
+    /// direction and on each function. Directions into an External System get none.
+    fn inline_bodies(
+        &self,
+        acf: &ConceptFile,
+        id: &str,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
         use pw_isolate::code::SymbolStatus;
         let reg = &self.loaded.registry;
         let (Some(b), Some(root)) = (acf.blocks.iter().find(|b| b.id == id), self.roots.first())
         else {
-            return BTreeMap::new();
+            return (BTreeMap::new(), BTreeMap::new());
+        };
+        let toggle = |key: &str, what: &str| {
+            if pw_isolate::session::external_direction(acf, reg, key) {
+                String::new()
+            } else {
+                let blocked = self.draft_policies.get(key).is_some_and(|p| p == "block");
+                pw_ui::block_toggle(key, blocked, what)
+            }
         };
         let name = |i: &str| {
             acf.blocks
@@ -1711,8 +1725,20 @@ impl Session {
             .collect();
         let dirs = pw_isolate::crossings(acf, reg);
         let mut out = BTreeMap::new();
+        let mut actions = BTreeMap::new();
         for t in targets {
-            let directions: Vec<(String, String, Vec<pw_ui::code_nav::EndpointRow>)> = dirs
+            let row_dir = dirs
+                .iter()
+                .find(|(s, _, c, _)| s == t && c == id)
+                .or_else(|| dirs.iter().find(|(s, _, _, _)| s == t));
+            if let Some((_, p, c, _)) = row_dir {
+                let key = pw_isolate::direction_key(t, c);
+                actions.insert(
+                    t.clone(),
+                    toggle(&key, &format!("{} → {}", name(c), name(p))),
+                );
+            }
+            let directions: Vec<pw_ui::code_nav::FunctionsDirection> = dirs
                 .iter()
                 .filter(|(s, _, _, _)| s == t)
                 .map(|(_, p, c, via)| {
@@ -1736,6 +1762,10 @@ impl Session {
                                 _ => (None, "unknown"),
                             };
                             pw_ui::code_nav::EndpointRow {
+                                toggle: toggle(
+                                    &pw_isolate::item_key(t, c, &e.id),
+                                    &format!("{} → {}", name(c), pw_ui::label(e)),
+                                ),
                                 id: e.id.clone(),
                                 name: pw_ui::label(e).to_owned(),
                                 symbol: e
@@ -1749,7 +1779,15 @@ impl Session {
                             }
                         })
                         .collect();
-                    (name(c), name(p), rows)
+                    pw_ui::code_nav::FunctionsDirection {
+                        from: name(c),
+                        to: name(p),
+                        toggle: toggle(
+                            &pw_isolate::direction_key(t, c),
+                            &format!("{} → {}", name(c), name(p)),
+                        ),
+                        rows,
+                    }
                 })
                 .collect();
             out.insert(
@@ -1757,7 +1795,7 @@ impl Session {
                 pw_ui::code_nav::stitch_functions(&pw_run::plain(root), &directions),
             );
         }
-        out
+        (out, actions)
     }
 
     /// Open or close a Connections group or an inline row.
@@ -1785,11 +1823,12 @@ impl Session {
             return p;
         };
         let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
-        let bodies = self.inline_bodies(&d.acf, id);
+        let (bodies, row_actions) = self.inline_bodies(&d.acf, id);
         let links = pw_ui::details::LinkState {
             toggled: Some(&self.link_toggled),
             filters: Some(&self.link_filters),
             bodies: Some(&bodies),
+            actions: Some(&row_actions),
         };
         if let Some((dom, html)) = pw_ui::details::group_body(
             &d.acf,
@@ -2659,7 +2698,7 @@ impl Session {
                     .map(|id| self.context_html(id))
                     .unwrap_or_default();
                 let actions = context + &testing;
-                let bodies = d
+                let (bodies, row_actions) = d
                     .selected
                     .as_deref()
                     .map(|id| self.inline_bodies(&d.acf, id))
@@ -2679,6 +2718,7 @@ impl Session {
                             toggled: Some(&self.link_toggled),
                             filters: Some(&self.link_filters),
                             bodies: Some(&bodies),
+                            actions: Some(&row_actions),
                         },
                     },
                 )
@@ -3418,18 +3458,33 @@ mod tests {
         s.set_details_tab(Tab::Connections);
         let p = s.toggle_link("out:stitches#stitch.cli.isolate");
         let d = &p["details"];
+        // One-way: no direction header repeating the Stitch's name.
+        assert!(!d.contains("fn-dir"));
+        assert!(d.contains("inline-body"), "{d}");
+        // The function's name is the link to its definition; its symbol is only the tooltip.
         assert!(
-            d.contains("inline-body") && d.contains("CLI → Isolation"),
+            d.contains(r#"class="fn-name fn-def" title="pw_isolate::plan"#),
             "{d}"
         );
-        assert!(d.contains("pw_isolate::plan") && d.contains(">View Definition<"));
+        assert!(!d.contains(">View Definition<") && !d.contains("inline-id"));
         assert!(
             !d.contains("inline-conn-h") && !d.contains(">Systems<"),
             "no nested Connections"
         );
+        // Hover actions block a direction or one function (Nif Kit's hover row actions).
+        assert!(d.contains(r#"title="Block CLI → Isolation""#), "{d}");
+        assert!(d.contains(r#"title="Block CLI → PlanIsland""#));
+        let key = pw_isolate::direction_key("stitch.cli.isolate", "sys.cli");
+        let p = s.set_policy(&key, "block").unwrap();
+        assert!(p["details"].contains(r#"row-action on" title="Unblock CLI → Isolation""#));
+        s.set_policy(&key, "pass").unwrap();
         // External functions are packages: no definition to open.
         let p = s.toggle_link("out:stitches#stitch.cli.external");
         assert!(p["details"].contains("clap") && p["details"].contains("External package"));
+        assert!(
+            !p["details"].contains("Block CLI → External"),
+            "external stays real"
+        );
     }
 
     #[test]

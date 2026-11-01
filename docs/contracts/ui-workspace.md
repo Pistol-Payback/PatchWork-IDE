@@ -310,10 +310,18 @@ search row is likewise its header):
   far ends. The render profile's `related` / `relatedIncoming` groups come first and start
   open; the others start closed; open / closed and filters are kept while the app runs. Links a
   plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
-  expands in place to the target's ID and what matters about it — for a Stitch, its functions
-  per direction (`CLI → Isolation`: the Endpoints of Isolation the CLI uses), each with its
-  symbol and **View Definition** (or *Planned*, *External package*, *Not defined*); for other
-  targets, their values. No nested Connections: select the Stitch for those.
+  expands in place to the target's ID and what matters about it — for a Stitch, its functions,
+  each name in blue a link to its definition (opens the file at the line and reveals it; the
+  qualified symbol is its tooltip), or plain text with *Planned*, *External package* or *Not
+  defined*. No ID or symbol column: the Stitch row above is the link to the Stitch. A one-way Stitch lists them
+  directly, since its row already names both Systems; a two-way one heads each direction
+  (`CLI → Isolation`: the Endpoints of Isolation the CLI uses). Other targets show their values. No nested Connections: select the Stitch for those.
+  Rows carry Nif Kit-style **hover actions** (the `ban` icon in red, like Nif Kit's trash can,
+  shown when the row is hovered):
+  on the Stitch row it blocks the selected System calling the other side (or, if it only
+  receives calls, the other side calling it); on a direction header (two-way Stitches), that direction; on a
+  function, just that Endpoint. A blocked row keeps its icon visible, on a red tint, and
+  clicking it unblocks. Directions into an External System have no action.
   Empty links inherited from the built-in `core.*` types are hidden.
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.

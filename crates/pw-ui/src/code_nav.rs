@@ -30,40 +30,68 @@ pub struct EndpointRow {
     pub definition: Option<(String, u32)>,
     /// `resolved`, `planned`, `missing`, `external` or `unknown`.
     pub status: &'static str,
+    /// Hover action on the row (e.g. block just this function); may be empty.
+    pub toggle: String,
 }
 
-/// A Stitch's functions per direction (`A → B`: the functions of B that A uses), each with a
-/// View Definition button: what an inline Stitch shows in a System's Connections.
-pub fn stitch_functions(root: &Path, directions: &[(String, String, Vec<EndpointRow>)]) -> String {
+/// One direction of a Stitch: who calls, whose functions, its hover action, its functions.
+pub struct FunctionsDirection {
+    pub from: String,
+    pub to: String,
+    pub toggle: String,
+    pub rows: Vec<EndpointRow>,
+}
+
+/// A Stitch's functions: what an inline Stitch shows in a System's Connections. Each function's
+/// name is a link to its definition (its qualified symbol in the tooltip); a function with no
+/// definition to open is plain text with why. The row above already names the Stitch, so a
+/// one-way Stitch lists its functions directly; a two-way one heads each direction (`A → B`: the
+/// functions of B that A uses).
+pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> String {
     let mut html = String::new();
-    for (from, to, rows) in directions {
-        html.push_str(&format!(
-            r#"<div class="fn-dir">{} → {}</div>"#,
-            esc(from),
-            esc(to)
-        ));
-        for r in rows {
-            let action = match (&r.definition, r.status) {
-                (Some((file, line)), _) => format!(
-                    r#"<button class="btn small-btn" title="{}:{}" {}>View Definition</button>"#,
-                    esc(file),
-                    line,
-                    cmd(
-                        "open_location",
-                        json!({ "path": root.join(file), "line": line })
-                    )
+    let two_way = directions.len() > 1;
+    for d in directions {
+        if two_way {
+            html.push_str(&format!(
+                r#"<div class="fn-dir"><span>{} → {}</span>{}</div>"#,
+                esc(&d.from),
+                esc(&d.to),
+                d.toggle
+            ));
+        }
+        for r in &d.rows {
+            let (name, note) = match (&r.definition, r.status) {
+                (Some((file, line)), _) => (
+                    format!(
+                        r#"<button class="fn-name fn-def" title="{} — {}:{}" {}>{}</button>"#,
+                        esc(&r.symbol),
+                        esc(file),
+                        line,
+                        cmd(
+                            "open_location",
+                            json!({ "path": root.join(file), "line": line })
+                        ),
+                        esc(&r.name)
+                    ),
+                    "",
                 ),
-                (None, "planned") => r#"<span class="dim">Planned</span>"#.into(),
-                (None, "external") => r#"<span class="dim">External package</span>"#.into(),
-                (None, "missing") => r#"<span class="warn">Not defined</span>"#.into(),
-                (None, _) => r#"<span class="dim">Not located</span>"#.into(),
+                (None, status) => (
+                    format!(
+                        r#"<span class="fn-name" title="{}">{}</span>"#,
+                        esc(&r.symbol),
+                        esc(&r.name)
+                    ),
+                    match status {
+                        "planned" => r#"<span class="fn-note dim">Planned</span>"#,
+                        "external" => r#"<span class="fn-note dim">External package</span>"#,
+                        "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
+                        _ => r#"<span class="fn-note dim">Not located</span>"#,
+                    },
+                ),
             };
             html.push_str(&format!(
-                r#"<div class="fn-row"><button class="link fn-name" title="{}" {}><span class="link-name">{}</span></button><code class="fn-symbol">{}</code>{action}</div>"#,
-                esc(&r.id),
-                cmd("select_block", json!({ "id": r.id })),
-                esc(&r.name),
-                esc(&r.symbol)
+                r#"<div class="fn-row">{name}{note}{}</div>"#,
+                r.toggle
             ));
         }
     }

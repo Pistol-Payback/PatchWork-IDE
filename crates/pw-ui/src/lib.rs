@@ -79,6 +79,25 @@ mod activity_tests {
     }
 }
 
+/// A row's hover action that blocks one direction or function for isolated testing (Nif Kit's
+/// hover trash-can actions): the `ban` icon, hidden until its row is hovered; while `blocked`
+/// it stays visible in red and unblocks. `key` is the isolation policy key.
+pub fn block_toggle(key: &str, blocked: bool, what: &str) -> String {
+    format!(
+        r#"<button class="row-action{}" title="{} {}" aria-label="{} {}" {}>{}</button>"#,
+        if blocked { " on" } else { "" },
+        if blocked { "Unblock" } else { "Block" },
+        esc(what),
+        if blocked { "Unblock" } else { "Block" },
+        esc(what),
+        cmd(
+            "iso_policy",
+            serde_json::json!({ "stitch": key, "policy": if blocked { "pass" } else { "block" } })
+        ),
+        icons::icon(icons::Icon::Isolate, 14)
+    )
+}
+
 /// Nif Kit's spinning activity wheel, matching the line; decorative, so label its owner.
 pub fn activity_wheel(large: bool) -> String {
     format!(

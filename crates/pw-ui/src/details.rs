@@ -320,6 +320,8 @@ pub struct LinkState<'a> {
     /// What an open inline row shows, by target id, when the host has something better than
     /// the target's values (a Stitch: its functions with View Definition).
     pub bodies: Option<&'a BTreeMap<String, String>>,
+    /// Hover actions on an inline row, by target id (e.g. block this Stitch).
+    pub actions: Option<&'a BTreeMap<String, String>>,
 }
 
 impl LinkState<'_> {
@@ -434,11 +436,15 @@ fn inline_row(
     let key = format!("{group}#{id}");
     let open = links.open(&key, false);
     let head = format!(
-        r#"<div class="inline-head"><button class="inline-toggle" {} aria-expanded="{open}" aria-label="{}">{}</button>{}</div>"#,
+        r#"<div class="inline-head"><button class="inline-toggle" {} aria-expanded="{open}" aria-label="{}">{}</button>{}{}</div>"#,
         cmd("details_toggle", json!({ "key": key })),
         if open { "Collapse" } else { "Expand" },
         if open { "▾" } else { "▸" },
-        link_row(acf, reg, id, here)
+        link_row(acf, reg, id, here),
+        links
+            .actions
+            .and_then(|a| a.get(id))
+            .map_or("", String::as_str)
     );
     let body = match find(acf, id).filter(|_| open) {
         Some(o) => {
@@ -453,17 +459,23 @@ fn inline_row(
                     )
                 })
                 .collect();
+            // The host's body (a Stitch's functions) is all that matters; otherwise the
+            // block's ID and values, as Nif Kit shows Extra Data.
             let content = match links.bodies.and_then(|b| b.get(&o.id)) {
                 Some(html) => html.clone(),
-                None if values.is_empty() => String::new(),
                 None => format!(
-                    r#"<div class="inline-values"><span>Value</span><div>{values}</div></div>"#
+                    r#"<div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{}"#,
+                    esc(&o.id),
+                    if values.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            r#"<div class="inline-values"><span>Value</span><div>{values}</div></div>"#
+                        )
+                    }
                 ),
             };
-            format!(
-                r#"<div class="inline-body"><div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{content}</div>"#,
-                esc(&o.id),
-            )
+            format!(r#"<div class="inline-body">{content}</div>"#)
         }
         None => String::new(),
     };
@@ -683,7 +695,7 @@ mod tests {
         let links = LinkState {
             toggled: Some(&open),
             filters: Some(&filters),
-            bodies: None,
+            ..LinkState::default()
         };
         let (dom, rows) = group_body(&acf, &reg, "x", None, &links, "out:stitches").unwrap();
         assert_eq!(dom, group_dom_id("out:stitches"));
