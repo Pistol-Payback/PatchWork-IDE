@@ -14,6 +14,7 @@ pub mod details;
 pub mod editor;
 pub mod explorer;
 pub mod files;
+pub mod icons;
 pub mod isolation;
 pub mod panels;
 pub mod runs;

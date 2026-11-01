@@ -38,9 +38,10 @@ pub struct TabView {
 /// one tab per open file. `active`: the active code tab, `None` = the render window.
 pub fn tabs(render_label: Option<&str>, tabs: &[TabView], active: Option<&Path>) -> String {
     let mut html = format!(
-        r#"<button class="doc-tab render{}" title="Render window — drag out for its own window" data-tab-path="" {}><span class="doc-ic">◇</span><span class="doc-name">{}</span></button>"#,
+        r#"<button class="doc-tab render{}" title="Render window — drag out for its own window" data-tab-path="" {}><span class="doc-ic">{}</span><span class="doc-name">{}</span></button>"#,
         if active.is_none() { " active" } else { "" },
         cmd("activate_tab", json!({ "path": null })),
+        crate::icons::icon(crate::icons::Icon::Graph, 14),
         esc(render_label.unwrap_or("Render")),
     );
     for t in tabs {

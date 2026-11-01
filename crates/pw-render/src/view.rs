@@ -264,6 +264,8 @@ pub struct Highlight<'a> {
     pub activity: Option<&'a ActivityView>,
     /// Nodes whose run evidence is stale (their code changed after the run): halos are greyed.
     pub stale: Option<&'a std::collections::HashSet<String>>,
+    /// Stitches blocked for isolated testing: their edges are red.
+    pub blocked: Option<&'a std::collections::HashSet<String>>,
 }
 
 /// How long a change pulses, then how long its heat fades (seconds).
@@ -292,9 +294,16 @@ pub struct ActivityView {
 }
 
 /// Seconds a ripple takes to cross one call step (a Stitch) of the blast radius.
-pub const RIPPLE_STEP: f32 = 0.35;
-/// Seconds a pulse takes to fill a node from its centre.
-const FILL_SECONDS: f32 = 0.5;
+pub const RIPPLE_STEP: f32 = 0.6;
+/// Seconds a node's burst takes: a core flash and sparks flying from the centre to the rim.
+const BURST_SECONDS: f32 = 0.45;
+/// Seconds the shock glow takes to spread out from the rim once the sparks hit it.
+const SHOCK_SECONDS: f32 = 0.6;
+/// Sparks in a node's burst, and particles in a Stitch's stream.
+const SPARKS: usize = 14;
+const PARTICLES: usize = 7;
+/// Seconds between particles of a stream.
+const PARTICLE_GAP: f32 = 0.06;
 
 /// A block's run status as the window shows it (its subtree's roll-up).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,21 +325,35 @@ pub struct IslandView {
     pub outbound: std::collections::HashSet<String>,
 }
 
-/// Nif Kit tokens (`tokens.css`) as linear-free sRGB floats.
+/// The app's tokens (`apps/desktop/dist/style.css`, from Nif Kit's `tokens.css`) as sRGB
+/// floats. Nodes and plain edges are monochrome — charcoal and cream; colour is kept for what
+/// needs it: the selected System's calls (received green, made orange, both ways cream),
+/// blocked Stitches (red), live activity (violet, orange) and run status (red and yellow icons).
 pub mod palette {
     pub const CREAM: [f32; 4] = [0.910, 0.847, 0.765, 1.0];
-    pub const BLUE: [f32; 4] = [0.482, 0.729, 0.941, 1.0];
-    pub const YELLOW: [f32; 4] = [0.969, 0.816, 0.427, 1.0];
-    /// Warnings (status icon and count).
-    pub const ORANGE: [f32; 4] = [1.0, 0.6, 0.22, 1.0];
     pub const CHARCOAL: [f32; 4] = [0.161, 0.161, 0.180, 1.0];
+    /// Node fill: `--surface-raised` (charcoal lifted 8% toward white).
+    pub const NODE: [f32; 4] = [0.228, 0.228, 0.246, 1.0];
+    /// Hovered node fill: charcoal lifted 16%.
+    pub const NODE_HOVER: [f32; 4] = [0.295, 0.295, 0.311, 1.0];
+    /// Dim text and outlines: cream at 70% (`--text-dim`).
+    pub const DIM: [f32; 4] = [0.910, 0.847, 0.765, 0.7];
     pub const EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.32];
-    /// Inbound crossings (entry points): Nif Kit green.
-    pub const GREEN: [f32; 4] = [0.482, 0.914, 0.671, 1.0];
-    /// Outbound crossings (dependencies): Nif Kit red.
+    /// Errors (`--color-red`): status icons, and Stitches blocked for isolated testing.
     pub const RED: [f32; 4] = [0.953, 0.455, 0.416, 1.0];
+    /// Calls the selected System receives (`--color-green`).
+    pub const GREEN: [f32; 4] = [0.482, 0.914, 0.671, 1.0];
+    /// The selected node: the incoming green, a deeper shade.
+    pub const SELECTED: [f32; 4] = [0.31, 0.6, 0.44, 1.0];
+    /// Calls the selected System makes.
+    pub const ORANGE: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
+    /// Calls both ways between the selected System and a neighbour: cream, a shade darker
+    /// than a selected node, so the line still reads as a line.
+    pub const TWO_WAY: [f32; 4] = [0.82, 0.762, 0.689, 1.0];
+    /// Warnings (`--color-yellow`): status icons.
+    pub const YELLOW: [f32; 4] = [0.969, 0.816, 0.427, 1.0];
     pub const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
-    /// Live activity: code changed (violet) and a Stitch's boundary changed (orange).
+    /// Live activity: code changed (violet) and a Stitch's own symbol changed shape (orange).
     pub const CHANGE: [f32; 4] = [0.78, 0.58, 1.0, 1.0];
     pub const BOUNDARY: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
 }
@@ -383,6 +406,65 @@ fn flow(
     out
 }
 
+/// Lucide's `triangle-alert` outline on its 24-unit grid, its rounded corners traced through
+/// short segments (path `m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0
+/// 1.73-3`).
+const TRIANGLE_ALERT: &[(f32, f32)] = &[
+    (21.73, 18.0),
+    (13.73, 4.0),
+    (12.9, 3.15),
+    (12.0, 2.9),
+    (11.1, 3.15),
+    (10.25, 4.0),
+    (2.25, 18.0),
+    (2.1, 19.2),
+    (2.6, 20.3),
+    (4.0, 21.0),
+    (20.0, 21.0),
+    (21.4, 20.3),
+    (21.9, 19.2),
+    (21.73, 18.0),
+];
+
+/// Stroke an icon drawn on Lucide's 24-unit grid, `size` px wide, centred on screen point
+/// `centre`: `path` is a polyline, `dots` are round dots; the stroke is Lucide's 2 units with
+/// round joins and caps, as the HTML icons draw it.
+fn glyph(
+    prims: &mut Vec<Prim>,
+    centre: [f32; 2],
+    size: f32,
+    path: &[(f32, f32)],
+    dots: &[(f32, f32)],
+    color: [f32; 4],
+    cam: Camera,
+) {
+    let k = size / 24.0;
+    let w = (2.0 * k).max(1.25);
+    // A soft drop shadow first (offset down-right, a little wider), then the icon over it.
+    let shadow = [0.0, 0.0, 0.0, 0.6 * color[3]];
+    for (dx, dy, extra, c) in [(1.0, 1.5, 1.0, shadow), (0.0, 0.0, 0.0, color)] {
+        let at = |(x, y): (f32, f32)| {
+            cam.to_world([
+                centre[0] + (x - 12.0) * k + dx,
+                centre[1] + (y - 12.0) * k + dy,
+            ])
+        };
+        for pair in path.windows(2) {
+            prims.push(Prim::line(at(pair[0]), at(pair[1]), w + extra, c));
+        }
+        for &pt in path.iter().chain(dots) {
+            prims.push(Prim::circle(at(pt), (w + extra) * 0.5, c));
+        }
+    }
+}
+
+/// An arrowhead's colour: its line's, a shade lighter (mixed 40% toward white), so arrows read
+/// apart from the line they sit on; `alpha` as given.
+fn arrow_shade(c: [f32; 4], alpha: f32) -> [f32; 4] {
+    let l = |x: f32| x + (1.0 - x) * 0.4;
+    [l(c[0]), l(c[1]), l(c[2]), alpha]
+}
+
 /// Build the frame: edges, direction markers, nodes, labels.
 pub fn frame(
     scene: &Scene,
@@ -409,12 +491,31 @@ pub fn frame(
         let outside = hl
             .island
             .is_some_and(|i| !i.members.contains(&e.from) && !i.members.contains(&e.to));
-        let color = if selected {
-            YELLOW
-        } else if hovered {
-            CREAM
-        } else if outbound {
+        // A blocked Stitch is red wherever it is drawn. Otherwise selection and hover are
+        // cream, and for the selected System: calls it receives green, calls it makes orange,
+        // calls both ways with a neighbour cream — arrowheads flowing the same way.
+        let blocked = hl
+            .blocked
+            .is_some_and(|b| e.blocks.iter().any(|x| b.contains(x)));
+        let reverse_crossing = scene.edges.iter().any(|o| {
+            o.from == e.to
+                && o.to == e.from
+                && hl.island.is_some_and(|i| {
+                    o.blocks
+                        .iter()
+                        .any(|x| i.inbound.contains(x) || i.outbound.contains(x))
+                })
+        });
+        let color = if blocked {
             RED
+        } else if selected {
+            CREAM
+        } else if hovered {
+            DIM
+        } else if (inbound || outbound) && reverse_crossing {
+            TWO_WAY
+        } else if outbound {
+            ORANGE
         } else if inbound {
             GREEN
         } else if outside {
@@ -424,7 +525,7 @@ pub fn frame(
         };
         let width = if selected || hovered {
             3.0
-        } else if inbound || outbound {
+        } else if inbound || outbound || blocked {
             2.5
         } else {
             1.5
@@ -459,21 +560,38 @@ pub fn frame(
             if heat > 0.0 {
                 prims.push(Prim::line(p, q, width + 1.5, [c[0], c[1], c[2], heat]));
             }
-            let k = (age - delay) / RIPPLE_STEP;
-            if (0.0..=1.0).contains(&k) {
-                let at = |f: f32| Point {
-                    x: q.x + (p.x - q.x) * f,
-                    y: q.y + (p.y - q.y) * f,
+            // A stream of particles leaves the owner's rim and runs to the caller's, each shrinking
+            // and fading as it goes; they die on impact (where the caller's own burst begins).
+            let (sp, sq) = (cam.to_screen(p), cam.to_screen(q));
+            let (dx, dy) = (sp[0] - sq[0], sp[1] - sq[1]);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let (ux, uy) = (dx / len, dy / len);
+            let (r0, r1) = (rim(b), rim(a));
+            let span = (len - r0 - r1).max(0.0);
+            for j in 0..PARTICLES {
+                let k = (age - delay - j as f32 * PARTICLE_GAP) / RIPPLE_STEP;
+                if !(0.0..=1.0).contains(&k) {
+                    continue;
+                }
+                // Each particle wobbles a little off the line, differently per particle.
+                let wob = ((j as f32 * 2.4 + k * 9.0).sin()) * 3.0 * (1.0 - k);
+                let at = |f: f32| {
+                    let d = r0 + span * f;
+                    cam.to_world([sq[0] + ux * d - uy * wob, sq[1] + uy * d + ux * wob])
                 };
-                let a = strength * (1.0 - 0.4 * k);
+                let decay = 1.0 - k;
+                let a = strength * (0.35 + 0.65 * decay);
                 prims.push(Prim::line(
-                    at((k - 0.15).max(0.0)),
+                    at((k - 0.07).max(0.0)),
                     at(k),
-                    width + 2.5,
-                    [c[0], c[1], c[2], 0.5 * a],
+                    (4.0 * decay).max(1.0),
+                    [c[0], c[1], c[2], 0.45 * a],
                 ));
-                prims.push(Prim::circle(at(k), 7.0, [c[0], c[1], c[2], 0.35 * a]));
-                prims.push(Prim::circle(at(k), 3.5, [c[0], c[1], c[2], 0.95 * a]));
+                prims.push(Prim::circle(
+                    at(k),
+                    2.0 + 3.5 * decay,
+                    [c[0], c[1], c[2], 0.95 * a],
+                ));
             }
         }
         // Direction marker just outside the target node.
@@ -491,7 +609,7 @@ pub fn frame(
                 sq,
                 (rim(a), rim(b)),
                 hl.time,
-                [color[0], color[1], color[2], FLOW_ALPHA],
+                arrow_shade(color, FLOW_ALPHA),
                 cam,
             ));
         }
@@ -505,11 +623,12 @@ pub fn frame(
                 y: p.y + (q.y - p.y) * t,
             }
         };
+        // The end arrowhead is as strong as its edge (a faint edge gets a faint tip).
         prims.push(Prim::arrow(
             along(rim(b) + 4.0 + 9.0),
             along(rim(b) + 4.0),
             4.5,
-            [color[0], color[1], color[2], 1.0],
+            arrow_shade(color, (color[3] * 1.6).min(1.0)),
         ));
         if e.blocks.len() > 1 {
             let mid = cam.to_screen(Point {
@@ -555,25 +674,9 @@ pub fn frame(
                 c
             }
         };
-        if n.enterable {
-            prims.push(Prim::circle(
-                p,
-                r + 3.0,
-                fade(if selected { YELLOW } else { CREAM }),
-            ));
-            prims.push(Prim::circle(p, r + 1.5, [0.0, 0.0, 0.0, 1.0]));
-        }
-        let fill = if selected {
-            YELLOW
-        } else if hovered {
-            [0.62, 0.81, 0.97, 1.0]
-        } else {
-            BLUE
-        };
-        prims.push(Prim::circle(p, r, fade(fill)));
-        // Live activity: the node fills with the change's colour from its centre, then keeps a
-        // tint that fades; nodes in the blast radius do the same, fainter, once the ripple
-        // reaches them.
+        // Live activity: a changed node bursts (a core flash and sparks flying out to its rim),
+        // the shock spreads out from the rim, and the node keeps a tint that fades. Nodes in the
+        // blast radius burst the same way, fainter, when the particles reach them.
         let lit = hl.activity.and_then(|v| match v.nodes.get(&n.id) {
             Some(&(age, kind)) => Some((age, age, kind, 1.0f32)),
             None => v
@@ -582,6 +685,53 @@ pub fn frame(
                 .filter(|(age, delay)| age >= delay)
                 .map(|&(age, delay)| (age, age - delay, Pulse::Change, 0.6f32)),
         });
+        if let Some((_, since, kind, strength)) = lit {
+            let c = if kind == Pulse::Boundary {
+                BOUNDARY
+            } else {
+                CHANGE
+            };
+            let k = (since - BURST_SECONDS * 0.8) / SHOCK_SECONDS;
+            if (0.0..1.0).contains(&k) {
+                let a = 0.7 * strength * (1.0 - k) * (1.0 - k);
+                prims.push(Prim::circle(
+                    p,
+                    r + 4.0 + 22.0 * k,
+                    fade([c[0], c[1], c[2], a * 0.5]),
+                ));
+                prims.push(Prim::circle(
+                    p,
+                    r + 2.0 + 10.0 * k,
+                    fade([c[0], c[1], c[2], a]),
+                ));
+            }
+        }
+        // Charcoal with a cream outline; containers get a second, fainter outline.
+        if n.enterable {
+            prims.push(Prim::circle(
+                p,
+                r + 4.0,
+                fade([CREAM[0], CREAM[1], CREAM[2], 0.35]),
+            ));
+            prims.push(Prim::circle(p, r + 3.0, [0.0, 0.0, 0.0, 1.0]));
+        }
+        // The selected node takes the incoming colour, a deeper shade of it.
+        let outline = if selected {
+            GREEN
+        } else if hovered {
+            CREAM
+        } else {
+            DIM
+        };
+        prims.push(Prim::circle(p, r + 1.5, fade(outline)));
+        let fill = if selected {
+            SELECTED
+        } else if hovered {
+            NODE_HOVER
+        } else {
+            NODE
+        };
+        prims.push(Prim::circle(p, r, fade(fill)));
         if let Some((age, since, kind, strength)) = lit {
             let c = if kind == Pulse::Boundary {
                 BOUNDARY
@@ -592,46 +742,52 @@ pub fn frame(
             if tint > 0.0 {
                 prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], tint])));
             }
-            if since < FILL_SECONDS {
-                let k = since / FILL_SECONDS;
+            if since < BURST_SECONDS {
+                // Core flash, swelling to fill the node.
+                let k = since / BURST_SECONDS;
+                let core = r * (0.3 + 0.7 * k);
                 prims.push(Prim::circle(
                     p,
-                    r * k,
+                    core,
                     fade([c[0], c[1], c[2], 0.95 * strength]),
                 ));
+                // Sparks flying from the centre to the rim, turning slightly as they go.
+                let s = cam.to_screen(p);
+                for j in 0..SPARKS {
+                    let ang = j as f32 * std::f32::consts::TAU / SPARKS as f32 + k * 0.6;
+                    let d = r * (0.2 + 0.85 * k);
+                    let at = cam.to_world([s[0] + ang.cos() * d, s[1] + ang.sin() * d]);
+                    let size = (2.8 * (1.0 - 0.5 * k)).max(1.0);
+                    prims.push(Prim::circle(at, size, fade([c[0], c[1], c[2], strength])));
+                }
             } else if since < PULSE_SECONDS {
-                let k = (since - FILL_SECONDS) / (PULSE_SECONDS - FILL_SECONDS);
+                // Then the flash settles into the tint.
+                let k = (since - BURST_SECONDS) / (PULSE_SECONDS - BURST_SECONDS);
                 let a = 0.95 * strength * (1.0 - k);
                 prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], a])));
             }
         }
         let s = cam.to_screen(p);
-        // Run status as an icon in the bubble: a warning triangle (orange: warnings, red:
-        // errors) or a tick (evidence, no problems); greyed when stale.
-        let h = r * 1.1;
-        let at = |dx: f32, dy: f32| cam.to_world([s[0] + dx * h, s[1] + dy * h]);
-        let ink = fade([0.07, 0.07, 0.09, 1.0]);
+        // Run status as an icon in the bubble — the same icons as the rest of the app
+        // (`pw_ui::icons`): Lucide's `triangle-alert` in the red (errors) or yellow (warnings)
+        // token, or its `check` (evidence, no problems); greyed when stale.
+        let icon =
+            |path: &[(f32, f32)], dots: &[(f32, f32)], c: [f32; 4], prims: &mut Vec<Prim>| {
+                glyph(prims, s, r * 0.9, path, dots, fade(c), cam);
+            };
         match status {
             Some(Status::Error(_)) | Some(Status::Warning(_)) => {
                 let c = grey(if matches!(status, Some(Status::Error(_))) {
                     RED
                 } else {
-                    ORANGE
+                    YELLOW
                 });
-                prims.push(Prim::arrow(at(0.0, 0.42), at(0.0, -0.5), h * 0.55, fade(c)));
-                prims.push(Prim::line(
-                    at(0.0, -0.22),
-                    at(0.0, 0.13),
-                    (h * 0.13).max(1.5),
-                    ink,
-                ));
-                prims.push(Prim::circle(at(0.0, 0.28), (h * 0.075).max(1.0), ink));
+                icon(TRIANGLE_ALERT, &[], c, &mut prims);
+                icon(&[(12.0, 9.0), (12.0, 13.0)], &[(12.0, 17.0)], c, &mut prims);
             }
             Some(Status::Ok) => {
-                let c = fade(grey(GREEN));
-                let w = (h * 0.14).max(1.5);
-                prims.push(Prim::line(at(-0.3, 0.0), at(-0.08, 0.22), w, c));
-                prims.push(Prim::line(at(-0.08, 0.22), at(0.32, -0.22), w, c));
+                let c = grey(DIM);
+                icon(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)], &[], c, &mut prims);
             }
             None => {}
         }
@@ -652,7 +808,7 @@ pub fn frame(
             }
             Some(Status::Warning(n)) => Some((
                 format!("{n} warning{}", if n == 1 { "" } else { "s" }),
-                ORANGE,
+                YELLOW,
             )),
             _ => None,
         };
@@ -791,7 +947,13 @@ mod tests {
             ..Highlight::default()
         };
         let out = chevrons(&s, &boundary);
-        assert!(!out.is_empty() && out.iter().all(|l| l.color[0] == palette::RED[0]));
+        assert!(
+            !out.is_empty()
+                && out
+                    .iter()
+                    .all(|l| l.color[..3] == arrow_shade(palette::ORANGE, 1.0)[..3]),
+            "an outbound crossing flows in a lighter orange than its line"
+        );
 
         // Stitches both ways between a and b: no single direction, no flow.
         let mut both = s.clone();
@@ -817,11 +979,35 @@ mod tests {
             ..Highlight::default()
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
-        let triangle = |c: [f32; 4]| prims.iter().find(|p| p.kind == 3 && p.color == c);
-        let red = triangle(palette::RED).expect("a red warning icon on a");
-        let orange = triangle(palette::ORANGE).expect("an orange warning icon on b");
-        // Centred in their bubbles: the icon's axis runs through the node's centre.
-        assert!((red.a[0] - pos[0].x).abs() < 0.01 && (orange.a[0] - pos[1].x).abs() < 0.01);
+        // The warning icon is Lucide's triangle-alert, stroked in the status colour: its
+        // strokes' horizontal extent is centred on the node.
+        let centre = |c: [f32; 4]| {
+            let xs: Vec<f32> = prims
+                .iter()
+                .filter(|p| p.kind == 1 && p.color == c)
+                .flat_map(|p| [p.a[0], p.b[0]])
+                .collect();
+            assert!(xs.len() >= 12, "an outlined triangle and its mark");
+            let (lo, hi) = xs
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+            (lo + hi) / 2.0
+        };
+        let world = 1.0 / cam.scale;
+        assert!(
+            (centre(palette::RED) - pos[0].x).abs() < world,
+            "red on a, centred"
+        );
+        assert!(
+            (centre(palette::YELLOW) - pos[1].x).abs() < world,
+            "yellow on b, centred"
+        );
+        assert!(
+            !prims
+                .iter()
+                .any(|p| p.kind == 3 && (p.color == palette::RED || p.color == palette::YELLOW)),
+            "not a filled triangle"
+        );
         // No status rings: nothing red is a circle larger than the node.
         let r = node_radius(cam);
         assert!(!prims
@@ -840,6 +1026,46 @@ mod tests {
             hit_test(&s, &pos, cam, [b[0] + r * 0.5, b[1]]),
             Some(Hit::Node(1))
         );
+    }
+
+    #[test]
+    fn a_selected_node_keeps_its_status_icon_readable() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let mut status = StatusView::new();
+        status.insert("a".into(), Status::Warning(1));
+        let hl = Highlight {
+            status: Some(&status),
+            selected: Some("a"),
+            ..Highlight::default()
+        };
+        let (prims, labels) = frame(&s, &pos, cam, &hl);
+        let at_a = |p: &&Prim| p.kind == 0 && p.a == [pos[0].x, pos[0].y];
+        // The selected node takes a deeper shade of the incoming green.
+        let fill = prims
+            .iter()
+            .position(|p| at_a(&p) && p.color == palette::SELECTED)
+            .expect("a green-shaded selected node");
+        assert!(!prims
+            .iter()
+            .any(|p| at_a(&p) && p.color == palette::CHARCOAL));
+        // The icon pops by a drop shadow drawn under it, not a disc.
+        let shadow = prims
+            .iter()
+            .position(|p| p.kind == 1 && p.color[..3] == [0.0, 0.0, 0.0] && p.color[3] > 0.3)
+            .expect("a drop shadow");
+        let icon = prims
+            .iter()
+            .position(|p| p.kind == 1 && p.color == palette::YELLOW)
+            .expect("the yellow warning icon");
+        assert!(
+            fill < shadow && shadow < icon,
+            "fill, then shadow, then icon"
+        );
+        // The count is in the icon's colour.
+        assert!(labels
+            .iter()
+            .any(|l| l.text == "1 warning" && l.color == palette::YELLOW));
     }
 
     #[test]
@@ -930,28 +1156,67 @@ mod tests {
             v.reach_nodes.insert("a".into(), (age, RIPPLE_STEP));
             v
         };
-        let dots = |v: &ActivityView| -> Vec<Prim> {
+        let prims = |v: &ActivityView| -> Vec<Prim> {
             let hl = Highlight {
                 activity: Some(v),
                 ..Highlight::default()
             };
-            frame(&s, &pos, cam, &hl)
-                .0
-                .into_iter()
-                .filter(|p| p.kind == 0 && p.size == 3.5 && p.color[..3] == palette::CHANGE[..3])
+            frame(&s, &pos, cam, &hl).0
+        };
+        let lit = |p: &&Prim| p.kind == 0 && p.color[..3] == palette::CHANGE[..3];
+        // Particles: change-coloured dots between the two rims.
+        let (sa, sb) = (cam.to_screen(pos[0]), cam.to_screen(pos[1]));
+        let (ra, rb) = (radius_of(&s.nodes[0], cam), radius_of(&s.nodes[1], cam));
+        let particles = |v: &ActivityView| -> Vec<f32> {
+            prims(v)
+                .iter()
+                .filter(lit)
+                .map(|p| {
+                    cam.to_screen(Point {
+                        x: p.a[0],
+                        y: p.a[1],
+                    })[0]
+                })
+                .filter(|x| *x > sa[0] + ra + 0.5 && *x < sb[0] - rb - 0.5)
                 .collect()
         };
-        let early = dots(&at(0.05));
-        let later = dots(&at(0.3));
-        assert_eq!((early.len(), later.len()), (1, 1), "one wave on the edge");
+        let lead = |xs: &[f32]| xs.iter().copied().fold(f32::MAX, f32::min);
+        let early = particles(&at(0.05));
+        let later = particles(&at(0.3));
         assert!(
-            later[0].a[0] < early[0].a[0],
-            "it travels from b (right) towards a (left)"
+            !early.is_empty() && later.len() > early.len(),
+            "a stream of particles"
         );
         assert!(
-            dots(&at(RIPPLE_STEP + 0.1)).is_empty(),
-            "then it has arrived"
+            lead(&later) < lead(&early),
+            "travelling from b (right) towards a (left)"
         );
+        let gone = RIPPLE_STEP + PARTICLES as f32 * PARTICLE_GAP + 0.05;
+        assert!(particles(&at(gone)).is_empty(), "they die on impact");
+        // b bursts: sparks inside its rim, then a shock glow beyond it.
+        let around_b = |v: &ActivityView| -> Vec<Prim> {
+            prims(v)
+                .iter()
+                .filter(lit)
+                .filter(|p| {
+                    let q = cam.to_screen(Point {
+                        x: p.a[0],
+                        y: p.a[1],
+                    });
+                    ((q[0] - sb[0]).powi(2) + (q[1] - sb[1]).powi(2)).sqrt() > 1.0
+                        && ((q[0] - sb[0]).powi(2) + (q[1] - sb[1]).powi(2)).sqrt() <= rb
+                })
+                .cloned()
+                .collect()
+        };
+        assert!(around_b(&at(0.2)).len() >= SPARKS, "sparks fly to the rim");
+        let shock = prims(&at(BURST_SECONDS * 0.8 + 0.1)).into_iter().any(|p| {
+            p.kind == 0
+                && p.a == [pos[1].x, pos[1].y]
+                && p.size > rb + 2.0
+                && p.color[..3] == palette::CHANGE[..3]
+        });
+        assert!(shock, "the shock spreads out from b's rim");
         // a fills only once the wave arrives.
         let a_lit = |v: &ActivityView| {
             let hl = Highlight {
@@ -979,7 +1244,7 @@ mod tests {
                 .unwrap()
                 .color
         };
-        assert_eq!(fill(0), palette::BLUE);
+        assert_eq!(fill(0), palette::NODE);
         assert!(fill(1)[3] < 0.5, "outside fill fades");
         assert!(labels.iter().any(|l| l.text == "b" && l.color[3] < 1.0));
     }
@@ -1020,11 +1285,78 @@ mod tests {
                 time: 0.0,
                 activity: None,
                 stale: None,
+                blocked: None,
             },
         );
         assert_eq!(prims[0].kind, 1);
-        assert_eq!(prims[0].color, palette::YELLOW);
+        assert_eq!(
+            prims[0].color,
+            palette::CREAM,
+            "the selected Stitch's edge is cream"
+        );
         assert!(labels.iter().any(|l| l.text == "×2"));
+    }
+
+    #[test]
+    fn inbound_crossings_take_the_selected_colour_and_faint_edges_get_faint_tips() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        // b owns the Stitch a calls: for an island of b, the edge is inbound.
+        let island = IslandView {
+            members: ["b".to_owned()].into(),
+            inbound: ["s1".to_owned()].into(),
+            outbound: Default::default(),
+        };
+        let hl = Highlight {
+            island: Some(&island),
+            ..Highlight::default()
+        };
+        let (prims, _) = frame(&s, &pos, cam, &hl);
+        assert_eq!(prims[0].color, palette::GREEN, "calls received are green");
+        let tip = prims
+            .iter()
+            .find(|p| p.kind == 3)
+            .expect("its end arrowhead");
+        assert!(
+            tip.color[..3] != palette::GREEN[..3] && tip.color[0] > palette::GREEN[0],
+            "arrowheads are a lighter shade than their line"
+        );
+        // Blocked Stitches are red, even on the selected System's boundary.
+        let blocked: std::collections::HashSet<String> = ["s2".to_owned()].into();
+        let hl = Highlight {
+            island: Some(&island),
+            blocked: Some(&blocked),
+            ..Highlight::default()
+        };
+        let (prims, _) = frame(&s, &pos, cam, &hl);
+        assert_eq!(prims[0].color, palette::RED, "a blocked Stitch is red");
+        // Calls both ways with a neighbour: cream, not the selected node's own cream.
+        let mut both = s.clone();
+        both.edges.push(crate::scene::SceneEdge {
+            from: "b".into(),
+            to: "a".into(),
+            blocks: vec!["s3".into()],
+            link: None,
+        });
+        let island2 = IslandView {
+            members: ["b".to_owned()].into(),
+            inbound: ["s1".to_owned()].into(),
+            outbound: ["s3".to_owned()].into(),
+        };
+        let hl = Highlight {
+            island: Some(&island2),
+            ..Highlight::default()
+        };
+        let (prims, _) = frame(&both, &pos, cam, &hl);
+        assert_eq!(prims[0].color, palette::TWO_WAY);
+        assert_ne!(palette::TWO_WAY, palette::CREAM);
+        // A plain (faint) edge's end arrowhead is faint too, not solid white.
+        let (plain, _) = frame(&s, &pos, cam, &Highlight::default());
+        let tip = plain
+            .iter()
+            .find(|p| p.kind == 3)
+            .expect("an end arrowhead");
+        assert!(tip.color[3] < 0.6, "{:?}", tip.color);
     }
 
     #[test]
@@ -1046,18 +1378,29 @@ mod tests {
             time: 0.0,
             activity: None,
             stale: None,
+            blocked: None,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(
-            prims[0].color,
-            palette::RED,
-            "edge carrying an outbound crossing"
+            (prims[0].color, prims[0].size),
+            (palette::ORANGE, 2.5),
+            "an edge carrying an outbound crossing is orange"
         );
         let nodes: Vec<_> = prims
             .iter()
             .filter(|p| p.kind == 0 && p.size > 5.0)
             .collect();
-        assert_eq!(nodes[0].color, palette::YELLOW, "selected island root");
-        assert!(nodes[1].color[3] < 0.5, "node outside the island is dimmed");
+        assert_eq!(
+            nodes[0].color,
+            palette::GREEN,
+            "selected island root: green outline"
+        );
+        assert!(
+            nodes
+                .iter()
+                .filter(|p| p.a == [pos[1].x, pos[1].y])
+                .all(|p| p.color[3] < 0.5),
+            "node outside the island is dimmed"
+        );
     }
 }

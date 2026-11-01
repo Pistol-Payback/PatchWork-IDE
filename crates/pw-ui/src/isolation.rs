@@ -11,6 +11,7 @@ use pw_isolate::session::{Session, POLICIES};
 use pw_isolate::{Crossing, IslandPlan, Mode, Plan};
 use serde_json::json;
 
+use crate::icons::{icon, Icon};
 use crate::{cmd, esc, label};
 
 fn name<'a>(acf: &'a ConceptFile, id: &'a str) -> &'a str {
@@ -48,9 +49,10 @@ fn sessions_section(acf: &ConceptFile, s: &SessionPanel) -> String {
         .map(|x| {
             let systems: Vec<String> = x.selects.iter().map(|id| esc(name(acf, id))).collect();
             format!(
-                r#"<div class="rel-row{}"><button class="link" {}><span class="link-ic">▶</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} · {} polic{} · {}</span></div></div>"#,
+                r#"<div class="rel-row{}"><button class="link" {}><span class="link-ic">{}</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} · {} polic{} · {}</span></div></div>"#,
                 if s.active == Some(x.id.as_str()) { " iso-active" } else { "" },
                 cmd("load_session", json!({ "id": x.id })),
+                icon(Icon::Play, 14),
                 esc(&x.name),
                 systems.join(" + "),
                 x.policies.len(),
@@ -129,7 +131,8 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
     );
     for u in &c.undeclared {
         body.push_str(&format!(
-            r#"<div class="rel-row iso-unknown"><span class="link-ic">⚠</span><span class="end">Undeclared: <code>{}</code> → <code>{}</code> ({} → <b>{}</b>), no Stitch</span></div>"#,
+            r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">Undeclared: <code>{}</code> → <code>{}</code> ({} → <b>{}</b>), no Stitch</span></div>"#,
+            icon(Icon::Warning, 14),
             esc(&u.from_crate),
             esc(&u.to_crate),
             esc(name(acf, &u.consumer)),
@@ -155,8 +158,9 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             None => r#"<b class="iso-warn">unmapped</b>"#.to_owned(),
         };
         body.push_str(&format!(
-            r#"<div class="rel-row{}"><span class="link-ic">⇤</span><span class="end">External: {} → {target} · <code>{}</code> · manifest</span></div>"#,
+            r#"<div class="rel-row{}"><span class="link-ic">{}</span><span class="end">External: {} → {target} · <code>{}</code> · manifest</span></div>"#,
             if external.is_none() { " iso-unknown" } else { "" },
+            icon(Icon::Outbound, 14),
             esc(name(acf, consumer)),
             esc(&packages.join(", ")),
         ));
@@ -193,19 +197,19 @@ fn island(
             "Inbound · entry points",
             "iso-in",
             i.inbound.len(),
-            &crossing_rows(acf, &i.inbound, "⇥", Some(policies))
+            &crossing_rows(acf, &i.inbound, &icon(Icon::Inbound, 14), Some(policies))
         ),
         section(
             "Outbound · dependencies",
             "iso-out",
             i.outbound.len(),
-            &crossing_rows(acf, &i.outbound, "⇤", Some(policies))
+            &crossing_rows(acf, &i.outbound, &icon(Icon::Outbound, 14), Some(policies))
         ),
         section(
             "Internal",
             "",
             i.internal.len(),
-            &crossing_rows(acf, &i.internal, "⇄", None)
+            &crossing_rows(acf, &i.internal, &icon(Icon::Link, 14), None)
         ),
     )
 }

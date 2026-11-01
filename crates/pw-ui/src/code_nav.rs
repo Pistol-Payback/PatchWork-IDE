@@ -106,8 +106,9 @@ pub fn calls_tab(
         es.iter()
             .map(|e| {
                 format!(
-                    r#"<div class="call-entry"><button class="link call-name" {}><span class="link-ic">⇢</span><span class="link-name">{}</span></button>{}</div>"#,
+                    r#"<div class="call-entry"><button class="link call-name" {}><span class="link-ic">{}</span><span class="link-name">{}</span></button>{}</div>"#,
                     cmd("select_block", json!({ "id": e.id })),
+                    crate::icons::icon(crate::icons::Icon::Call, 14),
                     esc(&e.name),
                     e.code
                 )

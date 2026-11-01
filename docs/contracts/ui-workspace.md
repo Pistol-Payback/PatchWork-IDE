@@ -24,6 +24,11 @@ custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlig
 ## Framework
 
 - Tauri 2 desktop shell; same UI mountable in a browser build later.
+- **Icons** are Nif Kit's: inline SVG on a 24-unit grid, stroked in `currentColor` (rail and
+  toolbars 20 px at 1.5, inline 14–16 px at 2), from Nif Kit's own geometry and Lucide 0.556.0
+  (ISC, `docs/references/lucide-license.txt`), all in `pw_ui::icons`. Unicode glyphs are not
+  used as icons (only tree chevrons and the unsaved dot, as in Nif Kit). The render window draws
+  its status icons from the same Lucide paths (`triangle-alert`, `check`).
 - **Native Rust first (ADR 0004).** Rust generates every HTML fragment (Concept Tree rows,
   Block Details, panes), computes filtering and layout, and draws the render window through
   wgpu. TypeScript is a thin shell: the Tauri bridge, swapping Rust-made fragments into the DOM
@@ -105,18 +110,29 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - The desktop watches the primary root's code ([live activity](../design/live-activity.md)).
   When an edit settles — by a person, an agent or git — only the changed crates are re-read; the
   code mapping and Problems refresh, and what changed is attributed to Systems and Stitches.
-- The render window fills each node that contains a touched System with the change's colour,
-  growing from the node's centre (0.5 s), then keeps a tint that fades over two minutes. Violet:
-  code changed; orange: a Stitch's own symbol changed shape, moved or went away.
-- **Blast radius** (ADR 0012): the change then **ripples** outward through the Systems its
-  callers reach, one call step every 0.35 s: a wave runs along each Stitch from its owner end to
-  its caller end, and each reached node fills (fainter than the changed ones) when the wave
-  arrives; the edges keep a faint glow. The status bar adds "could affect …".
+- Each node that contains a touched System **bursts**: a core flash swells and sparks fly from
+  its centre to its rim (0.45 s), a shock glow spreads out from the rim, and the node keeps a
+  tint that fades over two minutes — violet for code changes, orange when a Stitch's own symbol
+  changed shape, moved or went away.
+- **Blast radius** (ADR 0012): the change then travels outward through the Systems its callers
+  reach, one call step every 0.6 s: a stream of particles leaves the owner's rim and runs along
+  each Stitch to its caller, shrinking and fading as it goes; on impact the caller bursts in
+  turn (fainter) and the stream goes on, until the last reached Systems. The edges keep a faint
+  glow. The status bar adds "could affect …".
 - Run results for a System whose code changed after the run are **stale**: its status icon greys
   (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
 - Block Details lists the session's changes under the selected block (newest first: change,
   item, System, location that opens the code). The status bar names the Systems that changed
   and counts changes no System owns.
+
+## Blocking a Stitch for isolated testing
+
+- Selecting a Stitch shows **Isolated testing** in Block Details with **Block** / **Unblock**: it
+  sets the Isolation panel session's `block` policy on that Stitch (saved with the session; Run
+  session saves first). Blocked Stitches are red in the render window wherever they are drawn.
+- In a session run's isolated build, a blocked Stitch's real code is not compiled into the
+  island: a stand-in fails at once, the rest of the package builds, and tests that reach it are
+  set aside (reported as "Blocked Stitch reached"), not counted as failures.
 
 ## Groups (ADR 0011)
 
@@ -135,8 +151,10 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   session run also lists its islands (each crate's E1 build: passed, failed, at a stub,
   blocked), non-pass boundary policies with their tier, and its proofs with status.
 - The render window draws the latest run on Systems as an **icon in the bubble** (a status
-  badge, like a "moodle"): a **red** warning triangle and "n errors" for errors, an **orange**
-  one and "n warnings" for warnings, a **green** tick for evidence without problems. A parent
+  badge, like a "moodle"): a warning triangle in the app's **red** token for errors and its
+  **yellow** token for warnings, a cream tick for evidence without problems; the count ("n
+  errors", "n warnings") is in the icon's colour. Icons carry a soft drop shadow so they read on
+  any node colour, including a selected one. A parent
   shows its subtree's totals, so a problem is visible from the top level down. Leaf Systems
   (nothing inside) are drawn smaller than Systems and groups that contain others.
 - **Errors** tab in Block Details (Systems with evidence, and Stitches with findings): status

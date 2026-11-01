@@ -77,14 +77,16 @@ fn find<'a>(acf: &'a ConceptFile, id: &str) -> Option<&'a Block> {
 fn link_value(acf: &ConceptFile, reg: &Registry, id: &str) -> String {
     match find(acf, id) {
         Some(b) => format!(
-            r#"<button class="link" title="{}" {}><span class="link-ic">⇄</span><span class="link-name">{}</span><span class="link-type">{}</span></button>"#,
+            r#"<button class="link" title="{}" {}><span class="link-ic">{}</span><span class="link-name">{}</span><span class="link-type">{}</span></button>"#,
             esc(&b.id),
             cmd("select_block", json!({ "id": b.id })),
+            crate::icons::icon(crate::icons::Icon::Link, 14),
             esc(label(b)),
             esc(type_title(reg, &b.ty))
         ),
         None => format!(
-            r#"<span class="link missing"><span class="link-ic">⇄</span>{} <span class="link-type">missing</span></span>"#,
+            r#"<span class="link missing"><span class="link-ic">{}</span>{} <span class="link-type">missing</span></span>"#,
+            crate::icons::icon(crate::icons::Icon::Link, 14),
             esc(id)
         ),
     }

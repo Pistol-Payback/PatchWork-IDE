@@ -5,7 +5,9 @@
 //!
 //! - `pass` — delegates to the real function;
 //! - `stub` — panics with `PatchWork stub: <stitch> (<symbol>)`, so reaching it is observable;
-//! - `block` — left out.
+//! - `block` — the real function is not compiled into the island: a stand-in fails at once with
+//!   `PatchWork blocked: <stitch> (<symbol>)`, so the rest of the package still builds and the
+//!   host sets aside the tests that reach it.
 //!
 //! Every other function of the dependency is left out too, so code that bypasses the declared
 //! Stitches does not compile: the boundary is enforced at build time. The pack only plans; the
@@ -349,7 +351,7 @@ pub fn build(params: &Value) -> Result<Value, String> {
             let target = entity(&cut, &s.symbol);
             let kind = target.map(|t| t.kind.as_str()).unwrap_or("");
             withheld.retain(|w| w != &s.symbol);
-            if s.policy == "block" {
+            if s.policy == "block" && kind != "fn" {
                 stitches.push(json!({ "id": s.id, "symbol": s.symbol, "policy": "block" }));
                 continue;
             }
@@ -410,6 +412,10 @@ pub fn build(params: &Value) -> Result<Value, String> {
                                 ))
                             )
                         }
+                        ("block", _) => format!(
+                            "unimplemented!({})",
+                            toml_str(&format!("PatchWork blocked: {} ({})", s.id, s.symbol))
+                        ),
                         _ => format!(
                             "unimplemented!({})",
                             toml_str(&format!("PatchWork stub: {} ({})", s.id, s.symbol))

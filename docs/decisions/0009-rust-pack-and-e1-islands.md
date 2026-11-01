@@ -44,7 +44,10 @@ kept distinct.
 5. **E1 isolated builds** (`patchwork island`): one System's package is rebuilt in a projection
    against **facades** of the crates its outbound Stitches reach. A facade re-exports public
    types, traits and constants, and only the declared Stitches' functions under their policy:
-   `pass` (delegate), `stub` (panic with a `PatchWork stub:` marker), `block` (absent). Every other
+   `pass` (delegate), `stub` (panic with a `PatchWork stub:` marker), `block` (since 2026-10-31: a
+   stand-in that fails at once with a `PatchWork blocked:` marker — the real code is not compiled
+   into the island, the rest of the package still builds, and tests that reach it are set aside,
+   not failed; it was "absent", which stopped the whole package from building). Every other
    function is withheld, so a bypass **fails to compile** and is reported at its call site. The
    projection sits at the package's depth below the root (`.patchwork/<package>`) so
    `CARGO_MANIFEST_DIR`-relative tests keep working, and reuses the original `Cargo.lock`.

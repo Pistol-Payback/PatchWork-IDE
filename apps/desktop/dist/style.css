@@ -205,7 +205,12 @@ body[data-center="render"] .editor-root { display: none; }
   margin: 10px; padding: 24px 16px; text-align: center; border-radius: 4px;
   border: 1px dashed color-mix(in srgb, var(--color-white) 22%, transparent);
 }
-.import-icon { font-size: 26px; }
+.import-icon { font-size: 26px; color: var(--text-dim); }
+.import-icon .ic { margin: 0 auto; }
+/* Icons (pw_ui::icons): centred in their controls, inline icons on the text's centre. */
+.ic { display: block; flex: none; }
+.icon-btn, .rail-btn, .tool { display: inline-flex; align-items: center; justify-content: center; }
+.link-ic .ic, .doc-ic .ic, .sev .ic, .run-live .ic { display: inline-block; vertical-align: -2px; }
 .import-title { font-weight: 700; margin: 6px 0; }
 .import-text { color: var(--text-dim); }
 .panel-empty { padding: 14px 12px; color: var(--text-dim); }
@@ -263,7 +268,7 @@ body[data-center="render"] .editor-root { display: none; }
   background: transparent; border: 0; cursor: pointer;
 }
 .link:hover .link-name { text-decoration: underline; }
-.link-ic { color: var(--text-dim); font-size: 12px; flex: none; }
+.link-ic { color: var(--text-dim); font-size: 12px; flex: none; display: inline-flex; align-items: center; }
 .link-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-type { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
 .link.missing { color: var(--color-red); cursor: default; }
@@ -290,6 +295,9 @@ body[data-center="render"] .editor-root { display: none; }
 .status-right { color: var(--text-dim); }
 .iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }
 .act-changes .sec-h { color: #c794ff; }
+.stitch-testing .rel-row .btn { height: 26px; padding: 0 12px; border-radius: 4px; border: 1px solid var(--hairline); background: transparent; color: inherit; cursor: pointer; }
+.stitch-testing .btn.danger { border-color: var(--color-red); color: var(--color-red); }
+.stitch-testing.blocked .sec-h { color: var(--color-red); }
 .run-stale { margin: 8px 12px; padding: 6px 10px; border-left: 3px solid #8c8c8c; color: var(--text-dim); font-size: 12px; }
 .tab-ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 3px 10px; border-radius: 4px; background: var(--surface-raised); color: var(--color-cream); border: 1px solid var(--hairline); font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
 .act-boundary b { color: #ff9e47; }

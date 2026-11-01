@@ -31,6 +31,9 @@ pub struct CrateEvidence {
     pub failed: u32,
     pub stub_failures: u32,
     pub stub_hits: Vec<String>,
+    /// Tests set aside because they reached a blocked Stitch.
+    #[serde(default)]
+    pub set_aside: u32,
     pub blocked: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -136,13 +139,26 @@ pub fn tests(
                             line: None,
                         });
                     }
-                    if r.failed > r.stub_failures {
+                    for hit in &r.blocked_hits {
+                        findings.push(Finding {
+                            suite: Suite::Tests,
+                            system: r.system.clone(),
+                            stitch: Some(hit.clone()),
+                            severity: Severity::Info,
+                            title: format!("Blocked Stitch reached: {hit}"),
+                            detail: "A test reached this blocked Stitch's stand-in; under `block` the real code is not compiled into the island, so the test is set aside, not failed.".into(),
+                            file: None,
+                            line: None,
+                        });
+                    }
+                    let expected = r.stub_failures + r.blocked_failures;
+                    if r.failed > expected {
                         findings.push(Finding {
                             suite: Suite::Tests,
                             system: r.system.clone(),
                             stitch: None,
                             severity: Severity::Error,
-                            title: format!("{} test(s) fail in isolation", r.failed - r.stub_failures),
+                            title: format!("{} test(s) fail in isolation", r.failed - expected),
                             detail: format!("`{}` built against facades (E1) of the crates its outbound Stitches reach. Failures not at a stub:\n{}", r.package, r.command.join(" ")),
                             file: None,
                             line: None,
@@ -151,7 +167,7 @@ pub fn tests(
                     let t_raw = raw.tests.entry(r.system.clone()).or_default();
                     t_raw.runs += 1;
                     t_raw.tests = t_raw.tests.max(r.passed + r.failed);
-                    if r.built && r.failed == r.stub_failures {
+                    if r.built && r.failed == expected {
                         t_raw.passed_runs += 1;
                     }
                     t_raw.seconds.push(t.elapsed().as_secs_f64());
@@ -163,6 +179,7 @@ pub fn tests(
                         passed: r.passed,
                         failed: r.failed,
                         stub_failures: r.stub_failures,
+                        set_aside: r.blocked_failures,
                         stub_hits: r.stub_hits.clone(),
                         blocked: r.blocked.len() as u32,
                         note: r.unsupported.join("; "),
@@ -176,6 +193,7 @@ pub fn tests(
                     passed: 0,
                     failed: 0,
                     stub_failures: 0,
+                    set_aside: 0,
                     stub_hits: vec![],
                     blocked: 0,
                     note: e,

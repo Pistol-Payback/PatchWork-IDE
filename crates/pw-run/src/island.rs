@@ -42,6 +42,9 @@ pub struct IslandRun {
     pub stub_hits: Vec<String>,
     /// Failed tests that failed at a stub (expected under `stub`); other failures are real.
     pub stub_failures: u32,
+    /// Blocked Stitches a test reached, and those tests: set aside, not failures (`block`).
+    pub blocked_hits: Vec<String>,
+    pub blocked_failures: u32,
     pub unsupported: Vec<String>,
     /// The command the host ran.
     pub command: Vec<String>,
@@ -220,7 +223,17 @@ pub fn run(
         && (o.status.success() || !results.is_empty());
     let mut stub_hits: Vec<String> = Vec::new();
     let mut stub_failures = 0;
+    let mut blocked_hits: Vec<String> = Vec::new();
+    let mut blocked_failures = 0;
     for text in failures.values() {
+        if let Some(rest) = text.split("PatchWork blocked: ").nth(1) {
+            blocked_failures += 1;
+            let id = rest.split_whitespace().next().unwrap_or("").to_owned();
+            if !blocked_hits.contains(&id) {
+                blocked_hits.push(id);
+            }
+            continue;
+        }
         if let Some(rest) = text.split("PatchWork stub: ").nth(1) {
             stub_failures += 1;
             let id = rest.split_whitespace().next().unwrap_or("").to_owned();
@@ -267,6 +280,8 @@ pub fn run(
         failed: results.iter().filter(|r| !r.passed).count() as u32,
         stub_hits,
         stub_failures,
+        blocked_hits,
+        blocked_failures,
         unsupported,
         command,
     })
@@ -425,5 +440,32 @@ mod qualification {
         )
         .unwrap();
         assert!(src.contains("pub use pw_real_b::{Record};") && !src.contains("fn secret"));
+    }
+
+    #[test]
+    fn a_blocked_stitch_still_builds_and_its_tests_are_set_aside() {
+        let fx = fixture(
+            "block",
+            &format!("pub fn run() -> u8 {{ b::write(b::Record(1)) }}\n{TEST}"),
+        );
+        let r = island(&fx, "block");
+        // The rest of the package builds: the blocked function is a stand-in, not missing.
+        assert!(r.built && r.blocked.is_empty(), "{r:#?}");
+        assert_eq!((r.passed, r.failed), (0, 1), "{r:#?}");
+        assert_eq!(r.blocked_hits, ["stitch.b.write.a"]);
+        assert_eq!(
+            (r.blocked_failures, r.stub_failures),
+            (1, 0),
+            "the test is set aside as blocked, not counted as a stub or a failure"
+        );
+        let src = std::fs::read_to_string(
+            std::path::Path::new(&r.projection).join("facades/b/src/lib.rs"),
+        )
+        .unwrap();
+        assert!(
+            src.contains("PatchWork blocked: stitch.b.write.a")
+                && !src.contains("pw_real_b::write"),
+            "the real code is not compiled into the island"
+        );
     }
 }

@@ -809,7 +809,8 @@ fn run(
                 &default,
                 &Default::default(),
             )?;
-            let ok = r.blocked.is_empty() && r.built && r.failed == r.stub_failures;
+            let ok =
+                r.blocked.is_empty() && r.built && r.failed == r.stub_failures + r.blocked_failures;
             Ok((
                 ok,
                 json!({ "island": r, "findings": pw_run::island::findings(&r) }),

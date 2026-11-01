@@ -15,11 +15,12 @@ fn name<'a>(acf: &'a ConceptFile, id: &'a str) -> &'a str {
     acf.blocks.iter().find(|b| b.id == id).map_or(id, label)
 }
 
-fn sev(s: Severity) -> (&'static str, &'static str) {
+fn sev(s: Severity) -> (String, &'static str) {
+    use crate::icons::{icon, Icon};
     match s {
-        Severity::Error => ("✖", "sev-error"),
-        Severity::Warning => ("▲", "sev-warning"),
-        Severity::Info => ("●", "sev-info"),
+        Severity::Error => (icon(Icon::Error, 14), "sev-error"),
+        Severity::Warning => (icon(Icon::Warning, 14), "sev-warning"),
+        Severity::Info => (icon(Icon::Info, 14), "sev-info"),
     }
 }
 
@@ -234,7 +235,7 @@ fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
                 if c.built {
                     format!(
                         "{} passed · {} failed ({} at a stub) · {} blocked",
-                        c.passed, c.failed, c.stub_failures, c.blocked
+                        c.passed, c.failed - c.set_aside, c.stub_failures, c.blocked
                     )
                 } else {
                     "not built".to_owned()
@@ -529,6 +530,7 @@ mod tests {
                 passed: 3,
                 failed: 1,
                 stub_failures: 1,
+                set_aside: 0,
                 stub_hits: vec!["c".into()],
                 blocked: 0,
                 note: String::new(),

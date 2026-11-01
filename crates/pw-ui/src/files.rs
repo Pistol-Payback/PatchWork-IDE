@@ -82,7 +82,10 @@ pub fn matches(f: &FileEntry, query: &str) -> bool {
 pub fn render(files: &[FileEntry], truncated: bool, query: &str, open: Option<&Path>) -> String {
     let shown: Vec<&FileEntry> = files.iter().filter(|f| matches(f, query)).collect();
     if files.is_empty() {
-        return r#"<div class="import-zone"><div class="import-icon">🗀</div><div class="import-title">No ACF files</div><div class="import-text">Add a folder containing <code>.acf</code> files to this Work Space.</div></div>"#.into();
+        return format!(
+            r#"<div class="import-zone"><div class="import-icon">{}</div><div class="import-title">No ACF files</div><div class="import-text">Add a folder containing <code>.acf</code> files to this Work Space.</div></div>"#,
+            crate::icons::icon(crate::icons::Icon::Folder, 32)
+        );
     }
     let mut html = String::from(r#"<div class="file-list">"#);
     for f in &shown {

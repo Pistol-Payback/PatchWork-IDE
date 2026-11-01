@@ -75,14 +75,23 @@ and draws it. Rules:
   outside.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
+- **Colour:** nodes and plain edges are monochrome in the app's tokens — charcoal nodes with a
+  cream outline (containers a second, fainter one), cream for hover and a selected edge. The
+  selected node takes the incoming colour in a deeper shade (green outline, deeper green fill),
+  so a line into it still reads as a line. Colour is
+  kept where it carries meaning: the selected System's crossings (calls it receives green, calls
+  it makes orange, calls both ways with a neighbour a cream a shade darker than a selected
+  node), **blocked Stitches red** wherever they are drawn, live activity (violet; orange when a
+  Stitch's own symbol changed shape) and run-status icons (the red and yellow tokens).
 - **Node size:** nodes with something to enter are full size; leaves are drawn at
   `LEAF_SCALE` (0.68) — hit-testing and edge rims follow each node's radius.
 - **Arrowheads:** every edge ends in a filled arrowhead at its `to` end (for Stitches, the
-  owner); the GPU draws them as a primitive of their own (kind 3, anti-aliased).
+  owner), as strong as its edge and a shade lighter than it (40% toward white) — as are the
+  flowing arrowheads — so arrows read apart from the line they sit on; the GPU draws them as a primitive of their own (kind 3, anti-aliased).
 - **Direction flow** (`pw_render::view`): small, half-transparent arrowheads slide from an edge's
   `from` end to its `to` end (for Stitches, caller → owner) between the two nodes' rims — on the
-  hovered or selected edge, and on the selected System's island boundary (inbound green,
-  outbound red), so a selected System shows what flows in and out. When edges run both ways between the same two nodes (and link) there is
+  hovered or selected edge, and on the selected System's island boundary (in the edge's colour),
+  so a selected System shows what flows in and out. When edges run both ways between the same two nodes (and link) there is
   no single direction, so neither shows the flow; the static end marker stays.
 - **Breadcrumb:** the focus's ancestors through `enter` links, each step the parent at whose
   level the block is drawn (owning parent first, unless a group there stands in for it).

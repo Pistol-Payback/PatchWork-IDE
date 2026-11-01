@@ -13,6 +13,7 @@ use pw_render::view::{self, Hit, Rect, ViewState};
 use pw_store::workspace::{Role, Workspace};
 use pw_ui::details::Tab;
 use pw_ui::files::FileEntry;
+use pw_ui::icons::{icon, Icon};
 use pw_ui::{cmd, esc, Patch};
 use serde_json::json;
 
@@ -536,6 +537,44 @@ impl Session {
             (Some(run), Some(m), Some(root)) => pw_run::stale(run, &pw_run::plain(root), &m.files),
             _ => BTreeSet::new(),
         };
+    }
+
+    /// Stitches blocked for isolated testing (their edges are red; session runs compile a
+    /// failing stand-in in their place and set aside the tests that reach it).
+    pub fn blocked_stitches(&self) -> HashSet<String> {
+        self.draft_policies
+            .iter()
+            .filter(|(_, p)| p.as_str() == "block")
+            .map(|(s, _)| s.clone())
+            .collect()
+    }
+
+    /// Block Details for a selected Stitch: whether it is blocked for isolated testing, and the
+    /// control that toggles it (the session's `block` policy on that Stitch).
+    fn testing_html(&self, acf: &ConceptFile, id: &str) -> String {
+        let is_stitch = acf
+            .blocks
+            .iter()
+            .any(|b| b.id == id && self.loaded.registry.endpoints(&b.ty).is_some());
+        if !is_stitch {
+            return String::new();
+        }
+        let blocked = self.draft_policies.get(id).is_some_and(|p| p == "block");
+        format!(
+            r#"<div class="sec stitch-testing{}"><div class="sec-h">Isolated testing</div><div class="rel-row"><span class="end">{}</span></div><div class="rel-row"><button class="btn{}" {}>{}</button></div></div>"#,
+            if blocked { " blocked" } else { "" },
+            if blocked {
+                "Blocked: isolated builds compile a stand-in that fails at once instead of the real code, and set aside the tests that reach it. Run the session from the Isolation panel."
+            } else {
+                "Live: isolated builds call the real code (or a stub, by the session's policy)."
+            },
+            if blocked { "" } else { " danger" },
+            cmd(
+                "iso_policy",
+                json!({ "stitch": id, "policy": if blocked { "pass" } else { "block" } })
+            ),
+            if blocked { "Unblock" } else { "Block" },
+        )
     }
 
     /// Scene nodes that contain a stale System (their halos are greyed).
@@ -1212,9 +1251,7 @@ impl Session {
         }
         self.draft_policies
             .insert(stitch.to_owned(), policy.to_owned());
-        let mut p = Patch::new();
-        p.insert("left", self.left_body());
-        Ok(p)
+        Ok(self.patch_selection())
     }
 
     /// Load a session: its Systems become the selection, its mode, suites and policies the
@@ -2054,24 +2091,40 @@ impl Session {
 
     fn rail_html(&self) -> String {
         [
-            (LeftPanel::Explorer, "🗀", "Explorer", "explorer"),
-            (LeftPanel::Concepts, "◈", "Concepts (ACF files)", "concepts"),
-            (LeftPanel::Types, "◇", "Block types", "types"),
-            (LeftPanel::Profiles, "◎", "Render profiles", "profiles"),
-            (LeftPanel::Isolation, "⊘", "Isolation", "isolation"),
+            (LeftPanel::Explorer, Icon::Folder, "Explorer", "explorer"),
+            (
+                LeftPanel::Concepts,
+                Icon::Graph,
+                "Concepts (ACF files)",
+                "concepts",
+            ),
+            (LeftPanel::Types, Icon::Blocks, "Block types", "types"),
+            (
+                LeftPanel::Profiles,
+                Icon::Layers,
+                "Render profiles",
+                "profiles",
+            ),
+            (
+                LeftPanel::Isolation,
+                Icon::Isolate,
+                "Isolation",
+                "isolation",
+            ),
             (
                 LeftPanel::Runs,
-                "▶",
+                Icon::Play,
                 "Runs: tests, fuzzing, ZAP, faults",
                 "runs",
             ),
         ]
         .iter()
-        .map(|(p, icon, title, id)| {
+        .map(|(p, ic, title, id)| {
             format!(
-                r#"<button class="rail-btn{}" title="{title}" {}>{icon}</button>"#,
+                r#"<button class="rail-btn{}" title="{title}" {}>{}</button>"#,
                 if *p == self.left { " active" } else { "" },
-                cmd("left_panel", json!({ "panel": id }))
+                cmd("left_panel", json!({ "panel": id })),
+                icon(*ic, 20),
             )
         })
         .collect()
@@ -2177,16 +2230,35 @@ impl Session {
 
     fn tree_html(&self) -> String {
         match &self.doc {
-            None => r#"<div class="import-zone"><div class="import-icon">🗀</div><div class="import-title">Open an ACF</div><div class="import-text">Pick an <code>.acf</code> file in the explorer.</div></div>"#.into(),
+            None => format!(
+                r#"<div class="import-zone"><div class="import-icon">{}</div><div class="import-title">Open an ACF</div><div class="import-text">Pick an <code>.acf</code> file in the explorer.</div></div>"#,
+                icon(Icon::Folder, 32)
+            ),
             Some(d) => {
                 let reg = &self.loaded.registry;
                 if !self.tree_query.trim().is_empty() {
                     let hits = pw_ui::tree::search(&d.acf, reg, &self.tree_query);
-                    return pw_ui::tree::render_results(reg, &hits, d.selected.as_deref(), self.tree_full);
+                    return pw_ui::tree::render_results(
+                        reg,
+                        &hits,
+                        d.selected.as_deref(),
+                        self.tree_full,
+                    );
                 }
                 let (rows, truncated) = pw_ui::tree::rows(&d.acf, reg, &d.expanded);
-                let title = d.path.file_name().map_or_else(|| "ACF".into(), |n| n.to_string_lossy());
-                pw_ui::tree::render(&d.acf, reg, &title, &rows, truncated, d.selected.as_deref(), self.tree_full)
+                let title = d
+                    .path
+                    .file_name()
+                    .map_or_else(|| "ACF".into(), |n| n.to_string_lossy());
+                pw_ui::tree::render(
+                    &d.acf,
+                    reg,
+                    &title,
+                    &rows,
+                    truncated,
+                    d.selected.as_deref(),
+                    self.tree_full,
+                )
             }
         }
     }
@@ -2231,6 +2303,11 @@ impl Session {
                     .selected
                     .as_deref()
                     .and_then(|id| self.calls_html(&d.acf, id));
+                let testing = d
+                    .selected
+                    .as_deref()
+                    .map(|id| self.testing_html(&d.acf, id))
+                    .unwrap_or_default();
                 let changes = d
                     .selected
                     .as_deref()
@@ -2252,7 +2329,8 @@ impl Session {
                         pw_ui::activity::changes(&d.acf, &events, &root, 30)
                     })
                     .unwrap_or_default();
-                changes
+                testing
+                    + &changes
                     + &pw_ui::details::render(
                         &d.acf,
                         &self.loaded.registry,
@@ -2290,10 +2368,12 @@ impl Session {
     fn toolbar_html(&self) -> String {
         let up = self.doc.as_ref().is_some_and(|d| d.focus.is_some());
         format!(
-            r#"<button class="tool" title="Up one level (Backspace)" {}{}>⤴</button><button class="tool" title="Fit view (Home)" {}>⛶</button><span class="tool-sep"></span><span class="tool-label">{}</span>"#,
+            r#"<button class="tool" title="Up one level (Backspace)" {}{}>{}</button><button class="tool" title="Fit view (Home)" {}>{}</button><span class="tool-sep"></span><span class="tool-label">{}</span>"#,
             cmd("go_up", json!({})),
             if up { "" } else { " disabled" },
+            icon(Icon::Up, 16),
             cmd("fit_view", json!({})),
+            icon(Icon::Fit, 16),
             self.doc
                 .as_ref()
                 .map(|d| esc(&d.profile))
@@ -2304,7 +2384,8 @@ impl Session {
     pub fn status_html(&self) -> String {
         if self.running {
             return format!(
-                r#"<span class="run-live">▶ {}</span>"#,
+                r#"<span class="run-live">{} {}</span>"#,
+                icon(Icon::Play, 12),
                 esc(self.run_log.last().map_or("Running…", String::as_str))
             );
         }
@@ -2935,6 +3016,27 @@ mod tests {
         assert!(dst.poll_inbox().is_none(), "adopted once");
         src.finish_transfers().expect("acknowledged");
         assert!(src.code_tabs.is_empty() && !ticket.exists());
+    }
+
+    #[test]
+    fn a_stitch_can_be_blocked_for_isolated_testing_from_its_details() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        let p = s.select("stitch.index.rust-facts.isolate");
+        assert!(p["details"].contains("Isolated testing") && p["details"].contains(">Block<"));
+        let p = s
+            .set_policy("stitch.index.rust-facts.isolate", "block")
+            .unwrap();
+        assert!(p["details"].contains(">Unblock<") && p["details"].contains("stand-in"));
+        assert!(s
+            .blocked_stitches()
+            .contains("stitch.index.rust-facts.isolate"));
+        s.set_policy("stitch.index.rust-facts.isolate", "pass")
+            .unwrap();
+        assert!(s.blocked_stitches().is_empty());
+        // Systems have no such control.
+        assert!(!s.select("sys.core")["details"].contains("Isolated testing"));
     }
 
     #[test]
