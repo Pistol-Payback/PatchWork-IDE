@@ -24,8 +24,10 @@ Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin'
   exists in the code.
 - **Stitch** — the connection between two Systems (`systems`: exactly two): the Endpoints of
   either one that the other uses (`endpoints`, references). There is **one Stitch per pair**. It
-  is what a reader sees between two Systems; the Endpoints are what it is made of. A System
-  keeps the Stitches between the Systems it contains (`stitches`).
+  is what a reader sees between two Systems; the Endpoints are what it is made of. Both of its
+  Systems list it (`stitches`, forward, not owned), so it sits inside both — a block with two
+  parents, as in NifSkope. The Concept Tree's Simple mode abstracts it away
+  (`concealInSimple`); Full mode shows it under each System.
 - **Direction** is derived per Endpoint: an Endpoint owned by A means B calls A through it. A
   Stitch with Endpoints of both sides goes **both ways** (callbacks, mutual calls). Each side
   whose Endpoints are referenced is one **crossing** (direction): isolating B makes B → A an

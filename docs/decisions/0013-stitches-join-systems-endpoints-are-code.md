@@ -18,8 +18,10 @@ reader sees — not one of the functions that make it up.
 2. **Stitch** (`architecture.stitch`): the connection between two Systems (`systems`, exactly
    two, different) through the Endpoints of either one that the other uses (`endpoints`,
    references — the Stitch owns none of them). One Stitch per pair of Systems. It carries a
-   `summary`, `contracts` and `status`. A System keeps the Stitches between the Systems it
-   contains (`stitches`, forward, owned), so they have a place in the tree.
+   `summary`, `contracts` and `status`. Both of its Systems list it (`stitches`, forward,
+   not owned): it sits inside both, a block with two parents (NifSkope). The Stitch type is
+   `concealInSimple` (Nif Kit's `concealSupporting`, as for material blocks): the Concept Tree's
+   Simple mode abstracts Stitches away, Full mode shows them under each System.
 3. **Direction is derived per Endpoint.** An Endpoint the Stitch references, owned by System B,
    means A calls B through it. A Stitch using Endpoints of both sides goes both ways. Each side
    whose Endpoints are referenced gives one **crossing** (one direction), which is what isolation

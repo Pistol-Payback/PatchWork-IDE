@@ -3,7 +3,9 @@
 //! Rules (Nif Kit `groupedTree.ts`, `docs/contracts/block-graph.md`): one row per *occurrence*
 //! (edge path + link label + slot), so a block reachable twice shows twice and each row expands
 //! independently; forward links build the tree; cycle detection checks the ancestor path only;
-//! depth ≤ [`MAX_DEPTH`], rows ≤ [`MAX_ROWS`], with truncation reported.
+//! depth ≤ [`MAX_DEPTH`], rows ≤ [`MAX_ROWS`], with truncation reported. In **Simple** mode,
+//! blocks whose type is `concealInSimple` (Nif Kit `concealSupporting`) get no row: their
+//! forward-link children stand in their place.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -69,8 +71,45 @@ fn child_key(parent: &str, label: &str, slot: usize, target: &str) -> String {
     format!("{parent}/{label}#{slot}>{target}")
 }
 
-/// Visible rows given the expanded occurrence keys. Returns `(rows, truncated)`.
-pub fn rows(acf: &ConceptFile, reg: &Registry, expanded: &HashSet<String>) -> (Vec<TreeRow>, bool) {
+/// The children a row of `b` (occurrence `key`) shows: its forward-link children, except that
+/// in Simple mode a concealed child is replaced by its own shown children (bounded by depth and
+/// by the ancestor `path`). `(occurrence key, label, target)`.
+fn shown_children(
+    by_id: &HashMap<&str, &Block>,
+    reg: &Registry,
+    b: &Block,
+    key: &str,
+    simple: bool,
+    path: &[String],
+) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for (l, slot, t) in children(b, reg) {
+        let k = child_key(key, l, slot, t);
+        match by_id.get(t) {
+            Some(c)
+                if simple
+                    && reg.conceals_in_simple(&c.ty)
+                    && !path.iter().any(|p| p == t)
+                    && path.len() < MAX_DEPTH =>
+            {
+                let mut deeper = path.to_vec();
+                deeper.push(t.to_owned());
+                out.extend(shown_children(by_id, reg, c, &k, simple, &deeper));
+            }
+            _ => out.push((k, l.to_owned(), t.to_owned())),
+        }
+    }
+    out
+}
+
+/// Visible rows given the expanded occurrence keys; `simple` conceals `concealInSimple` types.
+/// Returns `(rows, truncated)`.
+pub fn rows(
+    acf: &ConceptFile,
+    reg: &Registry,
+    expanded: &HashSet<String>,
+    simple: bool,
+) -> (Vec<TreeRow>, bool) {
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let mut out = Vec::new();
     let mut truncated = false;
@@ -108,7 +147,7 @@ pub fn rows(acf: &ConceptFile, reg: &Registry, expanded: &HashSet<String>) -> (V
         let Some(b) = by_id.get(id.as_str()) else {
             continue;
         };
-        let kids = children(b, reg);
+        let kids = shown_children(&by_id, reg, b, &key, simple, &path);
         let cycle = path.contains(&id);
         let is_open = expanded.contains(&key) && !cycle && depth + 1 < MAX_DEPTH;
         if expanded.contains(&key) && depth + 1 >= MAX_DEPTH {
@@ -126,12 +165,12 @@ pub fn rows(acf: &ConceptFile, reg: &Registry, expanded: &HashSet<String>) -> (V
         if is_open {
             let mut next = path.clone();
             next.push(id.clone());
-            for (l, slot, t) in kids.into_iter().rev() {
+            for (k, l, t) in kids.into_iter().rev() {
                 stack.push(Pending {
-                    key: child_key(&key, l, slot, t),
+                    key: k,
                     depth: depth + 1,
-                    id: t.to_owned(),
-                    via: Some(l.to_owned()),
+                    id: t,
+                    via: Some(l),
                     path: next.clone(),
                 });
             }
@@ -374,7 +413,7 @@ mod tests {
     #[test]
     fn collapsed_tree_shows_roots_only() {
         let (acf, reg) = fixture();
-        let (r, t) = rows(&acf, &reg, &HashSet::new());
+        let (r, t) = rows(&acf, &reg, &HashSet::new(), false);
         assert!(!t);
         assert_eq!(
             r.iter().map(|x| x.block.as_str()).collect::<Vec<_>>(),
@@ -387,17 +426,75 @@ mod tests {
     fn reveal_expands_the_path_and_back_links_do_not_build_the_tree() {
         let (acf, reg) = fixture();
         let open: HashSet<String> = reveal(&acf, &reg, "d").into_iter().collect();
-        let (r, _) = rows(&acf, &reg, &open);
+        let (r, _) = rows(&acf, &reg, &open, false);
         let ids: Vec<_> = r.iter().map(|x| (x.block.as_str(), x.depth)).collect();
         assert_eq!(ids, [("a", 0), ("b", 1), ("d", 2), ("c", 1)]);
         assert_eq!(r[2].via.as_deref(), Some("children"));
     }
 
     #[test]
+    fn simple_mode_conceals_supporting_types_and_shows_their_children_in_place() {
+        let pack: pw_core::registry::BlockPack = serde_json::from_value(json!({
+            "namespace": "t",
+            "types": [{ "id": "link", "title": "Link", "concealInSimple": true }]
+        }))
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert!(reg.conceals_in_simple("t.link"));
+        // a → s (concealed) → e, and a block in two parents shows under both.
+        let acf: ConceptFile = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "roots": ["a", "b"],
+            "blocks": [
+                { "id": "a", "type": "core.abstract", "links": { "children": ["s", "c"] } },
+                { "id": "b", "type": "core.abstract", "links": { "children": ["s"] } },
+                { "id": "s", "type": "t.link", "links": { "children": ["e"] } },
+                { "id": "c", "type": "core.abstract" },
+                { "id": "e", "type": "core.abstract" }
+            ]
+        }))
+        .unwrap();
+        let open: HashSet<String> = [
+            "a".to_owned(),
+            "b".to_owned(),
+            "a/children#0>s".to_owned(),
+            "b/children#0>s".to_owned(),
+        ]
+        .into();
+        let ids = |simple: bool| -> Vec<(String, usize)> {
+            rows(&acf, &reg, &open, simple)
+                .0
+                .into_iter()
+                .map(|r| (r.block, r.depth))
+                .collect()
+        };
+        let own = |v: &[(&str, usize)]| -> Vec<(String, usize)> {
+            v.iter().map(|(s, d)| ((*s).to_owned(), *d)).collect()
+        };
+        assert_eq!(
+            ids(false),
+            own(&[
+                ("a", 0),
+                ("s", 1),
+                ("e", 2),
+                ("c", 1),
+                ("b", 0),
+                ("s", 1),
+                ("e", 2)
+            ])
+        );
+        assert_eq!(
+            ids(true),
+            own(&[("a", 0), ("e", 1), ("c", 1), ("b", 0), ("e", 1)])
+        );
+    }
+
+    #[test]
     fn rendered_rows_escape_names_and_mark_selection() {
         let (acf, reg) = fixture();
         let open: HashSet<String> = reveal(&acf, &reg, "d").into_iter().collect();
-        let (r, t) = rows(&acf, &reg, &open);
+        let (r, t) = rows(&acf, &reg, &open, false);
         let html = render(&acf, &reg, "x.acf", &r, t, Some("d"), false);
         assert!(html.contains("&lt;D&gt;"));
         assert!(html.contains(r#"class="tree-row selected""#));

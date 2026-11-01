@@ -55,6 +55,8 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
 - `distinctLinks`: groups of `one` links whose targets must differ on a block (e.g. a
   plugin's `from` and `to`). Inherited.
+- `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
+  `concealSupporting`): no row, their forward-link children in their place. Inherited.
 - `crossing: "sides" | "via"` on a `many` link marks the block as a **crossing** (ADR 0013: a
   Stitch's two Systems and the Endpoints it references). Each `via` item is owned, through a
   forward link, by one side — its provider — and the other side is its consumer; each side

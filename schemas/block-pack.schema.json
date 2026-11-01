@@ -8,8 +8,12 @@
         "description": {
           "type": "string"
         },
+        "concealInSimple": {
+          "description": "The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's `concealSupporting`, as for material blocks): no row of their own, their forward-link children shown in their place. Full mode shows them. Inherited by subtypes.",
+          "type": "boolean"
+        },
         "distinctLinks": {
-          "description": "Groups of `one`-cardinality links whose targets must all differ on a block (e.g. a Stitch's `owner` and `caller`). Inherited by subtypes.",
+          "description": "Groups of `one`-cardinality links whose targets must all differ on a block. Inherited by subtypes.",
           "items": {
             "items": {
               "type": "string"

@@ -67,7 +67,7 @@
             "architecture.stitch"
           ],
           "role": "forward",
-          "delete": "owned"
+          "delete": "back"
         }
       ]
     },
@@ -97,7 +97,7 @@
     {
       "id": "stitch",
       "title": "Stitch",
-      "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems; the direction of each call comes from which System owns the Endpoint.",
+      "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
       "fields": [
         {
           "name": "summary",
@@ -136,7 +136,8 @@
           "delete": "back",
           "crossing": "via"
         }
-      ]
+      ],
+      "concealInSimple": true
     },
     {
       "id": "endpoint",

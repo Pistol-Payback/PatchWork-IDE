@@ -274,7 +274,10 @@ render window, Concept Tree and Block Details always agree (Nif Kit selection ru
 Nif Kit grouped-tree rules: a file row (`patchwork.acf · 34 blocks`), then one row per
 *occurrence* (edge path + field + slot), bounded depth (64) and rows (2000), ancestor-path cycle
 detection. **Simple** rows show type title and name (`System Block Model`); **Full** adds the id
-and qualified type. The selected row has a dot. Forward links build the tree; back links (owner,
+and qualified type. Simple mode also abstracts away block types a plugin marks `concealInSimple`
+(Nif Kit's `concealSupporting`): they get no row and their children take their place — so
+Stitches, which sit inside both of their Systems, show only in Full mode. The selected row has a
+dot. Forward links build the tree; back links (owner,
 caller, references) appear in Block Details. Search with UniQuery terms: `type:stitch name:write
 cli` (same key ORed, different keys and free text ANDed) — results are a flat list.
 

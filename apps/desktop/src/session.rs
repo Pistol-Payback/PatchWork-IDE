@@ -2416,7 +2416,8 @@ impl Session {
                         self.tree_full,
                     );
                 }
-                let (rows, truncated) = pw_ui::tree::rows(&d.acf, reg, &d.expanded);
+                let (rows, truncated) =
+                    pw_ui::tree::rows(&d.acf, reg, &d.expanded, !self.tree_full);
                 let title = d
                     .path
                     .file_name()
@@ -3485,9 +3486,19 @@ mod tests {
             "no separate related tab"
         );
 
-        // Selecting a Stitch reveals it in the tree and shows it in Details.
+        // Selecting a Stitch shows it in Details. The Simple tree abstracts Stitches away (Nif
+        // Kit's concealed supporting blocks); the Full tree lists it under both of its Systems.
         let p = s.select("stitch.cli.render");
-        assert!(p["tree"].contains(r#"tree-row selected"#));
+        assert!(!p["tree"].contains(r#"tree-row selected"#));
+        let full = s.set_tree_full(true);
+        assert_eq!(
+            full["tree"].matches(r#"tree-row selected"#).count(),
+            1,
+            "revealed once"
+        );
+        assert!(full["tree"].contains("CLI ↔ Render Core"));
+        s.set_tree_full(false);
+        let p = s.select("stitch.cli.render");
         assert!(p["details"].contains("ProjectScene"));
         assert!(
             !p["details"].contains("&quot;related&quot;"),

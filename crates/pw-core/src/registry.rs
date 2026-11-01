@@ -44,10 +44,15 @@ pub struct BlockTypeDecl {
     pub fields: Vec<FieldDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkDecl>,
-    /// Groups of `one`-cardinality links whose targets must all differ on a block (e.g. a
-    /// Stitch's `owner` and `caller`). Inherited by subtypes.
+    /// Groups of `one`-cardinality links whose targets must all differ on a block. Inherited
+    /// by subtypes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_links: Vec<Vec<String>>,
+    /// The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's
+    /// `concealSupporting`, as for material blocks): no row of their own, their forward-link
+    /// children shown in their place. Full mode shows them. Inherited by subtypes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conceal_in_simple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -245,6 +250,14 @@ impl Registry {
 
     pub fn is_a(&self, id: &str, ancestor: &str) -> bool {
         self.ancestry(id).contains(&ancestor)
+    }
+
+    /// Whether the Concept Tree's Simple mode conceals blocks of type `id` (declared on it or
+    /// an ancestor).
+    pub fn conceals_in_simple(&self, id: &str) -> bool {
+        self.ancestry(id)
+            .iter()
+            .any(|t| self.get(t).is_some_and(|rt| rt.decl.conceal_in_simple))
     }
 
     /// Links declared on `id` and its ancestors, nearest-ancestor-last.
