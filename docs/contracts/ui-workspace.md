@@ -167,6 +167,12 @@ render lane closes them like a press anywhere else.
   glow. The status bar adds "could affect …".
 - Run results for a System whose code changed after the run are **stale**: its status icon greys
   (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
+- **Runs started elsewhere** (`patchwork run` from the CLI, an agent) are followed live: each run
+  writes its progress lines to `.patchwork/runs/<id>/progress.log` as it goes, and the window
+  (polling with the ACF, `Session::poll_runs`) shows the activity line and the log in the Runs
+  panel; when `run.json` lands it adopts the run like one started in the app — halos, Errors tabs,
+  "Run … finished" in the status bar. A log untouched for ten minutes without a `run.json` is a run
+  that stopped; the window stops showing it.
 - Block Details' **Changes** tab lists the session's changes under the selected block (newest first: change,
   item, System, location that opens the code). The status bar names the Systems that changed
   and counts changes no System owns.
@@ -281,6 +287,14 @@ the lane to Rust (`render_input`: pointer, double-click, right-click, wheel, and
 Escape, Home/F, R while the lane has focus), which hit-tests and decides everything. Lists about
 the selection live in Block Details, not over the graph. The WASM build works the same way
 (canvas under a transparent DOM).
+
+Its toolbar sits on top of it: **Back**, **Fit view**, and the render profile. Back (also
+Backspace) returns to the place before the last jump — the level and the selection — as a
+browser goes back: each selection that changes what is selected, each level change (Enter, a
+breadcrumb, selecting a block drawn at another level) and each deselect is a jump; Ctrl-click
+is not, and a place is remembered once. Each open document keeps its own history (at most 100
+places); blocks removed since are dropped from a place when it is restored. Going up a level is
+the breadcrumb's job.
 
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the

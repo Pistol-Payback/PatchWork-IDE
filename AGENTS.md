@@ -11,7 +11,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Mapping a concept into blocks; new block types or plugins | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
-| Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md) | `blast-radius` |
+| Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md), [blast-radius-precision](docs/design/blast-radius-precision.md) | `blast-radius` |
 | Work Space roots (primary / reference), cross-root search, workspace store | [workspace-store](docs/contracts/workspace-store.md), ADR 0007 | `reference-library` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
 | PatchScript, plugins | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md) | — |

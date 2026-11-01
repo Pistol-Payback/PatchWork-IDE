@@ -44,3 +44,6 @@ Systems and calls to the Stitches they cross — enough for a first, honest pote
 - Reach is an over-approximation along resolved calls and an under-approximation where calls
   are unresolved — which is why those classes are always reported as unknowns.
 - Not yet: observed reach from coverage, criticality in contracts, Bend sampling of reach.
+- Dogfooding on a real 33-file diff found what the report misses and why — changed items with no
+  resolved caller, other-language and data files, calls by name across languages, type-mention
+  noise — and plans the fixes: [blast-radius precision](../design/blast-radius-precision.md).

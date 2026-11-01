@@ -222,10 +222,10 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
         let _ = app.emit("patch", p);
     }
 
-    // 6. Backspace: up to the top level.
+    // 6. Backspace: Back to the place before the last jump (the selection before the Stitch).
     render::push(Input::Key { code: 0x08 });
     wait(900);
-    step("06-up", &mut steps);
+    step("06-back", &mut steps);
 
     // 7. Runs (ADR 0008): inside PatchWork, the latest run's halos on its Systems, the Errors
     //    tab of the System with the most errors, and the Runs panel.

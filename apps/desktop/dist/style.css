@@ -207,7 +207,7 @@ body[data-tab="workspace"] .tab-page { display: none; }
   font: inherit; user-select: text;
 }
 
-.center-lane { display: grid; grid-template-rows: 32px 1fr 40px 64px; min-width: 0; min-height: 0; background: transparent; }
+.center-lane { display: grid; grid-template-rows: 32px 36px 1fr 64px; min-width: 0; min-height: 0; background: transparent; }
 body[data-center="code"] .center-lane { grid-template-rows: 32px 34px 1fr; }
 body[data-center="code"] .render-host,
 body[data-center="code"] .render-toolbar,
@@ -251,7 +251,7 @@ body[data-center="render"] .editor-root { display: none; }
 .render-host { background: transparent; min-height: 0; outline: none; touch-action: none; }
 .render-toolbar {
   display: flex; align-items: center; gap: 4px; padding: 0 8px;
-  background: var(--surface); border-top: 1px solid var(--hairline);
+  background: var(--surface); border-bottom: 1px solid var(--hairline);
 }
 .tool {
   width: 30px; height: 28px; background: transparent; border: 1px solid transparent; border-radius: 4px; cursor: pointer;

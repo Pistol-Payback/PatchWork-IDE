@@ -42,6 +42,14 @@ Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential
 `criticality` → `observed` per workload → `recommendedTests`. Never drop an unknown from what
 you report.
 
+**Known blind spots** ([blast-radius precision](../../../docs/design/blast-radius-precision.md)):
+the report does not yet list changed items that have no resolved caller (method calls are
+unresolved at the syntax tier), changed files in languages without a pack (JS, HTML, CSS),
+configuration and data (block packs, ACFs, `tauri.conf.json`), or calls made by name across
+languages (`invoke('x')`, `data-cmd="x"` → Tauri commands). Before trusting a diff report, list
+the changed files yourself (`git diff --name-only <rev>`) and review whatever the report leaves
+out. When you hit a new blind spot, add it to that design doc.
+
 ## Statistics rules
 
 - Frequency ≠ risk. A rarely hit authorization branch can be the most critical node.

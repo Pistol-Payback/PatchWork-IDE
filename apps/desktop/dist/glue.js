@@ -225,10 +225,10 @@ function reportRail() {
 function reportRegion() {
   reportRail();
   const r = host.getBoundingClientRect();
-  const key = [r.x, r.y, r.width, r.height].join(',');
+  const key = [r.x, r.y, r.width, r.height, devicePixelRatio].join(',');
   if (key === lastRegion) return;
   lastRegion = key;
-  invoke('region', { x: r.x, y: r.y, w: r.width, h: r.height });
+  invoke('region', { x: r.x, y: r.y, w: r.width, h: r.height, dpr: devicePixelRatio });
 }
 new ResizeObserver(reportRegion).observe(host);
 window.addEventListener('resize', reportRegion);
@@ -263,6 +263,19 @@ host.addEventListener('pointerup', (e) => {
   renderInput({ kind: 'up', ...lanePoint(e), ctrl: e.ctrlKey || e.metaKey });
 });
 host.addEventListener('pointerleave', () => { pendingMove = null; renderInput({ kind: 'leave' }); });
+// A press that ends without a release (Alt-Tab, a popup taking the pointer) must not leave a
+// drag running; after a normal release the capture is already gone and this does nothing.
+let pressed = false;
+host.addEventListener('pointerdown', (e) => { if (e.button === 0) pressed = true; });
+host.addEventListener('pointerup', (e) => { if (e.button === 0) pressed = false; });
+for (const ev of ['pointercancel', 'lostpointercapture']) {
+  host.addEventListener(ev, () => {
+    if (!pressed) return;
+    pressed = false;
+    pendingMove = null;
+    renderInput({ kind: 'cancel' });
+  });
+}
 host.addEventListener('dblclick', (e) => renderInput({ kind: 'doubleClick', ...lanePoint(e) }));
 host.addEventListener('contextmenu', (e) => {
   e.preventDefault();

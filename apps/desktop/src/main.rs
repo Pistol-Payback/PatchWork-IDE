@@ -256,9 +256,10 @@ fn set_focus(app: Cmd, id: Option<String>) -> Out {
     Ok(with(&app, |s| s.set_focus(id)))
 }
 
+/// Back: the place (level and selection) before the last jump.
 #[tauri::command]
-fn go_up(app: Cmd) -> Out {
-    Ok(with(&app, |s| s.up()))
+fn go_back(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.back()))
 }
 
 #[tauri::command]
@@ -442,10 +443,12 @@ fn save_file(app: Cmd, path: PathBuf, source: String) -> Out {
 }
 
 /// The render lane's rectangle in CSS px (zero size when it is not shown): the graph is drawn
-/// there on the window surface, under the transparent page.
+/// there on the window surface, under the transparent page. `dpr`: the page's device pixel
+/// ratio, the same factor its forwarded input uses (it includes page zoom; the window's scale
+/// factor does not).
 #[tauri::command]
-fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
-    let f = *app.scale.lock().unwrap();
+fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64, dpr: Option<f64>) {
+    let f = dpr.unwrap_or_else(|| *app.scale.lock().unwrap());
     let (px, py, pw, ph) = (
         (x * f).round() as i32,
         (y * f).round() as i32,
@@ -566,7 +569,7 @@ fn main() {
             tree_mode,
             details_tab,
             set_focus,
-            go_up,
+            go_back,
             fit_view,
             set_profile,
             search_files,
@@ -615,7 +618,8 @@ fn main() {
                 std::thread::spawn(move || watch::run(s, handle));
             }
             // Hot reload: poll the open ACF; an edit made elsewhere (an editor, an agent, git)
-            // is adopted in place once the file settles.
+            // is adopted in place once the file settles. Runs started elsewhere (the CLI) are
+            // followed the same way (`poll_runs`).
             {
                 let handle = app.handle().clone();
                 let s = session.clone();
@@ -624,17 +628,18 @@ fn main() {
                     let mut published: Option<transfer::WindowRecord> = None;
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        let (acf, moved, arrived, root) = {
+                        let (acf, moved, arrived, runs, root) = {
                             let mut s = s.lock().unwrap();
                             (
                                 s.poll_acf(),
                                 s.finish_transfers(),
                                 s.poll_inbox(),
+                                s.poll_runs(),
                                 s.roots.first().map(|r| pw_run::plain(r)),
                             )
                         };
                         let came = arrived.is_some();
-                        for p in [acf, moved, arrived].into_iter().flatten() {
+                        for p in [acf, moved, arrived, runs].into_iter().flatten() {
                             let _ = handle.emit("patch", p);
                         }
                         let Some(window) = handle.get_webview_window("main") else {

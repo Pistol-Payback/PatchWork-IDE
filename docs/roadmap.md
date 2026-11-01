@@ -38,6 +38,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Lean `Lift.lean` (`liftStitch_hidden`, `liftStitch_drawn`).
 - Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling;
   criticality in contracts.
+- A more representative blast radius ([design](design/blast-radius-precision.md), from dogfooding
+  `impact --diff` on 2026-11-01): list every changed item and file (unknown languages by
+  ownership), cross-language bindings (Tauri commands, `data-cmd`, routes, env vars), data
+  readers for packs and ACFs, edge kinds, reverse proof obligations; then the Rust `symbols` and
+  `flow` tiers and observed reach. Benchmark: `impact --diff 9911f02~1` at `f79e487`.
 
 ## Phase 4 — PatchScript and plugins
 

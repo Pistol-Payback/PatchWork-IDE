@@ -66,7 +66,21 @@ pub struct Doc {
     pub pins: std::collections::HashMap<(Option<String>, String), Point>,
     /// The file as last read, to notice edits made elsewhere (hot reload).
     pub stamp: Stamp,
+    /// Where Back returns to: the places (level and selection) this document was at before each
+    /// jump, newest last, at most [`MAX_BACK`].
+    pub back: Vec<Place>,
 }
+
+/// A place in a document: the render window's level and the selection (Back restores it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub focus: Option<String>,
+    pub selected: Option<String>,
+    pub selection: Vec<String>,
+}
+
+/// Places Back remembers per document.
+const MAX_BACK: usize = 100;
 
 /// What a context menu was opened on.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +308,9 @@ pub struct Session {
     pub run_suites: Vec<pw_run::Suite>,
     pub running: bool,
     pub run_log: Vec<String>,
+    /// A run started elsewhere (the CLI, an agent) that this window is following: its id and
+    /// the last progress line shown.
+    pub cli_run: Option<(String, String)>,
     pub last_error: Option<String>,
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
@@ -386,6 +403,7 @@ impl Session {
             run_suites: pw_run::Suite::ALL.to_vec(),
             running: false,
             run_log: vec![],
+            cli_run: None,
             last_error,
             dismissed_warnings: HashMap::new(),
             reports: Default::default(),
@@ -764,6 +782,55 @@ impl Session {
             )
     }
 
+    /// Follow runs started elsewhere (`patchwork run` from the CLI, an agent): while one writes
+    /// progress, show it as work with its log in the Runs panel; when its `run.json` lands,
+    /// adopt it like an in-app run (halos, Errors tabs, Runs panel). Polled with the ACF.
+    pub fn poll_runs(&mut self) -> Option<Patch> {
+        if self.running {
+            return None;
+        }
+        let dir = self.runs_dir()?;
+        let current = self.run.as_ref().map(|r| r.id.clone());
+        // Run ids are sortable timestamps: a newer finished run than the one shown.
+        if let Some(id) = pw_run::list(&dir)
+            .into_iter()
+            .next()
+            .filter(|id| Some(id) > current.as_ref())
+        {
+            let run = pw_run::load(&dir, &id).ok()?;
+            self.cli_run = None;
+            self.work.remove("cli-run");
+            self.notice = Some(format!(
+                "Run {} finished: {} findings",
+                run.id,
+                run.findings.len()
+            ));
+            self.set_run(Some(run));
+            return Some(self.patch_all());
+        }
+        match pw_run::in_progress(&dir) {
+            Some((id, lines)) => {
+                let key = (id.clone(), lines.last().cloned().unwrap_or_default());
+                if self.cli_run.as_ref() == Some(&key) {
+                    return None;
+                }
+                self.cli_run = Some(key);
+                self.work
+                    .insert("cli-run".into(), format!("Running suites (run {id})"));
+                self.run_log = lines;
+                let mut p = self.patch_run_progress();
+                p.extend(self.patch_activity());
+                Some(p)
+            }
+            // It stopped without finishing (or its log went stale).
+            None if self.cli_run.take().is_some() => {
+                self.work.remove("cli-run");
+                Some(self.patch_activity())
+            }
+            None => None,
+        }
+    }
+
     /// Patch after run progress: the Runs panel (when shown) and the status bar.
     pub fn patch_run_progress(&self) -> Patch {
         let mut p = Patch::new();
@@ -818,6 +885,7 @@ impl Session {
             sim: None,
             frame: vec![],
             pins: Default::default(),
+            back: Vec::new(),
         };
         // Expand the roots so the tree is not a single collapsed line.
         for r in pw_ui::tree::roots(&doc.acf, &self.loaded.registry) {
@@ -1276,6 +1344,14 @@ impl Session {
     /// Select `id`; with `additive` (Ctrl-click) toggle it in the multi-selection instead of
     /// replacing it (Nif Kit selection). The island is re-planned from the new selection.
     pub fn select_with(&mut self, id: &str, additive: bool) -> Patch {
+        // A jump, unless it selects exactly what is selected already.
+        let same = self
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.selection.len() == 1 && d.selection[0] == id);
+        if !additive && !same {
+            self.remember();
+        }
         if let Some(d) = self.doc.as_mut() {
             if additive && d.selection.iter().any(|s| s == id) {
                 d.selection.retain(|s| s != id);
@@ -1537,6 +1613,9 @@ impl Session {
     }
 
     pub fn set_focus(&mut self, id: Option<String>) -> Patch {
+        if self.doc.as_ref().is_some_and(|d| d.focus != id) {
+            self.remember();
+        }
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
@@ -1638,6 +1717,68 @@ impl Session {
         )
     }
 
+    /// Remember the current place before a jump (a selection, a level change, a deselect), so
+    /// Back can return to it. Repeating the place already on top is not remembered twice.
+    fn remember(&mut self) {
+        let Some(d) = self.doc.as_mut() else {
+            return;
+        };
+        let here = Place {
+            focus: d.focus.clone(),
+            selected: d.selected.clone(),
+            selection: d.selection.clone(),
+        };
+        if d.back.last() != Some(&here) {
+            d.back.push(here);
+            if d.back.len() > MAX_BACK {
+                d.back.remove(0);
+            }
+        }
+    }
+
+    /// Back: return to the place before the last jump — its level and its selection, as
+    /// browsers go back. Blocks removed since are dropped from it. The current place is
+    /// skipped when it equals the remembered one (nothing would change).
+    pub fn back(&mut self) -> Patch {
+        let reg = &self.loaded.registry;
+        let Some(d) = self.doc.as_mut() else {
+            return Patch::new();
+        };
+        let here = Place {
+            focus: d.focus.clone(),
+            selected: d.selected.clone(),
+            selection: d.selection.clone(),
+        };
+        let place = loop {
+            match d.back.pop() {
+                Some(p) if p == here => continue,
+                Some(p) => break p,
+                None => return Patch::new(),
+            }
+        };
+        let exists = |id: &String| d.acf.blocks.iter().any(|b| &b.id == id);
+        let focus = place.focus.filter(exists);
+        if focus != d.focus {
+            d.focus = focus;
+            d.exploded.clear();
+            d.view = ViewState::default();
+        }
+        d.selection = place.selection.into_iter().filter(exists).collect();
+        d.selected = place
+            .selected
+            .filter(|s| d.selection.contains(s))
+            .or_else(|| d.selection.last().cloned());
+        if let Some(id) = d.selected.clone() {
+            for k in pw_ui::tree::reveal(&d.acf, reg, &id) {
+                d.expanded.insert(k);
+            }
+        }
+        self.reproject();
+        self.replan();
+        self.patch_selection()
+    }
+
+    #[cfg(test)]
     pub fn up(&mut self) -> Patch {
         let Some(d) = self.doc.as_ref() else {
             return Patch::new();
@@ -2651,6 +2792,10 @@ impl Session {
             },
             None if additive => Patch::new(),
             None => {
+                self.remember();
+                let Some(d) = self.doc.as_mut() else {
+                    return Patch::new();
+                };
                 d.selected = None;
                 d.selection.clear();
                 self.reproject();
@@ -3074,12 +3219,12 @@ impl Session {
     }
 
     fn toolbar_html(&self) -> String {
-        let up = self.doc.as_ref().is_some_and(|d| d.focus.is_some());
+        let back = self.doc.as_ref().is_some_and(|d| !d.back.is_empty());
         format!(
-            r#"<button class="tool" title="Up one level (Backspace)" {}{}>{}</button><button class="tool" title="Fit view (Home)" {}>{}</button><span class="tool-sep"></span><span class="tool-label">{}</span>"#,
-            cmd("go_up", json!({})),
-            if up { "" } else { " disabled" },
-            icon(Icon::Up, 16),
+            r#"<button class="tool" title="Back (Backspace)" {}{}>{}</button><button class="tool" title="Fit view (Home)" {}>{}</button><span class="tool-sep"></span><span class="tool-label">{}</span>"#,
+            cmd("go_back", json!({})),
+            if back { "" } else { " disabled" },
+            icon(Icon::Back, 16),
             cmd("fit_view", json!({})),
             icon(Icon::Fit, 16),
             self.doc
@@ -4291,6 +4436,53 @@ mod tests {
             message: "namespace".into(),
         });
         assert!(s.problems_html().contains("<b>worse</b>"));
+    }
+
+    #[test]
+    fn back_returns_to_the_place_before_each_jump() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        let at = |s: &Session| {
+            let d = s.doc.as_ref().unwrap();
+            (d.focus.clone(), d.selected.clone())
+        };
+        assert!(
+            s.toolbar_html().contains(" disabled"),
+            "nothing to go back to yet"
+        );
+        s.select("sys.patchwork");
+        s.enter("sys.patchwork");
+        s.select("grp.surfaces");
+        // A jump into another level: selecting a System not drawn here moves the graph to it.
+        s.select("sys.cli");
+        let deep = at(&s);
+        assert_eq!(deep.1.as_deref(), Some("sys.cli"));
+        assert!(!s.toolbar_html().contains(" disabled"));
+        // A deselect is a place too.
+        s.click_with(None, false);
+        s.back();
+        assert_eq!(at(&s), deep);
+        s.back();
+        assert_eq!(
+            at(&s),
+            (Some("sys.patchwork".into()), Some("grp.surfaces".into()))
+        );
+        s.back();
+        assert_eq!(
+            at(&s),
+            (Some("sys.patchwork".into()), Some("sys.patchwork".into()))
+        );
+        s.back();
+        assert_eq!(at(&s), (None, Some("sys.patchwork".into())));
+        s.back();
+        assert_eq!(at(&s), (None, None));
+        // Repeating a place is remembered once; Ctrl-click (additive) is not a jump.
+        s.select("sys.patchwork");
+        s.select("sys.patchwork");
+        assert_eq!(s.doc.as_ref().unwrap().back.len(), 1);
+        s.select_with("sys.external", true);
+        assert_eq!(s.doc.as_ref().unwrap().back.len(), 1);
     }
 
     #[test]

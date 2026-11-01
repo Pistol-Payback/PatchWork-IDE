@@ -541,6 +541,45 @@ pub fn snapshot(root: &Path, ws: &pw_store::workspace::Workspace) -> Result<Stri
 /// Progress lines for a UI or log.
 pub type Progress<'a> = &'a mut dyn FnMut(&str);
 
+/// Each run's progress lines, written as they happen next to its `run.json` (which marks the
+/// end), so another process — the desktop following a run started from the CLI — can show it.
+pub const PROGRESS_LOG: &str = "progress.log";
+/// A progress log untouched this long belongs to a run that stopped without finishing.
+const STALE_PROGRESS: std::time::Duration = std::time::Duration::from_secs(600);
+/// Bytes and lines of a progress log `in_progress` reads (its tail).
+const PROGRESS_TAIL_BYTES: u64 = 64 * 1024;
+const PROGRESS_TAIL_LINES: usize = 200;
+
+/// The run still in progress, if any: the newest run folder with a progress log, no
+/// `run.json`, and a log written within the last ten minutes. Its id and the last lines of its
+/// log (at most 200, read from the last 64 KiB).
+pub fn in_progress(runs_dir: &Path) -> Option<(String, Vec<String>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let id = std::fs::read_dir(runs_dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().join(PROGRESS_LOG).is_file() && !e.path().join("run.json").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .max()?;
+    let path = runs_dir.join(&id).join(PROGRESS_LOG);
+    let mut f = std::fs::File::open(&path).ok()?;
+    let meta = f.metadata().ok()?;
+    if meta.modified().ok()?.elapsed().unwrap_or_default() > STALE_PROGRESS {
+        return None;
+    }
+    let start = meta.len().saturating_sub(PROGRESS_TAIL_BYTES);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut text = String::new();
+    f.take(PROGRESS_TAIL_BYTES).read_to_string(&mut text).ok()?;
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    // A first line cut by the tail is dropped; only the last lines are kept.
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let keep = lines.len().saturating_sub(PROGRESS_TAIL_LINES);
+    Some((id, lines.split_off(keep)))
+}
+
 /// Execute a run and store it. Suites that cannot run (e.g. ZAP not installed) are recorded
 /// as `skipped` with the reason; nothing is silently left out.
 pub fn run(
@@ -587,6 +626,17 @@ fn run_inner(
     let id = run_id();
     let dir = opts.runs_dir.join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Every progress line also goes to the run's progress log (`in_progress` reads it).
+    let mut log = std::fs::File::create(dir.join(PROGRESS_LOG)).ok();
+    let outer = progress;
+    let mut tee = |line: &str| {
+        if let Some(f) = log.as_mut() {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+        outer(line);
+    };
+    let progress: Progress = &mut tee;
     progress(&format!("run {id}: mapping Systems to code"));
     let ctx = Context::load(opts, ws)?;
     let mut findings = Vec::new();
@@ -806,6 +856,33 @@ mod tests_lib {
             PathBuf::from(r"\\host\share")
         );
         assert_eq!(plain(Path::new("a/b")), PathBuf::from("a/b"));
+    }
+
+    #[test]
+    fn a_run_without_run_json_is_in_progress_with_its_last_lines() {
+        let dir = std::env::temp_dir().join(format!("pw-run-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("20261101-000001")).unwrap();
+        std::fs::write(dir.join("20261101-000001/run.json"), "{}").unwrap();
+        assert_eq!(in_progress(&dir), None, "finished runs are not in progress");
+        let live = dir.join("20261101-000002");
+        std::fs::create_dir_all(&live).unwrap();
+        let log: String = (0..250)
+            .map(|i| {
+                format!(
+                    "line {i}
+"
+                )
+            })
+            .collect();
+        std::fs::write(live.join(PROGRESS_LOG), log).unwrap();
+        let (id, lines) = in_progress(&dir).unwrap();
+        assert_eq!(id, "20261101-000002");
+        assert_eq!(lines.len(), PROGRESS_TAIL_LINES);
+        assert_eq!(lines.last().map(String::as_str), Some("line 249"));
+        std::fs::write(live.join("run.json"), "{}").unwrap();
+        assert_eq!(in_progress(&dir), None, "run.json marks the end");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

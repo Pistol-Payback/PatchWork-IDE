@@ -62,6 +62,9 @@ pub enum Input {
     },
     /// The pointer left the lane: nothing is hovered.
     Leave,
+    /// The press ended without a release (the pointer was cancelled or lost its capture): any
+    /// drag stops where it is, and nothing is clicked.
+    Cancel,
     /// A key while the lane has focus, as a Windows virtual-key code.
     Key {
         code: u32,
@@ -160,7 +163,7 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
             }
             Patch::new()
         }
-        Input::Key { code: VK_BACK } => s.up(),
+        Input::Key { code: VK_BACK } => s.back(),
         Input::Key {
             code: VK_HOME | VK_F,
         } => {
@@ -173,6 +176,13 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
             Patch::new()
         }
         Input::Key { .. } => Patch::new(),
+        Input::Cancel => {
+            if let (true, Some(i)) = (ptr.dragging, ptr.node) {
+                s.drop_node(i);
+            }
+            *ptr = Pointer::default();
+            Patch::new()
+        }
         Input::Leave => {
             if ptr.press.is_none() {
                 s.hovered = None;

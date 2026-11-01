@@ -32,8 +32,8 @@ pub enum Icon {
     Info,
     /// Fit view (Lucide `maximize`).
     Fit,
-    /// Up one level (Lucide `arrow-up`).
-    Up,
+    /// Back to the previous place (Lucide `arrow-left`).
+    Back,
     /// A link to another block (Lucide `arrow-right-left`).
     Link,
     /// Into an island: entry points (Lucide `arrow-right-to-line`).
@@ -86,7 +86,7 @@ fn paths(i: Icon) -> &'static str {
         Icon::Fit => {
             r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
         }
-        Icon::Up => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
+        Icon::Back => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
         Icon::Link => {
             r#"<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>"#
         }
@@ -135,7 +135,7 @@ mod tests {
             Icon::Error,
             Icon::Info,
             Icon::Fit,
-            Icon::Up,
+            Icon::Back,
             Icon::Link,
             Icon::Inbound,
             Icon::Outbound,
