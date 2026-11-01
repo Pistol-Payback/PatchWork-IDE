@@ -1695,12 +1695,75 @@ impl Session {
         p
     }
 
+    /// An Endpoint (a block naming a `symbol`) as a function row: its declaration from the
+    /// language pack's facts and where it is defined, from code membership.
+    fn endpoint_row(
+        &self,
+        e: &pw_core::acf::Block,
+        toggle: String,
+    ) -> pw_ui::code_nav::EndpointRow {
+        use pw_isolate::code::SymbolStatus;
+        let status = self.membership.as_ref().and_then(|m| {
+            m.symbols
+                .iter()
+                .find(|s| s.block == e.id)
+                .map(|s| &s.status)
+        });
+        let (definition, status) = match status {
+            Some(SymbolStatus::Resolved { file, line }) => {
+                (Some((file.clone(), *line as u32)), "resolved")
+            }
+            Some(SymbolStatus::Planned) => (None, "planned"),
+            Some(SymbolStatus::Package { .. }) => (None, "external"),
+            Some(SymbolStatus::Missing) => (None, "missing"),
+            _ => (None, "unknown"),
+        };
+        let symbol = e
+            .fields
+            .get("symbol")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        pw_ui::code_nav::EndpointRow {
+            toggle,
+            id: e.id.clone(),
+            name: pw_ui::label(e).to_owned(),
+            signature: self
+                .facts
+                .borrow()
+                .as_ref()
+                .and_then(|f| f.entity(&symbol))
+                .and_then(|x| x.signature.clone()),
+            symbol,
+            definition,
+            status,
+        }
+    }
+
+    /// Every block listed as a function wherever it appears in Connections (Endpoints: blocks
+    /// naming a `symbol`), by id: one component for an Endpoint in any list.
+    fn function_rows(&self, acf: &ConceptFile) -> BTreeMap<String, String> {
+        let Some(root) = self.roots.first() else {
+            return BTreeMap::new();
+        };
+        let root = pw_run::plain(root);
+        acf.blocks
+            .iter()
+            .filter(|b| b.fields.contains_key("symbol"))
+            .map(|b| {
+                (
+                    b.id.clone(),
+                    pw_ui::code_nav::function_row(&root, &self.endpoint_row(b, String::new())),
+                )
+            })
+            .collect()
+    }
+
     /// What each inline Stitch of block `id` shows in Connections, per direction as Calling and
     /// Callers list it (ADR 0013): its title (`CLI → Isolation`, `CLI ← Desktop UI`), the
     /// functions used that way, and hover block actions for the direction and each function.
     /// Directions into an External System get none.
     fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> InlineViews {
-        use pw_isolate::code::SymbolStatus;
         let reg = &self.loaded.registry;
         let (Some(b), Some(root)) = (acf.blocks.iter().find(|b| b.id == id), self.roots.first())
         else {
@@ -1728,7 +1791,6 @@ impl Session {
             .flat_map(|l| b.links.get(&l.label).into_iter().flatten())
             .collect();
         let dirs = pw_isolate::crossings(acf, reg);
-        let facts = self.facts.borrow();
         let mut out = BTreeMap::new();
         let mut actions = BTreeMap::new();
         let mut titles = BTreeMap::new();
@@ -1755,42 +1817,13 @@ impl Session {
                     .iter()
                     .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
                     .map(|e| {
-                        let status = self.membership.as_ref().and_then(|m| {
-                            m.symbols
-                                .iter()
-                                .find(|s| s.block == e.id)
-                                .map(|s| &s.status)
-                        });
-                        let (definition, status) = match status {
-                            Some(SymbolStatus::Resolved { file, line }) => {
-                                (Some((file.clone(), *line as u32)), "resolved")
-                            }
-                            Some(SymbolStatus::Planned) => (None, "planned"),
-                            Some(SymbolStatus::Package { .. }) => (None, "external"),
-                            Some(SymbolStatus::Missing) => (None, "missing"),
-                            _ => (None, "unknown"),
-                        };
-                        let symbol = e
-                            .fields
-                            .get("symbol")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_owned();
-                        pw_ui::code_nav::EndpointRow {
-                            toggle: toggle(
+                        self.endpoint_row(
+                            e,
+                            toggle(
                                 &pw_isolate::item_key(t, c, &e.id),
                                 &format!("{} → {}", name(c), pw_ui::label(e)),
                             ),
-                            id: e.id.clone(),
-                            name: pw_ui::label(e).to_owned(),
-                            signature: facts
-                                .as_ref()
-                                .and_then(|f| f.entity(&symbol))
-                                .and_then(|x| x.signature.clone()),
-                            symbol,
-                            definition,
-                            status,
-                        }
+                        )
                     })
                     .collect();
                 let direction = pw_ui::code_nav::FunctionsDirection {
@@ -1842,12 +1875,14 @@ impl Session {
         };
         let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
         let (bodies, row_actions, titles) = self.inline_bodies(&d.acf, id);
+        let rows = self.function_rows(&d.acf);
         let links = pw_ui::details::LinkState {
             toggled: Some(&self.link_toggled),
             filters: Some(&self.link_filters),
             bodies: Some(&bodies),
             actions: Some(&row_actions),
             titles: Some(&titles),
+            rows: Some(&rows),
         };
         if let Some((dom, html)) = pw_ui::details::group_body(
             &d.acf,
@@ -2722,6 +2757,7 @@ impl Session {
                     .as_deref()
                     .map(|id| self.inline_bodies(&d.acf, id))
                     .unwrap_or_default();
+                let rows = self.function_rows(&d.acf);
                 pw_ui::details::render(
                     &d.acf,
                     &self.loaded.registry,
@@ -2739,6 +2775,7 @@ impl Session {
                             bodies: Some(&bodies),
                             actions: Some(&row_actions),
                             titles: Some(&titles),
+                            rows: Some(&rows),
                         },
                     },
                 )
@@ -3520,6 +3557,12 @@ mod tests {
         assert!(
             d.contains(">Isolation ← CLI<") && d.contains("pw_isolate::plan"),
             "{d}"
+        );
+        // The System's own Endpoints group lists them with the same function component.
+        let endpoints = d.split(">Endpoints<").nth(1).unwrap_or_default();
+        assert!(
+            endpoints.contains(r#"<span class="fn-ret">Plan</span><button class="fn-name fn-def""#),
+            "{endpoints}"
         );
     }
 

@@ -119,50 +119,7 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
             html.push_str(r#"<div class="fn-row"><span class="none">None</span></div>"#);
         }
         for r in &d.rows {
-            let (name, note) = match (&r.definition, r.status) {
-                (Some((file, line)), _) => (
-                    format!(
-                        r#"<button class="fn-name fn-def" title="{} — {}:{}" {}>{}</button>"#,
-                        esc(&r.symbol),
-                        esc(file),
-                        line,
-                        cmd(
-                            "open_location",
-                            json!({ "path": root.join(file), "line": line })
-                        ),
-                        esc(&display_name(r))
-                    ),
-                    "",
-                ),
-                (None, status) => (
-                    format!(
-                        r#"<span class="fn-name" title="{}">{}</span>"#,
-                        esc(&r.symbol),
-                        esc(&display_name(r))
-                    ),
-                    match status {
-                        "planned" => r#"<span class="fn-note dim">Planned</span>"#,
-                        "external" => r#"<span class="fn-note dim">External package</span>"#,
-                        "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
-                        _ => r#"<span class="fn-note dim">Not located</span>"#,
-                    },
-                ),
-            };
-            let (ret, args) = match r.signature.as_deref().and_then(split_signature) {
-                Some((ret, _, args)) => (
-                    format!(r#"<span class="fn-ret">{}</span>"#, esc(&ret)),
-                    format!(r#"<span class="fn-args">({})</span>"#, esc(&args)),
-                ),
-                None => (String::new(), String::new()),
-            };
-            html.push_str(&format!(
-                r#"<div class="fn-row"{}>{ret}{name}{args}{note}{}</div>"#,
-                r.signature
-                    .as_deref()
-                    .map(|s| format!(r#" title="{}""#, esc(s)))
-                    .unwrap_or_default(),
-                r.toggle
-            ));
+            html.push_str(&function_row(root, r));
         }
     }
     if html.is_empty() {
@@ -171,6 +128,57 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
         );
     }
     html
+}
+
+/// One function (an Endpoint) in any list: its declaration — return type, name, arguments — with
+/// the name in blue linking to its definition (symbol and location in the tooltip), or plain text
+/// with why there is nothing to open; its hover action on the right. The one component wherever
+/// an Endpoint is listed.
+pub fn function_row(root: &Path, r: &EndpointRow) -> String {
+    let (name, note) = match (&r.definition, r.status) {
+        (Some((file, line)), _) => (
+            format!(
+                r#"<button class="fn-name fn-def" title="{} — {}:{}" {}>{}</button>"#,
+                esc(&r.symbol),
+                esc(file),
+                line,
+                cmd(
+                    "open_location",
+                    json!({ "path": root.join(file), "line": line })
+                ),
+                esc(&display_name(r))
+            ),
+            "",
+        ),
+        (None, status) => (
+            format!(
+                r#"<span class="fn-name" title="{}">{}</span>"#,
+                esc(&r.symbol),
+                esc(&display_name(r))
+            ),
+            match status {
+                "planned" => r#"<span class="fn-note dim">Planned</span>"#,
+                "external" => r#"<span class="fn-note dim">External package</span>"#,
+                "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
+                _ => r#"<span class="fn-note dim">Not located</span>"#,
+            },
+        ),
+    };
+    let (ret, args) = match r.signature.as_deref().and_then(split_signature) {
+        Some((ret, _, args)) => (
+            format!(r#"<span class="fn-ret">{}</span>"#, esc(&ret)),
+            format!(r#"<span class="fn-args">({})</span>"#, esc(&args)),
+        ),
+        None => (String::new(), String::new()),
+    };
+    format!(
+        r#"<div class="fn-row"{}>{ret}{name}{args}{note}{}</div>"#,
+        r.signature
+            .as_deref()
+            .map(|s| format!(r#" title="{}""#, esc(s)))
+            .unwrap_or_default(),
+        r.toggle
+    )
 }
 
 /// The function's own name from its declaration (`load`), else its Endpoint name.

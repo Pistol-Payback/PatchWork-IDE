@@ -283,7 +283,11 @@ body[data-center="render"] .editor-root { display: none; }
 .tree-dot { margin-left: auto; font-size: 8px; color: var(--text-dim); }
 
 /* Block Details (Nif Kit inspector): sections, label column, one link per row */
-.details-tabs { display: flex; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--hairline); background: var(--surface-dark); }
+/* The tab row stays at the top of the panel; only the body scrolls under it. */
+.details-tabs {
+  position: sticky; top: 0; z-index: 5; display: flex; gap: 2px; padding: 0 6px;
+  border-bottom: 1px solid var(--hairline); background: var(--surface-dark);
+}
 .details-tab {
   background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 7px 10px;
   cursor: pointer; color: var(--text-dim);
@@ -381,6 +385,7 @@ body[data-center="render"] .editor-root { display: none; }
   color: var(--color-cream); font-size: 12px; font-weight: 700;
 }
 .fn-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
+.lg-body > .fn-row { padding: 3px 12px; }
 .fn-row:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .fn-name { flex: none; border: 0; padding: 0; background: transparent; font: inherit; font-weight: 600; color: inherit; }
 .fn-count { font-weight: 400; color: color-mix(in srgb, var(--color-cream) 65%, transparent); }

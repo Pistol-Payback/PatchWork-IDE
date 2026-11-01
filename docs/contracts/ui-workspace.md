@@ -293,7 +293,8 @@ cli` (same key ORed, different keys and free text ANDed) — results are a flat 
 
 ## Block Details
 
-Nif Kit's shared inspector. Its tab row is the panel's header (no title bar; the Concept Tree's
+Nif Kit's shared inspector. Its tab row is the panel's header and stays pinned at the top
+while the body scrolls (no title bar; the Concept Tree's
 search row is likewise its header):
 
 - **Calls** — a Stitch's calls in code (View Definition); a selected Stitch opens on it.
@@ -327,7 +328,9 @@ search row is likewise its header):
   on a Stitch row it blocks that row's direction (under Calling, this System calling the other;
   under Callers, the other calling this one); on a function, just that Endpoint. A blocked row keeps its icon visible, on a red tint, and
   clicking it unblocks. Directions into an External System have no action.
-  Empty links inherited from the built-in `core.*` types are hidden.
+  An **Endpoint** is drawn with one component wherever it is listed (a System's Endpoints, a
+  Stitch's, Calling / Callers rows): its declaration — return type, name linking to its
+  definition, arguments. Empty links inherited from the built-in `core.*` types are hidden.
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
 - **Scripts** — PatchScript actions for the block's type (not yet).

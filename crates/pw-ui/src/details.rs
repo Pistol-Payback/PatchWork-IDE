@@ -328,6 +328,9 @@ pub struct LinkState<'a> {
     /// An inline row's title, by target id, when the host can say more than its name (a
     /// Stitch's direction: `CLI → Isolation`).
     pub titles: Option<&'a BTreeMap<String, String>>,
+    /// How a block is drawn as a row in any list, by id, when the host has a richer form than
+    /// `name · type` (an Endpoint: its function declaration linking to its definition).
+    pub rows: Option<&'a BTreeMap<String, String>>,
 }
 
 impl LinkState<'_> {
@@ -609,7 +612,10 @@ fn group_rows(
                 let view = g.views.get(n).map_or(id.as_str(), String::as_str);
                 inline_row(acf, reg, id, view, &g.key, links)
             } else {
-                link_row(acf, reg, id, here, g.tags.get(n).map(String::as_str))
+                match links.rows.and_then(|r| r.get(id.as_str())) {
+                    Some(row) => row.clone(),
+                    None => link_row(acf, reg, id, here, g.tags.get(n).map(String::as_str)),
+                }
             }
         })
         .collect()
