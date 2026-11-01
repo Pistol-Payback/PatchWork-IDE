@@ -1,0 +1,501 @@
+//! The master registry (ADR 0017, `docs/design/master-registry.md`): the one place every
+//! capability PatchWork has is registered — script functions and render plugins today; events
+//! next. Plugins register through a [`Registrar`] handed to them at load, as NVSE plugins
+//! register through `NVSEInterface`; built-in plugins ([`builtin`]) use the same calls.
+//!
+//! A registered function is exposed twice: to PatchScript (when its runtime lands) and to the
+//! CLI (`patchwork functions`, `patchwork call <plugin>:<function>`), so an agent can write a
+//! script or call the CLI. A render plugin registers for the file types it opens.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use pw_core::acf::ConceptFile;
+use pw_core::registry::Diagnostic;
+use pw_plugins::Loaded;
+use pw_store::workspace::Workspace;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+pub mod builtin;
+
+/// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
+/// for another refuses to load at query.
+pub const HOST_API: u32 = 1;
+/// Functions one plugin may register (bounded, as every registry is).
+pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
+/// The largest ACF a function reads.
+pub const MAX_ACF_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What a plugin says about itself at query (NVSE `PluginInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    /// Its id: the namespace of everything it registers (`<id>:<name>`).
+    pub id: String,
+    pub version: String,
+    /// The [`HOST_API`] it was built against.
+    pub api: u32,
+}
+
+/// A plugin that brings code (ADR 0017: a plugin that is not scripts-only owns its code).
+pub trait Plugin {
+    fn info(&self) -> PluginInfo;
+    /// Register everything it brings. Called once, after its query passed.
+    fn load(&self, r: &mut Registrar) -> Result<(), String>;
+}
+
+/// A parameter's type, as scripts and the CLI pass it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ParamType {
+    Text,
+    /// A file path, relative to the caller's folder.
+    Path,
+    /// A block id in the ACF the call names.
+    Block,
+    Int,
+    Bool,
+    /// A list of text (`a,b,c` on the CLI).
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Param {
+    pub name: &'static str,
+    #[serde(rename = "type")]
+    pub ty: ParamType,
+    pub required: bool,
+    pub description: &'static str,
+}
+
+impl Param {
+    pub fn required(name: &'static str, ty: ParamType, description: &'static str) -> Param {
+        Param {
+            name,
+            ty,
+            required: true,
+            description,
+        }
+    }
+    pub fn optional(name: &'static str, ty: ParamType, description: &'static str) -> Param {
+        Param {
+            name,
+            ty,
+            required: false,
+            description,
+        }
+    }
+}
+
+/// Whether a function changes anything. Every phase-1 function only reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Effects {
+    Read,
+    Write,
+}
+
+/// A function as declared (NVSE `CommandInfo`): `name` is `<plugin>:<function>`; several
+/// versions of one name may be registered, and a caller may name the one it was written for
+/// (NVSE `RegisterTypedCommandVersion`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionDecl {
+    pub name: String,
+    pub version: u32,
+    pub description: &'static str,
+    pub params: Vec<Param>,
+    /// What it returns, in words (`List<Diagnostic>`).
+    pub returns: &'static str,
+    pub effects: Effects,
+}
+
+/// What a function runs with: the Work Space, the loaded plugin data and the caller's folder.
+pub struct Context<'a> {
+    pub workspace: &'a Workspace,
+    pub plugins: &'a Loaded,
+    pub cwd: &'a Path,
+}
+
+impl Context<'_> {
+    /// `rel` against the caller's folder.
+    pub fn path(&self, rel: &str) -> PathBuf {
+        let p = Path::new(rel);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.cwd.join(p)
+        }
+    }
+
+    /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`].
+    pub fn acf(&self, rel: &str) -> Result<ConceptFile, String> {
+        let path = self.path(rel);
+        let len = std::fs::metadata(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        if len > MAX_ACF_BYTES {
+            return Err(format!(
+                "{}: {len} bytes exceeds the {MAX_ACF_BYTES}-byte limit",
+                path.display()
+            ));
+        }
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// A function's arguments, checked against its declaration.
+pub type Args = Map<String, Value>;
+pub type Handler = Box<dyn Fn(&Context, &Args) -> Result<Value, String> + Send + Sync>;
+
+struct Function {
+    plugin: String,
+    decl: FunctionDecl,
+    handler: Handler,
+}
+
+/// What a render plugin opens: ACFs through the render profiles that admit them, or any file of
+/// its types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Accepts {
+    Profiles,
+    Any,
+}
+
+/// A render plugin as registered (ADR 0017): its id (`knowledge-graph@1`, as profiles name
+/// it), the file types it opens, and how it is made.
+#[derive(Clone)]
+pub struct RenderPluginDecl {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Globs or extensions it opens (`*.acf`, `*.json`).
+    pub files: Vec<&'static str>,
+    pub accepts: Accepts,
+    /// Higher is preferred among those that open a file.
+    pub priority: i32,
+    pub make: fn() -> Box<dyn pw_render::RenderPlugin>,
+}
+
+struct RenderEntry {
+    plugin: String,
+    decl: RenderPluginDecl,
+}
+
+/// One registered render plugin, as listed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderPluginInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub plugin: String,
+    pub files: Vec<&'static str>,
+    pub accepts: Accepts,
+    pub priority: i32,
+}
+
+/// One registered function, as listed (`patchwork functions`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionInfo {
+    pub plugin: String,
+    #[serde(flatten)]
+    pub decl: FunctionDecl,
+}
+
+/// The master registry.
+#[derive(Default)]
+pub struct Host {
+    plugins: Vec<PluginInfo>,
+    functions: BTreeMap<String, Vec<Function>>,
+    renderers: Vec<RenderEntry>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// What a plugin registers through while it loads (NVSE `NVSEInterface`): everything is
+/// namespaced to the plugin.
+pub struct Registrar<'a> {
+    host: &'a mut Host,
+    plugin: String,
+    functions: usize,
+}
+
+fn diag(rule: &'static str, subject: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        rule,
+        subject: subject.to_owned(),
+        message,
+    }
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+}
+
+impl Registrar<'_> {
+    /// The plugin registering (NVSE `GetPluginHandle`).
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// Register a function. Its name must be `<this plugin>:<name>`; a name and version may be
+    /// registered once.
+    pub fn function(&mut self, decl: FunctionDecl, handler: Handler) -> Result<(), String> {
+        let local = decl
+            .name
+            .strip_prefix(&format!("{}:", self.plugin))
+            .ok_or_else(|| format!("`{}` is not in the namespace `{}:`", decl.name, self.plugin))?;
+        if !valid_name(local) {
+            return Err(format!(
+                "`{}`: names are lowercase letters, digits, `_`, `-`, `.`",
+                decl.name
+            ));
+        }
+        if decl.version == 0 {
+            return Err(format!("`{}`: versions start at 1", decl.name));
+        }
+        if self.functions >= MAX_FUNCTIONS_PER_PLUGIN {
+            return Err(format!(
+                "`{}` registers more than {MAX_FUNCTIONS_PER_PLUGIN} functions",
+                self.plugin
+            ));
+        }
+        let versions = self.host.functions.entry(decl.name.clone()).or_default();
+        if versions.iter().any(|f| f.decl.version == decl.version) {
+            return Err(format!(
+                "`{}@{}` is already registered",
+                decl.name, decl.version
+            ));
+        }
+        versions.push(Function {
+            plugin: self.plugin.clone(),
+            decl,
+            handler,
+        });
+        versions.sort_by_key(|f| f.decl.version);
+        self.functions += 1;
+        Ok(())
+    }
+
+    /// Register a render plugin for its file types. Its id must be unique.
+    pub fn render_plugin(&mut self, decl: RenderPluginDecl) -> Result<(), String> {
+        if self.host.renderers.iter().any(|r| r.decl.id == decl.id) {
+            return Err(format!("render plugin `{}` is already registered", decl.id));
+        }
+        if decl.files.is_empty() {
+            return Err(format!("render plugin `{}` names no file types", decl.id));
+        }
+        self.host.renderers.push(RenderEntry {
+            plugin: self.plugin.clone(),
+            decl,
+        });
+        Ok(())
+    }
+}
+
+/// A parse of `name@version`.
+fn split_version(name: &str) -> Result<(&str, Option<u32>), String> {
+    match name.split_once('@') {
+        None => Ok((name, None)),
+        Some((n, v)) => v
+            .parse()
+            .map(|v| (n, Some(v)))
+            .map_err(|_| format!("`{name}`: the version after `@` is a number")),
+    }
+}
+
+/// `value` as `ty`. Text from the CLI is converted (`3` → 3, `true`, `a,b` → a list).
+fn coerce(name: &str, ty: ParamType, value: &Value) -> Result<Value, String> {
+    let bad = || format!("`{name}` is not a {ty:?}");
+    Ok(match (ty, value) {
+        (ParamType::Text | ParamType::Path | ParamType::Block, Value::String(_)) => value.clone(),
+        (ParamType::Int, Value::Number(n)) if n.is_i64() => value.clone(),
+        (ParamType::Int, Value::String(s)) => {
+            Value::from(s.trim().parse::<i64>().map_err(|_| bad())?)
+        }
+        (ParamType::Bool, Value::Bool(_)) => value.clone(),
+        (ParamType::Bool, Value::String(s)) => match s.as_str() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => return Err(bad()),
+        },
+        (ParamType::List, Value::Array(a)) if a.iter().all(Value::is_string) => value.clone(),
+        (ParamType::List, Value::String(s)) => Value::Array(
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(|x| Value::String(x.to_owned()))
+                .collect(),
+        ),
+        _ => return Err(bad()),
+    })
+}
+
+impl Host {
+    /// A host with PatchWork's built-in plugins loaded ([`builtin::plugins`]).
+    pub fn builtin() -> Host {
+        let mut host = Host::default();
+        for p in builtin::plugins() {
+            host.load(p.as_ref());
+        }
+        host
+    }
+
+    /// Query then load one plugin (NVSE `NVSEPlugin_Query` / `NVSEPlugin_Load`). A plugin built
+    /// for another host API, or one already loaded, is refused with a diagnostic; a plugin that
+    /// fails while loading is reported, and what it registered before failing stays.
+    pub fn load(&mut self, p: &dyn Plugin) {
+        let info = p.info();
+        if info.api != HOST_API {
+            self.diagnostics.push(diag(
+                "host.api-version",
+                &info.id,
+                format!("built for host API {}, this is {HOST_API}", info.api),
+            ));
+            return;
+        }
+        if !valid_name(&info.id) || self.plugins.iter().any(|x| x.id == info.id) {
+            self.diagnostics.push(diag(
+                "host.plugin-unique",
+                &info.id,
+                "plugin id is invalid or already loaded".into(),
+            ));
+            return;
+        }
+        let mut r = Registrar {
+            host: self,
+            plugin: info.id.clone(),
+            functions: 0,
+        };
+        if let Err(e) = p.load(&mut r) {
+            self.diagnostics.push(diag("host.plugin-load", &info.id, e));
+        }
+        self.plugins.push(info);
+    }
+
+    pub fn plugins(&self) -> &[PluginInfo] {
+        &self.plugins
+    }
+
+    /// Every function, newest version of each name first within its name, names in order.
+    pub fn functions(&self) -> Vec<FunctionInfo> {
+        self.functions
+            .values()
+            .flat_map(|vs| vs.iter().rev())
+            .map(|f| FunctionInfo {
+                plugin: f.plugin.clone(),
+                decl: f.decl.clone(),
+            })
+            .collect()
+    }
+
+    /// Call `name` (or `name@version`; the newest when none is named) with `args`, checked
+    /// against its declaration: unknown and missing arguments are refused, text is converted to
+    /// the declared types.
+    pub fn call(&self, name: &str, args: &Args, ctx: &Context) -> Result<Value, String> {
+        let (base, version) = split_version(name)?;
+        let versions = self
+            .functions
+            .get(base)
+            .ok_or_else(|| format!("no function `{base}` (see `patchwork functions`)"))?;
+        let f = match version {
+            Some(v) => versions
+                .iter()
+                .find(|f| f.decl.version == v)
+                .ok_or_else(|| format!("`{base}` has no version {v}"))?,
+            None => versions.last().ok_or("no versions")?,
+        };
+        let mut checked = Args::new();
+        for (k, v) in args {
+            let p = f
+                .decl
+                .params
+                .iter()
+                .find(|p| p.name == k)
+                .ok_or_else(|| format!("`{base}` takes no argument `{k}`"))?;
+            checked.insert(k.clone(), coerce(k, p.ty, v)?);
+        }
+        if let Some(p) = f
+            .decl
+            .params
+            .iter()
+            .find(|p| p.required && !checked.contains_key(p.name))
+        {
+            return Err(format!("`{base}` needs `{}` ({:?})", p.name, p.ty));
+        }
+        (f.handler)(ctx, &checked)
+    }
+
+    pub fn render_plugins(&self) -> Vec<RenderPluginInfo> {
+        self.renderers
+            .iter()
+            .map(|r| RenderPluginInfo {
+                id: r.decl.id,
+                label: r.decl.label,
+                plugin: r.plugin.clone(),
+                files: r.decl.files.clone(),
+                accepts: r.decl.accepts,
+                priority: r.decl.priority,
+            })
+            .collect()
+    }
+
+    /// The render plugin a profile names, made fresh.
+    pub fn render_plugin(&self, id: &str) -> Option<Box<dyn pw_render::RenderPlugin>> {
+        self.renderers
+            .iter()
+            .find(|r| r.decl.id == id)
+            .map(|r| (r.decl.make)())
+    }
+
+    /// Plugin data from `dirs` ([`pw_plugins::load`]) with every render profile checked against
+    /// the registered render plugins: a profile naming one this host does not have is left out
+    /// (`renderer.plugin-known`).
+    pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
+        let mut loaded = pw_plugins::load(dirs);
+        let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id).collect();
+        let mut kept = Vec::new();
+        for p in std::mem::take(&mut loaded.profiles) {
+            if known.contains(&p.profile.plugin.as_str()) {
+                kept.push(p);
+            } else {
+                loaded.diagnostics.push(diag(
+                    "renderer.plugin-known",
+                    &p.id,
+                    format!(
+                        "render plugin `{}` is not registered ({known:?})",
+                        p.profile.plugin
+                    ),
+                ));
+            }
+        }
+        loaded.profiles = kept;
+        loaded
+    }
+}
+
+/// An argument the declaration says is there (required, or optional and given).
+pub fn text<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
+    args.get(name).and_then(Value::as_str)
+}
+
+pub fn list(args: &Args, name: &str) -> Vec<String> {
+    args.get(name)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

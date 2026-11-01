@@ -15,34 +15,6 @@ use serde::{Deserialize, Serialize};
 /// Render plugin API the profiles in this build target (Nif Kit `RENDER_PLUGIN_API`).
 pub const RENDER_PLUGIN_API: u32 = 1;
 
-/// The render plugins this build has: the one registry (Nif Kit's closed registry). A profile
-/// names one by id (`knowledge-graph@1`); `pw_render::plugin` gives each its implementation by
-/// an exhaustive match, so a plugin listed here without one does not compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RenderPluginId {
-    /// Layered layout of any ACF: every block a box, forward links as edges.
-    BlockGraph,
-    /// Force-directed, live layout (Neo4j Browser's settings).
-    KnowledgeGraph,
-}
-
-impl RenderPluginId {
-    pub const ALL: [RenderPluginId; 2] =
-        [RenderPluginId::BlockGraph, RenderPluginId::KnowledgeGraph];
-
-    /// `<name>@<version>`, as profiles name it.
-    pub fn id(self) -> &'static str {
-        match self {
-            RenderPluginId::BlockGraph => "block-graph@1",
-            RenderPluginId::KnowledgeGraph => "knowledge-graph@1",
-        }
-    }
-
-    pub fn parse(id: &str) -> Option<RenderPluginId> {
-        Self::ALL.into_iter().find(|p| p.id() == id)
-    }
-}
-
 /// The generic profile (Nif Kit's `flat`): it admits any ACF, so it is chosen when no other
 /// profile does. It is plugin data like any other (the `core` plugin in PatchWork's plugins
 /// repository); without it, an ACF no profile admits is shown as plain text.
@@ -54,7 +26,7 @@ pub struct RenderProfile {
     /// Local id; the registered id is `<plugin id>:<id>`.
     pub id: String,
     pub label: String,
-    /// Built-in render plugin that draws this profile, e.g. `knowledge-graph@1`.
+    /// The registered render plugin that draws this profile, e.g. `knowledge-graph@1`.
     pub plugin: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -155,13 +127,8 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             message,
         })
     };
-    if RenderPluginId::parse(&p.plugin).is_none() {
-        let known: Vec<&str> = RenderPluginId::ALL.iter().map(|r| r.id()).collect();
-        err(
-            "renderer.plugin-known",
-            format!("render plugin `{}` is not built in ({known:?})", p.plugin),
-        );
-    }
+    // Whether the render plugin it names is registered is the master registry's check
+    // (`pw_host::Host::load_plugins`, `renderer.plugin-known`, ADR 0017).
     let mut types: Vec<&str> = p.admits.iter().map(String::as_str).collect();
     types.extend(p.nodes.iter().map(|n| n.ty.as_str()));
     for e in &p.edges {

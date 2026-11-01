@@ -1,7 +1,7 @@
 # Design (accepted direction): the master registry
 
-- **Status:** accepted direction ([ADR 0017](../decisions/0017-master-registry.md)); phases
-  below, none built yet.
+- **Status:** accepted direction ([ADR 0017](../decisions/0017-master-registry.md)); **phase 1
+  built** (`crates/pw-host`, `patchwork functions` / `patchwork call`); later phases below.
 - **Date:** 2026-11-01
 - **Models:** NVSE (`J:\MSVC repos\NVSE`, `nvse/nvse/PluginAPI.h`: `NVSEPlugin_Query` /
   `NVSEPlugin_Load`, `NVSEInterface`, `RegisterTypedCommandVersion`, `QueryInterface`;
@@ -165,9 +165,10 @@ exception to the safe-Rust rule).
 
 ## 7. Phases
 
-1. **Registry in process.** The master registry type; built-ins (block-graph, knowledge-graph,
-   a first set of `core:` functions) register through it; `patchwork functions` and
-   `patchwork call`.
+1. ✅ **Registry in process.** The master registry (`pw_host::Host`, `Plugin`, `Registrar`,
+   `HOST_API = 1`); the built-in `core` and `patchwork-architecture` plugins register
+   block-graph, knowledge-graph and eight read-only functions through it; render profiles are
+   checked against registered render plugins; `patchwork functions` and `patchwork call`.
 2. **Render plugins by file type, with the render plugin core.** Render plugins register for
    file types; the core pushes open/changed/input/selection and takes draw and rail calls; the
    right rail becomes the active render plugin's; the text viewer is registered for every file

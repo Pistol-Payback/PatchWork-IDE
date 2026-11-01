@@ -40,6 +40,8 @@ Every invocation prints **exactly one** JSON object on stdout
 | `serve [--port 0] [--file]` | ✅ | Localhost-only, read-only HTTP JSON API over these commands (`/api/openapi.json`, workspace, search, check, plan, blocks). Prints one envelope with the URL, then serves; honours `PW_FAULTS`. |
 | `workspace` | ✅ | The Work Space: name, definition file, roots with role (`primary` / `reference`), path, read-only, exists; problems as violations (ADR 0007). |
 | `search <text…> [--role primary\|reference] [--root a,b] [--paths-only\|--content-only] [--max n]` | ✅ | Bounded path and content search across the project and its reference roots in one query; hits carry `root`, `path`, `line`, `text`; reports `truncated` and `rootsMissing`. |
+| `functions` | ✅ | The master registry (ADR 0017): every registered function — `name`, `version`, owning `plugin`, `params` (name, type, required), `returns`, `effects` — newest version first; the render plugins with the file types they open; the code plugins loaded; host diagnostics. |
+| `call <plugin>:<fn>[@version] [--arg name=value]… [--args '{json}']` | ✅ | Call a registered function (the newest version unless one is named) and print `{ function, result }`. Arguments are checked against the declaration: unknown or missing ones are refused, text is converted to the declared type (`int`, `bool`, `list` as `a,b`). The same functions PatchScript will call. |
 | `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
@@ -56,7 +58,8 @@ Every invocation prints **exactly one** JSON object on stdout
 | `script run <file.pws>` | planned | Run PatchScript against a candidate revision. |
 | `prove` | planned | Run `lake build` in `proofs/` and record evidence. |
 
-Global options: `--plugins <dir>` (repeatable, default `plugins`) — folders of plugin folders;
+Global options: `--plugins <dir>` (repeatable) — more folders of plugin folders, after the Work
+Space's own (ADR 0016);
 `--workspace <file|dir>` — the Work Space definition, or a folder holding
 `patchwork.workspace.json` (default: the current folder).
 

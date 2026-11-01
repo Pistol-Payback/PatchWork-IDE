@@ -32,7 +32,7 @@ selected value's details; a run-report view its findings; the text viewer an out
   admits (`*.acf`, `*.json`, `schemas/*.schema.json`), alongside today's `admits` (block types,
   for ACFs). The default for a file is the first admitting profile, else the text viewer.
 - **One registry of view code.** Render plugin code stays a closed Rust registry
-  (`RenderPluginId`, ADR 0004); each plugin declares which kinds of input it reads (an ACF
+  (now the master registry, ADR 0017); each plugin declares which kinds of input it reads (an ACF
   scene, a JSON value, text) and provides its rail fragments through the same Rust-generated
   HTML as today (`pw-ui`).
 - **The rail as part of the view.** The session asks the active view for its rail (`tree`,

@@ -1,5 +1,5 @@
-//! The render plugins, one module each. Their ids form one registry,
-//! [`pw_plugins::render::RenderPluginId`]; [`crate::plugin`] maps each to its implementation.
+//! The built-in render plugins, one module each, registered in the master registry by the
+//! plugins that own them (`pw-host`, ADR 0017).
 
 pub mod block_graph;
 pub mod knowledge_graph;

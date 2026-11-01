@@ -234,6 +234,8 @@ pub struct Session {
     pub roots: Vec<PathBuf>,
     pub explorer_roots: Vec<pw_ui::explorer::ExplorerRoot>,
     pub plugin_dirs: Vec<PathBuf>,
+    /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
+    pub host: pw_host::Host,
     pub loaded: Loaded,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
@@ -383,7 +385,8 @@ impl Session {
     pub fn new(ws: Workspace) -> Self {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
-        let loaded = pw_plugins::load(&plugin_dirs);
+        let host = pw_host::Host::builtin();
+        let loaded = host.load_plugins(&plugin_dirs);
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
@@ -394,6 +397,7 @@ impl Session {
             ws,
             roots: roots.clone(),
             plugin_dirs,
+            host,
             loaded,
             files,
             files_truncated,
@@ -877,7 +881,7 @@ impl Session {
 
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
-        self.loaded = pw_plugins::load(&self.plugin_dirs);
+        self.loaded = self.host.load_plugins(&self.plugin_dirs);
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
@@ -1087,7 +1091,9 @@ impl Session {
             d.focus = None;
             d.exploded.clear();
         }
-        let plugin = pw_render::builtin(&profile.profile.plugin)
+        let plugin = self
+            .host
+            .render_plugin(&profile.profile.plugin)
             .unwrap_or_else(|| Box::new(pw_render::BlockGraph));
         let pins: Vec<(usize, Point)> = scene
             .nodes
@@ -3815,7 +3821,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("15 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.cli.index@sys.cli")

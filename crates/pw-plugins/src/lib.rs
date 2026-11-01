@@ -368,7 +368,6 @@ mod tests {
             .into_iter()
             .map(|d| d.rule)
             .collect();
-        assert!(rules.contains(&"renderer.plugin-known"));
         assert!(rules.contains(&"renderer.link-declared"));
         assert!(rules.contains(&"renderer.edge-ends-single"));
     }

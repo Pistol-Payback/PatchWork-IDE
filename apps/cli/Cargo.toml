@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 pw-core.workspace = true
 pw-plugins.workspace = true
+pw-host.workspace = true
 pw-isolate.workspace = true
 pw-index.workspace = true
 pw-impact.workspace = true

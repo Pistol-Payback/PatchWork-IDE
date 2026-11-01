@@ -857,7 +857,8 @@ mod tests {
     #[test]
     fn layouts_are_deterministic_and_sized() {
         let s = scene(Some("sys.shop"));
-        let kg = crate::builtin("knowledge-graph@1").unwrap();
+        use crate::RenderPlugin;
+        let kg = crate::KnowledgeGraph::default();
         let a = kg.layout(&s);
         assert_eq!(a.len(), s.nodes.len());
         assert_eq!(a, kg.layout(&s));

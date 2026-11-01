@@ -11,7 +11,7 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Nif Kit | PatchWork |
 |---|---|
 | Render window is passed a NIF | Render window is passed an ACF |
-| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin`, one module each (`pw-render/src/plugins/`); the one registry is the enum `pw_plugins::render::RenderPluginId`, which `pw_render::plugin` maps to implementations by an exhaustive match. `RENDER_PLUGIN_API = 1` |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin`, one module each (`pw-render/src/plugins/`), registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). `RENDER_PLUGIN_API = 1` |
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |

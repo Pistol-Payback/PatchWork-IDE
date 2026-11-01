@@ -220,6 +220,20 @@ enum Command {
         #[command(subcommand)]
         action: AcfCommand,
     },
+    /// Every function in the master registry (ADR 0017), with its plugin, version, parameters,
+    /// return value and effects; and the render plugins with the file types they open.
+    Functions,
+    /// Call a registered function: `patchwork call core:validate --arg file=x.acf`. `name@2`
+    /// calls version 2 (else the newest). Arguments: repeated `--arg name=value` (text is
+    /// converted to the declared type; lists as `a,b`) and/or `--args '{"name": value}'`.
+    Call {
+        name: String,
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// Arguments as one JSON object.
+        #[arg(long = "args")]
+        json: Option<String>,
+    },
     /// Serve a localhost-only, read-only HTTP JSON API over these commands (for agents, and as
     /// the target of security and reliability runs). Prints one envelope with the URL, then
     /// serves until stopped; request logs go to stderr. Honours `PW_FAULTS` (fault points).
@@ -411,7 +425,7 @@ fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Va
     }
     let out = pw_core::edit::remove(&text, ids)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_plugins::load(plugin_dirs).registry;
+    let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
     let problems = acf.validate(&reg);
     if !problems.is_empty() {
         return Err(format!(
@@ -436,7 +450,7 @@ fn edit_acf(
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let out = pw_core::edit::upsert(&text, blocks, roots)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_plugins::load(plugin_dirs).registry;
+    let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
     let problems = acf.validate(&reg);
     if !problems.is_empty() {
         return Err(format!(
@@ -536,9 +550,45 @@ fn run(
     ws_arg: &Option<PathBuf>,
 ) -> Result<(bool, Value), String> {
     match cmd {
+        Command::Functions => {
+            let host = pw_host::Host::builtin();
+            Ok((
+                host.diagnostics.is_empty(),
+                json!({ "functions": host.functions(), "renderPlugins": host.render_plugins(),
+                        "plugins": host.plugins(), "diagnostics": host.diagnostics }),
+            ))
+        }
+        Command::Call { name, args, json } => {
+            let host = pw_host::Host::builtin();
+            let mut a = match json {
+                Some(j) => {
+                    match serde_json::from_str::<Value>(&j).map_err(|e| format!("--args: {e}"))? {
+                        Value::Object(m) => m,
+                        _ => return Err("--args must be a JSON object".into()),
+                    }
+                }
+                None => serde_json::Map::new(),
+            };
+            for kv in args {
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| format!("--arg `{kv}`: expected name=value"))?;
+                a.insert(k.to_owned(), Value::String(v.to_owned()));
+            }
+            let ws = workspace(ws_arg)?;
+            let loaded = host.load_plugins(plugin_dirs);
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let ctx = pw_host::Context {
+                workspace: &ws,
+                plugins: &loaded,
+                cwd: &cwd,
+            };
+            let result = host.call(&name, &a, &ctx)?;
+            Ok((true, json!({ "function": name, "result": result })))
+        }
         Command::Check { path } => {
             let file: ConceptFile = load(&path)?;
-            let loaded = pw_plugins::load(plugin_dirs);
+            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
             let mut violations = loaded.diagnostics.clone();
             violations.extend(file.validate(&loaded.registry));
             let contracts_dir = path.parent().unwrap_or(Path::new(".")).join("contracts");
@@ -606,7 +656,7 @@ fn run(
             other => Err(format!("unknown schema `{other}` (expected {SCHEMAS})")),
         },
         Command::Plugins => {
-            let loaded = pw_plugins::load(plugin_dirs);
+            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
             let plugins: Vec<_> = loaded
                 .plugins
                 .iter()
@@ -632,7 +682,7 @@ fn run(
             Ok((loaded.diagnostics.is_empty(), data))
         }
         Command::Blocks { r#type } => {
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let Some(id) = r#type else {
                 let types: Vec<_> = reg
                     .types()
@@ -655,14 +705,14 @@ fn run(
         }
         Command::Validate { path } => {
             let doc: ConceptFile = load(&path)?;
-            let loaded = pw_plugins::load(plugin_dirs);
+            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
             let violations = doc.validate(&loaded.registry);
             let data = json!({ "blocks": doc.blocks.len(), "pluginDiagnostics": loaded.diagnostics,
                                "violations": violations });
             Ok((violations.is_empty(), data))
         }
         Command::RenderProfiles { acf } => {
-            let loaded = pw_plugins::load(plugin_dirs);
+            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
             let Some(path) = acf else {
                 return Ok((true, json!({ "profiles": loaded.profiles })));
             };
@@ -678,7 +728,7 @@ fn run(
             profile,
             focus,
         } => {
-            let loaded = pw_plugins::load(plugin_dirs);
+            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
             let file: ConceptFile = load(&acf)?;
             let id = match profile {
                 Some(id) => id,
@@ -700,14 +750,17 @@ fn run(
                 exploded: &[],
             })
             .map_err(|e| e.to_string())?;
-            let plugin = pw_render::builtin(&reg.profile.plugin)
-                .ok_or_else(|| format!("render plugin `{}` is not built in", reg.profile.plugin))?;
+            let plugin = pw_host::Host::builtin()
+                .render_plugin(&reg.profile.plugin)
+                .ok_or_else(|| {
+                    format!("render plugin `{}` is not registered", reg.profile.plugin)
+                })?;
             let positions = plugin.layout(&scene);
             Ok((true, json!({ "scene": scene, "positions": positions })))
         }
         Command::Children { block, file } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let Some(id) = block else {
                 let roots: Vec<_> = acf.roots.iter().map(|r| summary(&acf, r)).collect();
                 return Ok((true, json!({ "block": null, "children": roots })));
@@ -905,7 +958,7 @@ fn run(
             file,
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let (m, facts, root) = code_facts(&acf, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
             let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
@@ -952,7 +1005,7 @@ fn run(
                 },
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let mode =
                 pw_isolate::Mode::parse(&mode).ok_or_else(|| format!("unknown mode `{mode}`"))?;
             let block = pw_isolate::session::session_block(
@@ -980,7 +1033,7 @@ fn run(
                 },
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let blocks = pw_isolate::session::policy_blocks(
                 &acf,
                 &reg,
@@ -1022,7 +1075,7 @@ fn run(
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_plugins::load(plugin_dirs).registry;
+            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
             let plan = pw_isolate::plan(&acf, &reg, &select, mode);
             if plan.islands.is_empty() {
                 return Err(format!(

@@ -72,12 +72,22 @@ enablement is stored apart (Nif Kit protocol 1). Adapters:
 - `languagePack` — per-language *cut*, *build* and *flow* over JSON-RPC (ADR 0006,
   [language-packs](../design/language-packs.md)), wrapping tree-sitter, SCIP, Charon, Clang, Joern.
 - `evidenceSource` — imports tests, coverage, traces, scans as `evidence.*` blocks.
-- `renderPlugin` — new render plugin code joining the closed registry (profiles alone are a
-  `renderer` component and need no native package). The registry is
-  `pw_plugins::render::RenderPluginId`; each plugin is a module in `pw-render/src/plugins/`.
+- `renderPlugin` — render plugin code, registered in the master registry with the file types
+  it opens (profiles alone are a `renderer` component and need no native package).
 
-Nothing about plugins is compiled into PatchWork except the render plugin *code* (the
-registry above). Profiles are plugin data: the generic `core:block-graph` admits any ACF and
+**The master registry** (`crates/pw-host`, ADR 0017 phase 1 — built): code plugins register
+through a `Registrar` handed to them at load (`Plugin::info` is the query: id, version, host API
+`HOST_API`; `Plugin::load` registers). Functions are `<plugin>:<name>`, versioned, typed and
+checked at every call; `patchwork functions` lists them and `patchwork call` runs them (rules
+`host.api-version`, `host.plugin-unique`, `host.plugin-load`). Render plugins register by file
+type; a render profile naming one this host has not registered is left out
+(`renderer.plugin-known`, `Host::load_plugins`). The first-party plugins `core` (`block-graph@1`,
+`core:validate`, `core:block`, `core:block_types`, `core:search`, `core:render_profiles`) and
+`patchwork-architecture` (`knowledge-graph@1`, `…:crossings`, `…:island`, `…:systems`) register
+through the same calls; their code is still compiled into PatchWork until native loading (phase
+3) moves it into their plugin folders.
+
+Nothing about plugins is compiled into PatchWork except that first-party code. Profiles are plugin data: the generic `core:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 plain text (ADR 0016).
 

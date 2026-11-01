@@ -1,0 +1,16 @@
+[package]
+name = "pw-host"
+description = "PatchWork's master registry (ADR 0017): plugins register functions and render plugins; the CLI and the desktop resolve them here."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-core.workspace = true
+pw-plugins.workspace = true
+pw-render.workspace = true
+pw-store.workspace = true
+pw-isolate.workspace = true
+serde.workspace = true
+serde_json.workspace = true
