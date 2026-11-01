@@ -49,6 +49,44 @@ pub fn cmd(name: &str, args: serde_json::Value) -> String {
 }
 
 /// The block's display name: `name`, else its id.
+/// Nif Kit's global activity line (`activityIndicator.ts`): a sweeping bar on the header's
+/// bottom edge while any work is active, and a polite status naming the work for assistive
+/// technology. Empty when nothing is active. Presentation only.
+pub fn activity_line(labels: &[&str]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for l in labels {
+        if !seen.contains(l) {
+            seen.push(l);
+        }
+    }
+    format!(
+        r#"<div class="activity" title="{0}"><div class="activity-bar" aria-hidden="true"><span class="activity-fill"></span></div><span class="activity-status" role="status" aria-live="polite">{0}</span></div>"#,
+        esc(&seen.join(", "))
+    )
+}
+
+#[cfg(test)]
+mod activity_tests {
+    #[test]
+    fn the_activity_line_names_distinct_work_and_is_empty_when_idle() {
+        assert_eq!(super::activity_line(&[]), "");
+        let html = super::activity_line(&["Loading", "Loading", "Running <x>"]);
+        assert!(html.contains(r#"role="status""#) && html.contains("Loading, Running &lt;x&gt;"));
+        assert!(super::activity_wheel(true).contains("activity-wheel-large"));
+    }
+}
+
+/// Nif Kit's spinning activity wheel, matching the line; decorative, so label its owner.
+pub fn activity_wheel(large: bool) -> String {
+    format!(
+        r#"<span class="activity-wheel activity-wheel-{}" aria-hidden="true"></span>"#,
+        if large { "large" } else { "small" }
+    )
+}
+
 pub fn label(block: &pw_core::acf::Block) -> &str {
     block.name.as_deref().unwrap_or(&block.id)
 }

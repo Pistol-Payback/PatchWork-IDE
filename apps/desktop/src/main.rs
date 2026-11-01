@@ -320,6 +320,7 @@ fn spawn_run(app: &App, handle: tauri::AppHandle, session_id: Option<String>) ->
             return Err("no primary root to run in".into());
         };
         s.running = true;
+        s.work.insert("run".into(), "Running suites".into());
         s.run_log = vec![match &session_id {
             Some(id) => format!("starting session {id}"),
             None => format!(
@@ -349,6 +350,7 @@ fn spawn_run(app: &App, handle: tauri::AppHandle, session_id: Option<String>) ->
         let p = {
             let mut s = session.lock().unwrap();
             s.running = false;
+            s.work.remove("run");
             match result {
                 Ok(run) => {
                     s.notice = Some(format!(
@@ -367,6 +369,7 @@ fn spawn_run(app: &App, handle: tauri::AppHandle, session_id: Option<String>) ->
     Ok(with(app, |s| {
         let mut p = s.patch_run_progress();
         p.insert("left", s.left_body());
+        p.extend(s.patch_activity());
         p
     }))
 }

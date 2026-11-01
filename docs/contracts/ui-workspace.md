@@ -72,6 +72,16 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
 
+## Activity (Nif Kit's activity indicator)
+
+- A thin line sweeps along the header's bottom edge while any work is in flight, with a polite
+  `role="status"` naming it (Nif Kit `activityIndicator.ts`). Rust reports its own background
+  work by key (`Session::begin_work` / `end_work`: *Running suites*, *Analysing code changes*);
+  the page glue also shows the line while a command is still running after 150 ms. It is
+  presentation only: it never schedules or cancels work. Reduced motion shows a still bar.
+- The matching **activity wheel** marks a control that is working (e.g. *Running…* on the Run
+  button); a large wheel is for an empty panel that is still loading.
+
 ## Hot reload
 
 - The open ACF is polled (250 ms). An edit made elsewhere — an editor, an agent, git — is
@@ -300,7 +310,10 @@ search row is likewise its header):
   far ends. The render profile's `related` / `relatedIncoming` groups come first and start
   open; the others start closed; open / closed and filters are kept while the app runs. Links a
   plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
-  expands in place to the target's ID, its values and its own Connections (nested groups).
+  expands in place to the target's ID and what matters about it — for a Stitch, its functions
+  per direction (`CLI → Isolation`: the Endpoints of Isolation the CLI uses), each with its
+  symbol and **View Definition** (or *Planned*, *External package*, *Not defined*); for other
+  targets, their values. No nested Connections: select the Stitch for those.
   Empty links inherited from the built-in `core.*` types are hidden.
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.

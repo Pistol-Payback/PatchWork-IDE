@@ -34,10 +34,19 @@ function apply(patch) {
   reportRegion();
 }
 
+// A command still running after 150 ms shows the header's activity line (Nif Kit: work in
+// flight is always visible); presentation only, Rust's own background work reports itself.
+let pending = 0;
 function run(cmd, args) {
+  pending += 1;
+  const slow = setTimeout(() => { if (pending > 0) document.body.dataset.busy = '1'; }, 150);
   return invoke(cmd, args || {}).then(apply).catch((e) => {
     const s = document.getElementById('status');
     if (s) s.textContent = String(e);
+  }).finally(() => {
+    clearTimeout(slow);
+    pending -= 1;
+    if (pending === 0) delete document.body.dataset.busy;
   });
 }
 

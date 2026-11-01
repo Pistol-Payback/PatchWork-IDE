@@ -21,6 +21,60 @@ pub fn location(root: &Path, file: &str, line: Option<u32>, label: &str) -> Stri
     )
 }
 
+/// One function of a Stitch, for its inline row: the Endpoint, its symbol and where it is
+/// defined (root-relative file and line), or why not.
+pub struct EndpointRow {
+    pub id: String,
+    pub name: String,
+    pub symbol: String,
+    pub definition: Option<(String, u32)>,
+    /// `resolved`, `planned`, `missing`, `external` or `unknown`.
+    pub status: &'static str,
+}
+
+/// A Stitch's functions per direction (`A → B`: the functions of B that A uses), each with a
+/// View Definition button: what an inline Stitch shows in a System's Connections.
+pub fn stitch_functions(root: &Path, directions: &[(String, String, Vec<EndpointRow>)]) -> String {
+    let mut html = String::new();
+    for (from, to, rows) in directions {
+        html.push_str(&format!(
+            r#"<div class="fn-dir">{} → {}</div>"#,
+            esc(from),
+            esc(to)
+        ));
+        for r in rows {
+            let action = match (&r.definition, r.status) {
+                (Some((file, line)), _) => format!(
+                    r#"<button class="btn small-btn" title="{}:{}" {}>View Definition</button>"#,
+                    esc(file),
+                    line,
+                    cmd(
+                        "open_location",
+                        json!({ "path": root.join(file), "line": line })
+                    )
+                ),
+                (None, "planned") => r#"<span class="dim">Planned</span>"#.into(),
+                (None, "external") => r#"<span class="dim">External package</span>"#.into(),
+                (None, "missing") => r#"<span class="warn">Not defined</span>"#.into(),
+                (None, _) => r#"<span class="dim">Not located</span>"#.into(),
+            };
+            html.push_str(&format!(
+                r#"<div class="fn-row"><button class="link fn-name" title="{}" {}><span class="link-name">{}</span></button><code class="fn-symbol">{}</code>{action}</div>"#,
+                esc(&r.id),
+                cmd("select_block", json!({ "id": r.id })),
+                esc(&r.name),
+                esc(&r.symbol)
+            ));
+        }
+    }
+    if html.is_empty() {
+        html.push_str(
+            r#"<div class="rel-row"><span class="none">No functions referenced yet.</span></div>"#,
+        );
+    }
+    html
+}
+
 /// What the Code section shows for a block that names a symbol.
 pub struct CodeLinks<'a> {
     pub symbol: &'a str,

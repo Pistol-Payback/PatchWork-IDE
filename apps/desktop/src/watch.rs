@@ -84,7 +84,15 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
         let (Some(old), Some(acf)) = (old, acf) else {
             continue;
         };
+        // The header's activity line while the change is re-cut and attributed.
+        let begin = session
+            .lock()
+            .unwrap()
+            .begin_work("code", "Analysing code changes");
+        let _ = app.emit("patch", begin);
         let Ok(new) = pw_index::rust_facts_update(&root, &rels, &old, &batch) else {
+            let end = session.lock().unwrap().end_work("code");
+            let _ = app.emit("patch", end);
             continue;
         };
         let changes = pw_index::diff(&old, &new, &batch);
@@ -112,7 +120,12 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
                 pw_impact::blast_radius(&input, &changed)
             })
             .unwrap_or_default();
-        let p = session.lock().unwrap().adopt_code(new, m, touches, blast);
+        let p = {
+            let mut s = session.lock().unwrap();
+            let mut p = s.adopt_code(new, m, touches, blast);
+            p.extend(s.end_work("code"));
+            p
+        };
         let _ = app.emit("patch", p);
     }
 }

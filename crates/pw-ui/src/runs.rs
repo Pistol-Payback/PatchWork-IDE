@@ -154,7 +154,11 @@ pub fn panel(
             ""
         },
         cmd("start_run", json!({})),
-        if state.running { "Running…" } else { "Run" },
+        if state.running {
+            format!("{}Running…", crate::activity_wheel(false))
+        } else {
+            "Run".to_owned()
+        },
     );
     if state.running || !state.log.is_empty() {
         let lines: Vec<String> = state

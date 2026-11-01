@@ -317,6 +317,9 @@ pub struct LinkState<'a> {
     pub toggled: Option<&'a std::collections::HashSet<String>>,
     /// Filter text per group key (UniQuery terms, as in the Concept Tree search).
     pub filters: Option<&'a BTreeMap<String, String>>,
+    /// What an open inline row shows, by target id, when the host has something better than
+    /// the target's values (a Stitch: its functions with View Definition).
+    pub bodies: Option<&'a BTreeMap<String, String>>,
 }
 
 impl LinkState<'_> {
@@ -418,7 +421,8 @@ fn link_row(acf: &ConceptFile, reg: &Registry, id: &str, here: &str) -> String {
 }
 
 /// An inline row (Nif Kit's Extra Data entry): a disclosure, the linked block, and when open its
-/// id, its values and its own Connections in place.
+/// id and what matters about it — the host's body for it (a Stitch's functions), else its
+/// values.
 fn inline_row(
     acf: &ConceptFile,
     reg: &Registry,
@@ -449,20 +453,16 @@ fn inline_row(
                     )
                 })
                 .collect();
-            let nested: String = groups(acf, reg, o, None, &format!("{key}/"))
-                .iter()
-                .map(|g| group_html(acf, reg, &o.id, g, links))
-                .collect();
+            let content = match links.bodies.and_then(|b| b.get(&o.id)) {
+                Some(html) => html.clone(),
+                None if values.is_empty() => String::new(),
+                None => format!(
+                    r#"<div class="inline-values"><span>Value</span><div>{values}</div></div>"#
+                ),
+            };
             format!(
-                r#"<div class="inline-body"><div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{}<div class="inline-conn-h">Connections</div>{nested}</div>"#,
+                r#"<div class="inline-body"><div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{content}</div>"#,
                 esc(&o.id),
-                if values.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        r#"<div class="inline-values"><span>Value</span><div>{values}</div></div>"#
-                    )
-                }
             )
         }
         None => String::new(),
@@ -568,7 +568,7 @@ fn connections_tab(
 }
 
 /// The rows of group `key` of `selected`'s Connections, for patching after a filter change
-/// (`(dom id, html)`); nested groups of inline rows included.
+/// (`(dom id, html)`).
 pub fn group_body(
     acf: &ConceptFile,
     reg: &Registry,
@@ -578,37 +578,10 @@ pub fn group_body(
     key: &str,
 ) -> Option<(String, String)> {
     let b = find(acf, selected)?;
-    let mut pending = vec![(b, String::new())];
-    let mut seen = 0;
-    while let Some((blk, prefix)) = pending.pop() {
-        seen += 1;
-        if seen > acf.blocks.len() {
-            break;
-        }
-        let gs = groups(
-            acf,
-            reg,
-            blk,
-            if prefix.is_empty() { related } else { None },
-            &prefix,
-        );
-        for g in &gs {
-            if g.key == key {
-                return Some((group_dom_id(key), group_rows(acf, reg, &blk.id, g, links)));
-            }
-            if g.inline && key.starts_with(&format!("{}#", g.key)) {
-                for id in &g.ids {
-                    let row = format!("{}#{id}/", g.key);
-                    if key.starts_with(&row) {
-                        if let Some(o) = find(acf, id) {
-                            pending.push((o, row));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+    groups(acf, reg, b, related, "")
+        .iter()
+        .find(|g| g.key == key)
+        .map(|g| (group_dom_id(key), group_rows(acf, reg, &b.id, g, links)))
 }
 
 #[cfg(test)]
@@ -681,7 +654,7 @@ mod tests {
             [("out:stitches".to_owned(), "name:z".to_owned())].into();
         let links = LinkState {
             toggled: Some(&open),
-            filters: None,
+            ..LinkState::default()
         };
         let x = Extras {
             links,
@@ -689,18 +662,32 @@ mod tests {
         };
         let html = render(&acf, &reg, Some("x"), Tab::Connections, &x);
         assert!(html.contains("inline-body") && html.contains(r#"value="s1""#));
-        assert!(html.contains("Summary = calls") && html.contains(">Connections<"));
-        assert!(html.contains(">Systems<"), "the Stitch's own links, nested");
+        assert!(
+            html.contains("Summary = calls"),
+            "values, without nested Connections"
+        );
+        assert!(!html.contains(">Systems<"));
+        // The host's body replaces the values (a Stitch: its functions).
+        let bodies: BTreeMap<String, String> = [("s1".to_owned(), "FUNCTIONS".to_owned())].into();
+        let x = Extras {
+            links: LinkState {
+                toggled: Some(&open),
+                bodies: Some(&bodies),
+                ..LinkState::default()
+            },
+            ..Extras::default()
+        };
+        let html = render(&acf, &reg, Some("x"), Tab::Connections, &x);
+        assert!(html.contains("FUNCTIONS") && !html.contains("Summary = calls"));
         // A filter narrows one group; its rows can be patched alone.
         let links = LinkState {
             toggled: Some(&open),
             filters: Some(&filters),
+            bodies: None,
         };
         let (dom, rows) = group_body(&acf, &reg, "x", None, &links, "out:stitches").unwrap();
         assert_eq!(dom, group_dom_id("out:stitches"));
         assert!(rows.contains("X ↔ Z") && !rows.contains("X ↔ Y"));
-        // Nested groups inside an inline row are found too.
-        assert!(group_body(&acf, &reg, "x", None, &links, "out:stitches#s1/out:systems").is_some());
     }
 
     #[test]
@@ -713,7 +700,7 @@ mod tests {
         let x = Extras {
             links: LinkState {
                 toggled: Some(&open),
-                filters: None,
+                ..LinkState::default()
             },
             ..Extras::default()
         };

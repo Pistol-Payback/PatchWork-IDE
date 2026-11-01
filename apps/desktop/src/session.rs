@@ -223,6 +223,9 @@ pub struct Session {
     /// Connections groups and inline rows whose open state was flipped (Nif Kit keeps these
     /// per inspector), and each group's filter.
     pub link_toggled: HashSet<String>,
+    /// Background work in progress, by key (Nif Kit's activity indicator): the header's
+    /// activity line shows while any is active.
+    pub work: BTreeMap<String, String>,
     pub link_filters: BTreeMap<String, String>,
     /// Render surface rectangle in its own pixels (`[0, 0, w, h]`).
     pub region: Rect,
@@ -320,6 +323,7 @@ impl Session {
             tab: MainTab::Workspace,
             details_tab: Tab::Details,
             link_toggled: HashSet::new(),
+            work: BTreeMap::new(),
             link_filters: BTreeMap::new(),
             tree_query: String::new(),
             tree_full: false,
@@ -1664,6 +1668,98 @@ impl Session {
         p
     }
 
+    /// Start (or relabel) one piece of background work; the header's activity line shows.
+    pub fn begin_work(&mut self, key: &str, label: &str) -> Patch {
+        self.work.insert(key.to_owned(), label.to_owned());
+        self.patch_activity()
+    }
+
+    /// End one piece of background work.
+    pub fn end_work(&mut self, key: &str) -> Patch {
+        self.work.remove(key);
+        self.patch_activity()
+    }
+
+    pub fn patch_activity(&self) -> Patch {
+        let labels: Vec<&str> = self.work.values().map(String::as_str).collect();
+        let mut p = Patch::new();
+        p.insert("activity", pw_ui::activity_line(&labels));
+        p
+    }
+
+    /// What each inline Stitch of block `id` shows when opened in Connections: its functions
+    /// per direction, each with View Definition (ADR 0013) — nothing else.
+    fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> BTreeMap<String, String> {
+        use pw_isolate::code::SymbolStatus;
+        let reg = &self.loaded.registry;
+        let (Some(b), Some(root)) = (acf.blocks.iter().find(|b| b.id == id), self.roots.first())
+        else {
+            return BTreeMap::new();
+        };
+        let name = |i: &str| {
+            acf.blocks
+                .iter()
+                .find(|b| b.id == i)
+                .map_or(i, pw_ui::label)
+                .to_owned()
+        };
+        let targets: Vec<&String> = reg
+            .links(&b.ty)
+            .into_iter()
+            .filter(|l| l.inline)
+            .flat_map(|l| b.links.get(&l.label).into_iter().flatten())
+            .collect();
+        let dirs = pw_isolate::crossings(acf, reg);
+        let mut out = BTreeMap::new();
+        for t in targets {
+            let directions: Vec<(String, String, Vec<pw_ui::code_nav::EndpointRow>)> = dirs
+                .iter()
+                .filter(|(s, _, _, _)| s == t)
+                .map(|(_, p, c, via)| {
+                    let rows = via
+                        .iter()
+                        .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
+                        .map(|e| {
+                            let status = self.membership.as_ref().and_then(|m| {
+                                m.symbols
+                                    .iter()
+                                    .find(|s| s.block == e.id)
+                                    .map(|s| &s.status)
+                            });
+                            let (definition, status) = match status {
+                                Some(SymbolStatus::Resolved { file, line }) => {
+                                    (Some((file.clone(), *line as u32)), "resolved")
+                                }
+                                Some(SymbolStatus::Planned) => (None, "planned"),
+                                Some(SymbolStatus::Package { .. }) => (None, "external"),
+                                Some(SymbolStatus::Missing) => (None, "missing"),
+                                _ => (None, "unknown"),
+                            };
+                            pw_ui::code_nav::EndpointRow {
+                                id: e.id.clone(),
+                                name: pw_ui::label(e).to_owned(),
+                                symbol: e
+                                    .fields
+                                    .get("symbol")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_owned(),
+                                definition,
+                                status,
+                            }
+                        })
+                        .collect();
+                    (name(c), name(p), rows)
+                })
+                .collect();
+            out.insert(
+                t.clone(),
+                pw_ui::code_nav::stitch_functions(&pw_run::plain(root), &directions),
+            );
+        }
+        out
+    }
+
     /// Open or close a Connections group or an inline row.
     pub fn toggle_link(&mut self, key: &str) -> Patch {
         if !self.link_toggled.remove(key) {
@@ -1689,9 +1785,11 @@ impl Session {
             return p;
         };
         let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
+        let bodies = self.inline_bodies(&d.acf, id);
         let links = pw_ui::details::LinkState {
             toggled: Some(&self.link_toggled),
             filters: Some(&self.link_filters),
+            bodies: Some(&bodies),
         };
         if let Some((dom, html)) = pw_ui::details::group_body(
             &d.acf,
@@ -2233,6 +2331,7 @@ impl Session {
 
     pub fn patch_all(&self) -> Patch {
         let mut p = self.patch_selection();
+        p.extend(self.patch_activity());
         p.extend(self.patch_center(vec![]));
         p.insert("workspace", self.workspace_html());
         p.insert("tabs", self.tabs_html());
@@ -2560,6 +2659,11 @@ impl Session {
                     .map(|id| self.context_html(id))
                     .unwrap_or_default();
                 let actions = context + &testing;
+                let bodies = d
+                    .selected
+                    .as_deref()
+                    .map(|id| self.inline_bodies(&d.acf, id))
+                    .unwrap_or_default();
                 pw_ui::details::render(
                     &d.acf,
                     &self.loaded.registry,
@@ -2574,6 +2678,7 @@ impl Session {
                         links: pw_ui::details::LinkState {
                             toggled: Some(&self.link_toggled),
                             filters: Some(&self.link_filters),
+                            bodies: Some(&bodies),
                         },
                     },
                 )
@@ -3302,6 +3407,50 @@ mod tests {
         s.set_focus(None);
         s.set_focus(Some("grp.plugins".into()));
         assert!(!outside(&s).contains(&"sys.run".to_owned()));
+    }
+
+    #[test]
+    fn an_inline_stitch_shows_its_functions_with_view_definition() {
+        let mut s = session();
+        s.open(&s.roots[0].join("architecture/patchwork.acf"))
+            .unwrap();
+        s.select("sys.cli");
+        s.set_details_tab(Tab::Connections);
+        let p = s.toggle_link("out:stitches#stitch.cli.isolate");
+        let d = &p["details"];
+        assert!(
+            d.contains("inline-body") && d.contains("CLI → Isolation"),
+            "{d}"
+        );
+        assert!(d.contains("pw_isolate::plan") && d.contains(">View Definition<"));
+        assert!(
+            !d.contains("inline-conn-h") && !d.contains(">Systems<"),
+            "no nested Connections"
+        );
+        // External functions are packages: no definition to open.
+        let p = s.toggle_link("out:stitches#stitch.cli.external");
+        assert!(p["details"].contains("clap") && p["details"].contains("External package"));
+    }
+
+    #[test]
+    fn background_work_shows_the_header_activity_line_until_it_ends() {
+        let mut s = session();
+        assert_eq!(
+            s.patch_activity()["activity"],
+            "",
+            "nothing active: no line"
+        );
+        let p = s.begin_work("code", "Analysing code changes");
+        assert!(
+            p["activity"].contains("activity-fill")
+                && p["activity"].contains("Analysing code changes")
+        );
+        let p = s.begin_work("run", "Running suites");
+        assert!(p["activity"].contains("Analysing code changes, Running suites"));
+        s.end_work("code");
+        let p = s.end_work("run");
+        assert_eq!(p["activity"], "");
+        assert!(s.patch_all().contains_key("activity"));
     }
 
     #[test]
