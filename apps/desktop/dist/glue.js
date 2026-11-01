@@ -1,5 +1,5 @@
 // Thin DOM glue (ADR 0004). Rust owns state and generates every fragment; this file only:
-//  - swaps patches ({elementId: html}) into the page,
+//  - swaps patches ({elementId: html}, or `@fragment`: {id, html}) into the page,
 //  - turns clicks on [data-cmd] / input on [data-input-cmd] into Tauri commands,
 //  - reports the render lane's rectangle so the native render window can follow it,
 //  - hands `@editor` messages to the code-tab editor (editor.js, Nif Kit's shared editor).
@@ -12,6 +12,13 @@ function apply(patch) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
     if (id === '@center') { document.body.dataset.center = html; continue; }
     if (id === '@editor' || id === '@reveal') continue;
+    // One element by id (e.g. a Connections group's rows while its filter keeps focus).
+    if (id === '@fragment') {
+      const f = JSON.parse(html);
+      const target = document.getElementById(f.id);
+      if (target) target.innerHTML = f.html;
+      continue;
+    }
     const el = document.getElementById(id);
     if (el && el !== document.activeElement) el.innerHTML = html;
   }
@@ -107,7 +114,8 @@ document.addEventListener('input', (e) => {
   const t = e.target.closest('[data-input-cmd]');
   if (!t) return;
   clearTimeout(inputTimer);
-  inputTimer = setTimeout(() => run(t.dataset.inputCmd, { query: t.value }), 80);
+  const args = JSON.parse(t.dataset.args || '{}');
+  inputTimer = setTimeout(() => run(t.dataset.inputCmd, { ...args, query: t.value }), 80);
 });
 
 const host = document.getElementById('render');

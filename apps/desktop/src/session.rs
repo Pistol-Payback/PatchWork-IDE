@@ -220,6 +220,10 @@ pub struct Session {
     pub left: LeftPanel,
     pub tab: MainTab,
     pub details_tab: Tab,
+    /// Connections groups and inline rows whose open state was flipped (Nif Kit keeps these
+    /// per inspector), and each group's filter.
+    pub link_toggled: HashSet<String>,
+    pub link_filters: BTreeMap<String, String>,
     /// Render surface rectangle in its own pixels (`[0, 0, w, h]`).
     pub region: Rect,
     pub hovered: Option<Hit>,
@@ -315,6 +319,8 @@ impl Session {
             left: LeftPanel::Explorer,
             tab: MainTab::Workspace,
             details_tab: Tab::Details,
+            link_toggled: HashSet::new(),
+            link_filters: BTreeMap::new(),
             tree_query: String::new(),
             tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
@@ -1658,6 +1664,52 @@ impl Session {
         p
     }
 
+    /// Open or close a Connections group or an inline row.
+    pub fn toggle_link(&mut self, key: &str) -> Patch {
+        if !self.link_toggled.remove(key) {
+            self.link_toggled.insert(key.to_owned());
+        }
+        let mut p = Patch::new();
+        p.insert("details", self.details_html());
+        p
+    }
+
+    /// Filter one Connections group: patches only its rows, so the filter keeps focus.
+    pub fn filter_links(&mut self, key: &str, query: &str) -> Patch {
+        if query.trim().is_empty() {
+            self.link_filters.remove(key);
+        } else {
+            self.link_filters.insert(key.to_owned(), query.to_owned());
+        }
+        let mut p = Patch::new();
+        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+            return p;
+        };
+        let Some(id) = d.selected.as_deref() else {
+            return p;
+        };
+        let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
+        let links = pw_ui::details::LinkState {
+            toggled: Some(&self.link_toggled),
+            filters: Some(&self.link_filters),
+        };
+        if let Some((dom, html)) = pw_ui::details::group_body(
+            &d.acf,
+            &self.loaded.registry,
+            id,
+            related.as_ref(),
+            &links,
+            key,
+        ) {
+            // One element of the page (`@fragment`): the group's rows, not its filter box.
+            p.insert(
+                "@fragment",
+                serde_json::json!({ "id": dom, "html": html }).to_string(),
+            );
+        }
+        p
+    }
+
     pub fn set_profile(&mut self, id: &str) -> Patch {
         if !self.loaded.profiles.iter().any(|p| p.id == id) {
             return Patch::new();
@@ -2519,6 +2571,10 @@ impl Session {
                         calls: calls.as_deref(),
                         changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
                         errors: errors.as_ref().map(|(n, h)| (*n, h.as_str())),
+                        links: pw_ui::details::LinkState {
+                            toggled: Some(&self.link_toggled),
+                            filters: Some(&self.link_filters),
+                        },
                     },
                 )
             }

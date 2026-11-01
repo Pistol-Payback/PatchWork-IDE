@@ -100,6 +100,10 @@ pub struct LinkDecl {
     /// direction against an island (ADR 0005).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crossing: Option<CrossingRole>,
+    /// Block Details shows this link's targets inline: each row expands in place to the
+    /// target's values and its own Connections (Nif Kit's Extra Data).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

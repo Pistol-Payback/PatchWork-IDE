@@ -292,12 +292,16 @@ search row is likewise its header):
   Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —
   single-target links (a Stitch's owner and caller), `None` when unset. Multi-target links are
   not listed here.
-- **Connections** — every link, both ways: one section per outgoing link (*Includes*,
-  *Subsystems*, *Owned stitches*, …), then one per link pointing here (*Caller of*, *Includes
-  of*, …), each with a count and one row per block — icon, name, type title, and its far ends
-  (`owner Workspace Store`). The render profile's `related` / `relatedIncoming` links come
-  first; empty links inherited from the built-in `core.*` types are hidden. There is no
-  separate related tab.
+- **Connections** — every link, both ways, as Nif Kit's collapsible groups: one per outgoing
+  link (*Stitches*, *Endpoints*, *Subsystems*, …), then one per link pointing here (*Systems
+  of*, *Includes of*, …). Each group header has a disclosure, its title, its count and, with
+  more than one row, a filter (UniQuery terms, as in the Concept Tree search; only that group's
+  rows are re-rendered, so the box keeps focus). Rows: icon, name, type title, and the block's
+  far ends. The render profile's `related` / `relatedIncoming` groups come first and start
+  open; the others start closed; open / closed and filters are kept while the app runs. Links a
+  plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
+  expands in place to the target's ID, its values and its own Connections (nested groups).
+  Empty links inherited from the built-in `core.*` types are hidden.
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
 - **Scripts** — PatchScript actions for the block's type (not yet).

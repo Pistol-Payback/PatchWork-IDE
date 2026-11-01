@@ -67,7 +67,8 @@
             "architecture.stitch"
           ],
           "role": "forward",
-          "delete": "back"
+          "delete": "back",
+          "inline": true
         }
       ]
     },

@@ -188,6 +188,16 @@ fn tree_search(app: Cmd, query: String) -> Out {
 }
 
 #[tauri::command]
+fn details_toggle(app: Cmd, key: String) -> Out {
+    Ok(with(&app, |s| s.toggle_link(&key)))
+}
+
+#[tauri::command]
+fn details_filter(app: Cmd, key: String, query: String) -> Out {
+    Ok(with(&app, |s| s.filter_links(&key, &query)))
+}
+
+#[tauri::command]
 fn tree_mode(app: Cmd, full: bool) -> Out {
     Ok(with(&app, |s| s.set_tree_full(full)))
 }
@@ -502,6 +512,8 @@ fn main() {
             run_session,
             toggle_row,
             tree_search,
+            details_toggle,
+            details_filter,
             tree_mode,
             details_tab,
             set_focus,

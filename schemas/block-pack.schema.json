@@ -151,6 +151,10 @@
         "delete": {
           "$ref": "#/definitions/DeletePolicy"
         },
+        "inline": {
+          "description": "Block Details shows this link's targets inline: each row expands in place to the target's values and its own Connections (Nif Kit's Extra Data).",
+          "type": "boolean"
+        },
         "kind": {
           "description": "Edge class for UI and walks: `child`, `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, ...",
           "type": "string"

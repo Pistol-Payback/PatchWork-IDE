@@ -15,7 +15,8 @@ or any grouping a reader in another context window needs to understand.
 - `architecture.stitch` — the connection between two Systems (`systems`, exactly two): the
   Endpoints of either one the other uses (`endpoints`). One Stitch per pair; direction comes
   from which System owns each Endpoint. Listed under both of its Systems
-  (`stitches`, not owned); hidden in the Concept Tree's Simple mode. ADR 0013.
+  (`stitches`, not owned, `inline`: they expand in place in a System's Connections); hidden in
+  the Concept Tree's Simple mode. ADR 0013.
 
 Rules beyond the block model (two different Systems, one Stitch per pair, safe removal) are in
 `docs/contracts/systems-and-stitches.md` and proved in `proofs/`.

@@ -70,6 +70,8 @@ pub struct Extras<'a> {
     pub changes: Option<(usize, &'a str)>,
     /// `(count, html)` of run findings.
     pub errors: Option<(usize, &'a str)>,
+    /// Open groups and filters in Connections.
+    pub links: LinkState<'a>,
 }
 
 /// `ownedStitches` → `Owned stitches`.
@@ -199,7 +201,7 @@ pub fn render(
         .collect();
     let body = match tab {
         Tab::Details => details_tab(acf, reg, b, x.actions),
-        Tab::Connections => connections_tab(acf, reg, b, x.related),
+        Tab::Connections => connections_tab(acf, reg, b, x.related, &x.links),
         Tab::Calls => x.calls.unwrap_or_default().to_owned(),
         Tab::Changes => x.changes.map(|(_, h)| h.to_owned()).unwrap_or_default(),
         Tab::Errors => x.errors.map(|(_, h)| h.to_owned()).unwrap_or_default(),
@@ -307,39 +309,54 @@ fn ends(acf: &ConceptFile, reg: &Registry, b: &Block, here: &str) -> String {
         .collect()
 }
 
-/// One row per linked block, with its other ends (a Stitch's caller and owner).
-fn link_rows(acf: &ConceptFile, reg: &Registry, ids: &[String], here: &str) -> String {
-    if ids.is_empty() {
-        return format!(r#"<div class="rel-row">{NONE}</div>"#);
-    }
-    ids.iter()
-        .map(|id| {
-            let ends = find(acf, id)
-                .map(|o| ends(acf, reg, o, here))
-                .unwrap_or_default();
-            format!(
-                r#"<div class="rel-row">{}<div class="rel-ends">{ends}</div></div>"#,
-                link_value(acf, reg, id)
-            )
-        })
-        .collect()
+/// Open / closed link groups and inline rows, and per-group filters, kept by the host (Nif Kit
+/// keeps them per inspector). Keys are [`Group::key`]s and inline row keys.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LinkState<'a> {
+    /// Keys whose open state the user flipped from its default.
+    pub toggled: Option<&'a std::collections::HashSet<String>>,
+    /// Filter text per group key (UniQuery terms, as in the Concept Tree search).
+    pub filters: Option<&'a BTreeMap<String, String>>,
 }
 
-/// Every link, both ways: outgoing multi-target links, then the blocks linking here, each one
-/// section per link label, the profile's related links first.
-fn connections_tab(
+impl LinkState<'_> {
+    fn open(&self, key: &str, default: bool) -> bool {
+        default != self.toggled.is_some_and(|t| t.contains(key))
+    }
+
+    fn filter(&self, key: &str) -> &str {
+        self.filters
+            .and_then(|f| f.get(key))
+            .map_or("", String::as_str)
+    }
+}
+
+/// One link group in Connections (Nif Kit `LinkGroup`): an outgoing link, or the blocks
+/// linking here through one link.
+struct Group {
+    key: String,
+    title: String,
+    ids: Vec<String>,
+    /// The link shows its targets inline, expandable in place (`inline`, Nif Kit Extra Data).
+    inline: bool,
+    /// Open unless the user closed it.
+    open: bool,
+}
+
+/// The link groups of `b`: outgoing multi-target links (the profile's related links first),
+/// then the blocks linking here, one group per link label. `prefix` namespaces nested groups.
+fn groups(
     acf: &ConceptFile,
     reg: &Registry,
     b: &Block,
     related: Option<&Related>,
-) -> String {
+    prefix: &str,
+) -> Vec<Group> {
     let first = |label: &str, list: Option<Vec<&str>>| {
         list.and_then(|l| l.iter().position(|x| *x == label))
             .unwrap_or(usize::MAX)
     };
-    let mut html = String::new();
-    // Outgoing.
-    let mut out: Vec<&LinkDecl> = reg
+    let mut out_links: Vec<&LinkDecl> = reg
         .links(&b.ty)
         .into_iter()
         .filter(|l| l.cardinality != Cardinality::One)
@@ -347,21 +364,18 @@ fn connections_tab(
             b.links.get(&l.label).is_some_and(|t| !t.is_empty()) || !from_core(reg, &b.ty, l)
         })
         .collect();
-    out.sort_by_key(|l| {
-        first(
-            &l.label,
-            related.map(|r| r.outgoing.iter().map(|(l, _)| l.as_str()).collect()),
-        )
-    });
-    for l in out {
-        let ids = b.links.get(&l.label).cloned().unwrap_or_default();
-        html.push_str(&section(
-            &humanize(&l.label),
-            Some(ids.len()),
-            &link_rows(acf, reg, &ids, &b.id),
-        ));
-    }
-    // Incoming, bounded by the file.
+    let rel_out = || related.map(|r| r.outgoing.iter().map(|(l, _)| l.as_str()).collect());
+    out_links.sort_by_key(|l| first(&l.label, rel_out()));
+    let mut gs: Vec<Group> = out_links
+        .into_iter()
+        .map(|l| Group {
+            key: format!("{prefix}out:{}", l.label),
+            title: humanize(&l.label),
+            ids: b.links.get(&l.label).cloned().unwrap_or_default(),
+            inline: l.inline && prefix.is_empty(),
+            open: prefix.is_empty() && (l.inline || first(&l.label, rel_out()) != usize::MAX),
+        })
+        .collect();
     let mut incoming: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for o in &acf.blocks {
         for (l, targets) in &o.links {
@@ -370,26 +384,231 @@ fn connections_tab(
             }
         }
     }
+    let rel_in = || related.map(|r| r.incoming.iter().map(|(l, _)| l.as_str()).collect());
     let mut incoming: Vec<(&str, Vec<String>)> = incoming.into_iter().collect();
-    incoming.sort_by_key(|(l, _)| {
-        first(
-            l,
-            related.map(|r| r.incoming.iter().map(|(l, _)| l.as_str()).collect()),
+    incoming.sort_by_key(|(l, _)| first(l, rel_in()));
+    gs.extend(incoming.into_iter().map(|(l, from)| Group {
+        key: format!("{prefix}in:{l}"),
+        title: format!("{} of", humanize(l)),
+        open: prefix.is_empty() && first(l, rel_in()) != usize::MAX,
+        ids: from,
+        inline: false,
+    }));
+    gs
+}
+
+/// A DOM id for a group body, so a filter can patch just its rows.
+pub fn group_dom_id(key: &str) -> String {
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("lg-{safe}")
+}
+
+/// One row: the linked block with its far ends (a Stitch's two Systems).
+fn link_row(acf: &ConceptFile, reg: &Registry, id: &str, here: &str) -> String {
+    let ends = find(acf, id)
+        .map(|o| ends(acf, reg, o, here))
+        .unwrap_or_default();
+    format!(
+        r#"<div class="rel-row">{}<div class="rel-ends">{ends}</div></div>"#,
+        link_value(acf, reg, id)
+    )
+}
+
+/// An inline row (Nif Kit's Extra Data entry): a disclosure, the linked block, and when open its
+/// id, its values and its own Connections in place.
+fn inline_row(
+    acf: &ConceptFile,
+    reg: &Registry,
+    id: &str,
+    here: &str,
+    group: &str,
+    links: &LinkState,
+) -> String {
+    let key = format!("{group}#{id}");
+    let open = links.open(&key, false);
+    let head = format!(
+        r#"<div class="inline-head"><button class="inline-toggle" {} aria-expanded="{open}" aria-label="{}">{}</button>{}</div>"#,
+        cmd("details_toggle", json!({ "key": key })),
+        if open { "Collapse" } else { "Expand" },
+        if open { "▾" } else { "▸" },
+        link_row(acf, reg, id, here)
+    );
+    let body = match find(acf, id).filter(|_| open) {
+        Some(o) => {
+            let values: String = o
+                .fields
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        r#"<div class="inline-value">{} = {}</div>"#,
+                        esc(&humanize(k)),
+                        field_value(v)
+                    )
+                })
+                .collect();
+            let nested: String = groups(acf, reg, o, None, &format!("{key}/"))
+                .iter()
+                .map(|g| group_html(acf, reg, &o.id, g, links))
+                .collect();
+            format!(
+                r#"<div class="inline-body"><div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{}<div class="inline-conn-h">Connections</div>{nested}</div>"#,
+                esc(&o.id),
+                if values.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<div class="inline-values"><span>Value</span><div>{values}</div></div>"#
+                    )
+                }
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        r#"<div class="inline-entry{}">{head}{body}</div>"#,
+        if open { " open" } else { "" }
+    )
+}
+
+/// A group's rows under its filter.
+fn group_rows(
+    acf: &ConceptFile,
+    reg: &Registry,
+    here: &str,
+    g: &Group,
+    links: &LinkState,
+) -> String {
+    let query = links.filter(&g.key);
+    let shown: Vec<&String> = if query.trim().is_empty() {
+        g.ids.iter().collect()
+    } else {
+        let hits: std::collections::HashSet<&str> = crate::tree::search(acf, reg, query)
+            .into_iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        g.ids.iter().filter(|i| hits.contains(i.as_str())).collect()
+    };
+    if g.ids.is_empty() {
+        return format!(r#"<div class="rel-row">{NONE}</div>"#);
+    }
+    if shown.is_empty() {
+        return r#"<div class="rel-row"><span class="none">No matching links.</span></div>"#.into();
+    }
+    shown
+        .into_iter()
+        .map(|id| {
+            if g.inline {
+                inline_row(acf, reg, id, here, &g.key, links)
+            } else {
+                link_row(acf, reg, id, here)
+            }
+        })
+        .collect()
+}
+
+/// A collapsible link group (Nif Kit `nk-links__group`): disclosure, title, count and a filter.
+fn group_html(
+    acf: &ConceptFile,
+    reg: &Registry,
+    here: &str,
+    g: &Group,
+    links: &LinkState,
+) -> String {
+    let open = links.open(&g.key, g.open);
+    let filter = if g.ids.len() > 1 {
+        format!(
+            r#"<input class="lg-filter" type="search" placeholder="Search" aria-label="Filter {}" value="{}" data-input-cmd="details_filter" data-args="{}">"#,
+            esc(&g.title),
+            esc(links.filter(&g.key)),
+            esc(&json!({ "key": g.key }).to_string())
         )
-    });
-    for (l, from) in incoming {
-        html.push_str(&section(
-            &format!("{} of", humanize(l)),
-            Some(from.len()),
-            &link_rows(acf, reg, &from, &b.id),
-        ));
+    } else {
+        String::new()
+    };
+    let body = if open {
+        format!(
+            r#"<div class="lg-body" id="{}">{}</div>"#,
+            group_dom_id(&g.key),
+            group_rows(acf, reg, here, g, links)
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="lg{}"><div class="lg-head"><button class="lg-toggle" {} aria-expanded="{open}"><span class="lg-twisty">{}</span><span class="lg-title">{}</span><span class="lg-count">{}</span></button>{filter}</div>{body}</div>"#,
+        if open { " open" } else { "" },
+        cmd("details_toggle", json!({ "key": g.key })),
+        if open { "▾" } else { "▸" },
+        esc(&g.title),
+        g.ids.len()
+    )
+}
+
+/// Every link, both ways, as collapsible groups (Nif Kit's Connections): outgoing links, then
+/// the blocks linking here; the profile's related links first and open; links a plugin marks
+/// `inline` (e.g. a System's Stitches) expand in place.
+fn connections_tab(
+    acf: &ConceptFile,
+    reg: &Registry,
+    b: &Block,
+    related: Option<&Related>,
+    links: &LinkState,
+) -> String {
+    let gs = groups(acf, reg, b, related, "");
+    if gs.is_empty() {
+        return r#"<div class="panel-empty">This block has no links, and none point at it.</div>"#
+            .into();
     }
-    if html.is_empty() {
-        html.push_str(
-            r#"<div class="panel-empty">This block has no links, and none point at it.</div>"#,
+    gs.iter()
+        .map(|g| group_html(acf, reg, &b.id, g, links))
+        .collect()
+}
+
+/// The rows of group `key` of `selected`'s Connections, for patching after a filter change
+/// (`(dom id, html)`); nested groups of inline rows included.
+pub fn group_body(
+    acf: &ConceptFile,
+    reg: &Registry,
+    selected: &str,
+    related: Option<&Related>,
+    links: &LinkState,
+    key: &str,
+) -> Option<(String, String)> {
+    let b = find(acf, selected)?;
+    let mut pending = vec![(b, String::new())];
+    let mut seen = 0;
+    while let Some((blk, prefix)) = pending.pop() {
+        seen += 1;
+        if seen > acf.blocks.len() {
+            break;
+        }
+        let gs = groups(
+            acf,
+            reg,
+            blk,
+            if prefix.is_empty() { related } else { None },
+            &prefix,
         );
+        for g in &gs {
+            if g.key == key {
+                return Some((group_dom_id(key), group_rows(acf, reg, &blk.id, g, links)));
+            }
+            if g.inline && key.starts_with(&format!("{}#", g.key)) {
+                for id in &g.ids {
+                    let row = format!("{}#{id}/", g.key);
+                    if key.starts_with(&row) {
+                        if let Some(o) = find(acf, id) {
+                            pending.push((o, row));
+                        }
+                    }
+                }
+            }
+        }
     }
-    html
+    None
 }
 
 #[cfg(test)]
@@ -431,9 +650,74 @@ mod tests {
     }
 
     #[test]
+    fn inline_links_expand_in_place_and_groups_filter() {
+        let pack: pw_core::registry::BlockPack = serde_json::from_value(json!({
+            "namespace": "a",
+            "types": [
+                { "id": "sys", "title": "System", "links": [
+                    { "label": "stitches", "kind": "stitch", "targets": ["a.st"], "role": "forward", "delete": "back", "inline": true } ] },
+                { "id": "st", "title": "Stitch", "fields": [{ "name": "summary", "type": "string" }], "links": [
+                    { "label": "systems", "kind": "side", "targets": ["a.sys"], "role": "back", "delete": "back" } ] }
+            ]
+        }))
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let acf: ConceptFile = serde_json::from_value(json!({ "schemaVersion": 1, "blocks": [
+            { "id": "x", "type": "a.sys", "links": { "stitches": ["s1", "s2"] } },
+            { "id": "y", "type": "a.sys", "links": { "stitches": ["s1"] } },
+            { "id": "s1", "type": "a.st", "name": "X ↔ Y", "fields": { "summary": "calls" }, "links": { "systems": ["x", "y"] } },
+            { "id": "s2", "type": "a.st", "name": "X ↔ Z", "links": { "systems": ["x"] } }
+        ] }))
+        .unwrap();
+        // An inline group is open; its rows expand in place.
+        let html = render(&acf, &reg, Some("x"), Tab::Connections, &Extras::default());
+        assert!(
+            html.contains(">Stitches<") && html.contains("X ↔ Y") && html.contains("inline-toggle")
+        );
+        assert!(!html.contains("inline-body"));
+        let open: std::collections::HashSet<String> = ["out:stitches#s1".to_owned()].into();
+        let filters: BTreeMap<String, String> =
+            [("out:stitches".to_owned(), "name:z".to_owned())].into();
+        let links = LinkState {
+            toggled: Some(&open),
+            filters: None,
+        };
+        let x = Extras {
+            links,
+            ..Extras::default()
+        };
+        let html = render(&acf, &reg, Some("x"), Tab::Connections, &x);
+        assert!(html.contains("inline-body") && html.contains(r#"value="s1""#));
+        assert!(html.contains("Summary = calls") && html.contains(">Connections<"));
+        assert!(html.contains(">Systems<"), "the Stitch's own links, nested");
+        // A filter narrows one group; its rows can be patched alone.
+        let links = LinkState {
+            toggled: Some(&open),
+            filters: Some(&filters),
+        };
+        let (dom, rows) = group_body(&acf, &reg, "x", None, &links, "out:stitches").unwrap();
+        assert_eq!(dom, group_dom_id("out:stitches"));
+        assert!(rows.contains("X ↔ Z") && !rows.contains("X ↔ Y"));
+        // Nested groups inside an inline row are found too.
+        assert!(group_body(&acf, &reg, "x", None, &links, "out:stitches#s1/out:systems").is_some());
+    }
+
+    #[test]
     fn connections_list_links_both_ways() {
         let (acf, reg) = fixture();
+        // Groups start closed (Nif Kit), with their count; opening one shows its rows.
         let w = render(&acf, &reg, Some("w"), Tab::Connections, &Extras::default());
+        assert!(w.contains(">References<") && !w.contains("main.rs"));
+        let open: std::collections::HashSet<String> = ["out:references".to_owned()].into();
+        let x = Extras {
+            links: LinkState {
+                toggled: Some(&open),
+                filters: None,
+            },
+            ..Extras::default()
+        };
+        let w = render(&acf, &reg, Some("w"), Tab::Connections, &x);
         assert!(w.contains(">References<") && w.contains("main.rs"));
         assert!(
             !w.contains(">Children<"),
