@@ -112,6 +112,8 @@ pub struct SceneInput<'a> {
 struct Containment<'a> {
     children: HashMap<&'a str, Vec<&'a str>>,
     parents: HashMap<&'a str, Vec<&'a str>>,
+    /// The owning parent of each block that has one (its place in the tree).
+    owner: HashMap<&'a str, &'a str>,
     bound: usize,
 }
 
@@ -139,6 +141,10 @@ impl<'a> Containment<'a> {
                 }
             }
         }
+        let owner = parents
+            .iter()
+            .filter_map(|(k, v)| v.iter().find(|(_, owned)| *owned).map(|(p, _)| (*k, *p)))
+            .collect();
         let parents = parents
             .into_iter()
             .map(|(k, mut v)| {
@@ -149,6 +155,7 @@ impl<'a> Containment<'a> {
         Containment {
             children,
             parents,
+            owner,
             bound: acf.blocks.len(),
         }
     }
@@ -291,8 +298,10 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     let mut nodes: Vec<SceneNode> = visible.iter().map(|b| node(b, false)).collect();
 
     // An entered level also shows its context: when an edge has one end inside the level and
-    // the other outside, that other end is drawn as a faded outside node — the edge's own
-    // end (e.g. the Stitch's System), not lifted, so the neighbour is named exactly.
+    // the other outside, that other end is drawn as a faded outside node — at its highest
+    // abstraction: the edge's own end (e.g. the Stitch's System) lifted through its owning
+    // parents while they hold nothing of this level (Runs → Verification), so the context
+    // reads at the same altitude as the level.
     let entered = input.focus.is_some() && !generic;
     let drawable = |id: &str| {
         input.focus != Some(id)
@@ -300,6 +309,24 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                 .get(id)
                 .and_then(|b| rule_for(b))
                 .is_some_and(|r| r.shape != NodeShape::Hidden)
+    };
+    let abstract_end = |id: &str| -> String {
+        let mut cur = id;
+        for _ in 0..acf.blocks.len() {
+            let Some(&p) = tree.owner.get(cur) else {
+                break;
+            };
+            let holds_level = input.focus == Some(p)
+                || tree
+                    .inside(p)
+                    .iter()
+                    .any(|x| shown.contains(x) || input.focus == Some(*x));
+            if holds_level || !drawable(p) {
+                break;
+            }
+            cur = p;
+        }
+        cur.to_owned()
     };
     let mut outside: Vec<String> = Vec::new();
     let mut outside_cut: Vec<String> = Vec::new();
@@ -318,8 +345,12 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
             vec![id.to_owned()]
         };
         match (entered, a.is_empty(), b.is_empty()) {
-            (true, true, false) if drawable(a_id) && !shown.contains(a_id) => (out(a_id), b),
-            (true, false, true) if drawable(b_id) && !shown.contains(b_id) => (a, out(b_id)),
+            (true, true, false) if drawable(a_id) && !shown.contains(a_id) => {
+                (out(&abstract_end(a_id)), b)
+            }
+            (true, false, true) if drawable(b_id) && !shown.contains(b_id) => {
+                (a, out(&abstract_end(b_id)))
+            }
             _ => (a, b),
         }
     };
@@ -582,6 +613,53 @@ mod tests {
                 vec!["st.a.c".to_owned(), "st.a.b".to_owned()]
             )]
         );
+    }
+
+    #[test]
+    fn outside_neighbours_are_drawn_at_their_highest_abstraction() {
+        let (_, loaded) = fixture();
+        // Top also owns V, whose sub-Systems R and F both call A from outside group AB.
+        let mut acf = grouped();
+        let extra: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": [], "blocks": [
+            { "id": "sys.v", "type": "architecture.system", "name": "V", "links": { "subsystems": ["sys.v.r", "sys.v.f"] } },
+            { "id": "sys.v.r", "type": "architecture.system", "name": "R" },
+            { "id": "sys.v.f", "type": "architecture.system", "name": "F" },
+            { "id": "st.a.r", "type": "architecture.stitch", "name": "st.a.r", "links": { "owner": ["sys.a"], "caller": ["sys.v.r"] } },
+            { "id": "st.a.f", "type": "architecture.stitch", "name": "st.a.f", "links": { "owner": ["sys.a"], "caller": ["sys.v.f"] } }
+        ] }))
+        .unwrap();
+        acf.blocks.extend(extra.blocks);
+        let top = acf.blocks.iter_mut().find(|b| b.id == "sys.top").unwrap();
+        top.links
+            .get_mut("subsystems")
+            .unwrap()
+            .push("sys.v".into());
+        let a = acf.blocks.iter_mut().find(|b| b.id == "sys.a").unwrap();
+        a.links
+            .get_mut("ownedStitches")
+            .unwrap()
+            .extend(["st.a.r".into(), "st.a.f".into()]);
+        assert!(acf.validate(&loaded.registry).is_empty());
+        let kg = &loaded.profiles[0];
+        let s = project(&SceneInput {
+            acf: &acf,
+            registry: &loaded.registry,
+            profile_id: &kg.id,
+            profile: &kg.profile,
+            focus: Some("grp.ab"),
+        })
+        .unwrap();
+        // R and F lift to V (V holds nothing of this level); Top holds A and B, so it stops
+        // there. Both Stitches merge onto one edge from V.
+        let outside: Vec<&str> = s
+            .nodes
+            .iter()
+            .filter(|n| n.outside)
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(outside, ["sys.c", "sys.v"]);
+        let e = s.edges.iter().find(|e| e.from == "sys.v").unwrap();
+        assert_eq!((e.to.as_str(), e.blocks.len()), ("sys.a", 2));
     }
 
     #[test]

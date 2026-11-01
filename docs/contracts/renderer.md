@@ -71,8 +71,10 @@ and draws it. Rules:
   `render.lift-hides-internal`.
 - **Outside neighbours:** on an entered level, an edge with one end inside and the other
   outside the focus keeps its arrow: the outside end is drawn as a faded node (`outside: true`)
-  — the edge's own end (for a Stitch, its System), not lifted, so the neighbour is named
-  exactly. At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
+  at its highest abstraction: the edge's own end (for a Stitch, its System) lifted through its
+  owning parents while they hold nothing of the level (entering Plugins, a call from Runs shows
+  as Verification), so the context reads at the level's altitude; the exact ends stay in the
+  Stitch's Block Details. At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
   edges omitted. Edges with both ends outside the focus are omitted. The top level has no
   outside.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
