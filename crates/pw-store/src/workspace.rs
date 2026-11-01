@@ -390,6 +390,15 @@ impl Workspace {
         self.roots.iter().find(|r| r.id == id)
     }
 
+    /// The primary root whose code an architecture ACF describes: the one holding the file (a
+    /// repository's own ACF describes that repository), else the first primary root.
+    pub fn code_root(&self, acf: &Path) -> Option<&Root> {
+        let acf = acf.canonicalize().unwrap_or_else(|_| acf.to_path_buf());
+        self.owner_of(&acf)
+            .filter(|r| r.role == Role::Primary)
+            .or_else(|| self.primary().next())
+    }
+
     /// The root containing `path` (most specific wins) and whether it may be written.
     pub fn owner_of(&self, path: &Path) -> Option<&Root> {
         self.roots
@@ -773,6 +782,26 @@ mod tests {
             .problems
             .iter()
             .any(|p| p.contains("`missing`, which is not in the file")));
+    }
+
+    #[test]
+    fn an_acf_describes_the_primary_root_that_holds_it() {
+        let ws = Workspace::discover(&repo());
+        let me = ws.root("patchwork").unwrap();
+        let plugins = ws.root("plugins").unwrap();
+        let code_root = |p: &Path| ws.code_root(p).map(|r| r.id.as_str());
+        assert_eq!(
+            code_root(&me.path.join("architecture/patchwork.acf")),
+            Some("patchwork")
+        );
+        assert_eq!(
+            code_root(&plugins.path.join("architecture/plugins.acf")),
+            Some("plugins")
+        );
+        // Outside every primary root (or in a reference root): the first primary root.
+        assert_eq!(code_root(Path::new("/nowhere/x.acf")), Some("patchwork"));
+        let scip = ws.root("scip").unwrap();
+        assert_eq!(code_root(&scip.path.join("x.acf")), Some("patchwork"));
     }
 
     #[test]

@@ -245,12 +245,18 @@ pub struct FileRef {
 /// own repository). Other primary roots — a plugins repository in the Plugins group — have their
 /// own architecture and are not mapped onto this one. Bounded like [`list_files`].
 pub fn code_files(ws: &Workspace, max: usize) -> (Vec<FileRef>, bool) {
+    match ws.primary().next().map(|r| r.id.clone()) {
+        Some(first) => code_files_in(ws, &first, max),
+        None => (Vec::new(), false),
+    }
+}
+
+/// The files of one primary root (`root` is its id): the code of the architecture that root owns
+/// (`Workspace::code_root`). Bounded like [`list_files`].
+pub fn code_files_in(ws: &Workspace, root: &str, max: usize) -> (Vec<FileRef>, bool) {
     let (files, truncated) = list_files(ws, Some(Role::Primary), max);
-    let Some(first) = ws.primary().next().map(|r| r.id.clone()) else {
-        return (Vec::new(), truncated);
-    };
     (
-        files.into_iter().filter(|f| f.root == first).collect(),
+        files.into_iter().filter(|f| f.root == root).collect(),
         truncated,
     )
 }

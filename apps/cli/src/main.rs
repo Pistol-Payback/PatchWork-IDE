@@ -38,21 +38,24 @@ struct Cli {
     command: Command,
 }
 
-/// Files in the Work Space's primary roots mapped onto the ACF's Systems, refined by the Rust
-/// language pack's facts (function-level ownership, exact symbols, call crossings). `save`
-/// remembers this snapshot's bindings for the next one.
+/// Files of the primary root that owns the ACF (`acf_path`: a repository's own ACF describes
+/// that repository) mapped onto the ACF's Systems, refined by the Rust language pack's facts
+/// (function-level ownership, exact symbols, call crossings). `save` remembers this snapshot's
+/// bindings for the next one.
 fn code_membership(
     acf: &ConceptFile,
+    acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
     save: bool,
 ) -> Result<pw_isolate::code::Membership, String> {
-    code_facts(acf, reg, ws_arg, save).map(|(m, _, _)| m)
+    code_facts(acf, acf_path, reg, ws_arg, save).map(|(m, _, _)| m)
 }
 
 /// Code membership plus the language pack's facts and the primary root they were read from.
 fn code_facts(
     acf: &ConceptFile,
+    acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
     save: bool,
@@ -65,13 +68,12 @@ fn code_facts(
     String,
 > {
     let ws = workspace(ws_arg)?;
-    let root = ws
-        .primary()
-        .next()
-        .map(|r| r.path.clone())
+    let owner = ws
+        .code_root(acf_path)
         .ok_or("the Work Space has no primary root")?;
+    let root = owner.path.clone();
     let (files, truncated) =
-        pw_store::search::code_files(&ws, pw_store::search::MAX_FILES_PER_ROOT);
+        pw_store::search::code_files_in(&ws, &owner.id, pw_store::search::MAX_FILES_PER_ROOT);
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {
@@ -658,7 +660,7 @@ fn run(
             }
             // Code membership, when the ACF maps blocks to code (`paths`).
             let code = if file.blocks.iter().any(|b| b.fields.contains_key("paths")) {
-                let m = code_membership(&file, &loaded.registry, ws_arg, true)?;
+                let m = code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
                 violations.extend(pw_isolate::code::diagnostics(&m));
                 Some(json!({
                     "analysis": m.analysis,
@@ -1023,7 +1025,7 @@ fn run(
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
-            let (m, facts, root) = code_facts(&acf, &reg, ws_arg, false)?;
+            let (m, facts, root) = code_facts(&acf, &file, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
             let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
             if start.is_empty() && diff.is_none() {
@@ -1154,7 +1156,7 @@ fn run(
                 ));
             }
             // What each island stands for in code; undeclared crossings are its unknowns.
-            let m = code_membership(&acf, &reg, ws_arg, false)?;
+            let m = code_membership(&acf, &file, &reg, ws_arg, false)?;
             let code: Vec<_> = plan
                 .islands
                 .iter()

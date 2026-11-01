@@ -192,7 +192,7 @@ exception to the safe-Rust rule).
    built-ins are the `patchwork` plugin (text viewer, `patchwork:*` functions); tests link the
    first-party crates from source; the gate builds and tests them and allows those builds in a
    gate-only store; code membership maps only the Work Space's own repository
-   (`pw_store::search::code_files`). ✅ **3c, real plugins:** the `core` plugin is now
+   (`pw_store::search::code_files`; since W1b, the repository holding the ACF). ✅ **3c, real plugins:** the `core` plugin is now
    `block-graph` (no clash with the built-in `core.*` types); PatchWork no longer links or tests
    the plugin crates — the plugins repository has its own gate and its own host tests, its
    `export` feature is on only in its release builds; PatchWork's tests use fixture plugins or,

@@ -73,14 +73,16 @@ Every invariant is plain pack data enforced by the generic ACF rules
 
 Systems encapsulate real code; isolation is only as honest as that mapping. `patchwork check`
 (when the ACF declares any `paths`) and every island plan (`patchwork session plan`, the desktop
-Isolation panel) map the ACF onto the Work Space's **primary** roots (ADR 0007). Implementation:
+Isolation panel) map the ACF onto the **primary root that holds it** (ADR 0007, ADR 0018: a
+repository's own ACF describes that repository; an ACF outside every primary root maps onto the
+first one — `Workspace::code_root`, `pw_store::search::code_files_in`). Implementation:
 `pw_isolate::code` — generic over types: a block owns code through its `paths` field, an item a
 crossing goes through (an Endpoint) names its implementation in `symbol`, and either may be
 `status: "planned"`.
 
 | Rule id | Statement |
 |---|---|
-| `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in a primary root is owned by a System. |
+| `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in the mapped root is owned by a System. |
 | `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
 | `endpoint.symbol-resolves` | An Endpoint's `symbol` is defined in its owning System's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
 | `endpoint.symbol-called` | With a language pack, each resolved Endpoint a Stitch references is used — called, or named in a type or path, not merely imported — by a function the Stitch's other System (or a sub-System) owns. A method is matched by name only (`by-name`: receivers are not resolved at the syntax tier); otherwise unused is a violation, reported on the Stitch. A planned Stitch is not checked. `check` reports `endpointUse` (`called`, `byName`, `uncalled`). |

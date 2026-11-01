@@ -1,7 +1,8 @@
 # Design (accepted direction): clone, merge, build and launch
 
 - **Status:** accepted direction ([ADR 0018](../decisions/0018-clone-merge-build-launch.md));
-  **W1a built** (`patchwork.workspace.acf`, `core.repo` / `core.group` / `core.acf`); later
+  **W1a built** (`patchwork.workspace.acf`, `core.repo` / `core.group` / `core.acf`), **W1b
+  built** (each repository's ACF maps onto its own files; `PatchWork-Plugins/architecture/plugins.acf`); later
   phases in §9.
 - **Date:** 2026-11-01
 - **Read first:** Jujutsu (`E:\Modfolio Backend References\jj\docs`: `conflicts.md`,
@@ -282,7 +283,7 @@ never allows (`patchwork plugins allow` stays a user command).
 | Phase | Delivers | Exit criteria |
 |---|---|---|
 | **W1a Types and loader** ✅ | `core.repo`, `core.group`, `core.acf`; `core.file` hash → `sha256` + `byteLength`; `pw-store` loads `patchwork.workspace.acf` (the JSON still loads) | The Explorer, plugin discovery and reference roots behave exactly as before, from the ACF |
-| **W1b Plugins repo architecture** | `PatchWork-Plugins/architecture/plugins.acf`: one System per plugin, the native crates as their code | `patchwork check` passes on each repo against its own files |
+| **W1b Plugins repo architecture** ✅ | `PatchWork-Plugins/architecture/plugins.acf`: one System per plugin, the native crates as their code | `patchwork check` passes on each repo against its own files |
 | **W1c Lazy mounts, cross-repo Stitches** | qualified cross-ACF references (block-model rule: contract, Rust, Lean); bounded lazy loading; `workspace.crossing-declared` | Removing the plugins → PatchWork Stitch makes `check` fail |
 | **W1d The Work Space in the render window** | Work Space profile; repos clickable at the top level; enter a repo → its Systems; enter References → loads lazily | Click from the Work Space into PatchWork's Systems and back |
 | **V1 VCS adapter** | `sys.vcs` over the `jj` CLI: status, log, read_at, find_bytes, commit; colocated init offer | Bounded log and byte lookup on PatchWork's own repo; clear report when `jj` is missing |
