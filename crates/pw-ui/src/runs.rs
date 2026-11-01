@@ -269,6 +269,19 @@ fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
     )
 }
 
+/// The notice over stale evidence: these Systems' code changed after the run
+/// (`evidence.stale-visible`). Empty when nothing is stale.
+pub fn stale_notice(acf: &ConceptFile, stale: &[String]) -> String {
+    if stale.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = stale.iter().map(|s| esc(name(acf, s))).collect();
+    format!(
+        r#"<div class="run-stale">Stale: code in {} changed after this run. Its results describe the code as it was; run again to refresh them.</div>"#,
+        names.join(", ")
+    )
+}
+
 /// The Errors tab for block `id` and the blocks it contains (`ids`): `None` when the last run
 /// has no evidence there. Returns (problem count, body).
 pub fn errors_tab(
@@ -453,6 +466,7 @@ mod tests {
             session: None,
             islands: vec![],
             proofs: vec![],
+            digests: Default::default(),
             seconds: 1.0,
         }
     }

@@ -2,7 +2,7 @@
 //! expansion, view. Every user action is a method here that returns the [`Patch`] of HTML
 //! fragments to swap; the render thread reads the same state to draw.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use pw_core::acf::ConceptFile;
@@ -234,6 +234,8 @@ pub struct Session {
     /// to adopt once the page is ready (this window was started by a tear-out).
     pub outgoing: Vec<(PathBuf, crate::transfer::Ticket, std::time::Instant)>,
     pub incoming: Option<PathBuf>,
+    /// Systems whose code changed after the shown run: its evidence for them is stale.
+    pub stale: BTreeSet<String>,
     /// Code tabs in the center lane, and the active one (`None`: the render window).
     pub code_tabs: Vec<CodeTab>,
     pub active_code: Option<PathBuf>,
@@ -308,6 +310,7 @@ impl Session {
             node_reach: vec![],
             outgoing: vec![],
             incoming: None,
+            stale: BTreeSet::new(),
             island_plan: None,
             island_view: None,
             membership: None,
@@ -510,6 +513,26 @@ impl Session {
             })
             .collect();
         self.run = run;
+        self.refresh_stale();
+    }
+
+    /// Recompute which Systems' evidence in the shown run is stale (`evidence.stale-visible`).
+    pub fn refresh_stale(&mut self) {
+        self.stale = match (&self.run, &self.membership, self.roots.first()) {
+            (Some(run), Some(m), Some(root)) => pw_run::stale(run, &pw_run::plain(root), &m.files),
+            _ => BTreeSet::new(),
+        };
+    }
+
+    /// Scene nodes that contain a stale System (their halos are greyed).
+    pub fn stale_nodes(&self) -> HashSet<String> {
+        self.node_reach
+            .iter()
+            .filter(|(id, reach)| {
+                self.stale.contains(id) || self.stale.iter().any(|s| reach.contains(s))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Options for the next run: the selected Systems (all when none), the open ACF.
@@ -565,12 +588,19 @@ impl Session {
             fuzz_seconds: 10.0,
             zap_minutes: 3,
         };
-        pw_ui::runs::panel(
-            self.doc.as_ref().map(|d| &d.acf),
-            self.run.as_ref(),
-            &state,
-            &root,
-        )
+        let stale: Vec<String> = self.stale.iter().cloned().collect();
+        let notice = self
+            .doc
+            .as_ref()
+            .map(|d| pw_ui::runs::stale_notice(&d.acf, &stale))
+            .unwrap_or_default();
+        notice
+            + &pw_ui::runs::panel(
+                self.doc.as_ref().map(|d| &d.acf),
+                self.run.as_ref(),
+                &state,
+                &root,
+            )
     }
 
     /// Patch after run progress: the Runs panel (when shown) and the status bar.
@@ -920,6 +950,7 @@ impl Session {
         if membership.is_some() {
             self.membership = membership;
         }
+        self.refresh_stale();
         self.replan();
         self.record_activity(touches);
         let mut p = self.patch_selection();
@@ -2093,7 +2124,14 @@ impl Session {
                             .first()
                             .map(|r| pw_run::plain(r))
                             .unwrap_or_default();
+                        let stale: Vec<String> = self
+                            .stale
+                            .iter()
+                            .filter(|s| ids.contains(*s))
+                            .cloned()
+                            .collect();
                         pw_ui::runs::errors_tab(&d.acf, run, id, &ids, &root)
+                            .map(|(n, html)| (n, pw_ui::runs::stale_notice(&d.acf, &stale) + &html))
                     });
                 let calls = d
                     .selected
@@ -2436,9 +2474,22 @@ mod tests {
             session: None,
             islands: vec![],
             proofs: vec![],
+            digests: Default::default(),
             seconds: 1.0,
         };
+        // Digests as the code is now, except Isolation's: its code "changed" after the run.
+        let mut run = run;
+        let root = pw_run::plain(&s.roots[0]);
+        run.digests = pw_run::system_digests(&root, &s.membership.as_ref().unwrap().files);
+        let fresh = run.clone();
+        s.set_run(Some(fresh));
+        assert!(
+            s.stale.is_empty(),
+            "a run of the code as it is is not stale"
+        );
+        run.digests.insert("sys.isolate".into(), "0".into());
         s.set_run(Some(run));
+        assert_eq!(s.stale.iter().collect::<Vec<_>>(), ["sys.isolate"]);
         assert_eq!(s.status_view.get("sys.isolate"), Some(&Status::Error(1)));
         assert_eq!(s.status_view.get("sys.core"), Some(&Status::Ok));
         assert!(
@@ -2449,10 +2500,15 @@ mod tests {
         // The System and its parent get an Errors tab; the finding opens its file.
         s.enter("sys.patchwork");
         s.select("sys.isolate");
+        assert!(
+            s.stale_nodes().contains("sys.isolate"),
+            "its halo greys at its own level"
+        );
         let p = s.set_details_tab(Tab::Errors);
         assert!(
             p["details"].contains("Errors · 1") && p["details"].contains("Hang in fuzz target")
         );
+        assert!(p["details"].contains("Stale: code in Isolation changed after this run"));
         assert!(p["details"].contains("crates/pw-isolate/src/code.rs:129"));
         s.select("sys.patchwork");
         assert!(
@@ -2467,6 +2523,7 @@ mod tests {
         assert!(
             p["left"].contains("Hang in fuzz target") && p["left"].contains("Run 20261031-000000")
         );
+        assert!(p["left"].contains("run-stale"));
         let p = s.toggle_suite(pw_run::Suite::Zap);
         assert!(!s.run_suites.contains(&pw_run::Suite::Zap) && p["left"].contains("run-suites"));
         assert_eq!(

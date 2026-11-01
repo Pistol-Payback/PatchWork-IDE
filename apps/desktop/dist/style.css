@@ -290,6 +290,7 @@ body[data-center="render"] .editor-root { display: none; }
 .status-right { color: var(--text-dim); }
 .iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }
 .act-changes .sec-h { color: #c794ff; }
+.run-stale { margin: 8px 12px; padding: 6px 10px; border-left: 3px solid #8c8c8c; color: var(--text-dim); font-size: 12px; }
 .tab-ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 3px 10px; border-radius: 4px; background: var(--surface-raised); color: var(--color-cream); border: 1px solid var(--hairline); font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
 .act-boundary b { color: #ff9e47; }
 .act-unowned b { color: var(--color-yellow); }

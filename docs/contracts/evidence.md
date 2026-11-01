@@ -57,7 +57,7 @@ producedAt, tool, details }`. Rules:
 | Rule | Statement |
 |---|---|
 | `evidence.revision-stamped` | Evidence names the workspace revision (or git commit) it ran against. |
-| `evidence.stale-visible` | Evidence older than the last change to anything it covers is shown as `stale`. |
+| `evidence.stale-visible` | Evidence older than the last change to anything it covers is shown as `stale`. For runs (Rust check, `pw_run::stale`): a run records a digest of each System's own files (`digests`); a System whose files differ now — or that gained or lost files — is stale, and so is every node that contains it. Runs made before digests were recorded are of unknown staleness and are never marked. The desktop greys stale halos (`· stale`) and says so in the Errors tab and the Runs panel. |
 | `evidence.no-upgrade` | Statistical or test evidence never marks a `proof` obligation as satisfied. |
 | `impact.unknowns-surfaced` | An impact report lists every unresolved edge class it skipped (dynamic dispatch, unindexed languages, unobserved paths). |
 

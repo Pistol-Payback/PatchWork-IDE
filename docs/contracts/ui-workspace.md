@@ -102,6 +102,8 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   level (groups included), and each touched Stitch on the edge that carries it; a glow then
   fades over two minutes. Violet: code changed; orange: a Stitch's own symbol changed shape,
   moved or went away.
+- Run results for a System whose code changed after the run are **stale**: its halo greys
+  (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
 - Block Details lists the session's changes under the selected block (newest first: change,
   item, System, location that opens the code). The status bar names the Systems that changed
   and counts changes no System owns.

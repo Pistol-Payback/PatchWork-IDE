@@ -231,6 +231,8 @@ pub struct Highlight<'a> {
     pub time: f32,
     /// Live activity: code changes on nodes and Stitch edges, by age.
     pub activity: Option<&'a ActivityView>,
+    /// Nodes whose run evidence is stale (their code changed after the run): halos are greyed.
+    pub stale: Option<&'a std::collections::HashSet<String>>,
 }
 
 /// How long a change pulses, then how long its heat fades (seconds).
@@ -479,19 +481,34 @@ pub fn frame(
             prims.push(Prim::circle(p, r + 2.5, [0.0, 0.0, 0.0, heat.min(1.0)]));
         }
         let status = hl.status.and_then(|s| s.get(&n.id)).copied();
+        // Stale evidence keeps its colour's hint but greys most of it out.
+        let stale = hl.stale.is_some_and(|s| s.contains(&n.id));
+        let grey = |c: [f32; 4]| {
+            if stale {
+                let g = 0.55;
+                [
+                    g + (c[0] - g) * 0.25,
+                    g + (c[1] - g) * 0.25,
+                    g + (c[2] - g) * 0.25,
+                    c[3] * 0.7,
+                ]
+            } else {
+                c
+            }
+        };
         match status {
             Some(Status::Error(_)) | Some(Status::Warning(_)) => {
-                let c = if matches!(status, Some(Status::Error(_))) {
+                let c = grey(if matches!(status, Some(Status::Error(_))) {
                     RED
                 } else {
                     YELLOW
-                };
+                });
                 prims.push(Prim::circle(p, r + 10.0, fade([c[0], c[1], c[2], 0.28])));
                 prims.push(Prim::circle(p, r + 7.0, fade(c)));
                 prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
             }
             Some(Status::Ok) => {
-                prims.push(Prim::circle(p, r + 6.0, fade(GREEN)));
+                prims.push(Prim::circle(p, r + 6.0, fade(grey(GREEN))));
                 prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
             }
             None => {}
@@ -535,6 +552,11 @@ pub fn frame(
             _ => None,
         };
         if let Some((text, color)) = count {
+            let (text, color) = if stale {
+                (format!("{text} · stale"), grey(color))
+            } else {
+                (text, color)
+            };
             labels.push(Label {
                 text,
                 pos: [s[0], s[1] + r + 22.0],
@@ -683,6 +705,33 @@ mod tests {
     }
 
     #[test]
+    fn stale_evidence_greys_halos_and_says_so() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let mut status = StatusView::new();
+        status.insert("a".into(), Status::Error(2));
+        let stale: std::collections::HashSet<String> = ["a".to_owned()].into();
+        let fresh = Highlight {
+            status: Some(&status),
+            ..Highlight::default()
+        };
+        let old = Highlight {
+            status: Some(&status),
+            stale: Some(&stale),
+            ..Highlight::default()
+        };
+        let red = |hl: &Highlight| {
+            frame(&s, &pos, cam, hl)
+                .0
+                .iter()
+                .any(|p| p.color == palette::RED)
+        };
+        assert!(red(&fresh) && !red(&old), "the red halo greys out");
+        let (_, labels) = frame(&s, &pos, cam, &old);
+        assert!(labels.iter().any(|l| l.text == "2 errors · stale"));
+    }
+
+    #[test]
     fn activity_pulses_nodes_and_stitch_edges_then_fades() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
@@ -772,6 +821,7 @@ mod tests {
                 hovered: None,
                 time: 0.0,
                 activity: None,
+                stale: None,
             },
         );
         assert_eq!(prims[0].kind, 1);
@@ -797,6 +847,7 @@ mod tests {
             status: None,
             time: 0.0,
             activity: None,
+            stale: None,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(

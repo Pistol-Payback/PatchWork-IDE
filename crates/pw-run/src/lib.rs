@@ -194,7 +194,50 @@ pub struct Run {
     /// Lean proofs graded for the run's Systems and Stitches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proofs: Vec<proofs::ProofResult>,
+    /// Per System, a digest of its own files (paths and bytes) when the run was made: once they
+    /// differ, the System's evidence from this run is stale (`evidence.stale-visible`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub digests: BTreeMap<String, String>,
     pub seconds: f64,
+}
+
+/// FNV-1a 128 of each owner's files (sorted paths and their bytes), as hex. `files`: owner →
+/// root-relative paths, as code membership maps them.
+pub fn system_digests(
+    root: &Path,
+    files: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, String> {
+    const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
+    files
+        .iter()
+        .map(|(owner, fs)| {
+            let mut sorted: Vec<&String> = fs.iter().collect();
+            sorted.sort();
+            let mut h = OFFSET;
+            for f in sorted {
+                h = fnv128(h, f.as_bytes());
+                h = fnv128(h, &[0]);
+                h = fnv128(h, &std::fs::read(root.join(f)).unwrap_or_default());
+                h = fnv128(h, &[0xff]);
+            }
+            (owner.clone(), format!("{h:032x}"))
+        })
+        .collect()
+}
+
+/// Systems whose own files differ now from when `run` was made (including Systems that gained
+/// or lost all their files). Empty for runs made before digests were recorded: their staleness
+/// is unknown, never assumed.
+pub fn stale(run: &Run, root: &Path, files: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    if run.digests.is_empty() {
+        return BTreeSet::new();
+    }
+    let now = system_digests(root, files);
+    now.keys()
+        .chain(run.digests.keys())
+        .filter(|s| now.get(*s) != run.digests.get(*s))
+        .cloned()
+        .collect()
 }
 
 impl Run {
@@ -655,6 +698,7 @@ fn run_inner(
         session: session.map(|s| s.id.clone()),
         islands,
         proofs: proof_results,
+        digests: system_digests(&opts.root, &ctx.membership.files),
         seconds: started.elapsed().as_secs_f64(),
     };
     let json = serde_json::to_string_pretty(&run).map_err(|e| e.to_string())?;
@@ -701,6 +745,36 @@ pub fn latest(runs_dir: &Path) -> Option<Run> {
 #[cfg(test)]
 mod tests_lib {
     use super::*;
+
+    #[test]
+    fn system_digests_follow_their_files_and_old_runs_are_never_assumed_stale() {
+        let root = std::env::temp_dir().join(format!("pw-run-digests-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/x.rs"), "fn x() {}").unwrap();
+        std::fs::write(root.join("b.rs"), "fn b() {}").unwrap();
+        let files: BTreeMap<String, Vec<String>> = [
+            ("sys.a".to_owned(), vec!["a/x.rs".to_owned()]),
+            ("sys.b".to_owned(), vec!["b.rs".to_owned()]),
+        ]
+        .into();
+        let mut run: Run = serde_json::from_value(serde_json::json!({
+            "id": "r", "acf": "x.acf", "systems": [], "suites": [], "findings": [], "stats": [],
+            "rollup": [], "rollupEngine": "rust", "seconds": 0.0
+        }))
+        .unwrap();
+        assert!(
+            stale(&run, &root, &files).is_empty(),
+            "no digests: unknown, not stale"
+        );
+        run.digests = system_digests(&root, &files);
+        assert!(stale(&run, &root, &files).is_empty());
+        std::fs::write(root.join("a/x.rs"), "fn x() { 1; }").unwrap();
+        assert_eq!(
+            stale(&run, &root, &files).into_iter().collect::<Vec<_>>(),
+            ["sys.a"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn snapshots_differ_when_any_effective_input_differs() {

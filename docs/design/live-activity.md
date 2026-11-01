@@ -1,6 +1,6 @@
 # Design (proposed): live activity — code edits light up their Systems and Stitches
 
-- **Status:** accepted; phases A1–A4 are built (A3 by polling, see §6). A5 and A6 are next.
+- **Status:** accepted; phases A1–A5 are built (A3 by polling, see §6). A6 is next.
 - **Date:** 2026-10-31
 - **Depends on:** code membership and `stitch.symbol-called`
   ([systems-and-stitches](../contracts/systems-and-stitches.md#code-membership)), the Rust pack
@@ -129,7 +129,7 @@ result itself.
 | **A2 `acf set/remove`** ✅ | CLI commands over `pw_core::edit`; AGENTS.md rule | An agent adds a group with one command; `check` passes; the desktop shows it |
 | **A3 Watch, re-cut, diff** ✅ | Watcher, settle, crate-level incremental cut, item and call diff, attribution | Saving a function in `pw-isolate` reports that item on `sys.isolate` within 250 ms |
 | **A4 Show** ✅ | Pulses on nodes and Stitch arrows (lifted to groups), Changes list, unowned and live crossing warnings | Editing code pulses its System at every level; an unowned new file is flagged |
-| **A5 Stale evidence** | Runs marked stale per System by changed code | Halos of changed Systems desaturate until re-run |
+| **A5 Stale evidence** ✅ | Runs marked stale per System by changed code | Halos of changed Systems desaturate until re-run |
 | **A6 Finer and wider** | Per-file incremental cut; file-level activity for other languages | JS, Lean and Bend edits pulse their System |
 
 What is built (2026-10-31):
