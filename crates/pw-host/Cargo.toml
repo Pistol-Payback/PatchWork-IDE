@@ -11,6 +11,13 @@ pw-core.workspace = true
 pw-plugins.workspace = true
 pw-render.workspace = true
 pw-store.workspace = true
-pw-isolate.workspace = true
+pw-plugin-abi.workspace = true
+libloading = "0.8"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
+
+# The first-party plugins, linked from source for integration tests (ADR 0017).
+[dev-dependencies]
+pw-plugin-core = { path = "../../../PatchWork-Plugins/core/native", default-features = false }
+pw-plugin-architecture = { path = "../../../PatchWork-Plugins/patchwork-architecture/native", default-features = false }

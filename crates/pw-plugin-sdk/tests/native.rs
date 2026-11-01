@@ -1,0 +1,167 @@
+//! Native plugins end to end (ADR 0017): the probe library (`pw-native-probe`) is built, placed
+//! in a plugin folder, refused until the user allows its exact bytes, then loaded — its
+//! function answering through the host and its render plugin talking to the core both ways.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use pw_host::Host;
+use pw_render::{FileFacts, Push, Rail, RenderCore};
+use serde_json::json;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Build the probe library and return it.
+fn build_probe() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|t| if t.is_absolute() { t } else { repo().join(t) })
+        .unwrap_or_else(|| repo().join("target"));
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let ok = Command::new(cargo)
+        .current_dir(repo())
+        .env("CARGO_TARGET_DIR", &target)
+        .args(["build", "-q", "--locked", "-p", "pw-native-probe"])
+        .status()
+        .expect("cargo")
+        .success();
+    assert!(ok, "the probe library builds");
+    target.join("debug").join(format!(
+        "{}pw_native_probe{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ))
+}
+
+#[derive(Default)]
+struct Core {
+    selected: Vec<String>,
+    status: Option<String>,
+}
+
+impl RenderCore for Core {
+    fn select(&mut self, id: &str) {
+        self.selected.push(id.to_owned());
+    }
+    fn open(&mut self, _: &Path) {}
+    fn request_redraw(&mut self) {}
+    fn set_status(&mut self, text: &str) {
+        self.status = Some(text.to_owned());
+    }
+    fn report(&mut self, _: pw_core::registry::Diagnostic) {}
+    fn file_facts(&self, path: &Path) -> Option<FileFacts> {
+        Some(FileFacts {
+            path: path.to_path_buf(),
+            group: None,
+            root: None,
+            rel: Some("a.probe".into()),
+            read_only: false,
+            owner: None,
+            bytes: 3,
+            lines: Some(1),
+            views: vec![],
+            active_view: "probe-graph@1".into(),
+        })
+    }
+}
+
+#[test]
+fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
+    let lib = build_probe();
+    let tmp = std::env::temp_dir().join(format!("pw-native-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let plugins = tmp.join("plugins");
+    let probe = plugins.join("probe");
+    std::fs::create_dir_all(probe.join("bin")).unwrap();
+    std::fs::write(
+        probe.join("plugin.json"),
+        json!({ "manifestVersion": 1, "id": "probe", "title": "Probe", "version": "1",
+                "components": [{ "kind": "native", "id": "code", "title": "Probe code",
+                                 "library": "bin/pw_native_probe" }] })
+        .to_string(),
+    )
+    .unwrap();
+    let placed = probe.join("bin").join(lib.file_name().unwrap());
+    std::fs::copy(&lib, &placed).unwrap();
+    // The user's decisions and the library cache live here for this test.
+    std::env::set_var("PW_DATA_DIR", tmp.join("user"));
+    let dirs = vec![plugins.clone()];
+
+    // Not decided: nothing loads; it waits for the user.
+    let host = Host::with_plugins(&dirs);
+    assert_eq!(host.natives()[0].state, "pending");
+    assert!(host.render_plugin("probe-graph@1").is_none());
+    assert!(host
+        .diagnostics
+        .iter()
+        .any(|d| d.rule == "plugin.native-unconfirmed"));
+
+    // Denied: refused.
+    Host::decide("probe", false, &dirs).unwrap();
+    assert_eq!(Host::with_plugins(&dirs).natives()[0].state, "denied");
+
+    // Allowed: it loads and registers through the same calls as a built-in.
+    Host::decide("probe", true, &dirs).unwrap();
+    let host = Host::with_plugins(&dirs);
+    assert_eq!(host.natives()[0].state, "loaded", "{:?}", host.natives());
+    assert!(host.plugins().iter().any(|p| p.id == "probe"));
+    let ws = pw_store::workspace::Workspace::implicit(&tmp);
+    let loaded = host.load_plugins(&dirs);
+    let out = host
+        .call(
+            "probe:echo",
+            json!({ "word": "hi" }).as_object().unwrap(),
+            &pw_host::Context {
+                workspace: &ws,
+                plugins: &loaded,
+                plugin_dirs: &dirs,
+                cwd: &tmp,
+            },
+        )
+        .unwrap();
+    assert_eq!(out["word"], "hi");
+
+    // Its render plugin: registered for `*.probe`, laying out, taking input, calling the core.
+    assert_eq!(
+        host.views_for(Path::new("x/a.probe"))
+            .into_iter()
+            .map(|v| v.id)
+            .collect::<Vec<_>>(),
+        ["probe-graph@1", "text@1"]
+    );
+    let mut view = host.render_plugin("probe-graph@1").unwrap();
+    assert_eq!(view.id(), "probe-graph@1");
+    let scene: pw_render::scene::Scene = serde_json::from_value(json!({
+        "profile": "p", "plugin": "probe-graph@1", "breadcrumb": [],
+        "nodes": [
+            { "id": "a", "label": "A", "type": "t", "shape": "box", "enterable": false },
+            { "id": "b", "label": "B", "type": "t", "shape": "box", "enterable": false }
+        ],
+        "edges": []
+    }))
+    .unwrap();
+    let pos = view.layout(&scene);
+    assert_eq!((pos[1].x, pos[1].y), (10.0, 0.0));
+    let mut core = Core::default();
+    let file = tmp.join("a.probe");
+    assert!(!view.push(&Push::Open { path: &file }, &mut core));
+    assert_eq!(core.selected, ["x"]);
+    assert_eq!(core.status.as_deref(), Some("probe opened"));
+    assert!(view.push(&Push::Input(pw_render::LaneInput::Leave), &mut core));
+    match view.rail(&core) {
+        Rail::File(f) => assert_eq!(f.rel.as_deref(), Some("a.probe")),
+        other => panic!("{other:?}"),
+    }
+
+    // Changed bytes need deciding again.
+    let mut bytes = std::fs::read(&placed).unwrap();
+    bytes.extend_from_slice(b"changed");
+    std::fs::write(&placed, bytes).unwrap();
+    assert_eq!(Host::with_plugins(&dirs).natives()[0].state, "pending");
+    drop(view);
+}

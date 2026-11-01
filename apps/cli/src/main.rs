@@ -70,11 +70,8 @@ fn code_facts(
         .next()
         .map(|r| r.path.clone())
         .ok_or("the Work Space has no primary root")?;
-    let (files, truncated) = pw_store::search::list_files(
-        &ws,
-        Some(pw_store::workspace::Role::Primary),
-        pw_store::search::MAX_FILES_PER_ROOT,
-    );
+    let (files, truncated) =
+        pw_store::search::code_files(&ws, pw_store::search::MAX_FILES_PER_ROOT);
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {
@@ -153,6 +150,14 @@ fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, St
 }
 
 #[derive(Subcommand)]
+enum PluginsAction {
+    /// Allow this plugin's native libraries, as their bytes are now, to load.
+    Allow { plugin: String },
+    /// Refuse this plugin's native libraries, as their bytes are now.
+    Deny { plugin: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Validate an architecture ACF (PatchWork's own by default): every block rule, plus each
     /// `contracts` field id resolving to a file in the sibling `contracts/` folder.
@@ -162,8 +167,14 @@ enum Command {
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
-    /// Load plugins and report each one with its block types and any diagnostics.
-    Plugins,
+    /// Load plugins and report each one with its block types, render profiles and native code
+    /// (with its admission state) and any diagnostics. `allow <plugin>` / `deny <plugin>`
+    /// record YOUR decision on a plugin's native libraries as their bytes are now (ADR 0017):
+    /// run them yourself — an agent never decides for you.
+    Plugins {
+        #[command(subcommand)]
+        action: Option<PluginsAction>,
+    },
     /// List registered block types, or describe one with inherited fields and links.
     Blocks { r#type: Option<String> },
     /// Validate an ACF file against the registered block types.
@@ -223,7 +234,7 @@ enum Command {
     /// Every function in the master registry (ADR 0017), with its plugin, version, parameters,
     /// return value and effects; and the render plugins with the file types they open.
     Functions,
-    /// Call a registered function: `patchwork call core:validate --arg file=x.acf`. `name@2`
+    /// Call a registered function: `patchwork call patchwork:validate --arg file=x.acf`. `name@2`
     /// calls version 2 (else the newest). Arguments: repeated `--arg name=value` (text is
     /// converted to the declared type; lists as `a,b`) and/or `--args '{"name": value}'`.
     Call {
@@ -425,7 +436,9 @@ fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Va
     }
     let out = pw_core::edit::remove(&text, ids)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+    let reg = pw_host::Host::with_plugins(plugin_dirs)
+        .load_plugins(plugin_dirs)
+        .registry;
     let problems = acf.validate(&reg);
     if !problems.is_empty() {
         return Err(format!(
@@ -450,7 +463,9 @@ fn edit_acf(
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let out = pw_core::edit::upsert(&text, blocks, roots)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+    let reg = pw_host::Host::with_plugins(plugin_dirs)
+        .load_plugins(plugin_dirs)
+        .registry;
     let problems = acf.validate(&reg);
     if !problems.is_empty() {
         return Err(format!(
@@ -551,7 +566,7 @@ fn run(
 ) -> Result<(bool, Value), String> {
     match cmd {
         Command::Functions => {
-            let host = pw_host::Host::builtin();
+            let host = pw_host::Host::with_plugins(plugin_dirs);
             Ok((
                 host.diagnostics.is_empty(),
                 json!({ "functions": host.functions(), "renderPlugins": host.render_plugins(),
@@ -559,7 +574,7 @@ fn run(
             ))
         }
         Command::Call { name, args, json } => {
-            let host = pw_host::Host::builtin();
+            let host = pw_host::Host::with_plugins(plugin_dirs);
             let mut a = match json {
                 Some(j) => {
                     match serde_json::from_str::<Value>(&j).map_err(|e| format!("--args: {e}"))? {
@@ -581,6 +596,7 @@ fn run(
             let ctx = pw_host::Context {
                 workspace: &ws,
                 plugins: &loaded,
+                plugin_dirs,
                 cwd: &cwd,
             };
             let result = host.call(&name, &a, &ctx)?;
@@ -588,8 +604,15 @@ fn run(
         }
         Command::Check { path } => {
             let file: ConceptFile = load(&path)?;
-            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
-            let mut violations = loaded.diagnostics.clone();
+            let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+            // Whether a profile's render plugin is loaded depends on what the user allowed (ADR
+            // 0017), not on the document: it is reported by `plugins` and the Warnings dropdown.
+            let mut violations: Vec<_> = loaded
+                .diagnostics
+                .iter()
+                .filter(|d| d.rule != "renderer.plugin-known")
+                .cloned()
+                .collect();
             violations.extend(file.validate(&loaded.registry));
             let contracts_dir = path.parent().unwrap_or(Path::new(".")).join("contracts");
             let known = contract_ids(&contracts_dir)?;
@@ -655,8 +678,18 @@ fn run(
             "render-profile" => Ok((true, json!(schemars::schema_for!(RenderProfile)))),
             other => Err(format!("unknown schema `{other}` (expected {SCHEMAS})")),
         },
-        Command::Plugins => {
-            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
+        Command::Plugins { action: Some(a) } => {
+            let (plugin, allow) = match a {
+                PluginsAction::Allow { plugin } => (plugin, true),
+                PluginsAction::Deny { plugin } => (plugin, false),
+            };
+            let entries = pw_host::Host::decide(&plugin, allow, plugin_dirs)?;
+            Ok((true, json!({ "plugin": plugin, "decisions": entries })))
+        }
+        Command::Plugins { action: None } => {
+            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let mut loaded = host.load_plugins(plugin_dirs);
+            loaded.diagnostics.extend(host.diagnostics.iter().cloned());
             let plugins: Vec<_> = loaded
                 .plugins
                 .iter()
@@ -673,16 +706,23 @@ fn run(
                         .filter(|r| r.plugin == p.manifest.id)
                         .map(|r| &r.id)
                         .collect();
+                    let natives: Vec<_> = host
+                        .natives()
+                        .iter()
+                        .filter(|n| n.plugin == p.manifest.id)
+                        .collect();
                     json!({ "id": p.manifest.id, "title": p.manifest.title, "version": p.manifest.version,
                             "path": p.path, "context": p.manifest.context, "blockTypes": types,
-                            "renderProfiles": renderers })
+                            "renderProfiles": renderers, "native": natives })
                 })
                 .collect();
             let data = json!({ "plugins": plugins, "violations": loaded.diagnostics });
             Ok((loaded.diagnostics.is_empty(), data))
         }
         Command::Blocks { r#type } => {
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let Some(id) = r#type else {
                 let types: Vec<_> = reg
                     .types()
@@ -705,14 +745,14 @@ fn run(
         }
         Command::Validate { path } => {
             let doc: ConceptFile = load(&path)?;
-            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
+            let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             let violations = doc.validate(&loaded.registry);
             let data = json!({ "blocks": doc.blocks.len(), "pluginDiagnostics": loaded.diagnostics,
                                "violations": violations });
             Ok((violations.is_empty(), data))
         }
         Command::RenderProfiles { acf } => {
-            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
+            let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             let Some(path) = acf else {
                 return Ok((true, json!({ "profiles": loaded.profiles })));
             };
@@ -728,7 +768,7 @@ fn run(
             profile,
             focus,
         } => {
-            let loaded = pw_host::Host::builtin().load_plugins(plugin_dirs);
+            let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             let file: ConceptFile = load(&acf)?;
             let id = match profile {
                 Some(id) => id,
@@ -750,7 +790,7 @@ fn run(
                 exploded: &[],
             })
             .map_err(|e| e.to_string())?;
-            let plugin = pw_host::Host::builtin()
+            let plugin = pw_host::Host::with_plugins(plugin_dirs)
                 .render_plugin(&reg.profile.plugin)
                 .ok_or_else(|| {
                     format!("render plugin `{}` is not registered", reg.profile.plugin)
@@ -760,7 +800,9 @@ fn run(
         }
         Command::Children { block, file } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let Some(id) = block else {
                 let roots: Vec<_> = acf.roots.iter().map(|r| summary(&acf, r)).collect();
                 return Ok((true, json!({ "block": null, "children": roots })));
@@ -861,11 +903,8 @@ fn run(
                 plugin_dirs.to_vec(),
             );
             let ctx = pw_run::Context::load(&opts, &ws)?;
-            let (files, _) = pw_store::search::list_files(
-                &ws,
-                Some(pw_store::workspace::Role::Primary),
-                pw_store::search::MAX_FILES_PER_ROOT,
-            );
+            let (files, _) =
+                pw_store::search::code_files(&ws, pw_store::search::MAX_FILES_PER_ROOT);
             let rels: Vec<String> = files.into_iter().map(|f| f.rel).collect();
             eprintln!("[island] building {select} in isolation");
             let r = pw_run::island::run(
@@ -958,7 +997,9 @@ fn run(
             file,
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let (m, facts, root) = code_facts(&acf, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
             let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
@@ -1005,7 +1046,9 @@ fn run(
                 },
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let mode =
                 pw_isolate::Mode::parse(&mode).ok_or_else(|| format!("unknown mode `{mode}`"))?;
             let block = pw_isolate::session::session_block(
@@ -1033,7 +1076,9 @@ fn run(
                 },
         } => {
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let blocks = pw_isolate::session::policy_blocks(
                 &acf,
                 &reg,
@@ -1075,7 +1120,9 @@ fn run(
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
             let acf: ConceptFile = load(&file)?;
-            let reg = pw_host::Host::builtin().load_plugins(plugin_dirs).registry;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
             let plan = pw_isolate::plan(&acf, &reg, &select, mode);
             if plan.islands.is_empty() {
                 return Err(format!(

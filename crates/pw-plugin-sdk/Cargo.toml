@@ -1,0 +1,17 @@
+[package]
+name = "pw-plugin-sdk"
+description = "Write a PatchWork native plugin in safe Rust: implement pw_host::Plugin and export it as a library with export_plugin! (ADR 0017)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-plugin-abi.workspace = true
+pw-host.workspace = true
+pw-render.workspace = true
+pw-plugins.workspace = true
+pw-store.workspace = true
+pw-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

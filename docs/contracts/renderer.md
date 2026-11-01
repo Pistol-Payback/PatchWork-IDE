@@ -11,7 +11,7 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Nif Kit | PatchWork |
 |---|---|
 | Render window is passed a NIF | Render window is passed an ACF |
-| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin`, one module each (`pw-render/src/plugins/`), registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in their plugins' own crates (the PatchWork-Plugins repository, ADR 0017), loaded as libraries with the user's consent and registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
@@ -153,7 +153,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both live in `crates/pw-render`. Done today: profile validation, admission, default choice,
+Both live in the PatchWork-Plugins repository (`core/native`, `patchwork-architecture/native`); a scene with no loaded render plugin is laid out on the core's plain grid (`pw_render::grid_layout`). Done today: profile validation, admission, default choice,
 scene projection, layouts, wgpu drawing (`gpu`), hit-testing, and the Tauri child-window surface
 (ADR 0004). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

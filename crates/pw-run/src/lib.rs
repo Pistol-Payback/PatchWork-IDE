@@ -277,11 +277,8 @@ impl Context {
         let acf: ConceptFile =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
-        let (files, truncated) = pw_store::search::list_files(
-            ws,
-            Some(pw_store::workspace::Role::Primary),
-            pw_store::search::MAX_FILES_PER_ROOT,
-        );
+        let (files, truncated) =
+            pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT);
         let files: Vec<_> = files
             .into_iter()
             .map(|f| pw_isolate::code::SourceFile {
@@ -513,11 +510,8 @@ pub fn snapshot(root: &Path, ws: &pw_store::workspace::Workspace) -> Result<Stri
             .map(str::to_owned)
             .collect(),
         None => {
-            let (files, truncated) = pw_store::search::list_files(
-                ws,
-                Some(pw_store::workspace::Role::Primary),
-                pw_store::search::MAX_FILES_PER_ROOT,
-            );
+            let (files, truncated) =
+                pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT);
             if truncated {
                 return Err("too many files to digest".into());
             }
@@ -644,15 +638,11 @@ fn run_inner(
     let mut raw = stats::Raw::default();
     let mut islands = Vec::new();
     let mut proof_results = Vec::new();
-    let files: Vec<String> = pw_store::search::list_files(
-        ws,
-        Some(pw_store::workspace::Role::Primary),
-        pw_store::search::MAX_FILES_PER_ROOT,
-    )
-    .0
-    .into_iter()
-    .map(|f| f.rel)
-    .collect();
+    let files: Vec<String> = pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT)
+        .0
+        .into_iter()
+        .map(|f| f.rel)
+        .collect();
     // What contracts may constrain: the islands' members and Stitches, or the selection.
     let proof_blocks: BTreeSet<String> = match session {
         Some(s) => s

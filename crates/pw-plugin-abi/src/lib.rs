@@ -1,0 +1,212 @@
+//! The C ABI between PatchWork and a native plugin library (ADR 0017, design
+//! `docs/design/master-registry.md` §6). Plain `#[repr(C)]` tables and byte strings; every
+//! value crossing is JSON, so the two sides share no Rust layout and may be built apart.
+//!
+//! A plugin library exports (see [`symbols`]):
+//!
+//! | Symbol | Signature | Does |
+//! |---|---|---|
+//! | `pw_plugin_info` | `() -> PwStr` | its [`PluginInfo`] JSON (static) |
+//! | `pw_plugin_load` | `(*const PwHost) -> i32` | registers its functions and render plugins |
+//! | `pw_plugin_call` | `(fid, ctx: PwStr, args: PwStr, out: *mut PwBuf) -> i32` | runs a function |
+//! | `pw_render_new` / `pw_render_drop` | `(rid) -> *mut c_void` / `(inst)` | a render plugin instance |
+//! | `pw_render_layout` | `(inst, scene: PwStr, out) -> i32` | positions for a scene |
+//! | `pw_render_live` | `(inst, out) -> i32` | live simulation parameters (or `null`) |
+//! | `pw_render_push` | `(inst, push: PwStr, core: *const PwCore, out) -> i32` | a push; `out` is `true` if taken |
+//! | `pw_render_rail` | `(inst, core: *const PwCore, out) -> i32` | its rail |
+//! | `pw_buf_free` | `(PwBuf)` | frees a buffer it returned |
+//!
+//! Return codes: [`OK`], or [`ERR`] with the error text in `out`. Buffers are freed by the
+//! side that allocated them: a plugin's by `pw_buf_free`, the host's by [`PwCore::free`].
+
+use std::ffi::c_void;
+
+use serde::{Deserialize, Serialize};
+
+/// The ABI version (the host's `HOST_API`): a library built for another is refused.
+pub const ABI_VERSION: u32 = 1;
+pub const OK: i32 = 0;
+pub const ERR: i32 = 1;
+/// The largest message either side accepts.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Exported symbol names.
+pub mod symbols {
+    pub const INFO: &[u8] = b"pw_plugin_info";
+    pub const LOAD: &[u8] = b"pw_plugin_load";
+    pub const CALL: &[u8] = b"pw_plugin_call";
+    pub const RENDER_NEW: &[u8] = b"pw_render_new";
+    pub const RENDER_DROP: &[u8] = b"pw_render_drop";
+    pub const RENDER_LAYOUT: &[u8] = b"pw_render_layout";
+    pub const RENDER_LIVE: &[u8] = b"pw_render_live";
+    pub const RENDER_PUSH: &[u8] = b"pw_render_push";
+    pub const RENDER_RAIL: &[u8] = b"pw_render_rail";
+    pub const BUF_FREE: &[u8] = b"pw_buf_free";
+}
+
+/// Borrowed bytes (UTF-8 JSON), valid for the call.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PwStr {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+impl PwStr {
+    pub fn from_bytes(b: &[u8]) -> PwStr {
+        PwStr {
+            ptr: b.as_ptr(),
+            len: b.len(),
+        }
+    }
+}
+
+/// Owned bytes returned across the boundary; freed by the side that allocated them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PwBuf {
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub cap: usize,
+}
+
+impl PwBuf {
+    pub const EMPTY: PwBuf = PwBuf {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+    };
+
+    /// Hand `v` across (its allocator must free it later with [`PwBuf::into_vec`]).
+    pub fn from_vec(v: Vec<u8>) -> PwBuf {
+        let mut v = std::mem::ManuallyDrop::new(v);
+        PwBuf {
+            ptr: v.as_mut_ptr(),
+            len: v.len(),
+            cap: v.capacity(),
+        }
+    }
+
+    /// Take back a buffer this side allocated.
+    ///
+    /// # Safety
+    /// `self` must come from [`PwBuf::from_vec`] on this side and not have been freed.
+    pub unsafe fn into_vec(self) -> Vec<u8> {
+        if self.ptr.is_null() {
+            return Vec::new();
+        }
+        unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) }
+    }
+}
+
+/// What the host hands a plugin's `pw_plugin_load` (NVSE's `NVSEInterface`).
+#[repr(C)]
+pub struct PwHost {
+    pub abi: u32,
+    pub ctx: *mut c_void,
+    /// Register a function: its [`FunctionDecl`] JSON and the plugin's id for it (`fid`).
+    pub register_function: unsafe extern "C" fn(ctx: *mut c_void, decl: PwStr, fid: u64) -> i32,
+    /// Register a render plugin: its [`RenderPluginDecl`] JSON and the plugin's id for it.
+    pub register_render_plugin:
+        unsafe extern "C" fn(ctx: *mut c_void, decl: PwStr, rid: u64) -> i32,
+}
+
+/// What the host hands a render plugin during `pw_render_push` / `pw_render_rail`: one
+/// request entry point ([`CoreRequest`] JSON in, JSON out) and the free for its answers.
+#[repr(C)]
+pub struct PwCore {
+    pub ctx: *mut c_void,
+    pub request: unsafe extern "C" fn(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32,
+    pub free: unsafe extern "C" fn(buf: PwBuf),
+}
+
+/// A plugin about itself (NVSE `PluginInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    pub id: String,
+    pub version: String,
+    pub api: u32,
+}
+
+/// A function declaration as it crosses (the host's `FunctionDecl`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionDecl {
+    pub name: String,
+    pub version: u32,
+    pub description: String,
+    pub params: Vec<Param>,
+    pub returns: String,
+    /// `read` or `write`.
+    pub effects: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Param {
+    pub name: String,
+    /// `text`, `path`, `block`, `int`, `bool`, `list`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub required: bool,
+    pub description: String,
+}
+
+/// A render plugin declaration as it crosses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderPluginDecl {
+    pub id: String,
+    pub label: String,
+    pub files: Vec<String>,
+    /// `profiles` or `any`.
+    pub accepts: String,
+    pub priority: i32,
+}
+
+/// What a function runs with, as it crosses: the plugin side rebuilds its Work Space and
+/// plugin data from these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallContext {
+    pub cwd: String,
+    /// The Work Space folder or definition file.
+    pub workspace: String,
+    pub plugin_dirs: Vec<String>,
+}
+
+/// A push as it crosses (the core's `Push`, owned).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PushMsg {
+    Open { path: String },
+    Changed { path: String },
+    Selection { ids: Vec<String> },
+    Resize { lane: [f32; 4] },
+    Input { input: serde_json::Value },
+}
+
+/// A render plugin's call to the core, as it crosses (`RenderCore`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "camelCase")]
+pub enum CoreRequest {
+    Select {
+        id: String,
+    },
+    Open {
+        path: String,
+    },
+    RequestRedraw,
+    SetStatus {
+        text: String,
+    },
+    Report {
+        rule: String,
+        subject: String,
+        message: String,
+    },
+    FileFacts {
+        path: String,
+    },
+}

@@ -226,11 +226,8 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
             let mut violations = state.loaded.diagnostics.clone();
             violations.extend(state.acf.validate(&state.loaded.registry));
             fault("stitch.serve.workspace@sys.serve#ep.workspace.list-files")?;
-            let (files, truncated) = pw_store::search::list_files(
-                &state.ws,
-                Some(Role::Primary),
-                pw_store::search::MAX_FILES_PER_ROOT,
-            );
+            let (files, truncated) =
+                pw_store::search::code_files(&state.ws, pw_store::search::MAX_FILES_PER_ROOT);
             let files: Vec<_> = files
                 .into_iter()
                 .map(|f| pw_isolate::code::SourceFile {

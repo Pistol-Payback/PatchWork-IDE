@@ -51,6 +51,15 @@ pub enum Component {
         title: String,
         source: String,
     },
+    /// Native code (ADR 0017): a library the host loads — only after the user allowed its exact
+    /// bytes — which registers functions and render plugins. `library` is the path inside the
+    /// plugin without the platform's prefix and extension (`bin/core_native` →
+    /// `bin/core_native.dll`, `bin/libcore_native.so`).
+    Native {
+        id: String,
+        title: String,
+        library: String,
+    },
     /// PatchScript functions and actions (run once `pw-script` exists).
     #[serde(rename_all = "camelCase")]
     Scripts {
@@ -72,6 +81,33 @@ pub struct LoadedPlugin {
     pub packs: Vec<BlockPack>,
     #[serde(skip)]
     pub profiles: Vec<RenderProfile>,
+    /// Its native components, with their libraries resolved for this platform.
+    pub natives: Vec<NativeComponent>,
+}
+
+/// A plugin's native component: what the host loads once the user allowed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeComponent {
+    pub id: String,
+    pub title: String,
+    /// The library for this platform (it may not be built yet).
+    pub library: PathBuf,
+}
+
+/// `rel` (`bin/core_native`) as this platform names a library (`bin/core_native.dll`).
+pub fn library_file(rel: &str) -> PathBuf {
+    let p = Path::new(rel);
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let file = format!(
+        "{}{name}{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    p.with_file_name(file)
 }
 
 /// A render profile that passed validation, under its qualified id `<plugin>:<profile>`.
@@ -228,10 +264,26 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
     }
     let mut packs = Vec::new();
     let mut profiles = Vec::new();
+    let mut natives = Vec::new();
     for c in &manifest.components {
         let (source, rule) = match c {
             Component::Blocks { source, .. } => (source, "pack.valid-json"),
             Component::Renderer { source, .. } => (source, "renderer.valid-json"),
+            Component::Native { id, title, library } => {
+                contained(folder, library).ok_or_else(|| {
+                    diag(
+                        "plugin.paths-contained",
+                        &manifest.id,
+                        format!("`{library}` must be a relative path inside the plugin"),
+                    )
+                })?;
+                natives.push(NativeComponent {
+                    id: id.clone(),
+                    title: title.clone(),
+                    library: folder.join(library_file(library)),
+                });
+                continue;
+            }
             Component::Scripts { .. } => continue,
         };
         let path = contained(folder, source).ok_or_else(|| {
@@ -253,6 +305,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         manifest,
         packs,
         profiles,
+        natives,
     })
 }
 

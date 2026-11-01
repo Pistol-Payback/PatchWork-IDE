@@ -189,6 +189,23 @@ pub fn warnings(groups: &[WarningGroup], reports: &[Report]) -> String {
             .iter()
             .take(WARNINGS_PER_GROUP)
             .map(|d| {
+                // Native code waiting for the user: Allow / Deny right here (ADR 0017).
+                if d.rule == "plugin.native-unconfirmed" {
+                    let button = |label: &str, allow: bool| {
+                        format!(
+                            r#"<button class="nt-dismiss" {}>{label}</button>"#,
+                            cmd("admit_plugin", json!({ "plugin": d.subject, "allow": allow }))
+                        )
+                    };
+                    return format!(
+                        r#"<li class="nt-item" data-sev="warning"><span class="nt-sev">Native</span><span class="nt-text"><b>{}</b>: {}<span class="nt-meta">{}</span><span class="nt-actions">{}{}</span></span></li>"#,
+                        esc(&d.subject),
+                        esc(&d.message),
+                        esc(d.rule),
+                        button("Allow", true),
+                        button("Deny", false)
+                    );
+                }
                 format!(
                     r#"<li class="nt-item nt-link" data-sev="warning" title="Select {}" {}><span class="nt-sev">Warning</span><span class="nt-text"><b>{}</b>: {}<span class="nt-meta">{}</span></span></li>"#,
                     esc(&d.subject),

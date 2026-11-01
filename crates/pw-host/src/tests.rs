@@ -28,13 +28,13 @@ impl Plugin for Toy {
         let echo = |v: u32| FunctionDecl {
             name: "toy:echo".into(),
             version: v,
-            description: "Echo",
+            description: "Echo".into(),
             params: vec![
                 Param::required("word", ParamType::Text, "A word."),
                 Param::optional("times", ParamType::Int, "How many."),
                 Param::optional("loud", ParamType::Bool, "Shout."),
             ],
-            returns: "Text",
+            returns: "Text".into(),
             effects: Effects::Read,
         };
         r.function(
@@ -67,9 +67,11 @@ fn with_ctx<T>(f: impl FnOnce(&Context) -> T) -> T {
     let ws = Workspace::discover(&root);
     let host = Host::builtin();
     let loaded = host.load_plugins(&ws.plugin_dirs());
+    let dirs = ws.plugin_dirs();
     f(&Context {
         workspace: &ws,
         plugins: &loaded,
+        plugin_dirs: &dirs,
         cwd: &root,
     })
 }
@@ -122,53 +124,29 @@ fn a_plugin_for_another_host_api_is_refused_at_query() {
 }
 
 #[test]
-fn built_in_plugins_register_render_plugins_by_file_type_and_profiles_need_one() {
+fn the_built_in_plugin_is_patchwork_with_the_text_viewer_for_every_file() {
     let host = Host::builtin();
     assert!(host.diagnostics.is_empty(), "{:?}", host.diagnostics);
     let ids: Vec<_> = host.plugins().iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["core", "patchwork-architecture"]);
-    let renderers: Vec<_> = host
-        .render_plugins()
-        .into_iter()
-        .map(|r| (r.id, r.plugin, r.files))
-        .collect();
-    assert_eq!(
-        renderers,
-        [
-            ("text@1", "core".to_owned(), vec!["*"]),
-            ("block-graph@1", "core".to_owned(), vec!["*.acf"]),
-            (
-                "knowledge-graph@1",
-                "patchwork-architecture".to_owned(),
-                vec!["*.acf"]
-            )
-        ]
-    );
-    assert_eq!(
-        host.render_plugin("knowledge-graph@1").map(|p| p.id()),
-        Some("knowledge-graph@1")
-    );
-    // Views by file type, best first; text for every file, last.
-    let views = |p: &str| -> Vec<&str> {
+    assert_eq!(ids, ["patchwork"]);
+    let views = |p: &str| -> Vec<String> {
         host.views_for(Path::new(p))
             .into_iter()
             .map(|r| r.id)
             .collect()
     };
-    assert_eq!(
-        views("architecture/patchwork.acf"),
-        ["knowledge-graph@1", "block-graph@1", "text@1"]
-    );
     assert_eq!(views("x/README.md"), ["text@1"]);
     assert_eq!(
-        views("X.ACF")[0],
-        "knowledge-graph@1",
-        "file types ignore case"
+        views("x/a.acf"),
+        ["text@1"],
+        "without plugins, an ACF is text"
     );
-    // A host without the architecture plugin leaves its profile out.
-    let mut bare = Host::default();
-    bare.load(&builtin::Core);
-    let loaded = bare.load_plugins(&Workspace::discover(&repo()).plugin_dirs());
+    assert!(host
+        .functions()
+        .iter()
+        .all(|f| f.decl.name.starts_with("patchwork:")));
+    // Without the plugin that registers knowledge-graph, its profile is left out.
+    let loaded = host.load_plugins(&Workspace::discover(&repo()).plugin_dirs());
     assert!(!loaded
         .profiles
         .iter()
@@ -177,47 +155,4 @@ fn built_in_plugins_register_render_plugins_by_file_type_and_profiles_need_one()
         .diagnostics
         .iter()
         .any(|d| d.rule == "renderer.plugin-known"));
-}
-
-#[test]
-fn built_in_functions_answer_on_patchworks_own_architecture() {
-    let host = Host::builtin();
-    with_ctx(|ctx| {
-        let file = json!({ "file": "architecture/patchwork.acf" });
-        let call = |name: &str, extra: serde_json::Value| {
-            let mut a = file.as_object().unwrap().clone();
-            a.extend(extra.as_object().unwrap().clone());
-            host.call(name, &a, ctx).unwrap()
-        };
-        assert_eq!(call("core:validate", json!({}))["valid"], json!(true));
-        let cli = call("core:block", json!({ "id": "sys.cli" }));
-        assert_eq!(cli["owner"], json!("sys.patchwork"));
-        assert!(cli["incoming"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["label"] == "includes"));
-        let profiles = call("core:render_profiles", json!({}));
-        assert_eq!(
-            profiles["default"],
-            json!("patchwork-architecture:knowledge-graph")
-        );
-        let systems = call("patchwork-architecture:systems", json!({}));
-        let cli = systems
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["id"] == "sys.cli")
-            .unwrap();
-        assert_eq!(cli["groups"], json!(["grp.surfaces"]));
-        let island = call(
-            "patchwork-architecture:island",
-            json!({ "systems": "sys.workspace" }),
-        );
-        assert!(island["islands"][0]["inbound"].as_array().unwrap().len() >= 8);
-        assert!(!call("patchwork-architecture:crossings", json!({}))
-            .as_array()
-            .unwrap()
-            .is_empty());
-    });
 }

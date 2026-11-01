@@ -2,9 +2,10 @@
 //!
 //! - [`scene`]: ACF + render profile + focus → the nodes, lifted edges and breadcrumb
 //!   the window shows. Everything a TypeScript render plugin did in Nif Kit, minus drawing.
-//! - [`RenderPlugin`]: a render plugin lays out a scene; [`plugins`] holds one module per
-//!   built-in plugin. They are registered — with the file types they open — in the master
-//!   registry (`pw-host`, ADR 0017), which is where profiles find them.
+//! - [`RenderPlugin`]: a render plugin lays out a scene and owns the right rail. Render plugins
+//!   are plugins' own code (block-graph and knowledge-graph live in the PatchWork-Plugins
+//!   repository, ADR 0017), registered with the file types they open in the master registry
+//!   (`pw-host`); [`plugins`] holds the one built in, the text viewer.
 //! - [`view`], [`sim`] and (feature `gpu`) [`gpu`]: drawing, the live simulation and wgpu.
 //! - [`RenderCore`], [`Push`], [`Rail`]: the render plugin core's conversation with a render
 //!   plugin (ADR 0017 §3): the core pushes to the plugin (its file, changes, input, selection,
@@ -24,11 +25,8 @@ use pw_core::registry::Diagnostic;
 use scene::{Point, Scene};
 use serde::{Deserialize, Serialize};
 
-pub use plugins::block_graph::BlockGraph;
-pub use plugins::knowledge_graph::KnowledgeGraph;
-
 /// Input over the render lane, in lane pixels (physical), as the page forwards it.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LaneInput {
     /// Primary button pressed; `ctrl`: Ctrl/Cmd held (additive selection).
@@ -88,7 +86,7 @@ pub enum Push<'a> {
 }
 
 /// Facts about a file the core can give a render plugin (for its rail, say).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileFacts {
     pub path: PathBuf,
@@ -125,7 +123,8 @@ pub trait RenderCore {
 }
 
 /// What a render plugin puts in the right rail while its view is active (it owns the slot).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "file", rename_all = "camelCase")]
 pub enum Rail {
     /// The ACF rail the core provides: Concept Tree over Block Details.
     Acf,
@@ -159,3 +158,16 @@ pub trait RenderPlugin: Send {
 }
 
 pub use plugins::text::TextView;
+
+/// A plain grid for `scene`: the core's last resort when a scene has no render plugin to lay it
+/// out (positions stay readable; nothing is guessed about the concept).
+pub fn grid_layout(scene: &Scene) -> Vec<Point> {
+    let n = scene.nodes.len();
+    let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
+    (0..n)
+        .map(|i| Point {
+            x: (i % cols) as f32 * 120.0,
+            y: (i / cols) as f32 * 120.0,
+        })
+        .collect()
+}

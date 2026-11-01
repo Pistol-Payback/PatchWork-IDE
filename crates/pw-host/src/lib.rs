@@ -17,7 +17,9 @@ use pw_store::workspace::Workspace;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+pub mod admission;
 pub mod builtin;
+pub mod native;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
@@ -63,28 +65,28 @@ pub enum ParamType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Param {
-    pub name: &'static str,
+    pub name: String,
     #[serde(rename = "type")]
     pub ty: ParamType,
     pub required: bool,
-    pub description: &'static str,
+    pub description: String,
 }
 
 impl Param {
-    pub fn required(name: &'static str, ty: ParamType, description: &'static str) -> Param {
+    pub fn required(name: &str, ty: ParamType, description: &str) -> Param {
         Param {
-            name,
+            name: name.to_owned(),
             ty,
             required: true,
-            description,
+            description: description.to_owned(),
         }
     }
-    pub fn optional(name: &'static str, ty: ParamType, description: &'static str) -> Param {
+    pub fn optional(name: &str, ty: ParamType, description: &str) -> Param {
         Param {
-            name,
+            name: name.to_owned(),
             ty,
             required: false,
-            description,
+            description: description.to_owned(),
         }
     }
 }
@@ -105,17 +107,19 @@ pub enum Effects {
 pub struct FunctionDecl {
     pub name: String,
     pub version: u32,
-    pub description: &'static str,
+    pub description: String,
     pub params: Vec<Param>,
     /// What it returns, in words (`List<Diagnostic>`).
-    pub returns: &'static str,
+    pub returns: String,
     pub effects: Effects,
 }
 
-/// What a function runs with: the Work Space, the loaded plugin data and the caller's folder.
+/// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
+/// from) and the caller's folder.
 pub struct Context<'a> {
     pub workspace: &'a Workspace,
     pub plugins: &'a Loaded,
+    pub plugin_dirs: &'a [PathBuf],
     pub cwd: &'a Path,
 }
 
@@ -167,18 +171,43 @@ pub enum Accepts {
     Any,
 }
 
+/// Makes a fresh instance of a render plugin.
+pub type MakeRenderPlugin =
+    std::sync::Arc<dyn Fn() -> Box<dyn pw_render::RenderPlugin> + Send + Sync>;
+
 /// A render plugin as registered (ADR 0017): its id (`knowledge-graph@1`, as profiles name
 /// it), the file types it opens, and how it is made.
 #[derive(Clone)]
 pub struct RenderPluginDecl {
-    pub id: &'static str,
-    pub label: &'static str,
+    pub id: String,
+    pub label: String,
     /// Globs or extensions it opens (`*.acf`, `*.json`).
-    pub files: Vec<&'static str>,
+    pub files: Vec<String>,
     pub accepts: Accepts,
     /// Higher is preferred among those that open a file.
     pub priority: i32,
-    pub make: fn() -> Box<dyn pw_render::RenderPlugin>,
+    pub make: MakeRenderPlugin,
+}
+
+impl RenderPluginDecl {
+    /// A render plugin declaration whose instances `make` builds.
+    pub fn new(
+        id: &str,
+        label: &str,
+        files: &[&str],
+        accepts: Accepts,
+        priority: i32,
+        make: impl Fn() -> Box<dyn pw_render::RenderPlugin> + Send + Sync + 'static,
+    ) -> RenderPluginDecl {
+        RenderPluginDecl {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            accepts,
+            priority,
+            make: std::sync::Arc::new(make),
+        }
+    }
 }
 
 struct RenderEntry {
@@ -190,10 +219,10 @@ struct RenderEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPluginInfo {
-    pub id: &'static str,
-    pub label: &'static str,
+    pub id: String,
+    pub label: String,
     pub plugin: String,
-    pub files: Vec<&'static str>,
+    pub files: Vec<String>,
     pub accepts: Accepts,
     pub priority: i32,
 }
@@ -213,6 +242,7 @@ pub struct Host {
     plugins: Vec<PluginInfo>,
     functions: BTreeMap<String, Vec<Function>>,
     renderers: Vec<RenderEntry>,
+    natives: Vec<native::NativeStatus>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -348,6 +378,88 @@ impl Host {
         host
     }
 
+    /// The built-in plugins, then every native component of the plugins in `dirs` whose library
+    /// the user allowed ([`admission`]). Components not yet decided are listed as `pending`
+    /// with a `plugin.native-unconfirmed` diagnostic; nothing loads without consent.
+    pub fn with_plugins(dirs: &[PathBuf]) -> Host {
+        let mut host = Host::builtin();
+        host.load_natives(dirs);
+        host
+    }
+
+    /// Admit and load the native components of the plugins in `dirs`.
+    pub fn load_natives(&mut self, dirs: &[PathBuf]) {
+        let data = pw_plugins::load(dirs);
+        let store = admission::Store::load();
+        for p in &data.plugins {
+            for c in &p.natives {
+                let s = native::admit_and_load(self, &p.manifest.id, c, &store);
+                let say = |rule, message: String| diag(rule, &p.manifest.id, message);
+                match s.state {
+                    "pending" => self.diagnostics.push(say(
+                        "plugin.native-unconfirmed",
+                        format!(
+                            "`{}` wants to load native code ({}); allow it in the Warnings dropdown or with `patchwork plugins allow {}`",
+                            c.title,
+                            c.library.display(),
+                            p.manifest.id
+                        ),
+                    )),
+                    "missing" => self.diagnostics.push(say(
+                        "plugin.native-missing",
+                        format!("`{}` is not built: {}", c.title, c.library.display()),
+                    )),
+                    "failed" => self.diagnostics.push(say(
+                        "plugin.native-failed",
+                        format!(
+                            "`{}`: {}",
+                            c.title,
+                            s.message.clone().unwrap_or_default()
+                        ),
+                    )),
+                    _ => {}
+                }
+                self.natives.push(s);
+            }
+        }
+    }
+
+    /// Native components seen by [`Host::load_natives`], with their state.
+    pub fn natives(&self) -> &[native::NativeStatus] {
+        &self.natives
+    }
+
+    /// Record the user's decision for every native library of `plugin` in `dirs`, as its bytes
+    /// are now. Only the user's own command or click calls this.
+    pub fn decide(
+        plugin: &str,
+        allow: bool,
+        dirs: &[PathBuf],
+    ) -> Result<Vec<admission::Entry>, String> {
+        let data = pw_plugins::load(dirs);
+        let p = data
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin)
+            .ok_or_else(|| format!("no plugin `{plugin}`"))?;
+        if p.natives.is_empty() {
+            return Err(format!("`{plugin}` has no native code to decide on"));
+        }
+        let mut store = admission::Store::load();
+        let decision = if allow {
+            admission::Decision::Allow
+        } else {
+            admission::Decision::Deny
+        };
+        let entries = p
+            .natives
+            .iter()
+            .map(|c| store.decide(plugin, &c.library, decision))
+            .collect::<Result<Vec<_>, _>>()?;
+        store.save()?;
+        Ok(entries)
+    }
+
     /// Query then load one plugin (NVSE `NVSEPlugin_Query` / `NVSEPlugin_Load`). A plugin built
     /// for another host API, or one already loaded, is refused with a diagnostic; a plugin that
     /// fails while loading is reported, and what it registered before failing stays.
@@ -418,7 +530,7 @@ impl Host {
                 .decl
                 .params
                 .iter()
-                .find(|p| p.name == k)
+                .find(|p| p.name == *k)
                 .ok_or_else(|| format!("`{base}` takes no argument `{k}`"))?;
             checked.insert(k.clone(), coerce(k, p.ty, v)?);
         }
@@ -426,7 +538,7 @@ impl Host {
             .decl
             .params
             .iter()
-            .find(|p| p.required && !checked.contains_key(p.name))
+            .find(|p| p.required && !checked.contains_key(&p.name))
         {
             return Err(format!("`{base}` needs `{}` ({:?})", p.name, p.ty));
         }
@@ -437,8 +549,8 @@ impl Host {
         self.renderers
             .iter()
             .map(|r| RenderPluginInfo {
-                id: r.decl.id,
-                label: r.decl.label,
+                id: r.decl.id.clone(),
+                label: r.decl.label.clone(),
                 plugin: r.plugin.clone(),
                 files: r.decl.files.clone(),
                 accepts: r.decl.accepts,
@@ -484,7 +596,7 @@ impl Host {
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
         let mut loaded = pw_plugins::load(dirs);
-        let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id).collect();
+        let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();
         for p in std::mem::take(&mut loaded.profiles) {
             if known.contains(&p.profile.plugin.as_str()) {

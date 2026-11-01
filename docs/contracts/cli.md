@@ -42,7 +42,8 @@ Every invocation prints **exactly one** JSON object on stdout
 | `search <text…> [--role primary\|reference] [--root a,b] [--paths-only\|--content-only] [--max n]` | ✅ | Bounded path and content search across the project and its reference roots in one query; hits carry `root`, `path`, `line`, `text`; reports `truncated` and `rootsMissing`. |
 | `functions` | ✅ | The master registry (ADR 0017): every registered function — `name`, `version`, owning `plugin`, `params` (name, type, required), `returns`, `effects` — newest version first; the render plugins with the file types they open; the code plugins loaded; host diagnostics. |
 | `call <plugin>:<fn>[@version] [--arg name=value]… [--args '{json}']` | ✅ | Call a registered function (the newest version unless one is named) and print `{ function, result }`. Arguments are checked against the declaration: unknown or missing ones are refused, text is converted to the declared type (`int`, `bool`, `list` as `a,b`). The same functions PatchScript will call. |
-| `plugins` | ✅ | Load plugins; list each with its block types; report diagnostics. |
+| `plugins` | ✅ | Load plugins; list each with its block types, render profiles and `native` components with their admission state (`loaded`, `pending`, `denied`, `missing`, `failed`, `sha256`); report diagnostics. |
+| `plugins allow <plugin>` / `plugins deny <plugin>` | ✅ | Record **the user's** decision on a plugin's native libraries, by their bytes as they are now (ADR 0017). Agents never run these on the user's behalf. |
 | `blocks [type]` | ✅ | List registered block types, or one type with inherited fields and links. |
 | `validate <file.acf>` | ✅ | Validate an ACF against the registry. |
 | `render-profiles [file.acf]` | ✅ | List render profiles; with an ACF, each profile's admission and the default. |

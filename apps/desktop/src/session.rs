@@ -125,11 +125,7 @@ pub fn primary_root(ws: &Workspace) -> Option<PathBuf> {
 
 /// Every file of the primary roots (bounded; `true` when cut).
 pub fn primary_files(ws: &Workspace) -> (Vec<pw_store::search::FileRef>, bool) {
-    pw_store::search::list_files(
-        ws,
-        Some(Role::Primary),
-        pw_store::search::MAX_FILES_PER_ROOT,
-    )
+    pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT)
 }
 
 /// Map `acf` onto the primary root's files with `facts` (or a fresh cut when `None`), and save
@@ -438,10 +434,18 @@ fn hidden_dirs(ws: &Workspace) -> Vec<PathBuf> {
 }
 
 impl Session {
+    /// A session on `ws`: the built-in plugin and every native plugin of the Work Space the user
+    /// allowed (ADR 0017).
     pub fn new(ws: Workspace) -> Self {
+        let host = pw_host::Host::with_plugins(&ws.plugin_dirs());
+        Session::with_host(ws, host)
+    }
+
+    /// A session on `ws` with `host` as its master registry (tests link the first-party plugins
+    /// into one directly).
+    pub fn with_host(ws: Workspace, host: pw_host::Host) -> Self {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
-        let host = pw_host::Host::builtin();
         let loaded = host.load_plugins(&plugin_dirs);
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
@@ -939,8 +943,30 @@ impl Session {
         p
     }
 
+    /// The user's Allow or Deny on a plugin's native code (the Warnings dropdown's buttons, ADR
+    /// 0017): recorded for its libraries as they are now, then plugins reload.
+    pub fn admit_plugin(&mut self, plugin: &str, allow: bool) -> Patch {
+        match pw_host::Host::decide(plugin, allow, &self.plugin_dirs) {
+            Ok(_) => {
+                self.notice = Some(format!(
+                    "{} native code of `{plugin}`",
+                    if allow { "Allowed" } else { "Refused" }
+                ));
+                self.refresh()
+            }
+            Err(e) => {
+                self.last_error = Some(e);
+                let mut p = Patch::new();
+                p.insert("status", self.status_html());
+                p
+            }
+        }
+    }
+
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
+        self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
+        self.text_view = self.host.render_plugin("text@1");
         self.loaded = self.host.load_plugins(&self.plugin_dirs);
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
         self.files = files;
@@ -1163,10 +1189,7 @@ impl Session {
             d.focus = None;
             d.exploded.clear();
         }
-        let plugin = self
-            .host
-            .render_plugin(&profile.profile.plugin)
-            .unwrap_or_else(|| Box::new(pw_render::BlockGraph));
+        let plugin = self.host.render_plugin(&profile.profile.plugin);
         let pins: Vec<(usize, Point)> = scene
             .nodes
             .iter()
@@ -1178,7 +1201,7 @@ impl Session {
             })
             .collect();
         let previous = previous.filter(|p| scene.nodes.iter().any(|n| p.contains_key(&n.id)));
-        let (sim, frame) = match plugin.live() {
+        let (sim, frame) = match plugin.as_ref().and_then(|p| p.live()) {
             // A reload: keep what was on screen, place new nodes around it, reheat like d3's
             // `alpha(0.3).restart()` on data change.
             Some(params) if previous.is_some() => {
@@ -1226,7 +1249,10 @@ impl Session {
                     forces: false,
                     ..Default::default()
                 };
-                let layout = plugin.layout(&scene);
+                // Its render plugin lays it out; without one, the core's plain grid.
+                let layout = plugin
+                    .as_ref()
+                    .map_or_else(|| pw_render::grid_layout(&scene), |p| p.layout(&scene));
                 let sim =
                     pw_render::sim::Simulation::new(&scene, Some(layout.clone()), &pins, fixed);
                 let frame = sim.pos.clone();
@@ -3667,11 +3693,24 @@ impl Session {
     /// The Warnings dropdown's sources: plugin packs, the open ACF's own rules, and its code
     /// mapping. `(key, label, diagnostics)`.
     fn warning_groups(&self) -> Vec<(&'static str, String, Vec<Diagnostic>)> {
-        let mut out = vec![(
-            "plugins",
-            "Plugins".to_owned(),
-            self.loaded.diagnostics.clone(),
-        )];
+        let mut out = vec![
+            // Plugin data, and the host's: native code waiting for the user, not built, failed.
+            (
+                "plugins",
+                "Plugins".to_owned(),
+                self.loaded
+                    .diagnostics
+                    .iter()
+                    .chain(&self.host.diagnostics)
+                    .cloned()
+                    .collect(),
+            ),
+            (
+                "views",
+                "Render plugins".to_owned(),
+                self.view_problems.clone(),
+            ),
+        ];
         if let Some(d) = &self.doc {
             let file = d
                 .path
@@ -3793,12 +3832,18 @@ fn empty_scene() -> Scene {
 mod tests {
     use super::*;
 
+    /// PatchWork's own Work Space, with the first-party plugins (`core`'s block-graph and
+    /// `patchwork-architecture`'s knowledge-graph and functions) linked from their source in the
+    /// plugins repository — the code their libraries are built from — with no consent step.
     fn session() -> Session {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
             .unwrap();
-        Session::new(Workspace::discover(&root))
+        let mut host = pw_host::Host::builtin();
+        host.load(&core_native::CorePlugin);
+        host.load(&patchwork_architecture_native::ArchitecturePlugin);
+        Session::with_host(Workspace::discover(&root), host)
     }
 
     #[test]

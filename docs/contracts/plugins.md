@@ -81,13 +81,36 @@ through a `Registrar` handed to them at load (`Plugin::info` is the query: id, v
 checked at every call; `patchwork functions` lists them and `patchwork call` runs them (rules
 `host.api-version`, `host.plugin-unique`, `host.plugin-load`). Render plugins register by file
 type; a render profile naming one this host has not registered is left out
-(`renderer.plugin-known`, `Host::load_plugins`). The first-party plugins `core` (`block-graph@1`,
-`core:validate`, `core:block`, `core:block_types`, `core:search`, `core:render_profiles`) and
-`patchwork-architecture` (`knowledge-graph@1`, `…:crossings`, `…:island`, `…:systems`) register
-through the same calls; their code is still compiled into PatchWork until native loading (phase
-3) moves it into their plugin folders.
+(`renderer.plugin-known`, `Host::load_plugins`).
 
-Nothing about plugins is compiled into PatchWork except that first-party code. Profiles are plugin data: the generic `core:block-graph` admits any ACF and
+**Built in** is only PatchWork's own plugin, `patchwork`: the text viewer `text@1` and
+`patchwork:validate`, `patchwork:block`, `patchwork:block_types`, `patchwork:search`,
+`patchwork:render_profiles`. **Everything else is plugins' own code** (ADR 0017 phase 3b): the
+PatchWork-Plugins repository's `core` plugin (`core/native`: `block-graph@1`) and
+`patchwork-architecture` plugin (`patchwork-architecture/native`: `knowledge-graph@1` and
+`patchwork-architecture:crossings`, `:island`, `:systems`) are crates there, built by its
+`build.ps1` / `build.sh` into each plugin's `bin/`, and loaded as libraries once the user allows
+them. PatchWork's tests link the same crates from source (feature `export` off) instead of
+loading them; the gate builds them, tests them, and allows exactly those builds in a store of its
+own.
+
+**Native code** (ADR 0017 phase 3a — built): a plugin's `native` component names a library
+(`{ "kind": "native", "id", "title", "library": "bin/core_native" }`, resolved per platform:
+`core_native.dll`, `libcore_native.so`). PatchWork loads it only once **the user allowed its
+exact bytes**: decisions (SHA-256 and length, allow or deny) live in the user's data
+(`plugin-admission.json` in `%APPDATA%\PatchWork` or `~/.config/patchwork`; `PW_DATA_DIR`
+overrides), never in the plugin folder; changed bytes are undecided again. An allowed library is
+copied to `native-cache/<sha256>` and loaded from there (the built file is never held open),
+once per process, never unloaded. Undecided libraries are listed `pending`
+(`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
+`patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
+`plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`); plugin authors implement
+`pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
+registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
+the end-to-end test plugin.
+
+Profiles are plugin data: the generic `core:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 plain text (ADR 0016).
 

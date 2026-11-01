@@ -1566,12 +1566,12 @@ mod tests {
     use super::*;
 
     fn patchwork() -> (ConceptFile, Registry, Vec<SourceFile>) {
-        use pw_store::workspace::{Role, Workspace};
+        use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));
         let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
         let ws = Workspace::discover(&root);
-        let (files, truncated) = pw_store::search::list_files(&ws, Some(Role::Primary), 100_000);
+        let (files, truncated) = pw_store::search::code_files(&ws, 100_000);
         assert!(!truncated);
         let files = files
             .into_iter()

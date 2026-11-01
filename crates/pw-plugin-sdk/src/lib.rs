@@ -1,0 +1,467 @@
+//! Write a native PatchWork plugin in safe Rust (ADR 0017). Implement [`pw_host::Plugin`] — the
+//! same trait PatchWork's built-in plugins implement — then export it from a `cdylib`:
+//!
+//! ```ignore
+//! pub struct MyPlugin;
+//! impl pw_host::Plugin for MyPlugin { /* info, load: register functions and render plugins */ }
+//! pw_plugin_sdk::export_plugin!(MyPlugin);
+//! ```
+//!
+//! The library then speaks `pw-plugin-abi`: PatchWork loads it (once the user allowed its exact
+//! bytes), the plugin registers into a host inside the library, and the SDK forwards each
+//! registration across the C ABI and each call back. This module's export glue is, with
+//! PatchWork's loader (`pw_host::native`), the only `unsafe` code (AGENTS.md rule 8); panics
+//! never cross the boundary.
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+
+pub use pw_plugin_abi as abi;
+use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
+use pw_render::{FileFacts, Push, Rail, RenderCore, RenderPlugin};
+use serde_json::Value;
+
+/// The plugin, loaded into a host inside the library, and the ids it registered under.
+pub struct Local {
+    host: pw_host::Host,
+    /// `name@version` per function id.
+    functions: Vec<String>,
+    /// Render plugin id per render id.
+    renders: Vec<String>,
+    info: Vec<u8>,
+}
+
+/// Export `$plugin` (an expression building a `pw_host::Plugin`) as this library's plugin.
+#[macro_export]
+macro_rules! export_plugin {
+    ($plugin:expr) => {
+        fn __pw_local() -> &'static $crate::Local {
+            static LOCAL: ::std::sync::OnceLock<$crate::Local> = ::std::sync::OnceLock::new();
+            LOCAL.get_or_init(|| $crate::Local::new(&$plugin))
+        }
+        #[no_mangle]
+        pub extern "C" fn pw_plugin_info() -> $crate::abi::PwStr {
+            $crate::info(__pw_local())
+        }
+        /// # Safety
+        /// Called by PatchWork's loader with a valid host table.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_plugin_load(host: *const $crate::abi::PwHost) -> i32 {
+            unsafe { $crate::load(__pw_local(), host) }
+        }
+        /// # Safety
+        /// Called by PatchWork's loader with buffers valid for the call.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_plugin_call(
+            fid: u64,
+            ctx: $crate::abi::PwStr,
+            args: $crate::abi::PwStr,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::call(__pw_local(), fid, ctx, args, out) }
+        }
+        #[no_mangle]
+        pub extern "C" fn pw_render_new(rid: u64) -> *mut ::std::ffi::c_void {
+            $crate::render_new(__pw_local(), rid)
+        }
+        /// # Safety
+        /// `inst` comes from `pw_render_new`, dropped once.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_drop(inst: *mut ::std::ffi::c_void) {
+            unsafe { $crate::render_drop(inst) }
+        }
+        /// # Safety
+        /// `inst` from `pw_render_new`; buffers valid for the call.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_layout(
+            inst: *mut ::std::ffi::c_void,
+            scene: $crate::abi::PwStr,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_layout(inst, scene, out) }
+        }
+        /// # Safety
+        /// As `pw_render_layout`.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_live(
+            inst: *mut ::std::ffi::c_void,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_live(inst, out) }
+        }
+        /// # Safety
+        /// As `pw_render_layout`; `core` valid for the call.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_push(
+            inst: *mut ::std::ffi::c_void,
+            push: $crate::abi::PwStr,
+            core: *const $crate::abi::PwCore,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_push(inst, push, core, out) }
+        }
+        /// # Safety
+        /// As `pw_render_push`.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_rail(
+            inst: *mut ::std::ffi::c_void,
+            core: *const $crate::abi::PwCore,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_rail(inst, core, out) }
+        }
+        /// # Safety
+        /// `buf` was returned by this library, freed once.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_buf_free(buf: $crate::abi::PwBuf) {
+            unsafe { $crate::buf_free(buf) }
+        }
+    };
+}
+
+impl Local {
+    pub fn new(plugin: &dyn pw_host::Plugin) -> Local {
+        let mut host = pw_host::Host::default();
+        host.load(plugin);
+        let i = plugin.info();
+        let info = serde_json::to_vec(&abi::PluginInfo {
+            id: i.id,
+            version: i.version,
+            api: i.api,
+        })
+        .unwrap_or_default();
+        let functions = host
+            .functions()
+            .into_iter()
+            .map(|f| format!("{}@{}", f.decl.name, f.decl.version))
+            .collect();
+        let renders = host.render_plugins().into_iter().map(|r| r.id).collect();
+        Local {
+            host,
+            functions,
+            renders,
+            info,
+        }
+    }
+}
+
+fn param_type(t: pw_host::ParamType) -> &'static str {
+    match t {
+        pw_host::ParamType::Text => "text",
+        pw_host::ParamType::Path => "path",
+        pw_host::ParamType::Block => "block",
+        pw_host::ParamType::Int => "int",
+        pw_host::ParamType::Bool => "bool",
+        pw_host::ParamType::List => "list",
+    }
+}
+
+/// # Safety
+/// `s` points to `len` readable bytes for the duration of the borrow.
+unsafe fn bytes<'a>(s: PwStr) -> &'a [u8] {
+    if s.ptr.is_null() || s.len > abi::MAX_MESSAGE_BYTES {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(s.ptr, s.len) }
+    }
+}
+
+/// # Safety
+/// `out` is a valid slot for the call.
+unsafe fn answer(out: *mut PwBuf, r: Result<Vec<u8>, String>) -> i32 {
+    let (code, body) = match r {
+        Ok(b) => (abi::OK, b),
+        Err(e) => (abi::ERR, e.into_bytes()),
+    };
+    unsafe { *out = PwBuf::from_vec(body) };
+    code
+}
+
+/// Run `f` without letting a panic cross the boundary.
+fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("the plugin panicked".into()))
+}
+
+pub fn info(local: &Local) -> PwStr {
+    PwStr::from_bytes(&local.info)
+}
+
+/// # Safety
+/// `host` is a valid host table for the call.
+pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
+    if host.is_null() {
+        return abi::ERR;
+    }
+    let host = unsafe { &*host };
+    if host.abi != abi::ABI_VERSION || !local.host.diagnostics.is_empty() {
+        return abi::ERR;
+    }
+    for (fid, f) in local.host.functions().into_iter().enumerate() {
+        let d = abi::FunctionDecl {
+            name: f.decl.name,
+            version: f.decl.version,
+            description: f.decl.description,
+            params: f
+                .decl
+                .params
+                .into_iter()
+                .map(|p| abi::Param {
+                    name: p.name,
+                    ty: param_type(p.ty).to_owned(),
+                    required: p.required,
+                    description: p.description,
+                })
+                .collect(),
+            returns: f.decl.returns,
+            effects: match f.decl.effects {
+                pw_host::Effects::Read => "read".into(),
+                pw_host::Effects::Write => "write".into(),
+            },
+        };
+        let Ok(json) = serde_json::to_vec(&d) else {
+            return abi::ERR;
+        };
+        let code =
+            unsafe { (host.register_function)(host.ctx, PwStr::from_bytes(&json), fid as u64) };
+        if code != abi::OK {
+            return code;
+        }
+    }
+    for (rid, r) in local.host.render_plugins().into_iter().enumerate() {
+        let d = abi::RenderPluginDecl {
+            id: r.id,
+            label: r.label,
+            files: r.files,
+            accepts: match r.accepts {
+                pw_host::Accepts::Profiles => "profiles".into(),
+                pw_host::Accepts::Any => "any".into(),
+            },
+            priority: r.priority,
+        };
+        let Ok(json) = serde_json::to_vec(&d) else {
+            return abi::ERR;
+        };
+        let code = unsafe {
+            (host.register_render_plugin)(host.ctx, PwStr::from_bytes(&json), rid as u64)
+        };
+        if code != abi::OK {
+            return code;
+        }
+    }
+    abi::OK
+}
+
+/// # Safety
+/// Buffers valid for the call.
+pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut PwBuf) -> i32 {
+    let (ctx, args) = unsafe { (bytes(ctx), bytes(args)) };
+    let r = guard(|| {
+        let name = local
+            .functions
+            .get(fid as usize)
+            .ok_or_else(|| format!("no function {fid}"))?;
+        let c: abi::CallContext = serde_json::from_slice(ctx).map_err(|e| e.to_string())?;
+        let a: pw_host::Args = serde_json::from_slice(args).map_err(|e| e.to_string())?;
+        let ws_path = PathBuf::from(&c.workspace);
+        let ws = if ws_path.is_file() {
+            pw_store::workspace::Workspace::load(&ws_path)?
+        } else {
+            pw_store::workspace::Workspace::discover(&ws_path)
+        };
+        let dirs: Vec<PathBuf> = c.plugin_dirs.iter().map(PathBuf::from).collect();
+        let plugins = pw_plugins::load(&dirs);
+        let cwd = PathBuf::from(&c.cwd);
+        let result = local.host.call(
+            name,
+            &a,
+            &pw_host::Context {
+                workspace: &ws,
+                plugins: &plugins,
+                plugin_dirs: &dirs,
+                cwd: &cwd,
+            },
+        )?;
+        serde_json::to_vec(&result).map_err(|e| e.to_string())
+    });
+    unsafe { answer(out, r) }
+}
+
+pub fn render_new(local: &Local, rid: u64) -> *mut c_void {
+    let made = local
+        .renders
+        .get(rid as usize)
+        .and_then(|id| local.host.render_plugin(id));
+    match made {
+        Some(p) => Box::into_raw(Box::new(p)) as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `inst` comes from [`render_new`], dropped once.
+pub unsafe fn render_drop(inst: *mut c_void) {
+    if !inst.is_null() {
+        drop(unsafe { Box::from_raw(inst as *mut Box<dyn RenderPlugin>) });
+    }
+}
+
+/// # Safety
+/// `inst` comes from [`render_new`] and is not used elsewhere during the call.
+unsafe fn plugin<'a>(inst: *mut c_void) -> Result<&'a mut Box<dyn RenderPlugin>, String> {
+    if inst.is_null() {
+        return Err("no render plugin instance".into());
+    }
+    Ok(unsafe { &mut *(inst as *mut Box<dyn RenderPlugin>) })
+}
+
+/// # Safety
+/// As [`plugin`]; buffers valid for the call.
+pub unsafe fn render_layout(inst: *mut c_void, scene: PwStr, out: *mut PwBuf) -> i32 {
+    let scene = unsafe { bytes(scene) };
+    let r = unsafe { plugin(inst) }.and_then(|p| {
+        guard(|| {
+            let s: pw_render::scene::Scene =
+                serde_json::from_slice(scene).map_err(|e| e.to_string())?;
+            serde_json::to_vec(&p.layout(&s)).map_err(|e| e.to_string())
+        })
+    });
+    unsafe { answer(out, r) }
+}
+
+/// # Safety
+/// As [`render_layout`].
+pub unsafe fn render_live(inst: *mut c_void, out: *mut PwBuf) -> i32 {
+    let r = unsafe { plugin(inst) }
+        .and_then(|p| guard(|| serde_json::to_vec(&p.live()).map_err(|e| e.to_string())));
+    unsafe { answer(out, r) }
+}
+
+/// The core as a library's render plugin reaches it: each call crosses back to PatchWork.
+struct RemoteCore<'a> {
+    core: &'a PwCore,
+}
+
+impl RemoteCore<'_> {
+    fn request(&self, req: &abi::CoreRequest) -> Option<Value> {
+        let json = serde_json::to_vec(req).ok()?;
+        let mut out = PwBuf::EMPTY;
+        // SAFETY: the host's core table, valid for the push or rail call this runs inside.
+        let code =
+            unsafe { (self.core.request)(self.core.ctx, PwStr::from_bytes(&json), &mut out) };
+        let bytes = if out.ptr.is_null() || out.len > abi::MAX_MESSAGE_BYTES {
+            Vec::new()
+        } else {
+            // SAFETY: the host returned `len` bytes at `ptr`.
+            unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec()
+        };
+        if !out.ptr.is_null() {
+            // SAFETY: freed once, by the host that allocated it.
+            unsafe { (self.core.free)(out) };
+        }
+        (code == abi::OK)
+            .then(|| serde_json::from_slice(&bytes).ok())
+            .flatten()
+    }
+}
+
+impl RenderCore for RemoteCore<'_> {
+    fn select(&mut self, id: &str) {
+        self.request(&abi::CoreRequest::Select { id: id.to_owned() });
+    }
+    fn open(&mut self, path: &Path) {
+        self.request(&abi::CoreRequest::Open {
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    fn request_redraw(&mut self) {
+        self.request(&abi::CoreRequest::RequestRedraw);
+    }
+    fn set_status(&mut self, text: &str) {
+        self.request(&abi::CoreRequest::SetStatus {
+            text: text.to_owned(),
+        });
+    }
+    fn report(&mut self, problem: pw_core::registry::Diagnostic) {
+        self.request(&abi::CoreRequest::Report {
+            rule: problem.rule.to_owned(),
+            subject: problem.subject,
+            message: problem.message,
+        });
+    }
+    fn file_facts(&self, path: &Path) -> Option<FileFacts> {
+        self.request(&abi::CoreRequest::FileFacts {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .and_then(|v| serde_json::from_value(v).ok())
+    }
+}
+
+/// # Safety
+/// As [`render_layout`]; `core` valid for the call.
+pub unsafe fn render_push(
+    inst: *mut c_void,
+    push: PwStr,
+    core: *const PwCore,
+    out: *mut PwBuf,
+) -> i32 {
+    let push = unsafe { bytes(push) };
+    let r = unsafe { plugin(inst) }.and_then(|p| {
+        if core.is_null() {
+            return Err("no core".into());
+        }
+        let mut remote = RemoteCore {
+            core: unsafe { &*core },
+        };
+        guard(|| {
+            let msg: abi::PushMsg = serde_json::from_slice(push).map_err(|e| e.to_string())?;
+            let (path, ids, input);
+            let push = match &msg {
+                abi::PushMsg::Open { path: p } => {
+                    path = PathBuf::from(p);
+                    Push::Open { path: &path }
+                }
+                abi::PushMsg::Changed { path: p } => {
+                    path = PathBuf::from(p);
+                    Push::Changed { path: &path }
+                }
+                abi::PushMsg::Selection { ids: i } => {
+                    ids = i.clone();
+                    Push::Selection { ids: &ids }
+                }
+                abi::PushMsg::Resize { lane } => Push::Resize { lane: *lane },
+                abi::PushMsg::Input { input: i } => {
+                    input = serde_json::from_value(i.clone()).map_err(|e| e.to_string())?;
+                    Push::Input(input)
+                }
+            };
+            let taken = p.push(&push, &mut remote);
+            serde_json::to_vec(&taken).map_err(|e| e.to_string())
+        })
+    });
+    unsafe { answer(out, r) }
+}
+
+/// # Safety
+/// As [`render_push`].
+pub unsafe fn render_rail(inst: *mut c_void, core: *const PwCore, out: *mut PwBuf) -> i32 {
+    let r = unsafe { plugin(inst) }.and_then(|p| {
+        if core.is_null() {
+            return Err("no core".into());
+        }
+        let remote = RemoteCore {
+            core: unsafe { &*core },
+        };
+        guard(|| {
+            let rail: Rail = p.rail(&remote);
+            serde_json::to_vec(&rail).map_err(|e| e.to_string())
+        })
+    });
+    unsafe { answer(out, r) }
+}
+
+/// # Safety
+/// `buf` was returned by this library, freed once.
+pub unsafe fn buf_free(buf: PwBuf) {
+    drop(unsafe { buf.into_vec() });
+}

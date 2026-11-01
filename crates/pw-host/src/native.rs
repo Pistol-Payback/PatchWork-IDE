@@ -1,0 +1,585 @@
+//! The native plugin loader (ADR 0017) — with `pw-plugin-sdk`'s export glue, the only `unsafe`
+//! code in PatchWork (AGENTS.md rule 8). A plugin's library loads only once the user allowed its
+//! exact bytes ([`crate::admission`]); it is copied to the hash-named cache, loaded once per
+//! process and never unloaded (its function pointers stay valid), and everything it registers
+//! goes through the same [`Registrar`] calls as a built-in plugin. Values cross as JSON over the
+//! C ABI of `pw-plugin-abi`; panics never cross it.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use libloading::Library;
+use pw_core::registry::Diagnostic;
+use pw_plugin_abi as abi;
+use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
+use pw_render::{Push, Rail, RenderCore, RenderPlugin};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::admission::{self, Decision, Store};
+use crate::{
+    Accepts, Args, Context, Effects, FunctionDecl, Host, Param, ParamType, Plugin, PluginInfo,
+    Registrar, RenderPluginDecl, HOST_API,
+};
+
+/// A native component's state, as `patchwork plugins` and the Warnings dropdown show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeStatus {
+    pub plugin: String,
+    pub component: String,
+    pub library: PathBuf,
+    /// `loaded`, `pending` (waiting for the user), `denied`, `missing` (not built), `failed`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// A loaded library's entry points. Leaked: libraries are never unloaded.
+struct Lib {
+    _lib: Library,
+    info: unsafe extern "C" fn() -> PwStr,
+    load: unsafe extern "C" fn(*const PwHost) -> i32,
+    call: unsafe extern "C" fn(u64, PwStr, PwStr, *mut PwBuf) -> i32,
+    render_new: unsafe extern "C" fn(u64) -> *mut c_void,
+    render_drop: unsafe extern "C" fn(*mut c_void),
+    layout: unsafe extern "C" fn(*mut c_void, PwStr, *mut PwBuf) -> i32,
+    live: unsafe extern "C" fn(*mut c_void, *mut PwBuf) -> i32,
+    push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
+    rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
+    free: unsafe extern "C" fn(PwBuf),
+}
+
+/// Libraries loaded in this process, by the hash of their bytes.
+fn loaded() -> &'static Mutex<HashMap<String, &'static Lib>> {
+    static LIBS: OnceLock<Mutex<HashMap<String, &'static Lib>>> = OnceLock::new();
+    LIBS.get_or_init(Default::default)
+}
+
+impl Lib {
+    /// Open `path` and resolve every entry point.
+    fn open(path: &Path) -> Result<&'static Lib, String> {
+        // SAFETY: the user allowed these exact bytes; loading runs the library's initialisers.
+        let lib = unsafe { Library::new(path) }.map_err(|e| format!("{}: {e}", path.display()))?;
+        macro_rules! sym {
+            ($name:expr) => {
+                // SAFETY: the symbol has the signature the ABI (`pw-plugin-abi`) declares.
+                *unsafe { lib.get($name) }.map_err(|e| {
+                    format!(
+                        "{}: no `{}` ({e})",
+                        path.display(),
+                        String::from_utf8_lossy($name)
+                    )
+                })?
+            };
+        }
+        let l = Lib {
+            info: sym!(abi::symbols::INFO),
+            load: sym!(abi::symbols::LOAD),
+            call: sym!(abi::symbols::CALL),
+            render_new: sym!(abi::symbols::RENDER_NEW),
+            render_drop: sym!(abi::symbols::RENDER_DROP),
+            layout: sym!(abi::symbols::RENDER_LAYOUT),
+            live: sym!(abi::symbols::RENDER_LIVE),
+            push: sym!(abi::symbols::RENDER_PUSH),
+            rail: sym!(abi::symbols::RENDER_RAIL),
+            free: sym!(abi::symbols::BUF_FREE),
+            _lib: lib,
+        };
+        Ok(Box::leak(Box::new(l)))
+    }
+
+    /// Copy a buffer the library returned, then give it back to the library to free.
+    fn take(&self, code: i32, out: PwBuf) -> Result<Vec<u8>, String> {
+        let bytes = if out.ptr.is_null() || out.len > abi::MAX_MESSAGE_BYTES {
+            Vec::new()
+        } else {
+            // SAFETY: the library returned `len` initialised bytes at `ptr`.
+            unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec()
+        };
+        if !out.ptr.is_null() {
+            // SAFETY: freed once, by the side that allocated it.
+            unsafe { (self.free)(out) };
+        }
+        if code == abi::OK {
+            Ok(bytes)
+        } else {
+            Err(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+
+    fn info(&self) -> Result<abi::PluginInfo, String> {
+        // SAFETY: returns static bytes owned by the library.
+        let s = unsafe { (self.info)() };
+        if s.ptr.is_null() || s.len > abi::MAX_MESSAGE_BYTES {
+            return Err("no plugin info".into());
+        }
+        // SAFETY: `len` bytes at `ptr`, static in the library.
+        let bytes = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };
+        serde_json::from_slice(bytes).map_err(|e| format!("plugin info: {e}"))
+    }
+}
+
+/// A native plugin as the host loads it: its query is the library's info; its load forwards the
+/// library's registrations to the [`Registrar`].
+struct NativePlugin {
+    lib: &'static Lib,
+    info: abi::PluginInfo,
+}
+
+struct LoadCtx<'r, 'h> {
+    r: &'r mut Registrar<'h>,
+    lib: &'static Lib,
+    error: Option<String>,
+}
+
+fn param_type(t: &str) -> Option<ParamType> {
+    Some(match t {
+        "text" => ParamType::Text,
+        "path" => ParamType::Path,
+        "block" => ParamType::Block,
+        "int" => ParamType::Int,
+        "bool" => ParamType::Bool,
+        "list" => ParamType::List,
+        _ => return None,
+    })
+}
+
+unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) -> i32 {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctx` is the `LoadCtx` this load passed, alive for the call.
+        let lc = unsafe { &mut *(ctx as *mut LoadCtx) };
+        // SAFETY: the library passes `len` bytes at `ptr` for the call.
+        let bytes = unsafe { str_bytes(decl) };
+        let d: abi::FunctionDecl = match serde_json::from_slice(bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                lc.error = Some(format!("function declaration: {e}"));
+                return abi::ERR;
+            }
+        };
+        let mut params = Vec::new();
+        for p in &d.params {
+            let Some(ty) = param_type(&p.ty) else {
+                lc.error = Some(format!("`{}`: unknown parameter type `{}`", d.name, p.ty));
+                return abi::ERR;
+            };
+            params.push(Param {
+                name: p.name.clone(),
+                ty,
+                required: p.required,
+                description: p.description.clone(),
+            });
+        }
+        let lib = lc.lib;
+        let decl = FunctionDecl {
+            name: d.name,
+            version: d.version,
+            description: d.description,
+            params,
+            returns: d.returns,
+            effects: if d.effects == "write" {
+                Effects::Write
+            } else {
+                Effects::Read
+            },
+        };
+        let handler = move |ctx: &Context, args: &Args| -> Result<Value, String> {
+            let call_ctx = abi::CallContext {
+                cwd: ctx.cwd.to_string_lossy().into_owned(),
+                workspace: ctx
+                    .workspace
+                    .file
+                    .clone()
+                    .or_else(|| ctx.workspace.roots.first().map(|r| r.path.clone()))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                plugin_dirs: ctx
+                    .plugin_dirs
+                    .iter()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .collect(),
+            };
+            let c = serde_json::to_vec(&call_ctx).map_err(|e| e.to_string())?;
+            let a = serde_json::to_vec(args).map_err(|e| e.to_string())?;
+            let mut out = PwBuf::EMPTY;
+            // SAFETY: the entry point of a loaded library, with valid buffers for the call.
+            let code =
+                unsafe { (lib.call)(fid, PwStr::from_bytes(&c), PwStr::from_bytes(&a), &mut out) };
+            let bytes = lib.take(code, out)?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("result: {e}"))
+        };
+        match lc.r.function(decl, Box::new(handler)) {
+            Ok(()) => abi::OK,
+            Err(e) => {
+                lc.error = Some(e);
+                abi::ERR
+            }
+        }
+    }));
+    run.unwrap_or(abi::ERR)
+}
+
+unsafe extern "C" fn register_render_plugin(ctx: *mut c_void, decl: PwStr, rid: u64) -> i32 {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: as in `register_function`.
+        let lc = unsafe { &mut *(ctx as *mut LoadCtx) };
+        // SAFETY: as in `register_function`.
+        let bytes = unsafe { str_bytes(decl) };
+        let d: abi::RenderPluginDecl = match serde_json::from_slice(bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                lc.error = Some(format!("render plugin declaration: {e}"));
+                return abi::ERR;
+            }
+        };
+        let lib = lc.lib;
+        // `RenderPlugin::id` is `'static`: one leaked id per registration (bounded by them).
+        let id: &'static str = Box::leak(d.id.clone().into_boxed_str());
+        let decl = RenderPluginDecl {
+            id: d.id,
+            label: d.label,
+            files: d.files,
+            accepts: if d.accepts == "profiles" {
+                Accepts::Profiles
+            } else {
+                Accepts::Any
+            },
+            priority: d.priority,
+            make: Arc::new(move || {
+                // SAFETY: a loaded library's entry point; `rid` is one it registered.
+                let inst = unsafe { (lib.render_new)(rid) };
+                Box::new(NativeRender { lib, inst, id }) as Box<dyn RenderPlugin>
+            }),
+        };
+        match lc.r.render_plugin(decl) {
+            Ok(()) => abi::OK,
+            Err(e) => {
+                lc.error = Some(e);
+                abi::ERR
+            }
+        }
+    }));
+    run.unwrap_or(abi::ERR)
+}
+
+/// # Safety
+/// `s` points to `len` readable bytes for the duration of the borrow.
+unsafe fn str_bytes<'a>(s: PwStr) -> &'a [u8] {
+    if s.ptr.is_null() || s.len > abi::MAX_MESSAGE_BYTES {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(s.ptr, s.len) }
+    }
+}
+
+impl Plugin for NativePlugin {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            id: self.info.id.clone(),
+            version: self.info.version.clone(),
+            api: self.info.api,
+        }
+    }
+
+    fn load(&self, r: &mut Registrar) -> Result<(), String> {
+        let mut lc = LoadCtx {
+            r,
+            lib: self.lib,
+            error: None,
+        };
+        let host = PwHost {
+            abi: abi::ABI_VERSION,
+            ctx: &mut lc as *mut LoadCtx as *mut c_void,
+            register_function,
+            register_render_plugin,
+        };
+        // SAFETY: the library's load entry point, given a host table valid for the call.
+        let code = unsafe { (self.lib.load)(&host) };
+        match (code, lc.error) {
+            (abi::OK, None) => Ok(()),
+            (_, Some(e)) => Err(e),
+            (c, None) => Err(format!("load returned {c}")),
+        }
+    }
+}
+
+/// A render plugin living in a library: every call crosses as JSON.
+struct NativeRender {
+    lib: &'static Lib,
+    inst: *mut c_void,
+    id: &'static str,
+}
+
+// SAFETY: an instance is used by one thread at a time (the session lives behind a mutex);
+// the library is never unloaded.
+unsafe impl Send for NativeRender {}
+
+/// The core as a native render plugin's calls reach it.
+enum CoreRef<'a> {
+    Mut(&'a mut dyn RenderCore),
+    Read(&'a dyn RenderCore),
+}
+
+unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctx` is the `CoreRef` the push or rail call passed, alive for the call.
+        let core = unsafe { &mut *(ctx as *mut CoreRef) };
+        // SAFETY: the library passes `len` bytes at `ptr` for the call.
+        let bytes = unsafe { str_bytes(req) };
+        let answer: Value = match serde_json::from_slice::<abi::CoreRequest>(bytes) {
+            Err(e) => return Err(format!("core request: {e}")),
+            Ok(abi::CoreRequest::FileFacts { path }) => {
+                let facts = match core {
+                    CoreRef::Mut(c) => c.file_facts(Path::new(&path)),
+                    CoreRef::Read(c) => c.file_facts(Path::new(&path)),
+                };
+                serde_json::to_value(facts).map_err(|e| e.to_string())?
+            }
+            Ok(r) => {
+                let CoreRef::Mut(c) = core else {
+                    return Err("only file facts may be asked while the rail is drawn".into());
+                };
+                match r {
+                    abi::CoreRequest::Select { id } => c.select(&id),
+                    abi::CoreRequest::Open { path } => c.open(Path::new(&path)),
+                    abi::CoreRequest::RequestRedraw => c.request_redraw(),
+                    abi::CoreRequest::SetStatus { text } => c.set_status(&text),
+                    abi::CoreRequest::Report {
+                        rule,
+                        subject,
+                        message,
+                    } => c.report(Diagnostic {
+                        rule: "plugin.report",
+                        subject,
+                        message: format!("{rule}: {message}"),
+                    }),
+                    abi::CoreRequest::FileFacts { .. } => unreachable!(),
+                }
+                Value::Null
+            }
+        };
+        Ok(answer)
+    }));
+    let (code, body) = match run {
+        Ok(Ok(v)) => (abi::OK, serde_json::to_vec(&v).unwrap_or_default()),
+        Ok(Err(e)) => (abi::ERR, e.into_bytes()),
+        Err(_) => (abi::ERR, b"panic in the core".to_vec()),
+    };
+    // SAFETY: `out` is the library's slot for the answer, valid for the call.
+    unsafe { *out = PwBuf::from_vec(body) };
+    code
+}
+
+unsafe extern "C" fn host_free(buf: PwBuf) {
+    // SAFETY: `buf` came from `PwBuf::from_vec` here, freed once.
+    drop(unsafe { buf.into_vec() });
+}
+
+impl NativeRender {
+    fn with_core<T>(&self, core: CoreRef, f: impl FnOnce(&PwCore) -> T) -> T {
+        let mut core = core;
+        let table = PwCore {
+            ctx: &mut core as *mut CoreRef as *mut c_void,
+            request: core_request,
+            free: host_free,
+        };
+        f(&table)
+    }
+}
+
+impl RenderPlugin for NativeRender {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
+        let n = scene.nodes.len();
+        let fallback = vec![pw_render::scene::Point { x: 0.0, y: 0.0 }; n];
+        let Ok(s) = serde_json::to_vec(scene) else {
+            return fallback;
+        };
+        let mut out = PwBuf::EMPTY;
+        // SAFETY: a loaded library's entry point, with valid buffers for the call.
+        let code = unsafe { (self.lib.layout)(self.inst, PwStr::from_bytes(&s), &mut out) };
+        self.lib
+            .take(code, out)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<pw_render::scene::Point>>(&b).ok())
+            .filter(|p| p.len() == n)
+            .unwrap_or(fallback)
+    }
+
+    fn live(&self) -> Option<pw_render::sim::Params> {
+        let mut out = PwBuf::EMPTY;
+        // SAFETY: as in `layout`.
+        let code = unsafe { (self.lib.live)(self.inst, &mut out) };
+        self.lib
+            .take(code, out)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .flatten()
+    }
+
+    fn push(&mut self, push: &Push, core: &mut dyn RenderCore) -> bool {
+        let msg = match push {
+            Push::Open { path } => abi::PushMsg::Open {
+                path: path.to_string_lossy().into_owned(),
+            },
+            Push::Changed { path } => abi::PushMsg::Changed {
+                path: path.to_string_lossy().into_owned(),
+            },
+            Push::Selection { ids } => abi::PushMsg::Selection { ids: ids.to_vec() },
+            Push::Resize { lane } => abi::PushMsg::Resize { lane: *lane },
+            Push::Input(i) => abi::PushMsg::Input {
+                input: serde_json::to_value(i).unwrap_or(Value::Null),
+            },
+        };
+        let Ok(m) = serde_json::to_vec(&msg) else {
+            return false;
+        };
+        let (lib, inst) = (self.lib, self.inst);
+        let code_out = self.with_core(CoreRef::Mut(core), |table| {
+            let mut out = PwBuf::EMPTY;
+            // SAFETY: as in `layout`; `table` is valid for the call.
+            let code = unsafe { (lib.push)(inst, PwStr::from_bytes(&m), table, &mut out) };
+            (code, out)
+        });
+        lib.take(code_out.0, code_out.1)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(false)
+    }
+
+    fn rail(&self, core: &dyn RenderCore) -> Rail {
+        let (lib, inst) = (self.lib, self.inst);
+        let (code, out) = self.with_core(CoreRef::Read(core), |table| {
+            let mut out = PwBuf::EMPTY;
+            // SAFETY: as in `layout`; `table` is valid for the call.
+            let code = unsafe { (lib.rail)(inst, table, &mut out) };
+            (code, out)
+        });
+        lib.take(code, out)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Rail::Empty)
+    }
+}
+
+impl Drop for NativeRender {
+    fn drop(&mut self) {
+        // SAFETY: the instance this library made, dropped once.
+        unsafe { (self.lib.render_drop)(self.inst) };
+    }
+}
+
+/// Admit and load one native component of `plugin` into `host`.
+pub(crate) fn admit_and_load(
+    host: &mut Host,
+    plugin: &str,
+    component: &pw_plugins::NativeComponent,
+    store: &Store,
+) -> NativeStatus {
+    let mut status = NativeStatus {
+        plugin: plugin.to_owned(),
+        component: component.id.clone(),
+        library: component.library.clone(),
+        state: "failed",
+        sha256: None,
+        message: None,
+    };
+    if !component.library.is_file() {
+        status.state = "missing";
+        status.message = Some("the library is not built".into());
+        return status;
+    }
+    let sha = match admission::fingerprint(&component.library) {
+        Ok((sha, _)) => sha,
+        Err(e) => {
+            status.message = Some(e);
+            return status;
+        }
+    };
+    status.sha256 = Some(sha.clone());
+    match store.decision(plugin, &sha) {
+        None => {
+            status.state = "pending";
+            return status;
+        }
+        Some(Decision::Deny) => {
+            status.state = "denied";
+            return status;
+        }
+        Some(Decision::Allow) => {}
+    }
+    let lib = {
+        let mut libs = loaded().lock().unwrap();
+        match libs.get(&sha) {
+            Some(l) => *l,
+            None => {
+                let cache = admission::cache_dir();
+                let copy = cache.join(format!("{sha}{}", std::env::consts::DLL_SUFFIX));
+                let opened = std::fs::create_dir_all(&cache)
+                    .map_err(|e| format!("{}: {e}", cache.display()))
+                    .and_then(|()| {
+                        if copy.is_file() {
+                            Ok(())
+                        } else {
+                            std::fs::copy(&component.library, &copy)
+                                .map(|_| ())
+                                .map_err(|e| format!("{}: {e}", copy.display()))
+                        }
+                    })
+                    // The copy must still be the bytes the user allowed.
+                    .and_then(|()| match admission::fingerprint(&copy) {
+                        Ok((s, _)) if s == sha => Lib::open(&copy),
+                        Ok(_) => Err("the cached copy differs from the allowed bytes".into()),
+                        Err(e) => Err(e),
+                    });
+                match opened {
+                    Ok(l) => {
+                        libs.insert(sha.clone(), l);
+                        l
+                    }
+                    Err(e) => {
+                        status.message = Some(e);
+                        return status;
+                    }
+                }
+            }
+        }
+    };
+    let info = match lib.info() {
+        Ok(i) => i,
+        Err(e) => {
+            status.message = Some(e);
+            return status;
+        }
+    };
+    if info.id != plugin {
+        status.message = Some(format!(
+            "the library says it is `{}`, but its plugin is `{plugin}`",
+            info.id
+        ));
+        return status;
+    }
+    if info.api != HOST_API || abi::ABI_VERSION != HOST_API {
+        status.message = Some(format!(
+            "built for host API {}, this is {HOST_API}",
+            info.api
+        ));
+        return status;
+    }
+    let before = host.diagnostics.len();
+    host.load(&NativePlugin { lib, info });
+    match host.diagnostics[before..].first() {
+        Some(d) => status.message = Some(format!("{}: {}", d.rule, d.message)),
+        None => status.state = "loaded",
+    }
+    status
+}

@@ -38,3 +38,8 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_LibraryLoader",
 ] }
+
+# The first-party plugins, linked from source for tests (ADR 0017).
+[dev-dependencies]
+pw-plugin-core = { path = "../../../PatchWork-Plugins/core/native", default-features = false }
+pw-plugin-architecture = { path = "../../../PatchWork-Plugins/patchwork-architecture/native", default-features = false }

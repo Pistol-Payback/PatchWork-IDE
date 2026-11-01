@@ -182,8 +182,17 @@ exception to the safe-Rust rule).
    it in another (`open_with`). Still in the core for now: drawing (the graph views' primitives
    come from `pw_render::view`) and the default lane input handling, which runs when a view does
    not take the input.
-3. **Native loading with admission.** The C-ABI loader, the whitelist and consent; block-graph
-   and knowledge-graph move into their plugin folders in the plugins repository as libraries.
+3. **Native loading with admission.** ✅ **3a:** the C-ABI loader (`pw_host::native`,
+   `pw-plugin-abi`: JSON over a C ABI), exact-byte admission in the user's data with Allow /
+   Deny in the Warnings dropdown and `patchwork plugins allow|deny`, the hash-named library
+   cache, `pw-plugin-sdk` (`export_plugin!` around a safe `pw_host::Plugin`), and the probe
+   plugin proving it end to end. ✅ **3b:** block-graph moved into the plugins repository's
+   `core` plugin and knowledge-graph with the architecture functions into
+   `patchwork-architecture`, as crates (`cdylib` + `rlib`) built by its `build.ps1`; PatchWork's
+   built-ins are the `patchwork` plugin (text viewer, `patchwork:*` functions); tests link the
+   first-party crates from source; the gate builds and tests them and allows those builds in a
+   gate-only store; code membership maps only the Work Space's own repository
+   (`pw_store::search::code_files`).
 4. **Script runtime.** PatchScript (Nif Script port) resolves calls through the registry;
    plugins' scripts and native functions meet in one table.
 5. **Events** (§4b): the event registry, the core's first events, native and script handlers

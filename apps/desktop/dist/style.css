@@ -172,6 +172,8 @@ body[data-busy] .activity-pending { display: block; }
   background: transparent; color: var(--color-cream); font-size: 0.8125rem; cursor: pointer;
 }
 .nt-dismiss:hover { background: var(--surface-raised); }
+.nt-actions { display: flex; gap: 4px; margin-top: 4px; }
+.nt-actions .nt-dismiss { border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent); }
 
 /* Workspace lanes: rail · left · centre · right (Nif Kit Block Tree context) */
 .workspace {

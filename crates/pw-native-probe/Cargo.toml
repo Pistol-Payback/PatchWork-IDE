@@ -1,0 +1,17 @@
+[package]
+name = "pw-native-probe"
+description = "A tiny native plugin proving PatchWork's native loading end to end (tests only): a function and a render plugin, exported with pw-plugin-sdk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pw-host.workspace = true
+pw-plugin-sdk.workspace = true
+pw-render.workspace = true
+serde_json.workspace = true

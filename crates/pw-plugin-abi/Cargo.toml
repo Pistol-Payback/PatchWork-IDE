@@ -1,0 +1,11 @@
+[package]
+name = "pw-plugin-abi"
+description = "The C ABI between PatchWork and native plugin libraries (ADR 0017): #[repr(C)] tables and the JSON messages that cross them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

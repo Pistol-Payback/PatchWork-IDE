@@ -20,15 +20,15 @@ use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::{Registry, Role};
 use pw_plugins::render::{EdgeRule, NodeIcon, NodeRule, NodeShape, RenderProfile};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Scene {
     pub profile: String,
@@ -51,7 +51,7 @@ fn is_zero(n: &usize) -> bool {
 /// Outside neighbours an entered level shows at most.
 pub const OUTSIDE_MAX: usize = 48;
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneNode {
     pub id: String,
@@ -70,7 +70,7 @@ pub struct SceneNode {
     pub outside: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneEdge {
     pub from: String,
@@ -852,16 +852,5 @@ mod tests {
             "st.fulfilment-orders"
         )
         .is_none());
-    }
-
-    #[test]
-    fn layouts_are_deterministic_and_sized() {
-        let s = scene(Some("sys.shop"));
-        use crate::RenderPlugin;
-        let kg = crate::KnowledgeGraph::default();
-        let a = kg.layout(&s);
-        assert_eq!(a.len(), s.nodes.len());
-        assert_eq!(a, kg.layout(&s));
-        assert!(a.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     }
 }

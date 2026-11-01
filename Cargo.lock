@@ -2658,6 +2658,8 @@ dependencies = [
  "pw-impact",
  "pw-index",
  "pw-isolate",
+ "pw-plugin-architecture",
+ "pw-plugin-core",
  "pw-plugins",
  "pw-render",
  "pw-run",
@@ -2917,13 +2919,17 @@ dependencies = [
 name = "pw-host"
 version = "0.1.0"
 dependencies = [
+ "libloading 0.8.9",
  "pw-core",
- "pw-isolate",
+ "pw-plugin-abi",
+ "pw-plugin-architecture",
+ "pw-plugin-core",
  "pw-plugins",
  "pw-render",
  "pw-store",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -2964,6 +2970,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-native-probe"
+version = "0.1.0"
+dependencies = [
+ "pw-host",
+ "pw-plugin-sdk",
+ "pw-render",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-pack-rust"
 version = "0.1.0"
 dependencies = [
@@ -2971,6 +2987,49 @@ dependencies = [
  "serde_json",
  "tree-sitter",
  "tree-sitter-rust",
+]
+
+[[package]]
+name = "pw-plugin-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-plugin-architecture"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-host",
+ "pw-isolate",
+ "pw-plugin-sdk",
+ "pw-render",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-plugin-core"
+version = "0.1.0"
+dependencies = [
+ "pw-host",
+ "pw-plugin-sdk",
+ "pw-render",
+]
+
+[[package]]
+name = "pw-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-host",
+ "pw-plugin-abi",
+ "pw-plugins",
+ "pw-render",
+ "pw-store",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

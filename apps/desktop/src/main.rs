@@ -463,6 +463,12 @@ fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64, dpr: Option<f64>) {
     });
 }
 
+/// The user's Allow / Deny on a plugin's native code, from the Warnings dropdown (ADR 0017).
+#[tauri::command]
+fn admit_plugin(app: Cmd, plugin: String, allow: bool) -> Out {
+    Ok(with(&app, |s| s.admit_plugin(&plugin, allow)))
+}
+
 /// Open a file in one of the views registered for its type (the rail's "Open with").
 #[tauri::command]
 fn open_with(app: Cmd, path: PathBuf, view: String) -> Out {
@@ -579,6 +585,7 @@ fn main() {
             set_focus,
             go_back,
             open_with,
+            admit_plugin,
             fit_view,
             set_profile,
             search_files,

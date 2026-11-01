@@ -17,7 +17,8 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 |---|---|
 | `crates/pw-core` | Block engine: type registry, ACF files, System/Stitch checker |
 | `crates/pw-plugins` | Plugin loading: manifests, block packs, render profiles, diagnostics |
-| `crates/pw-host` | The master registry (ADR 0017): plugins register functions and render plugins; `patchwork functions` / `call` |
+| `crates/pw-host` | The master registry (ADR 0017): plugins register functions and render plugins; `patchwork functions` / `call`; native loading with the user's consent |
+| `crates/pw-plugin-abi`, `crates/pw-plugin-sdk` | The C ABI to native plugin libraries, and the SDK to write one in safe Rust (`export_plugin!`) |
 | `crates/pw-render` | Render core: scene projection, layout, view/hit-testing, wgpu drawing (`gpu` feature) |
 | `crates/pw-ui` | Panels as Rust-generated HTML: Concept Tree, Block Details, explorer, panes |
 | `apps/desktop` | The PatchWork desktop app (Tauri 2 + native wgpu render window) |

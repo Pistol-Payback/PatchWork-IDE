@@ -16,6 +16,25 @@ function Step([string]$name, [scriptblock]$body) {
 Step 'cargo fmt' { cargo fmt --all -- --check }
 Step 'cargo clippy' { cargo clippy --all-targets --locked -- -D warnings }
 Step 'cargo test' { cargo test --locked }
+# The default plugins live in ../PatchWork-Plugins (ADR 0016/0017): build their native libraries
+# from source and test them; then allow exactly those builds in a store the gate alone uses
+# (target/.../gate-data) — the user's own decisions are never read or written here.
+$plugins = Join-Path (Split-Path -Parent $root) 'PatchWork-Plugins'
+$target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR)) } else { Join-Path $root 'target' }
+# Its own build folder: it has its own lockfile, so sharing PatchWork's would mix artifacts.
+$env:PW_PLUGINS_TARGET = Join-Path $target 'plugins'
+Step 'plugins: build' { & (Join-Path $plugins 'build.ps1') }
+Step 'plugins: test' {
+    $saved = $env:CARGO_TARGET_DIR; $env:CARGO_TARGET_DIR = $env:PW_PLUGINS_TARGET
+    cargo test --locked --manifest-path (Join-Path $plugins 'Cargo.toml'); $code = $LASTEXITCODE
+    $env:CARGO_TARGET_DIR = $saved; $global:LASTEXITCODE = $code
+}
+$env:PW_DATA_DIR = Join-Path $target 'gate-data'
+if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
+Step 'plugins: allow these builds (gate store)' {
+    cargo run -q --locked -p patchwork-cli -- plugins allow core | Out-Null
+    if ($LASTEXITCODE -eq 0) { cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-architecture | Out-Null }
+}
 Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check }
 Step 'patchwork plugins' { cargo run -q --locked -p patchwork-cli -- plugins --plugins examples/plugins | Out-Null }
 Step 'example documents' { cargo run -q --locked -p patchwork-cli -- validate examples/aws-shop.acf --plugins examples/plugins }

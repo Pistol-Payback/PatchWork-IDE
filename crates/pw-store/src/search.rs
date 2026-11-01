@@ -226,6 +226,20 @@ pub struct FileRef {
     pub abs: PathBuf,
 }
 
+/// The code an architecture describes: the files of the first primary root (the Work Space's
+/// own repository). Other primary roots — a plugins repository in the Plugins group — have their
+/// own architecture and are not mapped onto this one. Bounded like [`list_files`].
+pub fn code_files(ws: &Workspace, max: usize) -> (Vec<FileRef>, bool) {
+    let (files, truncated) = list_files(ws, Some(Role::Primary), max);
+    let Some(first) = ws.primary().next().map(|r| r.id.clone()) else {
+        return (Vec::new(), truncated);
+    };
+    (
+        files.into_iter().filter(|f| f.root == first).collect(),
+        truncated,
+    )
+}
+
 /// Every file in the roots of `role` (all roots when `None`), in root then path order. Skips the
 /// same folders as search plus each root's excludes; stops at `max` files (`true` = truncated).
 pub fn list_files(ws: &Workspace, role: Option<Role>, max: usize) -> (Vec<FileRef>, bool) {

@@ -11,7 +11,7 @@
 use crate::scene::{Point, Scene};
 
 /// Neo4j Browser's constants (world units: node radius 28).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Params {
     /// Friction: velocities are multiplied by `1 - velocity_decay` each tick.
     pub velocity_decay: f32,

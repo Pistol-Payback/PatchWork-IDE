@@ -1,22 +1,19 @@
-//! PatchWork's first-party plugins, registering through the same [`Registrar`] calls as any
-//! plugin (ADR 0017). Their code is still compiled into PatchWork; phase 3 moves it into their
-//! plugin folders in the PatchWork-Plugins repository, as libraries loaded with admission.
-//!
-//! - `core`: the generic `block-graph@1` render plugin and functions over any ACF.
-//! - `patchwork-architecture`: the `knowledge-graph@1` render plugin and functions over
-//!   Systems, Endpoints and Stitches.
+//! PatchWork's own plugin, `patchwork`, registering through the same [`Registrar`] calls as any
+//! plugin (ADR 0017): the text viewer every file has, and functions over any ACF. Every other
+//! capability — block-graph, knowledge-graph, the architecture functions — is plugins' own
+//! code in their plugin folders (the PatchWork-Plugins repository), loaded with the user's
+//! consent.
 
-use pw_core::acf::Block;
 use serde_json::{json, Value};
 
 use crate::{
-    list, text, Accepts, Args, Context, Effects, FunctionDecl, Param, ParamType, Plugin,
-    PluginInfo, Registrar, RenderPluginDecl, HOST_API,
+    text, Accepts, Args, Context, Effects, FunctionDecl, Param, ParamType, Plugin, PluginInfo,
+    Registrar, RenderPluginDecl, HOST_API,
 };
 
 /// The built-in plugins, in load order.
 pub fn plugins() -> Vec<Box<dyn Plugin>> {
-    vec![Box::new(Core), Box::new(Architecture)]
+    vec![Box::new(Patchwork)]
 }
 
 fn info(id: &str) -> PluginInfo {
@@ -27,18 +24,13 @@ fn info(id: &str) -> PluginInfo {
     }
 }
 
-fn decl(
-    name: &str,
-    description: &'static str,
-    params: Vec<Param>,
-    returns: &'static str,
-) -> FunctionDecl {
+fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> FunctionDecl {
     FunctionDecl {
         name: name.to_owned(),
         version: 1,
-        description,
+        description: description.to_owned(),
         params,
-        returns,
+        returns: returns.to_owned(),
         effects: Effects::Read,
     }
 }
@@ -51,38 +43,26 @@ fn file_param() -> Param {
     )
 }
 
-fn block_summary(b: &Block) -> Value {
-    json!({ "id": b.id, "type": b.ty, "name": b.name })
-}
+pub struct Patchwork;
 
-pub struct Core;
-
-impl Plugin for Core {
+impl Plugin for Patchwork {
     fn info(&self) -> PluginInfo {
-        info("core")
+        info("patchwork")
     }
 
     fn load(&self, r: &mut Registrar) -> Result<(), String> {
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
-        r.render_plugin(RenderPluginDecl {
-            id: "text@1",
-            label: "Text",
-            files: vec!["*"],
-            accepts: Accepts::Any,
-            priority: i32::MIN,
-            make: || Box::new(pw_render::TextView::default()),
-        })?;
-        r.render_plugin(RenderPluginDecl {
-            id: "block-graph@1",
-            label: "Block graph",
-            files: vec!["*.acf"],
-            accepts: Accepts::Profiles,
-            priority: 0,
-            make: || Box::new(pw_render::BlockGraph),
-        })?;
+        r.render_plugin(RenderPluginDecl::new(
+            "text@1",
+            "Text",
+            &["*"],
+            Accepts::Any,
+            i32::MIN,
+            || Box::new(pw_render::TextView::default()),
+        ))?;
         r.function(
             decl(
-                "core:validate",
+                "patchwork:validate",
                 "Validate an ACF against the loaded block types: every block-model rule.",
                 vec![file_param()],
                 "{ valid, diagnostics: List<Diagnostic> }",
@@ -95,7 +75,7 @@ impl Plugin for Core {
         )?;
         r.function(
             decl(
-                "core:block",
+                "patchwork:block",
                 "One block: its fields and links, the blocks that link to it, and its owner.",
                 vec![
                     file_param(),
@@ -130,7 +110,7 @@ impl Plugin for Core {
         )?;
         r.function(
             decl(
-                "core:block_types",
+                "patchwork:block_types",
                 "Every registered block type: id, title, the plugin that declared it, its parent.",
                 vec![],
                 "List<{ id, title, plugin, extends }>",
@@ -149,7 +129,7 @@ impl Plugin for Core {
         )?;
         r.function(
             decl(
-                "core:search",
+                "patchwork:search",
                 "Search file paths and contents across the Work Space (bounded; says when cut).",
                 vec![
                     Param::required("query", ParamType::Text, "Words to find."),
@@ -168,7 +148,7 @@ impl Plugin for Core {
         )?;
         r.function(
             decl(
-                "core:render_profiles",
+                "patchwork:render_profiles",
                 "The render profiles that admit an ACF, and the default one (none: plain text).",
                 vec![file_param()],
                 "{ default, profiles: List<Admission> }",
@@ -177,97 +157,6 @@ impl Plugin for Core {
                 let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
                 let (profiles, default) = ctx.plugins.admissions(&acf);
                 Ok(json!({ "default": default, "profiles": profiles }))
-            }),
-        )?;
-        Ok(())
-    }
-}
-
-pub struct Architecture;
-
-impl Plugin for Architecture {
-    fn info(&self) -> PluginInfo {
-        info("patchwork-architecture")
-    }
-
-    fn load(&self, r: &mut Registrar) -> Result<(), String> {
-        r.render_plugin(RenderPluginDecl {
-            id: "knowledge-graph@1",
-            label: "Knowledge graph",
-            files: vec!["*.acf"],
-            accepts: Accepts::Profiles,
-            priority: 10,
-            make: || Box::new(pw_render::KnowledgeGraph::default()),
-        })?;
-        r.function(
-            decl(
-                "patchwork-architecture:crossings",
-                "Every direction of every Stitch: the caller, the System whose Endpoints it calls, and those Endpoints.",
-                vec![file_param()],
-                "List<{ stitch, provider, consumer, via }>",
-            ),
-            Box::new(|ctx: &Context, a: &Args| {
-                let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
-                Ok(pw_isolate::crossings(&acf, &ctx.plugins.registry)
-                    .into_iter()
-                    .map(|(stitch, provider, consumer, via)| {
-                        json!({ "stitch": stitch, "provider": provider, "consumer": consumer, "via": via })
-                    })
-                    .collect())
-            }),
-        )?;
-        r.function(
-            decl(
-                "patchwork-architecture:island",
-                "The isolation island of some Systems together: its members and the Stitches crossing its boundary (inbound, outbound, internal).",
-                vec![
-                    file_param(),
-                    Param::required("systems", ParamType::List, "System ids (`a,b`)."),
-                ],
-                "Plan { islands: List<IslandPlan>, ignored }",
-            ),
-            Box::new(|ctx: &Context, a: &Args| {
-                let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
-                let plan = pw_isolate::plan(
-                    &acf,
-                    &ctx.plugins.registry,
-                    &list(a, "systems"),
-                    pw_isolate::Mode::Together,
-                );
-                serde_json::to_value(plan).map_err(|e| e.to_string())
-            }),
-        )?;
-        r.function(
-            decl(
-                "patchwork-architecture:systems",
-                "Every System with its owner and the Group(s) that place it.",
-                vec![file_param()],
-                "List<{ id, name, owner, groups }>",
-            ),
-            Box::new(|ctx: &Context, a: &Args| {
-                let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
-                let reg = &ctx.plugins.registry;
-                let owners = pw_core::acf::owners(reg, &acf);
-                Ok(acf
-                    .blocks
-                    .iter()
-                    .filter(|b| reg.is_a(&b.ty, "architecture.system"))
-                    .map(|b| {
-                        let groups: Vec<&str> = acf
-                            .blocks
-                            .iter()
-                            .filter(|g| reg.is_a(&g.ty, "architecture.group"))
-                            .filter(|g| {
-                                g.links.get("includes").is_some_and(|ts| ts.contains(&b.id))
-                            })
-                            .map(|g| g.id.as_str())
-                            .collect();
-                        let mut v = block_summary(b);
-                        v["owner"] = json!(owners.get(b.id.as_str()));
-                        v["groups"] = json!(groups);
-                        v
-                    })
-                    .collect())
             }),
         )?;
         Ok(())
