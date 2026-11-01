@@ -1,0 +1,6 @@
+{
+  "id": "any",
+  "label": "Fixture: any ACF",
+  "plugin": "fixture-any@1",
+  "description": "Admits any ACF; chosen when no other profile admits it."
+}

@@ -42,7 +42,14 @@ Script and block plugins run no host code, so they need no enable step.
 
 PatchWork's default plugins live in their own repository, `J:\PatchWork-Plugins` next to
 PatchWork (ADR 0016), mounted as a primary root under the Work Space's **Plugins** group. Its
-`core` plugin holds the generic render profile `core:block-graph`.
+`block-graph` plugin holds the generic render profile `block-graph:block-graph` and its render
+plugin. They are **real plugins**: PatchWork neither compiles nor tests them. That repository
+builds against the PatchWork checkout next to it and has its own gate (`check.ps1` /
+`check.sh`: fmt, clippy, its tests against PatchWork's master registry, the release build, and
+PatchWork's CLI loading the built libraries from a gate-only store). PatchWork's tests of
+generic behaviour use fixture plugins (`tests/fixtures/plugins`, excluded from the Work Space);
+its tests of its own Work Space (its ACF, its examples) use that Work Space's plugins' data, with
+stand-ins for their render plugins, as no plugin code runs in PatchWork's tests or gate.
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
@@ -86,17 +93,15 @@ type; a render profile naming one this host has not registered is left out
 **Built in** is only PatchWork's own plugin, `patchwork`: the text viewer `text@1` and
 `patchwork:validate`, `patchwork:block`, `patchwork:block_types`, `patchwork:search`,
 `patchwork:render_profiles`. **Everything else is plugins' own code** (ADR 0017 phase 3b): the
-PatchWork-Plugins repository's `core` plugin (`core/native`: `block-graph@1`) and
+PatchWork-Plugins repository's `block-graph` plugin (`block-graph/native`: `block-graph@1`) and
 `patchwork-architecture` plugin (`patchwork-architecture/native`: `knowledge-graph@1` and
 `patchwork-architecture:crossings`, `:island`, `:systems`) are crates there, built by its
 `build.ps1` / `build.sh` into each plugin's `bin/`, and loaded as libraries once the user allows
-them. PatchWork's tests link the same crates from source (feature `export` off) instead of
-loading them; the gate builds them, tests them, and allows exactly those builds in a store of its
-own.
+them (feature `export`, on only in those builds). PatchWork never links them.
 
 **Native code** (ADR 0017 phase 3a — built): a plugin's `native` component names a library
-(`{ "kind": "native", "id", "title", "library": "bin/core_native" }`, resolved per platform:
-`core_native.dll`, `libcore_native.so`). PatchWork loads it only once **the user allowed its
+(`{ "kind": "native", "id", "title", "library": "bin/block_graph_native" }`, resolved per
+platform: `block_graph_native.dll`, `libblock_graph_native.so`). PatchWork loads it only once **the user allowed its
 exact bytes**: decisions (SHA-256 and length, allow or deny) live in the user's data
 (`plugin-admission.json` in `%APPDATA%\PatchWork` or `~/.config/patchwork`; `PW_DATA_DIR`
 overrides), never in the plugin folder; changed bytes are undecided again. An allowed library is
@@ -110,7 +115,7 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
 the end-to-end test plugin.
 
-Profiles are plugin data: the generic `core:block-graph` admits any ACF and
+Profiles are plugin data: the generic `block-graph:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 plain text (ADR 0016).
 

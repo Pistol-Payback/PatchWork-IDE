@@ -16,8 +16,8 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
 | `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
-| Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile, else `core:block-graph` |
-| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `core:block-graph` (the `core` plugin in the PatchWork-Plugins repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
+| Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile, else `block-graph:block-graph` |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `block-graph:block-graph` (the `block-graph` plugin in the PatchWork-Plugins repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
 | Core owns picking and selection; shading modules do not | Rust render core owns picking (hit-test on the laid-out scene) and selection |
 
 ## Render profiles
@@ -153,7 +153,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both live in the PatchWork-Plugins repository (`core/native`, `patchwork-architecture/native`); a scene with no loaded render plugin is laid out on the core's plain grid (`pw_render::grid_layout`). Done today: profile validation, admission, default choice,
+Both live in the PatchWork-Plugins repository (`block-graph/native`, `patchwork-architecture/native`); a scene with no loaded render plugin is laid out on the core's plain grid (`pw_render::grid_layout`). Done today: profile validation, admission, default choice,
 scene projection, layouts, wgpu drawing (`gpu`), hit-testing, and the Tauri child-window surface
 (ADR 0004). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

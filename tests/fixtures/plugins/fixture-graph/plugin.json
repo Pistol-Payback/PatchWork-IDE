@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 1,
+  "id": "fixture-graph",
+  "title": "Fixture: a graph of Systems for PatchWork's own tests",
+  "version": "0.1.0",
+  "description": "Test data only. A copy of the shape of an architecture pack under the namespace `fx`, a profile that admits `fx.system` and one that admits any ACF. Its render plugins are names only; no code.",
+  "components": [
+    {
+      "kind": "blocks",
+      "id": "types",
+      "title": "Fixture Systems",
+      "source": "blocks.json"
+    },
+    {
+      "kind": "renderer",
+      "id": "graph",
+      "title": "Fixture graph",
+      "source": "graph.json"
+    },
+    {
+      "kind": "renderer",
+      "id": "any",
+      "title": "Fixture: any ACF",
+      "source": "any.json"
+    }
+  ]
+}

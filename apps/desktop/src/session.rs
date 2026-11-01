@@ -3832,17 +3832,73 @@ fn empty_scene() -> Scene {
 mod tests {
     use super::*;
 
-    /// PatchWork's own Work Space, with the first-party plugins (`core`'s block-graph and
-    /// `patchwork-architecture`'s knowledge-graph and functions) linked from their source in the
-    /// plugins repository — the code their libraries are built from — with no consent step.
+    /// A stand-in for a render plugin the Work Space's profiles name. PatchWork never links a
+    /// plugin's code (the plugins test themselves in their own repository); its tests register
+    /// stand-ins under the same ids so the session can be exercised on PatchWork's own ACF:
+    /// a live force layout (the render core's simulation) or the core's plain grid.
+    struct StandIn {
+        id: &'static str,
+        live: bool,
+    }
+
+    impl pw_render::RenderPlugin for StandIn {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
+            if !self.live {
+                return pw_render::grid_layout(scene);
+            }
+            let p = pw_render::sim::Params::default();
+            let mut s = pw_render::sim::Simulation::new(scene, None, &[], p);
+            s.precompute(p.alpha_min, 400);
+            s.pos
+        }
+
+        fn live(&self) -> Option<pw_render::sim::Params> {
+            self.live.then(pw_render::sim::Params::default)
+        }
+    }
+
+    struct StandIns;
+
+    impl pw_host::Plugin for StandIns {
+        fn info(&self) -> pw_host::PluginInfo {
+            pw_host::PluginInfo {
+                id: "test-stand-ins".into(),
+                version: "0".into(),
+                api: pw_host::HOST_API,
+            }
+        }
+
+        fn load(&self, r: &mut pw_host::Registrar) -> Result<(), String> {
+            for (id, label, priority, live) in [
+                ("knowledge-graph@1", "Knowledge graph", 10, true),
+                ("block-graph@1", "Block graph", 0, false),
+            ] {
+                r.render_plugin(pw_host::RenderPluginDecl::new(
+                    id,
+                    label,
+                    &["*.acf"],
+                    pw_host::Accepts::Profiles,
+                    priority,
+                    move || Box::new(StandIn { id, live }),
+                ))?;
+            }
+            Ok(())
+        }
+    }
+
+    /// PatchWork's own Work Space and its plugins' data, with stand-ins for their render
+    /// plugins and no consent step (no plugin code runs).
     fn session() -> Session {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
             .unwrap();
         let mut host = pw_host::Host::builtin();
-        host.load(&core_native::CorePlugin);
-        host.load(&patchwork_architecture_native::ArchitecturePlugin);
+        host.load(&StandIns);
         Session::with_host(Workspace::discover(&root), host)
     }
 
@@ -4168,7 +4224,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("15 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.cli.index@sys.cli")

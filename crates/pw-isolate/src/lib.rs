@@ -455,8 +455,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            9,
-            "nine Systems call the Workspace Store's Endpoints, each through its own Stitch"
+            8,
+            "eight Systems call the Workspace Store's Endpoints, each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),

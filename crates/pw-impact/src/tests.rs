@@ -38,11 +38,11 @@ impl Fixture {
             "pub fn write(x: u8) -> u8 { x }\npub struct Store;\nimpl Store { pub fn save(&self) {} }\n",
         );
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-            { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
-            { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-            { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
-            { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
-            { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
+            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+            { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
+            { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
+            { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+            { "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
         ] }))
         .unwrap();
         let rels = [
@@ -63,9 +63,10 @@ impl Fixture {
         let rels: Vec<String> = rels.iter().map(|r| (*r).to_owned()).collect();
         let dir = dir.canonicalize().unwrap();
         let facts = pw_index::rust_facts(&dir, &rels).unwrap();
-        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
-            "CARGO_MANIFEST_DIR"
-        ))))
+        // PatchWork's fixture plugins: test data, never the default plugins.
+        let reg = pw_plugins::load(&[
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+        ])
         .registry;
         let membership = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         Fixture {

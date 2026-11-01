@@ -201,8 +201,8 @@ A language pack answers `targets(root)` with what can be built:
 {"targets": [
   {"id": "patchwork-desktop", "root": "patchwork", "systems": ["sys.ui"], "kind": "application",
    "launch": {"program": "patchwork-desktop"}},
-  {"id": "core_native", "root": "plugins", "kind": "native-plugin",
-   "install": {"to": "core/bin"}, "admission": "plugin core"}
+  {"id": "block_graph_native", "root": "plugins", "kind": "native-plugin",
+   "install": {"to": "block-graph/bin"}, "admission": "plugin block-graph"}
 ]}
 ```
 
@@ -264,7 +264,7 @@ never allows (`patchwork plugins allow` stays a user command).
 | **M1 Merge preview** | three-way per item (Rust merge plugin) and per file; architecture and evidence layers | A preview of an edited clone shows item conflicts, a new crossing and the stale runs |
 | **M2 Merge apply** | land as a new change; stale evidence; base advance; merge-into-clone | Round trip: clone, edit, merge back, re-run passes; no recorded change rewritten |
 | **B1 Make** | pack `targets` / `build_plan`; ordered multi-root build as a Run; owned outputs | `make --select` builds PatchWork's CLI and both native plugins in order, into owned folders |
-| **B2 Make in the UI** | multi-select build from the tree and render window; streamed Run; Allow-this-build offer | Building `core` from the IDE ends with the plugin pending and the offer shown |
+| **B2 Make in the UI** | multi-select build from the tree and render window; streamed Run; Allow-this-build offer | Building `block-graph` from the IDE ends with the plugin pending and the offer shown |
 | **L1 Launch** | owned processes; self-build restart; plugin reload | Launch the built desktop app from the IDE and stop it |
 | **R1 Modfolio remote** | after Modfolio's Source design gate: remote config, push/pull via JJ backend, clone as fork | Decided with Modfolio's gate; nothing before it |
 

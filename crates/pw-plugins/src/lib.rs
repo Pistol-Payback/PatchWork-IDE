@@ -53,8 +53,8 @@ pub enum Component {
     },
     /// Native code (ADR 0017): a library the host loads — only after the user allowed its exact
     /// bytes — which registers functions and render plugins. `library` is the path inside the
-    /// plugin without the platform's prefix and extension (`bin/core_native` →
-    /// `bin/core_native.dll`, `bin/libcore_native.so`).
+    /// plugin without the platform's prefix and extension (`bin/block_graph_native` →
+    /// `bin/block_graph_native.dll`, `bin/libblock_graph_native.so`).
     Native {
         id: String,
         title: String,
@@ -95,7 +95,8 @@ pub struct NativeComponent {
     pub library: PathBuf,
 }
 
-/// `rel` (`bin/core_native`) as this platform names a library (`bin/core_native.dll`).
+/// `rel` (`bin/block_graph_native`) as this platform names a library
+/// (`bin/block_graph_native.dll`).
 pub fn library_file(rel: &str) -> PathBuf {
     let p = Path::new(rel);
     let name = p
@@ -121,7 +122,7 @@ pub struct RegisteredProfile {
 
 /// Plugins found in `dirs` (each a folder of plugin folders), the registry their packs build
 /// and their valid render profiles: those naming the types they admit first, those that admit
-/// any ACF (`admits` empty, e.g. `core:block-graph`) last.
+/// any ACF (`admits` empty, e.g. `block-graph:block-graph`) last.
 pub struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
     pub registry: Registry,
@@ -342,29 +343,14 @@ fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<Strin
 mod tests {
     use super::*;
 
-    #[test]
-    fn default_plugins_load_cleanly() {
-        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
-            "CARGO_MANIFEST_DIR"
-        ))));
-        assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
-        assert!(loaded.plugins.len() >= 5);
-        assert!(loaded.registry.is_a("architecture.stitch", "core.abstract"));
-        let ids: Vec<_> = loaded.profiles.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "patchwork-architecture:knowledge-graph",
-                render::FALLBACK_PROFILE
-            ]
-        );
+    /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
+    fn fixture_plugins() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
     }
 
     #[test]
     fn profiles_that_admit_any_acf_come_last_and_without_one_nothing_is_the_default() {
-        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
-            "CARGO_MANIFEST_DIR"
-        ))));
+        let loaded = load(&[fixture_plugins()]);
         let generic: Vec<_> = loaded
             .profiles
             .iter()
@@ -388,23 +374,18 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_graph_admits_systems_and_falls_back_otherwise() {
-        let loaded = load(&pw_store::workspace::plugin_dirs_near(Path::new(env!(
-            "CARGO_MANIFEST_DIR"
-        ))));
+    fn a_profile_admits_its_types_and_the_generic_one_takes_the_rest() {
+        let loaded = load(&[fixture_plugins()]);
         let acf = |ty: &str| -> pw_core::acf::ConceptFile {
             serde_json::from_value(serde_json::json!({
                 "schemaVersion": 1, "blocks": [{ "id": "a", "type": ty }]
             }))
             .unwrap()
         };
-        let (_, default) = loaded.admissions(&acf("architecture.system"));
-        assert_eq!(
-            default.as_deref(),
-            Some("patchwork-architecture:knowledge-graph")
-        );
+        let (_, default) = loaded.admissions(&acf("fx.system"));
+        assert_eq!(default.as_deref(), Some("fixture-graph:graph"));
         let (list, default) = loaded.admissions(&acf("core.abstract"));
-        assert_eq!(default.as_deref(), Some(render::FALLBACK_PROFILE));
+        assert_eq!(default.as_deref(), Some("fixture-graph:any"));
         assert_eq!(list[0].admits, "none");
     }
 

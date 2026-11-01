@@ -15,11 +15,6 @@ use serde::{Deserialize, Serialize};
 /// Render plugin API the profiles in this build target (Nif Kit `RENDER_PLUGIN_API`).
 pub const RENDER_PLUGIN_API: u32 = 1;
 
-/// The generic profile (Nif Kit's `flat`): it admits any ACF, so it is chosen when no other
-/// profile does. It is plugin data like any other (the `core` plugin in PatchWork's plugins
-/// repository); without it, an ACF no profile admits is shown as plain text.
-pub const FALLBACK_PROFILE: &str = "core:block-graph";
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderProfile {

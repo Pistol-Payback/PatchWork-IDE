@@ -1,0 +1,38 @@
+{
+  "id": "graph",
+  "label": "Fixture graph",
+  "plugin": "fixture-graph@1",
+  "description": "Admits fx.system: Systems as circles, Stitches as edges, Groups as pills.",
+  "admits": [
+    "fx.system"
+  ],
+  "nodes": [
+    {
+      "type": "fx.system",
+      "shape": "circle",
+      "icon": "box",
+      "enter": "subsystems",
+      "related": [
+        "stitches",
+        "endpoints"
+      ],
+      "relatedIncoming": [
+        "systems"
+      ]
+    },
+    {
+      "type": "fx.group",
+      "shape": "pill",
+      "icon": "layers",
+      "enter": "includes",
+      "related": [
+        "includes"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "type": "fx.stitch"
+    }
+  ]
+}

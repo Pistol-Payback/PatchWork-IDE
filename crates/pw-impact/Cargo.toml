@@ -15,5 +15,4 @@ pw-index.workspace = true
 pw-isolate.workspace = true
 
 [dev-dependencies]
-pw-store.workspace = true
 pw-plugins.workspace = true

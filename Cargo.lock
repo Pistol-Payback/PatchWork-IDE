@@ -2658,8 +2658,6 @@ dependencies = [
  "pw-impact",
  "pw-index",
  "pw-isolate",
- "pw-plugin-architecture",
- "pw-plugin-core",
  "pw-plugins",
  "pw-render",
  "pw-run",
@@ -2922,8 +2920,6 @@ dependencies = [
  "libloading 0.8.9",
  "pw-core",
  "pw-plugin-abi",
- "pw-plugin-architecture",
- "pw-plugin-core",
  "pw-plugins",
  "pw-render",
  "pw-store",
@@ -2940,7 +2936,6 @@ dependencies = [
  "pw-index",
  "pw-isolate",
  "pw-plugins",
- "pw-store",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -2995,27 +2990,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "pw-plugin-architecture"
-version = "0.1.0"
-dependencies = [
- "pw-core",
- "pw-host",
- "pw-isolate",
- "pw-plugin-sdk",
- "pw-render",
- "serde_json",
-]
-
-[[package]]
-name = "pw-plugin-core"
-version = "0.1.0"
-dependencies = [
- "pw-host",
- "pw-plugin-sdk",
- "pw-render",
 ]
 
 [[package]]

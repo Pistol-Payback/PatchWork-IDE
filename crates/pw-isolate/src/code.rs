@@ -1565,6 +1565,11 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
 mod tests {
     use super::*;
 
+    /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
+    fn fixture_plugins() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+    }
+
     fn patchwork() -> (ConceptFile, Registry, Vec<SourceFile>) {
         use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1620,18 +1625,18 @@ mod tests {
                 b_paths.push(serde_json::json!(s));
             }
             serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
-                { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "endpoints": ["ep.b.write"] } },
-                { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
-                { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
+                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+                { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
+                { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "endpoints": ["ep.b.write"] } },
+                { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+                { "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
             ] })).unwrap()
         }
 
         /// Add Endpoint `id` (`symbol`) to B and to the Stitch between A and B.
         fn add_endpoint(acf: &mut ConceptFile, id: &str, symbol: &str) {
             acf.blocks.push(
-                serde_json::from_value(serde_json::json!({ "id": id, "type": "architecture.endpoint", "name": id, "fields": { "symbol": symbol } })).unwrap(),
+                serde_json::from_value(serde_json::json!({ "id": id, "type": "fx.endpoint", "name": id, "fields": { "symbol": symbol } })).unwrap(),
             );
             for (owner, label) in [("sys.b", "endpoints"), ("stitch.a.b", "endpoints")] {
                 acf.blocks
@@ -1666,10 +1671,7 @@ mod tests {
             acf: &ConceptFile,
             previous: &BTreeMap<String, Binding>,
         ) -> Membership {
-            let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-            ))
-            .registry;
+            let reg = pw_plugins::load(&[fixture_plugins()]).registry;
             let rels: Vec<String> = self.files().into_iter().map(|f| f.rel).collect();
             let facts = pw_index::rust_facts(&self.dir, &rels).unwrap();
             membership(acf, &reg, &self.files(), false, Some(&facts), previous)
@@ -1723,10 +1725,7 @@ mod tests {
             "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
         );
         let acf = Fixture::acf(None);
-        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-        ))
-        .registry;
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
         let before = pw_index::rust_facts(&fx.dir, &rels).unwrap();
         // b changes the Stitch's body; a stops calling it.

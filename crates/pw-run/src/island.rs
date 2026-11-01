@@ -337,6 +337,11 @@ mod qualification {
     //! attempted bypass must show the actual enforcement, not just a successful compilation.
     use super::*;
 
+    /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
+    fn fixture_plugins() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+    }
+
     struct Fixture {
         dir: std::path::PathBuf,
     }
@@ -369,11 +374,11 @@ mod qualification {
         w(
             "architecture.acf",
             r#"{ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "architecture.acf"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
-                { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
-                { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
-                { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
+                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "architecture.acf"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+                { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
+                { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
+                { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+                { "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
             ] }"#,
         );
         Fixture {
@@ -382,8 +387,7 @@ mod qualification {
     }
 
     fn island(fx: &Fixture, policy: &str) -> IslandRun {
-        let plugins =
-            pw_store::workspace::plugin_dirs_near(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+        let plugins = vec![fixture_plugins()];
         let mut opts = Options::new(&fx.dir, &fx.dir.join("architecture.acf"), plugins);
         opts.target_dir = fx.dir.join("target");
         let ws = pw_store::workspace::Workspace::implicit(&fx.dir);

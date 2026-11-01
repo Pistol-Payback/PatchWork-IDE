@@ -439,6 +439,11 @@ pub fn rollup(ctx: &Context, stats: &[SystemStats], dir: &Path) -> (Vec<Rollup>,
 mod tests {
     use super::*;
 
+    /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
+    fn fixture_plugins() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+    }
+
     #[test]
     fn wilson_intervals_behave_at_the_edges() {
         let (l, h) = wilson(5, 5);
@@ -467,15 +472,14 @@ mod tests {
 
     #[test]
     fn a_group_counts_each_system_it_contains_once() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         // B is in both groups, and the outer group includes the inner one as well as B.
         let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.top", "grp.outer"], "blocks": [
-            { "id": "sys.top", "type": "architecture.system", "links": { "subsystems": ["sys.a", "sys.b", "grp.inner"] } },
-            { "id": "grp.inner", "type": "architecture.group", "links": { "includes": ["sys.a", "sys.b"] } },
-            { "id": "grp.outer", "type": "architecture.group", "links": { "includes": ["grp.inner", "sys.b"] } },
-            { "id": "sys.a", "type": "architecture.system" },
-            { "id": "sys.b", "type": "architecture.system" }
+            { "id": "sys.top", "type": "fx.system", "links": { "subsystems": ["sys.a", "sys.b", "grp.inner"] } },
+            { "id": "grp.inner", "type": "fx.group", "links": { "includes": ["sys.a", "sys.b"] } },
+            { "id": "grp.outer", "type": "fx.group", "links": { "includes": ["grp.inner", "sys.b"] } },
+            { "id": "sys.a", "type": "fx.system" },
+            { "id": "sys.b", "type": "fx.system" }
         ] })).unwrap();
         let errors = |system: &str, error: u32| SystemStats {
             system: system.into(),

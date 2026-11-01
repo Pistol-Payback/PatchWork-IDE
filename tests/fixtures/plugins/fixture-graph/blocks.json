@@ -1,0 +1,214 @@
+{
+  "namespace": "fx",
+  "types": [
+    {
+      "id": "system",
+      "title": "System",
+      "description": "A declared boundary: crate, service, module, package or a purely conceptual grouping.",
+      "fields": [
+        {
+          "name": "kind",
+          "type": "string",
+          "description": "crate | service | module | package | abstract | ..."
+        },
+        {
+          "name": "summary",
+          "type": "string"
+        },
+        {
+          "name": "paths",
+          "type": "stringList",
+          "description": "Globs of code that belongs to this System."
+        },
+        {
+          "name": "packages",
+          "type": "stringList",
+          "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned System's code does not exist yet; its paths are not checked."
+        }
+      ],
+      "links": [
+        {
+          "label": "subsystems",
+          "kind": "child",
+          "targets": [
+            "fx.system",
+            "fx.group"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "Placed under"
+        },
+        {
+          "label": "owner",
+          "kind": "owner",
+          "targets": [
+            "fx.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
+        },
+        {
+          "label": "members",
+          "kind": "child",
+          "targets": [
+            "core.abstract"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "Member of"
+        },
+        {
+          "label": "endpoints",
+          "kind": "endpoint",
+          "targets": [
+            "fx.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned",
+          "incoming": "Owned by"
+        },
+        {
+          "label": "stitches",
+          "kind": "stitch",
+          "targets": [
+            "fx.stitch"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "inline": true,
+          "incoming": "Systems"
+        }
+      ]
+    },
+    {
+      "id": "group",
+      "title": "Group",
+      "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
+      "fields": [
+        {
+          "name": "summary",
+          "type": "string"
+        }
+      ],
+      "links": [
+        {
+          "label": "includes",
+          "kind": "child",
+          "targets": [
+            "fx.system",
+            "fx.group"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "In groups"
+        },
+        {
+          "label": "owner",
+          "kind": "owner",
+          "targets": [
+            "fx.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
+        }
+      ]
+    },
+    {
+      "id": "stitch",
+      "title": "Stitch",
+      "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
+      "fields": [
+        {
+          "name": "summary",
+          "type": "string"
+        },
+        {
+          "name": "contracts",
+          "type": "stringList",
+          "description": "Ids of architecture contracts on this Stitch."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned Stitch's Endpoints are not expected to exist yet."
+        }
+      ],
+      "links": [
+        {
+          "label": "systems",
+          "kind": "side",
+          "targets": [
+            "fx.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "required": true,
+          "crossing": "sides",
+          "incoming": "Stitches"
+        },
+        {
+          "label": "endpoints",
+          "kind": "reference",
+          "targets": [
+            "fx.endpoint"
+          ],
+          "role": "back",
+          "delete": "back",
+          "crossing": "via",
+          "incoming": "Used through"
+        }
+      ],
+      "concealInSimple": true
+    },
+    {
+      "id": "endpoint",
+      "title": "Endpoint",
+      "description": "A function or API in a System's code that another System reaches. Owned by the System whose code defines it; Stitches reference it.",
+      "fields": [
+        {
+          "name": "symbol",
+          "type": "string",
+          "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
+        },
+        {
+          "name": "signature",
+          "type": "string"
+        },
+        {
+          "name": "contracts",
+          "type": "stringList",
+          "description": "Ids of architecture contracts on this Endpoint."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned Endpoint's symbol is not expected to exist yet."
+        }
+      ],
+      "links": [
+        {
+          "label": "implementation",
+          "kind": "reference",
+          "targets": [
+            "core.abstract"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "incoming": "Implements"
+        }
+      ]
+    }
+  ]
+}

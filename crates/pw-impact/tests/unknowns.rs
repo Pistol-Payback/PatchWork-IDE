@@ -34,14 +34,15 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
         })
         .collect();
     let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.s"], "blocks": [
-        { "id": "sys.s", "type": "architecture.system", "name": "S", "fields": { "kind": "crate", "paths": ["**"] } }
+        { "id": "sys.s", "type": "fx.system", "name": "S", "fields": { "kind": "crate", "paths": ["**"] } }
     ] }))
     .unwrap();
     let root = dir.canonicalize().unwrap();
     let facts = pw_index::rust_facts(&root, &rels).unwrap();
-    let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-    ))
+    // PatchWork's fixture plugins: test data, never the default plugins.
+    let reg = pw_plugins::load(&[
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+    ])
     .registry;
     let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
     let input = Input {

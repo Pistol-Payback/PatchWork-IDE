@@ -12,7 +12,7 @@
           "role": "primary",
           "name": "PatchWork",
           "description": "The PatchWork repository: crates, apps, proofs, docs.",
-          "exclude": ["references", "target", "node_modules"]
+          "exclude": ["references", "target", "node_modules", "tests/fixtures"]
         }
       ]
     },

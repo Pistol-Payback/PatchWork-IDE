@@ -1014,7 +1014,7 @@ mod tests {
         };
         let s = Scene {
             profile: "p".into(),
-            plugin: "knowledge-graph@1".into(),
+            plugin: "fixture-graph@1".into(),
             focus: None,
             breadcrumb: vec![],
             outside_cut: 0,
