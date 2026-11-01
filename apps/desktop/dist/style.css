@@ -386,6 +386,12 @@ body[data-center="render"] .editor-root { display: none; }
 }
 .fn-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
 .lg-body > .fn-row { padding: 3px 12px; }
+/* An Endpoint's Details: its definition row; its Calls: one list of call sites. */
+.def-row { padding: 0 12px 4px; }
+.def-at { font-size: 12px; padding-top: 2px; }
+.call-site { padding: 4px 12px; }
+.call-site:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
+.call-site-h { display: flex; align-items: center; gap: 8px; }
 .fn-row:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .fn-name { flex: none; border: 0; padding: 0; background: transparent; font: inherit; font-weight: 600; color: inherit; }
 .fn-count { font-weight: 400; color: color-mix(in srgb, var(--color-cream) 65%, transparent); }

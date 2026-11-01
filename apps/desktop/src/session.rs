@@ -375,7 +375,6 @@ impl Session {
         let symbol = b.fields.get("symbol")?.as_str()?;
         let m = self.membership.as_ref()?;
         let root = self.roots.first()?;
-        let reg = &self.loaded.registry;
         let (status, definition) = match m.symbols.iter().find(|s| s.block == id).map(|s| &s.status)
         {
             Some(SymbolStatus::Resolved { file, line }) => {
@@ -400,25 +399,7 @@ impl Session {
             })
         };
         let (references, truncated) = match &caller {
-            Some(c) if status != "planned" => {
-                let ids: std::collections::BTreeSet<String> =
-                    pw_isolate::island(acf, reg, &[c.as_str()])
-                        .into_iter()
-                        .collect();
-                match self.facts.borrow().as_ref() {
-                    // Exact: references resolved to this item, from the caller's functions.
-                    Some(f) => {
-                        let mut sites = pw_isolate::code::call_sites(m, f, &ids, symbol);
-                        let cut = sites.len() > 30;
-                        sites.truncate(30);
-                        (sites, cut)
-                    }
-                    None => {
-                        let short = symbol.rsplit("::").next().unwrap_or(symbol);
-                        pw_isolate::code::references(m, root, &ids, short, 30)
-                    }
-                }
-            }
+            Some(c) if status != "planned" => self.call_sites(acf, symbol, c),
             _ => (vec![], false),
         };
         let (owner, caller) = (name(&owner), name(&caller));
@@ -434,6 +415,69 @@ impl Session {
             },
             root,
         ))
+    }
+
+    /// Where code `caller` (or a sub-System) owns uses `symbol`: exact resolved references with
+    /// the language pack, else lines naming it. At most 30, and whether more were cut.
+    fn call_sites(
+        &self,
+        acf: &ConceptFile,
+        symbol: &str,
+        caller: &str,
+    ) -> (Vec<pw_isolate::code::Reference>, bool) {
+        let (Some(m), Some(root)) = (self.membership.as_ref(), self.roots.first()) else {
+            return (vec![], false);
+        };
+        let ids: std::collections::BTreeSet<String> =
+            pw_isolate::island(acf, &self.loaded.registry, &[caller])
+                .into_iter()
+                .collect();
+        match self.facts.borrow().as_ref() {
+            // Exact: references resolved to this item, from the caller's functions.
+            Some(f) => {
+                let mut sites = pw_isolate::code::call_sites(m, f, &ids, symbol);
+                let cut = sites.len() > 30;
+                sites.truncate(30);
+                (sites, cut)
+            }
+            None => {
+                let short = symbol.rsplit("::").next().unwrap_or(symbol);
+                pw_isolate::code::references(m, root, &ids, short, 30)
+            }
+        }
+    }
+
+    /// Block Details for an Endpoint: its definition, as the function row that opens it, and
+    /// where that is.
+    fn definition_html(&self, acf: &ConceptFile, id: &str) -> String {
+        let Some(b) = acf
+            .blocks
+            .iter()
+            .find(|b| b.id == id && b.fields.contains_key("symbol"))
+        else {
+            return String::new();
+        };
+        let Some(root) = self.roots.first() else {
+            return String::new();
+        };
+        let root = pw_run::plain(root);
+        let row = self.endpoint_row(b, String::new());
+        let at = row
+            .definition
+            .as_ref()
+            .map(|(file, line)| {
+                pw_ui::code_nav::location(&root, file, Some(*line), &format!("{file}:{line}"))
+            })
+            .unwrap_or_default();
+        format!(
+            r#"<div class="sec"><div class="sec-h">Definition</div><div class="def-row">{}{}</div></div>"#,
+            pw_ui::code_nav::function_row(&root, &row),
+            if at.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<div class="def-at">{at}</div>"#)
+            }
+        )
     }
 
     /// The System that owns item `id` (an Endpoint): a crossing side holding it through a
@@ -485,15 +529,24 @@ impl Session {
                         .collect(),
                 })
                 .collect()
-        } else if b.fields.contains_key("symbol") {
-            dirs.iter()
+        } else if let Some(symbol) = b.fields.get("symbol").and_then(|v| v.as_str()) {
+            // An Endpoint: every place it is called (its Stitches are in Connections).
+            let root = pw_run::plain(self.roots.first()?);
+            let used: Vec<(&String, &String, &String)> = dirs
+                .iter()
                 .filter(|(_, _, _, via)| via.iter().any(|e| e == id))
-                .map(|(_, p, c, _)| pw_ui::code_nav::Direction {
-                    from: name(c),
-                    to: name(p),
-                    entries: vec![entry(id, c)],
+                .map(|(s, p, c, _)| (s, p, c))
+                .collect();
+            let planned = b.fields.get("status").and_then(|v| v.as_str()) == Some("planned");
+            let callers: Vec<(String, Vec<pw_isolate::code::Reference>, bool)> = used
+                .iter()
+                .filter(|_| !planned)
+                .map(|(_, _, c)| {
+                    let (refs, cut) = self.call_sites(acf, symbol, c);
+                    (name(c), refs, cut)
                 })
-                .collect()
+                .collect();
+            return Some(pw_ui::code_nav::endpoint_calls(&root, &callers));
         } else {
             return None;
         };
@@ -600,15 +653,19 @@ impl Session {
             .collect()
     }
 
-    /// Block Details for a selected Stitch or Endpoint: per direction it is used in (`A → B`),
-    /// whether that is blocked for isolated testing, and the control that toggles it — the
-    /// session's `block` policy on the direction (a Stitch) or on that one Endpoint in it.
+    /// Block Details for a selected Stitch: per direction (`A → B`), whether it is blocked for
+    /// isolated testing, and the control that toggles it — the session's `block` policy on that
+    /// direction.
     fn testing_html(&self, acf: &ConceptFile, id: &str) -> String {
         let reg = &self.loaded.registry;
         let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
             return String::new();
         };
-        let is_stitch = reg.crossing(&b.ty).is_some();
+        // Only a Stitch offers it here: one Endpoint is blocked from its row inside a Stitch
+        // (Connections), not from the Endpoint itself.
+        if reg.crossing(&b.ty).is_none() {
+            return String::new();
+        }
         let name = |i: &str| {
             acf.blocks
                 .iter()
@@ -616,18 +673,11 @@ impl Session {
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
-        // (key, from, to) per direction this block takes part in.
+        // (key, from, to) per direction of this Stitch.
         let rows: Vec<(String, String, String)> = pw_isolate::crossings(acf, reg)
             .into_iter()
-            .filter_map(|(s, p, c, via)| {
-                if is_stitch && s == id {
-                    Some((pw_isolate::direction_key(&s, &c), c, p))
-                } else if !is_stitch && via.iter().any(|e| e == id) {
-                    Some((pw_isolate::item_key(&s, &c, id), c, p))
-                } else {
-                    None
-                }
-            })
+            .filter(|(s, _, _, _)| s == id)
+            .map(|(s, p, c, _)| (pw_isolate::direction_key(&s, &c), c, p))
             .collect();
         if rows.is_empty() {
             return String::new();
@@ -2748,7 +2798,12 @@ impl Session {
                     .as_deref()
                     .map(|id| self.context_html(id))
                     .unwrap_or_default();
-                let actions = context + &testing;
+                let definition = d
+                    .selected
+                    .as_deref()
+                    .map(|id| self.definition_html(&d.acf, id))
+                    .unwrap_or_default();
+                let actions = definition + &context + &testing;
                 let (bodies, row_actions, titles) = d
                     .selected
                     .as_deref()
@@ -2909,10 +2964,31 @@ mod tests {
         let p = s.open_location(&def, Some(12));
         assert_eq!(s.code_tabs.len(), 1);
         assert!(p["@editor"].contains(r#""line":12"#));
-        // A planned Endpoint has no definition to view, wherever it is called from.
+        // An Endpoint's Calls: one list of call sites (its Stitches are in Connections).
+        let p = s.select("ep.isolate.plan");
+        assert_eq!(s.details_tab, Tab::Calls);
+        let d = &p["details"];
+        assert!(!d.contains(">Stitches<"), "{d}");
+        assert!(d.contains(">Callers<") && d.contains("apps/cli/src/main.rs:"));
+        assert!(d.contains(r#"<span class="rel-tag">CLI</span>"#));
+        assert!(
+            !d.contains("View Definition"),
+            "the definition is in Details"
+        );
+        // Its definition is in Details: the function row, and where it is.
+        let p = s.set_details_tab(Tab::Details);
+        let d = &p["details"];
+        assert!(
+            d.contains(">Definition<") && d.contains("fn-name fn-def"),
+            "{d}"
+        );
+        assert!(d.contains("crates/pw-isolate/src/lib.rs:"));
+        // A planned Endpoint: its Stitches, no calls, and nothing to open.
         let p = s.select("ep.index.query");
         assert_eq!(s.details_tab, Tab::Calls);
-        assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
+        assert!(p["details"].contains("No calls found."));
+        let p = s.set_details_tab(Tab::Details);
+        assert!(p["details"].contains(">Definition<") && p["details"].contains("Planned"));
     }
 
     #[test]
@@ -3616,10 +3692,11 @@ mod tests {
         assert!(s.blocked_keys().contains(&key));
         s.set_policy(&key, "pass").unwrap();
         assert!(s.blocked_keys().is_empty());
-        // An Endpoint can be blocked on its own, within one direction.
+        // An Endpoint's own Details has no blocking: one function is blocked from its row in a
+        // Stitch (Connections' hover action).
         s.select("ep.index.rust-facts");
         let p = s.set_details_tab(Tab::Details);
-        assert!(p["details"].contains(">Block Isolation → Code Graph Indexer<"));
+        assert!(!p["details"].contains("Isolated testing"));
         // Systems have no such control.
         assert!(!s.select("sys.core")["details"].contains("Isolated testing"));
         // A direction into an External System stays real: a note, no button, and no block.

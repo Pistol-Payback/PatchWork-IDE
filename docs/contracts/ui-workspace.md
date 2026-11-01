@@ -140,8 +140,9 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - Selecting a Stitch shows **Isolated testing** in Block Details with one **Block A → B** /
   **Unblock A → B** per direction it has (ADR 0013): "block A from calling B". It sets the
   Isolation panel session's `block` policy on that direction (key `<stitch>@<A>`; saved with the
-  session; Run session saves first). Selecting an Endpoint offers the same per direction it is
-  used in, for that one Endpoint (key `…#<endpoint>`, overriding its direction's policy).
+  session; Run session saves first). One Endpoint is blocked from its row inside an opened Stitch
+  in a System's Connections (hover action; key `…#<endpoint>`, overriding its direction's
+  policy); an Endpoint's own Details has no blocking.
 - In a session run's isolated build of A, the blocked Endpoints of B are not compiled into the
   island: a stand-in fails at once, the rest of the package builds, and tests that reach it are
   set aside (reported as "Blocked Stitch reached"), not counted as failures.
@@ -297,7 +298,11 @@ Nif Kit's shared inspector. Its tab row is the panel's header and stays pinned a
 while the body scrolls (no title bar; the Concept Tree's
 search row is likewise its header):
 
-- **Calls** — a Stitch's calls in code (View Definition); a selected Stitch opens on it.
+- **Calls** — a selected Stitch or Endpoint opens on it. A Stitch: its functions per direction
+  with their definitions and call sites. An Endpoint: one **Callers** list of every place it is
+  called (the Stitches that reference it are in Connections), each line linking to the file at
+  that line and tagged with the calling System. An Endpoint's definition is in its **Details**
+  (the function row, and `file:line`).
 - **Details** (default) — the block itself: *Identity* (name, type, id); the actions the app
   offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this level* Expand /
   Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —

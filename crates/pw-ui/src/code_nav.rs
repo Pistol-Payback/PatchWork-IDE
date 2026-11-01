@@ -181,6 +181,37 @@ pub fn function_row(root: &Path, r: &EndpointRow) -> String {
     )
 }
 
+/// The Calls tab of an Endpoint: every place it is called, one list across its callers (each
+/// line tagged with the calling System, linking to the file at that line). The Stitches that
+/// reference it are in Connections.
+pub fn endpoint_calls(root: &Path, callers: &[(String, Vec<Reference>, bool)]) -> String {
+    let mut html = String::new();
+    let total: usize = callers.iter().map(|(_, r, _)| r.len()).sum();
+    let cut = callers.iter().any(|(_, _, t)| *t);
+    let sites: String = callers
+        .iter()
+        .flat_map(|(who, refs, _)| refs.iter().map(move |r| (who, r)))
+        .map(|(who, r)| {
+            format!(
+                r#"<div class="call-site"><div class="call-site-h">{}<span class="rel-tag">{}</span></div><div class="code-line mono">{}</div></div>"#,
+                location(root, &r.file, Some(r.line), &format!("{}:{}", r.file, r.line)),
+                esc(who),
+                esc(&r.text)
+            )
+        })
+        .collect();
+    html.push_str(&format!(
+        r#"<div class="sec"><div class="sec-h">Callers<span class="sec-n">{total}{}</span></div>{}</div>"#,
+        if cut { "+" } else { "" },
+        if sites.is_empty() {
+            r#"<div class="rel-row"><span class="none">No calls found.</span></div>"#.to_owned()
+        } else {
+            sites
+        }
+    ));
+    html
+}
+
 /// The function's own name from its declaration (`load`), else its Endpoint name.
 fn display_name(r: &EndpointRow) -> String {
     r.signature
