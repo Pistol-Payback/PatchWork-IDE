@@ -313,12 +313,13 @@ body[data-center="render"] .editor-root { display: none; }
 
 /* Connections, ported from Nif Kit's details panel (groupedTree.css `nk-links__*`, lists.css
    `nk-list-row`, workspace.css `nk-extra-data__*`): group titles, list rows, and inline entries
-   (Extra Data cards) with a leading icon, a chevron and `Name · Type`. */
+   (Extra Data cards) with a chevron and `Title · Type`. Spacing is PatchWork's own, tighter
+   than Nif Kit's. */
 .lg { border-top: 1px solid color-mix(in srgb, var(--color-cream) 10%, transparent); }
 .lg:first-child { border-top: 0; }
 .lg-head {
-  display: flex; align-items: center; gap: 0.5rem; min-height: 1.875rem; padding: 0.125rem 0.5rem;
-  color: var(--color-cream); font-size: 0.75rem; font-weight: 600;
+  display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px 0 8px;
+  color: var(--color-cream); font-size: 12px; font-weight: 700;
 }
 .lg-head:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .lg.open > .lg-head { border-bottom: 1px solid color-mix(in srgb, var(--color-cream) 8%, transparent); }
@@ -340,15 +341,13 @@ body[data-center="render"] .editor-root { display: none; }
 .lg-head:hover > .lg-filter, .lg-filter:focus, .lg-filter:not(:placeholder-shown) { opacity: 1; }
 .lg-body { padding: 0; }
 .lg-body > .rel-row {
-  display: flex; flex-direction: column; justify-content: center; min-height: 1.75rem;
-  padding: 0.125rem 0.5rem;
+  display: flex; flex-direction: column; justify-content: center; padding: 3px 12px;
 }
 .lg-body > .rel-row:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .inline-entry { min-width: 0; border-top: 1px solid color-mix(in srgb, var(--color-cream) 14%, transparent); }
 .lg-body > .inline-entry:first-child { border-top: 0; }
 .inline-head {
-  display: flex; align-items: center; gap: 0.375rem; min-height: 2.75rem; padding: 0.375rem 0.5rem;
-  cursor: pointer;
+  display: flex; align-items: center; gap: 6px; padding: 5px 12px 5px 10px; cursor: pointer;
 }
 .inline-head:hover, .inline-entry.open > .inline-head {
   background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%);
@@ -360,7 +359,7 @@ body[data-center="render"] .editor-root { display: none; }
 .inline-name:hover { text-decoration: underline; }
 .inline-type { color: color-mix(in srgb, var(--color-cream) 70%, transparent); }
 .inline-actions { display: inline-flex; flex: none; }
-.inline-body { padding: 0.375rem 0.5rem 0.5rem; min-width: 0; }
+.inline-body { padding: 2px 12px 8px 28px; min-width: 0; }
 .inline-id, .inline-values { display: grid; grid-template-columns: 2.5rem 1fr; gap: 0.5rem; align-items: center; padding: 0.25rem 0; }
 .inline-id span, .inline-values > span { color: var(--text-dim); }
 .inline-id-input {
@@ -372,10 +371,10 @@ body[data-center="render"] .editor-root { display: none; }
 .inline-value { padding: 1px 0; word-break: break-word; }
 /* A Stitch's functions: a plain list (Nif Kit `nk-links__list`), names linking to definitions. */
 .fn-dir {
-  display: flex; align-items: center; gap: 0.375rem; min-height: 1.75rem; padding: 0.25rem 0.5rem 0;
-  color: var(--color-cream); font-size: 0.75rem; font-weight: 600;
+  display: flex; align-items: center; gap: 6px; padding: 8px 0 2px;
+  color: var(--color-cream); font-size: 12px; font-weight: 700;
 }
-.fn-row { display: flex; align-items: center; gap: 0.5rem; min-height: 1.75rem; padding: 0 0.5rem; min-width: 0; font-size: 0.8rem; }
+.fn-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
 .fn-row:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .fn-name { flex: none; border: 0; padding: 0; background: transparent; font: inherit; font-weight: 600; color: inherit; }
 .fn-count { font-weight: 400; color: color-mix(in srgb, var(--color-cream) 65%, transparent); }
@@ -391,8 +390,8 @@ body[data-center="render"] .editor-root { display: none; }
 /* Nif Kit's hover row actions (its trash cans): red, shown on row hover; a blocked row keeps
    its action visible on a red tint. Geometry is reserved so hover never shifts the row. */
 .row-action {
-  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.75rem;
-  height: 1.75rem; margin-left: auto; border: 0; border-radius: 4px; background: transparent;
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px;
+  height: 24px; margin-left: auto; border: 0; border-radius: 4px; background: transparent;
   color: var(--color-red); cursor: pointer; opacity: 0;
 }
 .inline-head:hover .row-action, .fn-row:hover .row-action, .fn-dir:hover .row-action,
