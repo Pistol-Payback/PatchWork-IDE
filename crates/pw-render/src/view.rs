@@ -113,6 +113,19 @@ pub fn node_radius(cam: Camera) -> f32 {
     (28.0 * cam.scale).clamp(6.0, 26.0)
 }
 
+/// Leaf nodes (nothing to enter) are drawn this much smaller than containers.
+pub const LEAF_SCALE: f32 = 0.68;
+
+/// The radius of node `n` at `cam`: containers full size, leaves smaller.
+pub fn radius_of(n: &crate::scene::SceneNode, cam: Camera) -> f32 {
+    let r = node_radius(cam);
+    if n.enterable {
+        r
+    } else {
+        r * LEAF_SCALE
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
     /// Index into `scene.nodes`.
@@ -135,7 +148,13 @@ fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// What is under surface pixel `px`: nodes (nearest), then edges (within 6 px).
 pub fn hit_test(scene: &Scene, positions: &[Point], cam: Camera, px: [f32; 2]) -> Option<Hit> {
-    let r = node_radius(cam) + 2.0;
+    let r = |i: usize| {
+        scene
+            .nodes
+            .get(i)
+            .map_or(node_radius(cam), |n| radius_of(n, cam))
+            + 2.0
+    };
     let node = positions
         .iter()
         .enumerate()
@@ -143,7 +162,7 @@ pub fn hit_test(scene: &Scene, positions: &[Point], cam: Camera, px: [f32; 2]) -
             let s = cam.to_screen(*p);
             (i, (s[0] - px[0]).powi(2) + (s[1] - px[1]).powi(2))
         })
-        .filter(|&(_, d2)| d2 <= r * r)
+        .filter(|&(i, d2)| d2 <= r(i) * r(i))
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((i, _)) = node {
         return Some(Hit::Node(i));
@@ -176,7 +195,8 @@ pub struct Prim {
     pub color: [f32; 4],
     /// Circle: radius px. Line: width px. Rect: unused.
     pub size: f32,
-    /// 0 circle, 1 line, 2 screen rect (`a` = min corner px, `b` = max corner px).
+    /// 0 circle, 1 line, 2 screen rect (`a` = min corner px, `b` = max corner px), 3 arrowhead
+    /// (`a` = base centre, `b` = tip, `size` = half-width px).
     pub kind: u32,
     pub _pad: [u32; 2],
 }
@@ -189,6 +209,17 @@ impl Prim {
             color,
             size: r,
             kind: 0,
+            _pad: [0; 2],
+        }
+    }
+    /// A filled arrowhead from `base` (centre of its back) to `tip`, `half` px wide each side.
+    fn arrow(base: Point, tip: Point, half: f32, color: [f32; 4]) -> Prim {
+        Prim {
+            a: [base.x, base.y],
+            b: [tip.x, tip.y],
+            color,
+            size: half,
+            kind: 3,
             _pad: [0; 2],
         }
     }
@@ -254,7 +285,16 @@ pub enum Pulse {
 pub struct ActivityView {
     pub nodes: std::collections::HashMap<String, (f32, Pulse)>,
     pub blocks: std::collections::HashMap<String, (f32, Pulse)>,
+    /// Blast radius: nodes and Stitch blocks the change could affect (callers elsewhere), as
+    /// (age, delay) seconds: the change ripples outward one call step per [`RIPPLE_STEP`].
+    pub reach_nodes: std::collections::HashMap<String, (f32, f32)>,
+    pub reach_blocks: std::collections::HashMap<String, (f32, f32)>,
 }
+
+/// Seconds a ripple takes to cross one call step (a Stitch) of the blast radius.
+pub const RIPPLE_STEP: f32 = 0.35;
+/// Seconds a pulse takes to fill a node from its centre.
+const FILL_SECONDS: f32 = 0.5;
 
 /// A block's run status as the window shows it (its subtree's roll-up).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +321,8 @@ pub mod palette {
     pub const CREAM: [f32; 4] = [0.910, 0.847, 0.765, 1.0];
     pub const BLUE: [f32; 4] = [0.482, 0.729, 0.941, 1.0];
     pub const YELLOW: [f32; 4] = [0.969, 0.816, 0.427, 1.0];
+    /// Warnings (status icon and count).
+    pub const ORANGE: [f32; 4] = [1.0, 0.6, 0.22, 1.0];
     pub const CHARCOAL: [f32; 4] = [0.161, 0.161, 0.180, 1.0];
     pub const EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.32];
     /// Inbound crossings (entry points): Nif Kit green.
@@ -296,10 +338,11 @@ pub mod palette {
 /// Direction flow: chevrons every `FLOW_GAP` px, moving at `FLOW_SPEED` px/s.
 const FLOW_GAP: f32 = 34.0;
 const FLOW_SPEED: f32 = 26.0;
-const CHEVRON: f32 = 3.5;
-/// Chevron stroke (px) and opacity: a hint of direction, quieter than the edge itself.
-const FLOW_WIDTH: f32 = 1.25;
-const FLOW_ALPHA: f32 = 0.55;
+/// Arrowhead length and half-width (px) of the flow, and its opacity: a hint of direction,
+/// quieter than the edge itself.
+const ARROW_LEN: f32 = 7.0;
+const ARROW_HALF: f32 = 3.5;
+const FLOW_ALPHA: f32 = 0.6;
 const FLOW_MAX: usize = 256;
 
 /// Chevrons sliding from screen point `from` to `to` between the two nodes' rims (`rim` px),
@@ -307,15 +350,15 @@ const FLOW_MAX: usize = 256;
 fn flow(
     from: [f32; 2],
     to: [f32; 2],
-    rim: f32,
+    rims: (f32, f32),
     time: f32,
     color: [f32; 4],
     cam: Camera,
 ) -> Vec<Prim> {
     let d = [to[0] - from[0], to[1] - from[1]];
     let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-    let (start, end) = (rim + CHEVRON + 2.0, len - rim - 4.0);
-    if end - start < CHEVRON {
+    let (start, end) = (rims.0 + ARROW_LEN + 2.0, len - rims.1 - 4.0);
+    if end - start < ARROW_LEN {
         return vec![];
     }
     let u = [d[0] / len, d[1] / len];
@@ -328,11 +371,13 @@ fn flow(
     };
     let mut out = Vec::new();
     let mut s = start + (time * FLOW_SPEED).rem_euclid(FLOW_GAP);
-    while s < end && out.len() < FLOW_MAX * 2 {
-        let tip = at(s, 0.0, 0.0);
-        for side in [CHEVRON, -CHEVRON] {
-            out.push(Prim::line(at(s, side, CHEVRON), tip, FLOW_WIDTH, color));
-        }
+    while s < end && out.len() < FLOW_MAX {
+        out.push(Prim::arrow(
+            at(s, 0.0, ARROW_LEN),
+            at(s, 0.0, 0.0),
+            ARROW_HALF,
+            color,
+        ));
         s += FLOW_GAP;
     }
     out
@@ -348,7 +393,7 @@ pub fn frame(
     use palette::*;
     let mut prims = Vec::with_capacity(scene.edges.len() * 2 + scene.nodes.len() * 2 + 32);
     let mut labels = Vec::new();
-    let r = node_radius(cam);
+    let rim = |i: usize| radius_of(&scene.nodes[i], cam);
     let index = |id: &str| scene.nodes.iter().position(|n| n.id == id);
     for (k, e) in scene.edges.iter().enumerate() {
         let (Some(a), Some(b)) = (index(&e.from), index(&e.to)) else {
@@ -386,25 +431,50 @@ pub fn frame(
         };
         let (p, q) = (positions[a], positions[b]);
         prims.push(Prim::line(p, q, width, color));
-        // Live activity on a Stitch this edge carries: a bright pulse, then a fading glow.
-        if let Some((age, kind)) = hl.activity.and_then(|v| {
-            e.blocks
+        // Live activity on a Stitch this edge carries — touched by the change (delay 0) or in its
+        // blast radius (delayed by call distance): a wave runs from the owner end to the caller
+        // end, then the edge keeps a fading glow.
+        let lit = hl.activity.and_then(|v| {
+            let direct = e
+                .blocks
                 .iter()
                 .filter_map(|x| v.blocks.get(x))
-                .copied()
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        }) {
+                .map(|&(age, kind)| (age, 0.0, kind, 1.0f32));
+            let reach = e
+                .blocks
+                .iter()
+                .filter_map(|x| v.reach_blocks.get(x))
+                .map(|&(age, delay)| (age, delay, Pulse::Change, 0.6f32));
+            direct
+                .chain(reach)
+                .min_by(|a, b| (a.0 - a.1).total_cmp(&(b.0 - b.1)))
+        });
+        if let Some((age, delay, kind, strength)) = lit.filter(|l| l.0 >= l.1) {
             let c = if kind == Pulse::Boundary {
                 BOUNDARY
             } else {
                 CHANGE
             };
-            let alpha = if age < PULSE_SECONDS {
-                0.9 * (1.0 - age / PULSE_SECONDS) + 0.25
-            } else {
-                0.25 * (1.0 - age / HEAT_SECONDS).max(0.0)
-            };
-            prims.push(Prim::line(p, q, width + 1.5, [c[0], c[1], c[2], alpha]));
+            let heat = 0.28 * strength * (1.0 - age / HEAT_SECONDS).max(0.0);
+            if heat > 0.0 {
+                prims.push(Prim::line(p, q, width + 1.5, [c[0], c[1], c[2], heat]));
+            }
+            let k = (age - delay) / RIPPLE_STEP;
+            if (0.0..=1.0).contains(&k) {
+                let at = |f: f32| Point {
+                    x: q.x + (p.x - q.x) * f,
+                    y: q.y + (p.y - q.y) * f,
+                };
+                let a = strength * (1.0 - 0.4 * k);
+                prims.push(Prim::line(
+                    at((k - 0.15).max(0.0)),
+                    at(k),
+                    width + 2.5,
+                    [c[0], c[1], c[2], 0.5 * a],
+                ));
+                prims.push(Prim::circle(at(k), 7.0, [c[0], c[1], c[2], 0.35 * a]));
+                prims.push(Prim::circle(at(k), 3.5, [c[0], c[1], c[2], 0.95 * a]));
+            }
         }
         // Direction marker just outside the target node.
         let (sp, sq) = (cam.to_screen(p), cam.to_screen(q));
@@ -419,7 +489,7 @@ pub fn frame(
             prims.extend(flow(
                 sp,
                 sq,
-                r,
+                (rim(a), rim(b)),
                 hl.time,
                 [color[0], color[1], color[2], FLOW_ALPHA],
                 cam,
@@ -428,12 +498,19 @@ pub fn frame(
         let len = ((sq[0] - sp[0]).powi(2) + (sq[1] - sp[1]).powi(2))
             .sqrt()
             .max(1.0);
-        let t = (1.0 - (r + 6.0) / len).clamp(0.0, 1.0);
-        let m = Point {
-            x: p.x + (q.x - p.x) * t,
-            y: p.y + (q.y - p.y) * t,
+        let along = |px: f32| {
+            let t = (1.0 - px / len).clamp(0.0, 1.0);
+            Point {
+                x: p.x + (q.x - p.x) * t,
+                y: p.y + (q.y - p.y) * t,
+            }
         };
-        prims.push(Prim::circle(m, 3.5, [color[0], color[1], color[2], 1.0]));
+        prims.push(Prim::arrow(
+            along(rim(b) + 4.0 + 9.0),
+            along(rim(b) + 4.0),
+            4.5,
+            [color[0], color[1], color[2], 1.0],
+        ));
         if e.blocks.len() > 1 {
             let mid = cam.to_screen(Point {
                 x: (p.x + q.x) / 2.0,
@@ -450,6 +527,7 @@ pub fn frame(
     }
     for (i, n) in scene.nodes.iter().enumerate() {
         let p = positions[i];
+        let r = radius_of(n, cam);
         let selected = hl.selected == Some(n.id.as_str()) || hl.multi.contains(&n.id);
         let hovered = hl.hovered == Some(&Hit::Node(i));
         // Outside neighbours (context of an entered level) and blocks outside the island fade.
@@ -461,25 +539,6 @@ pub fn frame(
                 c
             }
         };
-        // Live activity: an expanding ring while it pulses, then a faint ring that fades.
-        if let Some(&(age, kind)) = hl.activity.and_then(|v| v.nodes.get(&n.id)) {
-            let c = if kind == Pulse::Boundary {
-                BOUNDARY
-            } else {
-                CHANGE
-            };
-            if age < PULSE_SECONDS {
-                let k = age / PULSE_SECONDS;
-                prims.push(Prim::circle(
-                    p,
-                    r + 4.0 + 16.0 * k,
-                    [c[0], c[1], c[2], 0.55 * (1.0 - k)],
-                ));
-            }
-            let heat = 0.45 * (1.0 - age / HEAT_SECONDS).max(0.0);
-            prims.push(Prim::circle(p, r + 4.0, [c[0], c[1], c[2], heat]));
-            prims.push(Prim::circle(p, r + 2.5, [0.0, 0.0, 0.0, heat.min(1.0)]));
-        }
         let status = hl.status.and_then(|s| s.get(&n.id)).copied();
         // Stale evidence keeps its colour's hint but greys most of it out.
         let stale = hl.stale.is_some_and(|s| s.contains(&n.id));
@@ -496,23 +555,6 @@ pub fn frame(
                 c
             }
         };
-        match status {
-            Some(Status::Error(_)) | Some(Status::Warning(_)) => {
-                let c = grey(if matches!(status, Some(Status::Error(_))) {
-                    RED
-                } else {
-                    YELLOW
-                });
-                prims.push(Prim::circle(p, r + 10.0, fade([c[0], c[1], c[2], 0.28])));
-                prims.push(Prim::circle(p, r + 7.0, fade(c)));
-                prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
-            }
-            Some(Status::Ok) => {
-                prims.push(Prim::circle(p, r + 6.0, fade(grey(GREEN))));
-                prims.push(Prim::circle(p, r + 5.0, [0.0, 0.0, 0.0, 1.0]));
-            }
-            None => {}
-        }
         if n.enterable {
             prims.push(Prim::circle(
                 p,
@@ -529,7 +571,70 @@ pub fn frame(
             BLUE
         };
         prims.push(Prim::circle(p, r, fade(fill)));
+        // Live activity: the node fills with the change's colour from its centre, then keeps a
+        // tint that fades; nodes in the blast radius do the same, fainter, once the ripple
+        // reaches them.
+        let lit = hl.activity.and_then(|v| match v.nodes.get(&n.id) {
+            Some(&(age, kind)) => Some((age, age, kind, 1.0f32)),
+            None => v
+                .reach_nodes
+                .get(&n.id)
+                .filter(|(age, delay)| age >= delay)
+                .map(|&(age, delay)| (age, age - delay, Pulse::Change, 0.6f32)),
+        });
+        if let Some((age, since, kind, strength)) = lit {
+            let c = if kind == Pulse::Boundary {
+                BOUNDARY
+            } else {
+                CHANGE
+            };
+            let tint = 0.55 * strength * (1.0 - age / HEAT_SECONDS).max(0.0);
+            if tint > 0.0 {
+                prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], tint])));
+            }
+            if since < FILL_SECONDS {
+                let k = since / FILL_SECONDS;
+                prims.push(Prim::circle(
+                    p,
+                    r * k,
+                    fade([c[0], c[1], c[2], 0.95 * strength]),
+                ));
+            } else if since < PULSE_SECONDS {
+                let k = (since - FILL_SECONDS) / (PULSE_SECONDS - FILL_SECONDS);
+                let a = 0.95 * strength * (1.0 - k);
+                prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], a])));
+            }
+        }
         let s = cam.to_screen(p);
+        // Run status as an icon in the bubble: a warning triangle (orange: warnings, red:
+        // errors) or a tick (evidence, no problems); greyed when stale.
+        let h = r * 1.1;
+        let at = |dx: f32, dy: f32| cam.to_world([s[0] + dx * h, s[1] + dy * h]);
+        let ink = fade([0.07, 0.07, 0.09, 1.0]);
+        match status {
+            Some(Status::Error(_)) | Some(Status::Warning(_)) => {
+                let c = grey(if matches!(status, Some(Status::Error(_))) {
+                    RED
+                } else {
+                    ORANGE
+                });
+                prims.push(Prim::arrow(at(0.0, 0.42), at(0.0, -0.5), h * 0.55, fade(c)));
+                prims.push(Prim::line(
+                    at(0.0, -0.22),
+                    at(0.0, 0.13),
+                    (h * 0.13).max(1.5),
+                    ink,
+                ));
+                prims.push(Prim::circle(at(0.0, 0.28), (h * 0.075).max(1.0), ink));
+            }
+            Some(Status::Ok) => {
+                let c = fade(grey(GREEN));
+                let w = (h * 0.14).max(1.5);
+                prims.push(Prim::line(at(-0.3, 0.0), at(-0.08, 0.22), w, c));
+                prims.push(Prim::line(at(-0.08, 0.22), at(0.32, -0.22), w, c));
+            }
+            None => {}
+        }
         labels.push(Label {
             text: n.label.clone(),
             pos: [s[0], s[1] + r + 6.0],
@@ -547,7 +652,7 @@ pub fn frame(
             }
             Some(Status::Warning(n)) => Some((
                 format!("{n} warning{}", if n == 1 { "" } else { "s" }),
-                YELLOW,
+                ORANGE,
             )),
             _ => None,
         };
@@ -641,12 +746,12 @@ mod tests {
     fn hovered_or_selected_edges_flow_from_caller_to_owner_unless_two_way() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
-        // Chevron wings are the only FLOW_WIDTH lines (edges are 1.5, 2.5 or 3 px).
+        // Flow arrowheads are the arrowheads of ARROW_HALF (the end marker is wider).
         let chevrons = |s: &Scene, hl: &Highlight| -> Vec<Prim> {
             frame(s, &pos, cam, hl)
                 .0
                 .into_iter()
-                .filter(|p| p.kind == 1 && p.size == FLOW_WIDTH)
+                .filter(|p| p.kind == 3 && p.size == ARROW_HALF)
                 .collect()
         };
         let hover = Hit::Edge(0);
@@ -656,14 +761,9 @@ mod tests {
             ..Highlight::default()
         };
         let flowing = chevrons(&s, &at(0.0));
-        assert!(
-            flowing.len() >= 4 && flowing.len() % 2 == 0,
-            "pairs of wings"
-        );
-        // Each chevron points from a (left) towards b (right): the tip is right of the wings.
-        for w in flowing.chunks(2) {
-            assert!(w.iter().all(|l| l.b[0] > l.a[0]), "{w:?}");
-        }
+        assert!(flowing.len() >= 2, "arrowheads along the edge");
+        // Each arrowhead points from a (left) towards b (right): its tip is right of its base.
+        assert!(flowing.iter().all(|a| a.b[0] > a.a[0]), "{flowing:?}");
         let selected = Highlight {
             selected: Some("s2"),
             ..Highlight::default()
@@ -702,6 +802,44 @@ mod tests {
             link: None,
         });
         assert!(chevrons(&both, &at(0.0)).is_empty());
+    }
+
+    #[test]
+    fn status_shows_as_an_icon_in_the_bubble_and_leaves_are_smaller() {
+        let (mut s, pos) = scene();
+        s.nodes[0].enterable = true;
+        let cam = camera(REGION, &pos, ViewState::default());
+        let mut status = StatusView::new();
+        status.insert("a".into(), Status::Error(1));
+        status.insert("b".into(), Status::Warning(2));
+        let hl = Highlight {
+            status: Some(&status),
+            ..Highlight::default()
+        };
+        let (prims, _) = frame(&s, &pos, cam, &hl);
+        let triangle = |c: [f32; 4]| prims.iter().find(|p| p.kind == 3 && p.color == c);
+        let red = triangle(palette::RED).expect("a red warning icon on a");
+        let orange = triangle(palette::ORANGE).expect("an orange warning icon on b");
+        // Centred in their bubbles: the icon's axis runs through the node's centre.
+        assert!((red.a[0] - pos[0].x).abs() < 0.01 && (orange.a[0] - pos[1].x).abs() < 0.01);
+        // No status rings: nothing red is a circle larger than the node.
+        let r = node_radius(cam);
+        assert!(!prims
+            .iter()
+            .any(|p| p.kind == 0 && p.color == palette::RED && p.size > r));
+        // a contains something (full size); b is a leaf (smaller).
+        assert!((radius_of(&s.nodes[1], cam) - r * LEAF_SCALE).abs() < 0.01);
+        assert_eq!(radius_of(&s.nodes[0], cam), r);
+        let b = cam.to_screen(pos[1]);
+        assert_eq!(
+            hit_test(&s, &pos, cam, [b[0] + r * 0.9, b[1]]),
+            None,
+            "outside the leaf"
+        );
+        assert_eq!(
+            hit_test(&s, &pos, cam, [b[0] + r * 0.5, b[1]]),
+            Some(Hit::Node(1))
+        );
     }
 
     #[test]
@@ -765,6 +903,66 @@ mod tests {
             0,
             "faded out"
         );
+        // The blast radius rings what the change could affect, more faintly.
+        let mut v = ActivityView::default();
+        v.reach_nodes.insert("b".into(), (0.5, 0.0));
+        let hl = Highlight {
+            activity: Some(&v),
+            ..Highlight::default()
+        };
+        let ring = frame(&s, &pos, cam, &hl)
+            .0
+            .into_iter()
+            .find(|p| p.color[..3] == palette::CHANGE[..3])
+            .expect("a ring on b");
+        assert!(ring.color[3] < 0.45 && ring.a == [pos[1].x, pos[1].y]);
+    }
+
+    #[test]
+    fn the_blast_radius_ripples_from_the_owner_end_then_fills_the_caller() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        // The edge runs a (caller) → b (owner); the change is in b, a is one step away.
+        let at = |age: f32| {
+            let mut v = ActivityView::default();
+            v.nodes.insert("b".into(), (age, Pulse::Change));
+            v.reach_blocks.insert("s1".into(), (age, 0.0));
+            v.reach_nodes.insert("a".into(), (age, RIPPLE_STEP));
+            v
+        };
+        let dots = |v: &ActivityView| -> Vec<Prim> {
+            let hl = Highlight {
+                activity: Some(v),
+                ..Highlight::default()
+            };
+            frame(&s, &pos, cam, &hl)
+                .0
+                .into_iter()
+                .filter(|p| p.kind == 0 && p.size == 3.5 && p.color[..3] == palette::CHANGE[..3])
+                .collect()
+        };
+        let early = dots(&at(0.05));
+        let later = dots(&at(0.3));
+        assert_eq!((early.len(), later.len()), (1, 1), "one wave on the edge");
+        assert!(
+            later[0].a[0] < early[0].a[0],
+            "it travels from b (right) towards a (left)"
+        );
+        assert!(
+            dots(&at(RIPPLE_STEP + 0.1)).is_empty(),
+            "then it has arrived"
+        );
+        // a fills only once the wave arrives.
+        let a_lit = |v: &ActivityView| {
+            let hl = Highlight {
+                activity: Some(v),
+                ..Highlight::default()
+            };
+            frame(&s, &pos, cam, &hl).0.into_iter().any(|p| {
+                p.kind == 0 && p.a == [pos[0].x, pos[0].y] && p.color[..3] == palette::CHANGE[..3]
+            })
+        };
+        assert!(!a_lit(&at(0.1)) && a_lit(&at(RIPPLE_STEP + 0.1)));
     }
 
     #[test]

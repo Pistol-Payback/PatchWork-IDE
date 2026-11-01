@@ -93,7 +93,26 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
             .as_ref()
             .map(|m| pw_isolate::code::attribute(&acf, &reg, m, &changes))
             .unwrap_or_default();
-        let p = session.lock().unwrap().adopt_code(new, m, touches);
+        // Blast radius: what the changed items could affect through their callers.
+        let changed: Vec<String> = changes
+            .items
+            .iter()
+            .map(|i| i.path.clone())
+            .chain(changes.calls.iter().map(|c| c.from.clone()))
+            .collect();
+        let blast = m
+            .as_ref()
+            .map(|m| {
+                let input = pw_impact::Input {
+                    acf: &acf,
+                    membership: m,
+                    facts: &new,
+                    contracts_dir: None,
+                };
+                pw_impact::blast_radius(&input, &changed)
+            })
+            .unwrap_or_default();
+        let p = session.lock().unwrap().adopt_code(new, m, touches, blast);
         let _ = app.emit("patch", p);
     }
 }

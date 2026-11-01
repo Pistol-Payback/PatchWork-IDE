@@ -105,11 +105,14 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - The desktop watches the primary root's code ([live activity](../design/live-activity.md)).
   When an edit settles — by a person, an agent or git — only the changed crates are re-read; the
   code mapping and Problems refresh, and what changed is attributed to Systems and Stitches.
-- The render window pulses each touched System on every node that contains it at the current
-  level (groups included), and each touched Stitch on the edge that carries it; a glow then
-  fades over two minutes. Violet: code changed; orange: a Stitch's own symbol changed shape,
-  moved or went away.
-- Run results for a System whose code changed after the run are **stale**: its halo greys
+- The render window fills each node that contains a touched System with the change's colour,
+  growing from the node's centre (0.5 s), then keeps a tint that fades over two minutes. Violet:
+  code changed; orange: a Stitch's own symbol changed shape, moved or went away.
+- **Blast radius** (ADR 0012): the change then **ripples** outward through the Systems its
+  callers reach, one call step every 0.35 s: a wave runs along each Stitch from its owner end to
+  its caller end, and each reached node fills (fainter than the changed ones) when the wave
+  arrives; the edges keep a faint glow. The status bar adds "could affect …".
+- Run results for a System whose code changed after the run are **stale**: its status icon greys
   (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
 - Block Details lists the session's changes under the selected block (newest first: change,
   item, System, location that opens the code). The status bar names the Systems that changed
@@ -131,9 +134,11 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   status bar), and the latest run: suites with status and time, findings by severity. A
   session run also lists its islands (each crate's E1 build: passed, failed, at a stub,
   blocked), non-pass boundary policies with their tier, and its proofs with status.
-- The render window draws the latest run on Systems: a **red** halo and "n errors" for errors,
-  **yellow** for warnings, a thin **green** ring for evidence without problems. A parent shows
-  its subtree's totals, so a problem is visible from the top level down.
+- The render window draws the latest run on Systems as an **icon in the bubble** (a status
+  badge, like a "moodle"): a **red** warning triangle and "n errors" for errors, an **orange**
+  one and "n warnings" for warnings, a **green** tick for evidence without problems. A parent
+  shows its subtree's totals, so a problem is visible from the top level down. Leaf Systems
+  (nothing inside) are drawn smaller than Systems and groups that contain others.
 - **Errors** tab in Block Details (Systems with evidence, and Stitches with findings): status
   line, this System's statistics (pass rate with 95 % CI, run time, fuzz executions, ZAP
   alerts, fault scenarios), and every finding in the subtree with its suite, location (opens in

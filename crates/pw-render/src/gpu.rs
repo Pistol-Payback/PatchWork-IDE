@@ -48,13 +48,15 @@ fn vs(@builtin(vertex_index) vi: u32, inst: I) -> O {
     let r = inst.size + 1.5;
     px = center + c * r;
     o.local = c * r;
-  } else if (inst.kind == 1u) {
+  } else if (inst.kind == 1u || inst.kind == 3u) {
+    // Line (size = width) or arrowhead (a = base centre, b = tip, size = half-width).
     let p0 = inst.a * u.scale + u.offset;
     let p1 = inst.b * u.scale + u.offset;
     let d = p1 - p0;
     let len = max(length(d), 0.001);
     let n = vec2(-d.y, d.x) / len;
-    px = p0 + d * (c.x * 0.5 + 0.5) + n * c.y * inst.size * 0.5;
+    let half = select(inst.size * 0.5, inst.size + 1.0, inst.kind == 3u);
+    px = p0 + d * (c.x * 0.5 + 0.5) + n * c.y * half;
     o.local = c;
   } else {
     px = mix(inst.a, inst.b, c * 0.5 + 0.5);
@@ -73,6 +75,14 @@ fn fs(i: O) -> @location(0) vec4<f32> {
   if (i.kind == 0u) {
     let d = length(i.local);
     let a = clamp(i.radius - d + 0.5, 0.0, 1.0);
+    return vec4(i.color.rgb, i.color.a * a);
+  }
+  if (i.kind == 3u) {
+    // Inside the triangle when |y| <= (1 - x) / 2 in the quad's (base -1 → tip +1) frame; the
+    // quad is a pixel wider than the triangle for anti-aliasing.
+    let w = (i.radius + 1.0) / i.radius;
+    let edge = (1.0 - i.local.x) * 0.5 - abs(i.local.y) * w;
+    let a = clamp(edge * i.radius + 0.5, 0.0, 1.0);
     return vec4(i.color.rgb, i.color.a * a);
   }
   return i.color;
@@ -372,5 +382,24 @@ fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
             Poll::Ready(v) => return v,
             Poll::Pending => std::thread::park(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SHADER;
+
+    /// The shader parses and validates (it would otherwise fail only when the app creates its
+    /// pipeline): circles, lines, overlay rects and arrowheads.
+    #[test]
+    fn the_shader_validates() {
+        use wgpu::naga;
+        let module = naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("WGSL validates");
     }
 }

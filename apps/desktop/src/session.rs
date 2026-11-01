@@ -64,6 +64,14 @@ pub struct Doc {
     pub stamp: Stamp,
 }
 
+/// One change's blast radius: when, and the Systems and Stitches reached with their call
+/// distances.
+pub type Blast = (
+    std::time::Instant,
+    BTreeMap<String, u32>,
+    BTreeMap<String, u32>,
+);
+
 /// A code change the watcher attributed (live activity).
 #[derive(Debug, Clone)]
 pub struct ActivityEvent {
@@ -230,6 +238,10 @@ pub struct Session {
     /// node of the current scene, every block it contains (to light the node it lifts to).
     pub activity: Vec<ActivityEvent>,
     pub node_reach: Vec<(String, HashSet<String>)>,
+    /// Blast radius of recent changes (pw-impact): when, the Systems and the Stitches reached;
+    /// and the latest one's System names for the status bar.
+    pub blast: Vec<Blast>,
+    blast_names: Vec<String>,
     /// Tab tear-out (Nif Kit's windows): tickets this window wrote and waits on, and a ticket
     /// to adopt once the page is ready (this window was started by a tear-out).
     pub outgoing: Vec<(PathBuf, crate::transfer::Ticket, std::time::Instant)>,
@@ -308,6 +320,8 @@ impl Session {
             draft_policies: BTreeMap::new(),
             activity: vec![],
             node_reach: vec![],
+            blast: vec![],
+            blast_names: vec![],
             outgoing: vec![],
             incoming: None,
             stale: BTreeSet::new(),
@@ -904,8 +918,29 @@ impl Session {
     /// Live activity at the current level for the render window: each touched System lights
     /// the nodes that contain it, each touched Stitch the edges that carry it; newest wins.
     pub fn activity_view(&self, now: std::time::Instant) -> pw_render::view::ActivityView {
-        use pw_render::view::{ActivityView, Pulse, HEAT_SECONDS};
+        use pw_render::view::{ActivityView, Pulse, HEAT_SECONDS, RIPPLE_STEP};
         let mut v = ActivityView::default();
+        // The blast radius ripples outward: a System at call distance d lights after d steps; a
+        // Stitch carries the wave during the step before its caller lights.
+        for (at, systems, stitches) in self.blast.iter().rev() {
+            let age = now.saturating_duration_since(*at).as_secs_f32();
+            if age > HEAT_SECONDS {
+                break;
+            }
+            for (s, d) in systems {
+                let delay = *d as f32 * RIPPLE_STEP;
+                for (id, reach) in &self.node_reach {
+                    if id == s || reach.contains(s) {
+                        let e = v.reach_nodes.entry(id.clone()).or_insert((age, delay));
+                        e.1 = e.1.min(delay);
+                    }
+                }
+            }
+            for (s, d) in stitches {
+                let delay = d.saturating_sub(1) as f32 * RIPPLE_STEP;
+                v.reach_blocks.entry(s.clone()).or_insert((age, delay));
+            }
+        }
         for e in self.activity.iter().rev() {
             let age = now.saturating_duration_since(e.at).as_secs_f32();
             if age > HEAT_SECONDS {
@@ -940,8 +975,26 @@ impl Session {
         facts: pw_index::Facts,
         membership: Option<pw_isolate::code::Membership>,
         touches: Vec<pw_isolate::code::Touch>,
+        blast: (BTreeMap<String, u32>, BTreeMap<String, u32>),
     ) -> Patch {
         self.facts.replace(Some(facts));
+        if !blast.0.is_empty() || !blast.1.is_empty() {
+            let names: Vec<String> = blast
+                .0
+                .keys()
+                .map(|id| {
+                    self.doc
+                        .as_ref()
+                        .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                        .map_or(id.clone(), |b| pw_ui::label(b).to_owned())
+                })
+                .collect();
+            self.blast
+                .push((std::time::Instant::now(), blast.0.clone(), blast.1));
+            let extra = self.blast.len().saturating_sub(64);
+            self.blast.drain(..extra);
+            self.blast_names = names;
+        }
         if let (Some(m), Some(d)) = (&membership, self.doc.as_mut()) {
             let mut problems = d.acf.validate(&self.loaded.registry);
             problems.extend(pw_isolate::code::diagnostics(m));
@@ -986,6 +1039,10 @@ impl Session {
             })
             .collect();
         let mut msg = format!("Changed: {}", names.join(", "));
+        if !self.blast_names.is_empty() {
+            msg.push_str(&format!(" · could affect {}", self.blast_names.join(", ")));
+            self.blast_names.clear();
+        }
         if stitches > 0 {
             msg.push_str(&format!(
                 " · {stitches} Stitch{}",
@@ -2776,10 +2833,15 @@ mod tests {
                 touch("stitch.isolate.plan.cli", "boundary"),
                 touch("", "unowned"),
             ],
+            (
+                [("sys.cli".to_owned(), 1)].into(),
+                [("stitch.isolate.plan.cli".to_owned(), 1)].into(),
+            ),
         );
         assert!(
             p["status"].contains("Changed: Isolation") && p["status"].contains("no System owns")
         );
+        assert!(p["status"].contains("could affect CLI"));
         let v = s.activity_view(std::time::Instant::now());
         // At PatchWork's level, Isolation is drawn inside Verification & Evidence.
         assert!(matches!(
@@ -2791,6 +2853,9 @@ mod tests {
             v.blocks.get("stitch.isolate.plan.cli"),
             Some((_, Pulse::Boundary))
         ));
+        // The blast radius: CLI could be affected (it lives in Desktop & Agents here).
+        assert!(v.reach_nodes.contains_key("grp.surfaces"));
+        assert!(v.reach_blocks.contains_key("stitch.isolate.plan.cli"));
         // Long after, nothing glows.
         let later = std::time::Instant::now() + std::time::Duration::from_secs(600);
         assert!(s.activity_view(later).nodes.is_empty());

@@ -63,6 +63,10 @@ and draws it. Rules:
 - **Lifting:** each edge end is replaced by its nearest visible ancestors through `enter` links —
   all of them, owning parents first. Ends that lift to the same node make an internal edge
   (hidden at this level, visible once you enter).
+- Lifting is proved in `proofs/PatchWorkProofs/Lift.lean` for the owning tree:
+  `liftStitch_hidden` (an edge whose ends lift to one node is internal to its island, so hiding
+  it hides no crossing) and `liftStitch_drawn` (drawn edges join visible nodes); contract
+  `render.lift-hides-internal`.
 - **Outside neighbours:** on an entered level, an edge with one end inside and the other
   outside the focus keeps its arrow: the outside end is drawn as a faded node (`outside: true`)
   — the edge's own end (for a Stitch, its System), not lifted, so the neighbour is named
@@ -71,7 +75,11 @@ and draws it. Rules:
   outside.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
-- **Direction flow** (`pw_render::view`): small, half-transparent chevrons slide from an edge's
+- **Node size:** nodes with something to enter are full size; leaves are drawn at
+  `LEAF_SCALE` (0.68) — hit-testing and edge rims follow each node's radius.
+- **Arrowheads:** every edge ends in a filled arrowhead at its `to` end (for Stitches, the
+  owner); the GPU draws them as a primitive of their own (kind 3, anti-aliased).
+- **Direction flow** (`pw_render::view`): small, half-transparent arrowheads slide from an edge's
   `from` end to its `to` end (for Stitches, caller → owner) between the two nodes' rims — on the
   hovered or selected edge, and on the selected System's island boundary (inbound green,
   outbound red), so a selected System shows what flows in and out. When edges run both ways between the same two nodes (and link) there is
