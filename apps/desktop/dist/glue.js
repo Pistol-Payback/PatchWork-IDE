@@ -15,7 +15,7 @@ function apply(patch) {
     if (id === '@center') { document.body.dataset.center = html; continue; }
     if (id === '@editor' || id === '@reveal') continue;
     // A context menu Rust built for a right-click (empty: close it).
-    if (id === '@menu') { const m = JSON.parse(html); if (m.html) showMenu(m); else closeMenu(); continue; }
+    if (id === '@menu') { const m = JSON.parse(html); if (m.html) showMenu(m); else { closeMenu(); closeWarnings(); } continue; }
     // One element by id (e.g. a Connections group's rows while its filter keeps focus).
     if (id === '@fragment') {
       const f = JSON.parse(html);
@@ -40,6 +40,7 @@ function apply(patch) {
   if (sel && selId !== shownSel) sel.scrollIntoView({ block: 'nearest' });
   shownSel = selId;
   reportRegion();
+  syncWarningsHole();
 }
 
 // A command still running after 150 ms shows the header's activity line (Nif Kit: work in
@@ -111,17 +112,33 @@ document.addEventListener('pointerup', (e) => {
 document.addEventListener('pointercancel', endTabDrag);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && tabDrag) { suppressClick = !!tabDrag.ghost; endTabDrag(); } });
 
+// The native render window sits above the page, so a page overlay that covers it (the context
+// menu, the Warnings panel) gets a hole cut in that window where it sits: one per overlay key,
+// sent together whenever one changes.
+const holes = new Map();
+function setHole(key, el) {
+  const before = JSON.stringify([...holes.values()]);
+  holes.delete(key);
+  if (el && document.body.dataset.center === 'render') {
+    const r = host.getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    const x0 = Math.max(b.left, r.left), y0 = Math.max(b.top, r.top);
+    const x1 = Math.min(b.right, r.right), y1 = Math.min(b.bottom, r.bottom);
+    if (x1 > x0 && y1 > y0) holes.set(key, [x0 - r.left, y0 - r.top, x1 - x0, y1 - y0]);
+  }
+  const rects = [...holes.values()];
+  if (JSON.stringify(rects) !== before) invoke('render_holes', { rects });
+}
+
 // Context menu (Nif Kit contextMenu.ts): Rust decides what it offers; this places it at the
 // pointer, moves focus with the arrow keys, and closes it on a choice, Escape, Tab, a press
-// elsewhere, scrolling, resizing or blur. Over the native render window a hole is cut in that
-// window where the menu sits, so the page's menu shows through.
+// elsewhere, scrolling, resizing or blur.
 let menu = null;
-let menuHole = false;
 function closeMenu() {
   if (!menu) return;
   menu.remove();
   menu = null;
-  if (menuHole) { menuHole = false; invoke('menu_hole', { rect: null }); }
+  setHole('menu', null);
 }
 function showMenu(m) {
   closeMenu();
@@ -138,12 +155,7 @@ function showMenu(m) {
   y = Math.max(4, Math.min(y, innerHeight - b.height - 4));
   wrap.style.left = `${x}px`;
   wrap.style.top = `${y}px`;
-  const overlaps = document.body.dataset.center === 'render'
-    && x < r.right && x + b.width > r.left && y < r.bottom && y + b.height > r.top;
-  if (overlaps) {
-    menuHole = true;
-    invoke('menu_hole', { rect: [x - r.left, y - r.top, b.width, b.height] });
-  }
+  setHole('menu', wrap);
   const first = wrap.querySelector('.menu-item');
   if (first) first.focus({ preventScroll: true });
 }
@@ -186,7 +198,37 @@ document.addEventListener('click', (e) => {
     return;
   }
   const toggle = e.target.closest('[data-toggle]');
-  if (toggle) document.getElementById(toggle.dataset.toggle).classList.toggle('hidden');
+  if (toggle) {
+    const open = document.getElementById(toggle.dataset.toggle).classList.toggle('hidden') === false;
+    toggle.setAttribute('aria-expanded', String(open));
+    syncWarningsHole();
+  }
+});
+
+// The Warnings dropdown (Nif Kit notifications.ts) closes on a press outside it or Escape. While
+// open it keeps its hole in the render window matched to its size.
+function warningsPanel() {
+  const panel = document.getElementById('problems');
+  return panel && !panel.classList.contains('hidden') ? panel : null;
+}
+function syncWarningsHole() { setHole('warnings', warningsPanel()); }
+function closeWarnings() {
+  const panel = warningsPanel();
+  if (!panel) return false;
+  panel.classList.add('hidden');
+  document.querySelector('.nt-trigger')?.setAttribute('aria-expanded', 'false');
+  syncWarningsHole();
+  return true;
+}
+window.addEventListener('resize', syncWarningsHole);
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.nt')) closeWarnings();
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && closeWarnings()) {
+    e.preventDefault();
+    document.querySelector('.nt-trigger')?.focus({ preventScroll: true });
+  }
 });
 
 let inputTimer;

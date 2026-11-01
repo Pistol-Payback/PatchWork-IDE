@@ -163,25 +163,27 @@ pub fn place(child: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-/// Cut `rect` (client px: x, y, w, h) out of the child window's visible region, so the page
-/// beneath shows through there (a context menu over the render window); `None` restores the
-/// whole window.
-pub fn hole(child: isize, rect: Option<[i32; 4]>) {
+/// Cut `rects` (client px: x, y, w, h) out of the child window's visible region, so the page
+/// beneath shows through there (a context menu or the Warnings panel over the render window);
+/// none restores the whole window.
+pub fn holes(child: isize, rects: &[[i32; 4]]) {
     use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, RGN_DIFF};
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     unsafe {
-        let Some([x, y, w, h]) = rect else {
+        if rects.is_empty() {
             SetWindowRgn(hwnd(child), None, true);
             return;
-        };
+        }
         let mut r = RECT::default();
         if GetClientRect(hwnd(child), &mut r).is_err() {
             return;
         }
         let all = CreateRectRgn(0, 0, r.right, r.bottom);
-        let cut = CreateRectRgn(x, y, x + w, y + h);
-        let _ = CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
-        let _ = DeleteObject(cut.into());
+        for [x, y, w, h] in rects {
+            let cut = CreateRectRgn(*x, *y, x + w, y + h);
+            let _ = CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
+            let _ = DeleteObject(cut.into());
+        }
         // The window owns the region from here on.
         SetWindowRgn(hwnd(child), Some(all), true);
     }

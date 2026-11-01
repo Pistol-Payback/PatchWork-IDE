@@ -26,7 +26,7 @@ that tells each tool what the island is and turns its output into evidence.
 1. **Selection is captured, never broadened** (Nif Kit selection resolver). A run's scope is
    fixed when it starts: selected blocks → else targeted ACFs → else the whole Work Space.
 2. **The boundary is computed, not hand-maintained.** It derives from Stitches (owner/caller)
-   and containment (`subsystems`); it is a pure function with a Lean model.
+   and ownership (`owner`, ADR 0014); it is a pure function with a Lean model.
 3. **Every Stitch crossing the boundary has an explicit policy** — defaulting to the safest
    (`block` for outbound, `observe` for inbound) — and every run reports **how** each policy was
    enforced (statically, in-process, at the network, by the OS) or that it was **advisory only**.
@@ -45,7 +45,7 @@ that tells each tool what the island is and turns its output into evidence.
 
 | Concept | Meaning | Represented as |
 |---|---|---|
-| **Island** | The set of Systems under test, closed under `subsystems` | Computed from a selection |
+| **Island** | The set of Systems under test, closed under ownership (each System's `owner`, ADR 0014; a Group brings what it includes) | Computed from a selection |
 | **Isolation mode** | `together` (one island = union of selected Systems; Stitches between them stay live) or `separately` (one island per selected System) | Session field |
 | **Boundary** | Stitches with exactly one end in the island: **inbound** (owner ∈ island, caller ∉) = entry points; **outbound** (caller ∈ island, owner ∉) = dependencies; **internal** (both in) | Computed |
 | **Stitch policy** | What happens at a boundary Stitch during a run (§5) | `testing.stitch-policy` block |
@@ -214,7 +214,7 @@ New Lean work (`proofs/PatchWorkProofs/Isolation.lean`):
 
 1. `boundary` classification: every Stitch is exactly one of inbound / outbound / internal /
    external for a given island (partition theorem).
-2. `island` closure under `subsystems` and idempotence of closing twice.
+2. `island` closure under ownership (`owner`) and idempotence of closing twice.
 3. **Isolation soundness** on a call-graph model: if every outbound Stitch is `block`ed or
    `stub`bed, no execution path from an entry point reaches a block outside the island except
    through a stubbed Stitch.

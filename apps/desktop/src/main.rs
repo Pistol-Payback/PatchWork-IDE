@@ -206,6 +206,12 @@ fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
     }))
 }
 
+/// Dismiss a Warnings group (`@all`, `@reports`, or a group key) until its content changes.
+#[tauri::command]
+fn dismiss_warnings(app: Cmd, group: String) -> Out {
+    Ok(with(&app, |s| s.dismiss_warnings(&group)))
+}
+
 #[tauri::command]
 fn show_block(app: Cmd, id: String, tab: String) -> Out {
     let tab = Tab::parse(&tab).ok_or("unknown tab")?;
@@ -217,25 +223,30 @@ fn block_callers(app: Cmd, id: String, block: bool) -> Out {
     Ok(with(&app, |s| s.block_callers(&id, block)))
 }
 
-/// While a context menu overlaps the render window, cut its rectangle (page CSS px, relative
-/// to the render host) out of the native window so the page's menu shows through; `None`
-/// restores it.
+/// Page overlays (a context menu, the Warnings panel) that may cover the render window at once.
+const MAX_HOLES: usize = 8;
+
+/// While page overlays overlap the render window, cut their rectangles (page CSS px, relative
+/// to the render host) out of the native window so they show through; an empty list restores
+/// it. At most [`MAX_HOLES`] are cut.
 #[tauri::command]
-fn menu_hole(app: Cmd, rect: Option<[f64; 4]>) {
+fn render_holes(app: Cmd, rects: Vec<[f64; 4]>) {
     let f = *app.scale.lock().unwrap();
-    #[cfg(windows)]
-    win::hole(
-        *app.child.lock().unwrap(),
-        rect.map(|[x, y, w, h]| {
+    let px: Vec<[i32; 4]> = rects
+        .iter()
+        .take(MAX_HOLES)
+        .map(|[x, y, w, h]| {
             [
                 (x * f).floor() as i32,
                 (y * f).floor() as i32,
                 (w * f).ceil() as i32,
                 (h * f).ceil() as i32,
             ]
-        }),
-    );
-    let _ = (f, rect);
+        })
+        .collect();
+    #[cfg(windows)]
+    win::holes(*app.child.lock().unwrap(), &px);
+    let _ = px;
 }
 
 #[tauri::command]
@@ -569,9 +580,10 @@ fn main() {
             details_toggle,
             details_filter,
             context_menu,
+            dismiss_warnings,
             show_block,
             block_callers,
-            menu_hole,
+            render_holes,
             tree_mode,
             details_tab,
             set_focus,

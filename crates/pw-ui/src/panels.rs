@@ -151,21 +151,170 @@ pub fn status(path: Option<&std::path::Path>, problems: usize) -> String {
     format!("{doc}{warn}")
 }
 
-/// Validation problems for the open ACF (shown in the Warnings dropdown).
-pub fn problems(diags: &[pw_core::registry::Diagnostic]) -> String {
-    if diags.is_empty() {
-        return r#"<div class="panel-empty">No problems.</div>"#.into();
+/// Rows a Warnings group lists; the rest are counted (Nif Kit `MAX_GROUP_ITEMS`).
+pub const WARNINGS_PER_GROUP: usize = 100;
+
+/// One source of warnings in the Warnings dropdown (Nif Kit `notifications.ts`): its current
+/// diagnostics, published as a whole and dismissed as a whole.
+pub struct WarningGroup<'a> {
+    /// Dismiss key (`dismiss_warnings { group }`).
+    pub key: &'a str,
+    /// Heading, e.g. `Active ACF · patchwork.acf`.
+    pub label: String,
+    pub items: &'a [pw_core::registry::Diagnostic],
+}
+
+/// A one-off error the status line reported, kept until dismissed: text and `when` (e.g.
+/// `2 min ago`).
+pub struct Report<'a> {
+    pub text: &'a str,
+    pub when: String,
+}
+
+/// The Warnings dropdown (Nif Kit's): a `Warnings` header with Dismiss all, one section per
+/// source with its own Dismiss, each item a card with its severity; a diagnostic's subject
+/// selects that block. Recent errors come last.
+pub fn warnings(groups: &[WarningGroup], reports: &[Report]) -> String {
+    let dismiss = |key: &str, what: &str| {
+        format!(
+            r#"<button class="nt-dismiss" aria-label="Dismiss {}" {}>Dismiss</button>"#,
+            esc(what),
+            cmd("dismiss_warnings", json!({ "group": key }))
+        )
+    };
+    let mut sections = String::new();
+    for g in groups.iter().filter(|g| !g.items.is_empty()) {
+        let items: String = g
+            .items
+            .iter()
+            .take(WARNINGS_PER_GROUP)
+            .map(|d| {
+                format!(
+                    r#"<li class="nt-item nt-link" data-sev="warning" title="Select {}" {}><span class="nt-sev">Warning</span><span class="nt-text"><b>{}</b>: {}<span class="nt-meta">{}</span></span></li>"#,
+                    esc(&d.subject),
+                    cmd("select_block", json!({ "id": d.subject })),
+                    esc(&d.subject),
+                    esc(&d.message),
+                    esc(d.rule)
+                )
+            })
+            .collect();
+        let rest = g.items.len().saturating_sub(WARNINGS_PER_GROUP);
+        let more = if rest > 0 {
+            format!(r#"<li class="nt-more">{rest} more not listed.</li>"#)
+        } else {
+            String::new()
+        };
+        sections.push_str(&format!(
+            r#"<section class="nt-group"><header class="nt-group-head"><h3>{}</h3>{}</header><ul>{items}{more}</ul></section>"#,
+            esc(&g.label),
+            dismiss(g.key, &format!("{} warnings", g.label))
+        ));
     }
-    diags
-        .iter()
-        .map(|d| {
-            format!(
-                r#"<div class="diag" {}><code>{}</code> {} — {}</div>"#,
-                cmd("select_block", json!({ "id": d.subject })),
-                esc(d.rule),
-                esc(&d.subject),
-                esc(&d.message)
-            )
-        })
-        .collect()
+    if !reports.is_empty() {
+        let items: String = reports
+            .iter()
+            .map(|r| {
+                format!(
+                    r#"<li class="nt-item" data-sev="error"><span class="nt-sev">Error</span><span class="nt-text">{} <span class="nt-when">{}</span></span></li>"#,
+                    esc(r.text),
+                    esc(&r.when)
+                )
+            })
+            .collect();
+        sections.push_str(&format!(
+            r#"<section class="nt-group"><header class="nt-group-head"><h3>Recent errors</h3>{}</header><ul>{items}</ul></section>"#,
+            dismiss("@reports", "recent errors")
+        ));
+    }
+    let all = if sections.is_empty() {
+        String::new()
+    } else {
+        dismiss("@all", "all warnings").replace(">Dismiss<", ">Dismiss all<")
+    };
+    let body = if sections.is_empty() {
+        r#"<p class="nt-empty">No warnings.</p>"#.to_owned()
+    } else {
+        sections
+    };
+    format!(
+        r#"<header class="nt-head"><h2>Warnings</h2>{all}</header><div class="nt-body">{body}</div>"#
+    )
+}
+
+/// The Warnings trigger's content: the warning icon and a count pill, red when any error,
+/// yellow when only warnings, dim when none.
+pub fn warnings_trigger(warnings: usize, errors: usize) -> String {
+    let total = warnings + errors;
+    let sev = if errors > 0 {
+        "error"
+    } else if total > 0 {
+        "warning"
+    } else {
+        "none"
+    };
+    let count = match total {
+        0 => String::new(),
+        n if n > 99 => r#"<span class="nt-count">99+</span>"#.to_owned(),
+        n => format!(r#"<span class="nt-count">{n}</span>"#),
+    };
+    format!(
+        r#"<span class="nt-trigger-body" data-sev="{sev}">{}{count}</span>"#,
+        crate::icons::icon(crate::icons::Icon::Warning, 16)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_core::registry::Diagnostic;
+
+    fn d(subject: &str) -> Diagnostic {
+        Diagnostic {
+            rule: "block.link-declared",
+            subject: subject.into(),
+            message: "declares no link `owner`".into(),
+        }
+    }
+
+    #[test]
+    fn warnings_group_by_source_with_dismiss_and_a_bounded_list() {
+        let many: Vec<Diagnostic> = (0..WARNINGS_PER_GROUP + 3)
+            .map(|i| d(&format!("b{i}")))
+            .collect();
+        let html = warnings(
+            &[WarningGroup {
+                key: "acf",
+                label: "Active ACF · x.acf".into(),
+                items: &many,
+            }],
+            &[Report {
+                text: "run failed",
+                when: "just now".into(),
+            }],
+        );
+        assert!(html.contains("<h2>Warnings</h2>") && html.contains(">Dismiss all<"));
+        assert!(
+            html.contains("<h3>Active ACF · x.acf</h3>") && html.contains("<h3>Recent errors</h3>")
+        );
+        assert_eq!(
+            html.matches(r#"data-sev="warning""#).count(),
+            WARNINGS_PER_GROUP
+        );
+        assert!(html.contains("3 more not listed."));
+        assert!(html.contains("<b>b0</b>: declares no link `owner`"));
+        assert!(
+            warnings(&[], &[]).contains("No warnings.")
+                && !warnings(&[], &[]).contains("Dismiss all")
+        );
+        assert!(warnings_trigger(2, 0).contains(r#"data-sev="warning""#));
+        assert!(
+            warnings_trigger(2, 1).contains(r#"data-sev="error""#)
+                && warnings_trigger(2, 1).contains(">3<")
+        );
+        assert!(
+            warnings_trigger(0, 0).contains(r#"data-sev="none""#)
+                && !warnings_trigger(0, 0).contains("nt-count")
+        );
+    }
 }

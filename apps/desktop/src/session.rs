@@ -2,7 +2,7 @@
 //! expansion, view. Every user action is a method here that returns the [`Patch`] of HTML
 //! fragments to swap; the render thread reads the same state to draw.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pw_core::acf::ConceptFile;
@@ -291,7 +291,17 @@ pub struct Session {
     pub running: bool,
     pub run_log: Vec<String>,
     pub last_error: Option<String>,
+    /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
+    /// hidden until its content changes (Nif Kit `notifications.ts`).
+    pub dismissed_warnings: HashMap<String, u64>,
+    /// Errors the status line reported, newest first, kept until dismissed (at most
+    /// [`MAX_REPORTS`]), and the last one recorded.
+    pub reports: std::cell::RefCell<Vec<(std::time::Instant, String)>>,
+    pub last_reported: std::cell::RefCell<Option<String>>,
 }
+
+/// Recent errors the Warnings dropdown keeps.
+const MAX_REPORTS: usize = 50;
 
 /// The Explorer's view of every Work Space root (primary first, then references).
 fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
@@ -371,6 +381,9 @@ impl Session {
             running: false,
             run_log: vec![],
             last_error,
+            dismissed_warnings: HashMap::new(),
+            reports: Default::default(),
+            last_reported: Default::default(),
         };
         let latest = s.runs_dir().and_then(|d| pw_run::latest(&d));
         s.set_run(latest);
@@ -2733,15 +2746,16 @@ impl Session {
         .map(|(t, label, id)| {
             let badge = if *t == MainTab::Plugins {
                 format!(
-                    r#" <span class="badge">{}</span>"#,
+                    r#"<span class="tab-count">{}</span>"#,
                     self.loaded.plugins.len()
                 )
             } else {
                 String::new()
             };
             format!(
-                r#"<button class="tab{}" {}>{label}{badge}</button>"#,
+                r#"<button class="tab{}" role="tab" aria-selected="{}" {}>{label}{badge}</button>"#,
                 if *t == self.tab { " active" } else { "" },
+                *t == self.tab,
                 cmd("main_tab", json!({ "tab": id }))
             )
         })
@@ -3090,21 +3104,116 @@ impl Session {
         )
     }
 
-    fn problems_html(&self) -> String {
-        let mut all: Vec<Diagnostic> = self.loaded.diagnostics.clone();
+    /// The Warnings dropdown's sources: plugin packs, the open ACF's own rules, and its code
+    /// mapping. `(key, label, diagnostics)`.
+    fn warning_groups(&self) -> Vec<(&'static str, String, Vec<Diagnostic>)> {
+        let mut out = vec![(
+            "plugins",
+            "Plugins".to_owned(),
+            self.loaded.diagnostics.clone(),
+        )];
         if let Some(d) = &self.doc {
-            all.extend(d.problems.iter().cloned());
+            let file = d
+                .path
+                .file_name()
+                .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+            let (acf, code): (Vec<Diagnostic>, Vec<Diagnostic>) = d
+                .problems
+                .iter()
+                .cloned()
+                .partition(|p| p.rule.starts_with("acf.") || p.rule.starts_with("block."));
+            out.push(("acf", format!("Active ACF · {file}"), acf));
+            out.push(("code", format!("Code mapping · {file}"), code));
         }
-        pw_ui::panels::problems(&all)
+        out
+    }
+
+    fn fingerprint(label: &str, items: &[Diagnostic]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut h);
+        for d in items {
+            (d.rule, &d.subject, &d.message).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Groups with content the user has not dismissed.
+    fn shown_warning_groups(&self) -> Vec<(&'static str, String, Vec<Diagnostic>)> {
+        self.warning_groups()
+            .into_iter()
+            .filter(|(key, label, items)| {
+                !items.is_empty()
+                    && self.dismissed_warnings.get(*key) != Some(&Self::fingerprint(label, items))
+            })
+            .collect()
+    }
+
+    /// Keep the status line's latest error as a recent error until dismissed.
+    fn sync_reports(&self) {
+        let Some(e) = &self.last_error else {
+            return;
+        };
+        if self.last_reported.borrow().as_ref() == Some(e) {
+            return;
+        }
+        *self.last_reported.borrow_mut() = Some(e.clone());
+        let mut r = self.reports.borrow_mut();
+        r.insert(0, (std::time::Instant::now(), e.clone()));
+        r.truncate(MAX_REPORTS);
+    }
+
+    fn problems_html(&self) -> String {
+        self.sync_reports();
+        let shown = self.shown_warning_groups();
+        let groups: Vec<pw_ui::panels::WarningGroup> = shown
+            .iter()
+            .map(|(key, label, items)| pw_ui::panels::WarningGroup {
+                key,
+                label: label.clone(),
+                items,
+            })
+            .collect();
+        let reports = self.reports.borrow();
+        let reports: Vec<pw_ui::panels::Report> = reports
+            .iter()
+            .map(|(at, text)| pw_ui::panels::Report {
+                text,
+                when: match at.elapsed().as_secs() {
+                    s if s < 60 => "just now".to_owned(),
+                    s if s < 3600 => format!("{} min ago", s / 60),
+                    s => format!("{} h ago", s / 3600),
+                },
+            })
+            .collect();
+        pw_ui::panels::warnings(&groups, &reports)
     }
 
     fn problem_count(&self) -> String {
-        let n = self.loaded.diagnostics.len() + self.doc.as_ref().map_or(0, |d| d.problems.len());
-        if n == 0 {
-            String::new()
-        } else {
-            n.to_string()
+        self.sync_reports();
+        let warnings = self
+            .shown_warning_groups()
+            .iter()
+            .map(|(_, _, items)| items.len())
+            .sum();
+        pw_ui::panels::warnings_trigger(warnings, self.reports.borrow().len())
+    }
+
+    /// Dismiss a Warnings group (`@all`, `@reports` or a group key) until its content changes.
+    pub fn dismiss_warnings(&mut self, group: &str) -> Patch {
+        if group == "@all" || group == "@reports" {
+            self.reports.borrow_mut().clear();
         }
+        for (key, label, items) in self.warning_groups() {
+            if group == "@all" || group == key {
+                self.dismissed_warnings
+                    .insert(key.to_owned(), Self::fingerprint(&label, &items));
+            }
+        }
+        let mut p = Patch::new();
+        p.insert("problems", self.problems_html());
+        p.insert("problem-count", self.problem_count());
+        p
     }
 }
 
@@ -4148,6 +4257,34 @@ mod tests {
             assert!(p["@editor"].contains(r#""readOnly":true"#) && p["doc-tabs"].contains("REF"));
             assert!(p["editor-bar"].contains("Read-only reference"));
         }
+    }
+
+    #[test]
+    fn warnings_dismiss_until_their_content_changes_and_keep_recent_errors() {
+        let mut s = session();
+        s.loaded.diagnostics.push(Diagnostic {
+            rule: "pack.namespace-valid",
+            subject: "bad".into(),
+            message: "namespace".into(),
+        });
+        s.last_error = Some("run failed: no cargo".into());
+        assert!(s.problem_count().contains(r#"data-sev="error""#));
+        let html = s.problems_html();
+        assert!(html.contains("<h3>Plugins</h3>") && html.contains("run failed: no cargo"));
+        // Dismissed: hidden while it stays the same; the error is not re-added.
+        let p = s.dismiss_warnings("@all");
+        assert!(
+            p["problems"].contains("No warnings.")
+                && p["problem-count"].contains(r#"data-sev="none""#)
+        );
+        assert!(s.problems_html().contains("No warnings."));
+        // New content shows again.
+        s.loaded.diagnostics.push(Diagnostic {
+            rule: "pack.namespace-valid",
+            subject: "worse".into(),
+            message: "namespace".into(),
+        });
+        assert!(s.problems_html().contains("<b>worse</b>"));
     }
 
     #[test]

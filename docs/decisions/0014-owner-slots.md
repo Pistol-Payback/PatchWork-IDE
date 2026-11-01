@@ -25,7 +25,10 @@ points at a block without placing it.
    `owners` give each block's owner: its owner slot, or an `owned` forward link (which places
    and owns at once, e.g. a System's `endpoints`). A placing-only link (`delete: back`) owns
    nothing. The ACF checks, crossing directions, the render window's containment, Runs' System
-   tree and isolation's crossing sides all read ownership through it.
+   tree, isolation's crossing sides and **islands** all read ownership through it. An island
+   (`pw_isolate::island`) closes over what its members own, the unowned blocks they link to
+   (Stitches, `members`), and what a Group includes (a Group owns nothing, so what it places is
+   what it stands for) — matching Lean `Isolation.inIsland`, which closes over `parent`.
 3. **Rules.** `block.single-owner` counts owner slots and owned links together;
    `block.owner-acyclic` forbids owning oneself through owners; `block.owner-placed` requires a
    forward-link path from the owner to the block, so a person finds every block somewhere inside
@@ -43,6 +46,5 @@ points at a block without placing it.
   Collapse and outside-neighbour lifting follow the owner.
 - Placement and ownership are two facts to keep in step; `block.owner-placed` catches drift at
   `patchwork check`.
-- Known gaps (roadmap): an island is still the forward-link closure of its roots; delete does
-  not cascade through owner slots; the owner rules have no Lean model beyond `SystemGraph.parent`
-  being a function.
+- Known gaps (roadmap): delete does not cascade through owner slots; the owner rules have no
+  Lean model beyond `SystemGraph.parent` being a function.

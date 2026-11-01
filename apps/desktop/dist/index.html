@@ -12,11 +12,14 @@
   <button class="icon-btn" title="Rescan the Work Space and reload plugins" data-cmd="refresh" data-args="{}"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
   <button class="icon-btn" title="New Window — or drag a document tab out of this one" data-cmd="new_window" data-args="{}"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></svg></button>
   <div class="workspace-select" id="workspace"></div>
-  <nav class="tabs" id="tabs"></nav>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Workspace"></nav>
   <div class="header-right">
     <span class="stats" id="stats"></span>
-    <button class="icon-btn warn-btn" title="Problems" data-toggle="problems-drop"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span class="count" id="problem-count"></span></button>
-    <div class="dropdown hidden" id="problems-drop"><div class="dropdown-title">Problems</div><div id="problems"></div></div>
+    <!-- Nif Kit's Warnings dropdown (notifications.ts): Rust renders the trigger and the panel. -->
+    <div class="nt">
+      <button class="nt-trigger" title="Warnings" aria-controls="problems" aria-expanded="false" data-toggle="problems"><span id="problem-count"></span></button>
+      <div class="nt-panel hidden" id="problems" role="region" aria-label="Warnings"></div>
+    </div>
   </div>
   <!-- Nif Kit's activity line: Rust-reported work (#activity), or a command still in flight. -->
   <div class="activity-host" id="activity"></div>

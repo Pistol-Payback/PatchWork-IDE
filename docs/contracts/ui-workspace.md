@@ -72,6 +72,20 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
 
+## Header and Warnings (Nif Kit's workspace header and notifications)
+
+- The header is Nif Kit's: its gradient surface, square icon buttons and the Work Space box,
+  then the workspace tabs (flat, rounded on top, a cream underline and raised surface on the
+  selected tab, a pill count such as Plugins `7`), then FPS and the Warnings trigger at the end.
+- **Warnings** (Nif Kit `notifications.ts`): the trigger is the warning icon with a count pill,
+  red when any error, yellow for warnings only. Its dropdown has a `Warnings` header with
+  **Dismiss all**, then one section per source — *Plugins* (rejected packs), *Active ACF ·
+  file* (document rules), *Code mapping · file* — each with **Dismiss**, each item a card with
+  its severity, `subject: message` and the rule id; clicking an item selects its block. A
+  dismissed section stays hidden until its content changes. **Recent errors** keeps every
+  error the status line reported (newest first, at most 50) until dismissed. A section lists at
+  most 100 items and counts the rest. A press outside or Escape closes it.
+
 ## Activity (Nif Kit's activity indicator)
 
 - A thin line sweeps along the header's bottom edge while any work is in flight, with a polite
@@ -101,8 +115,9 @@ page only places and dismisses it.
   System reaches it in their isolated builds.
 
 Directions into an External System never offer blocking. The render window is a native
-window over the page, so while a menu overlaps it a hole is cut in that window where the menu
-sits (`menu_hole`), and any press in the render window closes the menu.
+window over the page, so while a page overlay overlaps it — a menu, the Warnings panel — a hole
+is cut in that window where the overlay sits (`render_holes`, one per overlay, kept matched to
+the overlay's size), and any press in the render window closes them.
 
 ## Hot reload
 

@@ -120,9 +120,21 @@ pub struct Plan {
     pub islands: Vec<IslandPlan>,
 }
 
-/// Forward-link closure of `roots` (containment), bounded by the number of blocks.
+/// The island of `roots`: closed under **ownership** (ADR 0014; Lean `Isolation.inIsland`
+/// over `parent`), bounded by the number of blocks. From each member it takes
+/// - the blocks it owns (`acf::owners`: owner slots, owned links such as `endpoints`);
+/// - the blocks it links to forwards that nobody owns (its Stitches, its `members`);
+/// - and, for a group (not a crossing end, ADR 0011), everything it includes: a group owns
+///   nothing, so what it places is what it stands for.
+///
+/// A System placing a System it does not own does not bring it in: placement is for people.
 pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let owners = pw_core::acf::owners(reg, acf);
+    let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (x, o) in &owners {
+        owned.entry(*o).or_default().push(*x);
+    }
     let mut members = BTreeSet::new();
     let mut queue: VecDeque<&str> = roots
         .iter()
@@ -134,6 +146,8 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
             continue;
         }
         let b = by_id[id];
+        queue.extend(owned.get(id).into_iter().flatten().copied());
+        let group = !reg.is_crossing_side(&b.ty);
         for (label, targets) in &b.links {
             if reg
                 .link(&b.ty, label)
@@ -143,7 +157,8 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
                     targets
                         .iter()
                         .map(String::as_str)
-                        .filter(|t| by_id.contains_key(t)),
+                        .filter(|t| by_id.contains_key(t))
+                        .filter(|t| group || !owners.contains_key(t)),
                 );
             }
         }
@@ -339,6 +354,29 @@ mod tests {
             ids(&p.islands[0].outbound),
             ids(&direct.islands[0].outbound)
         );
+    }
+
+    #[test]
+    fn islands_follow_owners_not_placement() {
+        let (mut acf, reg) = fixture("examples/aws-shop.acf");
+        // Orders also places Fulfilment (a person's view), but Shop still owns it.
+        let orders = acf
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "sys.orders")
+            .unwrap();
+        orders
+            .links
+            .insert("subsystems".into(), vec!["sys.fulfilment".into()]);
+        assert!(acf.validate(&reg).is_empty(), "{:?}", acf.validate(&reg));
+        let of = |root: &str| island(&acf, &reg, &[root]);
+        assert!(!of("sys.orders").contains("sys.fulfilment"));
+        assert!(
+            of("sys.orders").contains("ep.enqueue-order"),
+            "owned Endpoints"
+        );
+        assert!(of("sys.shop").contains("sys.fulfilment"));
+        assert!(of("sys.shop").contains("sys.orders"));
     }
 
     #[test]

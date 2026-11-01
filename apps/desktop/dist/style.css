@@ -40,8 +40,10 @@ code { font-family: var(--font-mono); font-size: 12px; }
 /* Header */
 .app-header {
   position: relative;
-  display: flex; align-items: center; gap: 10px; padding: 0 10px;
-  background: var(--surface); border-bottom: 1px solid var(--hairline);
+  display: flex; align-items: center; gap: 0.75rem; min-width: 0; padding: 0 0.75rem;
+  /* Nif Kit's header surface (workspace.css). */
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-charcoal), var(--color-black) 25%), color-mix(in srgb, var(--color-charcoal), var(--color-black) 42%));
+  border-bottom: 1px solid var(--hairline);
 }
 /* Nif Kit's activity line on the header's bottom edge, and its matching wheel. */
 .activity-host { display: contents; }
@@ -77,33 +79,96 @@ body[data-busy] .activity-pending { display: block; }
   .activity-fill { width: 100%; transform: none; animation: none; }
   .activity-wheel { animation: none; border-color: currentColor; opacity: 0.72; }
 }
+/* Header controls (Nif Kit profiles slot, workspace tabs, menubar items). */
 .icon-btn {
-  min-width: 30px; height: 30px; border-radius: 4px; cursor: pointer;
-  background: transparent; border: 1px solid color-mix(in srgb, var(--color-white) 14%, transparent);
+  display: inline-grid; place-items: center; flex: none; width: 2rem; height: 2rem; padding: 0;
+  border-radius: 4px; cursor: pointer; color: var(--text-dim); background: var(--color-charcoal);
+  border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent);
 }
-.icon-btn:hover { background: var(--surface-raised); }
+.icon-btn:hover { background: var(--surface-raised); color: var(--color-cream); border-color: color-mix(in srgb, var(--color-cream) 35%, transparent); }
+.icon-btn:active { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 14%); }
 .workspace-select {
-  height: 30px; display: flex; align-items: center; padding: 0 12px; min-width: 150px;
-  border: 1px solid color-mix(in srgb, var(--color-white) 14%, transparent); border-radius: 4px;
+  display: flex; align-items: center; flex: none; height: 2rem;
+  width: 10rem; min-width: 5rem; max-width: 16vw; padding: 0 0.625rem; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent); border-radius: 4px;
+  background: var(--color-charcoal); font-size: 0.8125rem; white-space: nowrap; text-overflow: ellipsis;
 }
-.tabs { display: flex; gap: 2px; margin-left: 8px; }
+.tabs { display: flex; align-items: center; gap: 0.25rem; min-width: 0; padding: 0.375rem 0; overflow-x: auto; }
 .tab {
-  background: transparent; border: 1px solid transparent; border-bottom: 2px solid transparent;
-  padding: 5px 10px; border-radius: 4px 4px 0 0; cursor: pointer; color: var(--text-dim);
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; flex: none;
+  min-height: 2rem; padding: 0.25rem 0.625rem; border: 0; border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0; background: transparent; color: var(--text-dim);
+  font-size: 0.8125rem; white-space: nowrap; cursor: pointer;
 }
-.tab:hover { color: var(--color-cream); }
-.tab.active { color: var(--color-cream); background: var(--surface-raised); border-bottom-color: var(--color-cream); }
+.tab:hover { color: var(--color-cream); background: var(--surface-raised); }
+.tab:active { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 14%); }
+.tab.active { color: var(--color-cream); border-bottom-color: var(--color-cream); background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 12%); }
+.tab.active:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 18%); }
+:is(.tab, .icon-btn, .nt-trigger, .nt-dismiss):focus-visible { outline: 2px solid var(--color-cream); outline-offset: -2px; }
+.tab-count {
+  display: inline-block; min-width: 1.25rem; padding: 0 0.3rem; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-white) 14%, transparent);
+  color: var(--text-dim); font-size: 0.6875rem; line-height: 1rem; text-align: center;
+}
+.tab.active .tab-count { border-color: var(--color-cream); color: var(--color-cream); }
 .badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; font-size: 11px; background: color-mix(in srgb, var(--color-white) 8%, transparent); }
-.header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; position: relative; }
-.stats { font-size: 12px; color: var(--text-dim); letter-spacing: .02em; }
+.header-right { margin-left: auto; display: flex; flex: none; align-items: center; gap: 0.75rem; }
+.stats { font-size: 12px; color: var(--text-dim); letter-spacing: .02em; white-space: nowrap; }
 .stats b { color: var(--color-cream); }
 .stat-sep { display: inline-block; width: 1px; height: 12px; margin: 0 10px; background: var(--hairline); vertical-align: middle; }
-.warn-btn .count { margin-left: 4px; color: var(--color-yellow); }
-.dropdown {
-  position: absolute; top: 38px; right: 0; width: 340px; max-height: 60vh; overflow: auto; z-index: 10;
-  background: var(--surface); border: 1px solid color-mix(in srgb, var(--color-white) 14%, transparent); border-radius: 6px; padding: 8px;
+
+/* Warnings dropdown (Nif Kit notifications.css): a menubar trigger with a count pill and a
+   floating panel of source groups, each item a card with its severity. */
+.nt { position: relative; flex: none; }
+.nt-trigger {
+  display: inline-flex; align-items: center; min-height: 1.75rem; padding: 0 0.625rem;
+  border: 0; border-radius: 4px; background: transparent; cursor: pointer;
 }
-.dropdown-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); margin-bottom: 6px; }
+.nt-trigger:hover, .nt-trigger[aria-expanded="true"] { background: var(--surface-raised); }
+.nt-trigger-body { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text-dim); }
+.nt-trigger-body[data-sev="warning"] { color: var(--color-yellow); }
+.nt-trigger-body[data-sev="error"] { color: var(--color-red); }
+.nt-count {
+  min-width: 1rem; padding: 0 0.25rem; border: 1px solid currentColor; border-radius: 999px;
+  font-size: 0.6875rem; line-height: 1rem; text-align: center;
+}
+.nt-panel {
+  position: absolute; top: calc(100% + 0.25rem); right: 0; z-index: 40;
+  display: grid; grid-template-rows: auto minmax(0, 1fr);
+  width: min(28rem, calc(100vw - 1rem)); max-height: min(32rem, calc(100vh - 6rem));
+  border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent); border-radius: 6px;
+  background: color-mix(in srgb, var(--color-charcoal), var(--color-black) 22%);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--color-black) 35%, transparent);
+  font-size: 0.8125rem; user-select: text;
+}
+.nt-head, .nt-group-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.nt-head { padding: 0.375rem 0.5rem 0.375rem 0.75rem; border-bottom: 1px solid var(--hairline); }
+.nt-head h2, .nt-group-head h3 { margin: 0; color: var(--color-cream); font-size: 0.8125rem; font-weight: 600; }
+.nt-group-head h3 { font-size: 0.75rem; }
+.nt-body { min-height: 0; overflow: auto; padding: 0.25rem 0.5rem 0.5rem; }
+.nt-group + .nt-group { border-top: 1px solid var(--hairline); }
+.nt-group-head { padding: 0.375rem 0 0.25rem 0.25rem; }
+.nt-group ul { display: grid; gap: 0.25rem; margin: 0 0 0.375rem; padding: 0; list-style: none; }
+.nt-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem; padding: 0.25rem;
+  border-radius: 4px; background: color-mix(in srgb, var(--color-charcoal), var(--color-black) 48%);
+}
+.nt-link { cursor: pointer; }
+.nt-link:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-black) 20%); }
+.nt-sev { font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; line-height: 1.6; }
+.nt-item[data-sev="warning"] .nt-sev { color: var(--color-yellow); }
+.nt-item[data-sev="error"] .nt-sev { color: var(--color-red); }
+.nt-text { color: var(--color-cream); overflow-wrap: anywhere; }
+.nt-text b { font-weight: 600; }
+.nt-meta { display: block; margin-top: 1px; font-family: var(--font-mono); font-size: 0.6875rem; color: var(--text-dim); }
+.nt-when, .nt-more, .nt-empty { color: var(--text-dim); font-size: 0.75rem; }
+.nt-more { padding: 0 0.25rem; }
+.nt-empty { margin: 0.5rem 0.25rem; }
+.nt-dismiss {
+  flex: none; min-height: 1.5rem; padding: 0 0.5rem; border: 0; border-radius: 4px;
+  background: transparent; color: var(--color-cream); font-size: 0.8125rem; cursor: pointer;
+}
+.nt-dismiss:hover { background: var(--surface-raised); }
 
 /* Workspace lanes: rail · left · centre · right (Nif Kit Block Tree context) */
 .workspace {
@@ -436,8 +501,6 @@ body[data-center="render"] .editor-root { display: none; }
 .row-action.on { opacity: 1; background: color-mix(in srgb, var(--color-red) 16%, transparent); }
 
 /* Problems, plugins page */
-.diag { padding: 6px 4px; border-bottom: 1px solid var(--hairline); font-size: 12px; cursor: pointer; }
-.diag code { color: var(--color-yellow); }
 .page { padding: 20px 28px; max-width: 1100px; }
 .page h2 { margin: 0 0 14px; font-size: 18px; }
 .page h3 { margin: 18px 0 6px; font-size: 13px; color: var(--text-dim); }
