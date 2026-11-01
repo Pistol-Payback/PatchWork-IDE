@@ -17,7 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowRect, LoadCursorW, PostMessageW, RegisterClassW,
     SetWindowPos, ShowWindow, CS_DBLCLKS, HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SW_HIDE, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_VISIBLE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +30,8 @@ pub enum Input {
     DoubleClick(f32, f32),
     /// Position (client px) and notches (positive = away from the user).
     Wheel(f32, f32, f32),
+    /// Right-click (released) at a position: the context menu.
+    Context(f32, f32),
     Key(u32),
 }
 
@@ -71,6 +74,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEMOVE => {
             let (x, y) = xy(lp);
             push(Input::Move(x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = xy(lp);
+            push(Input::Context(x, y));
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
@@ -152,6 +160,30 @@ pub fn place(child: isize, x: i32, y: i32, w: i32, h: i32) {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
+    }
+}
+
+/// Cut `rect` (client px: x, y, w, h) out of the child window's visible region, so the page
+/// beneath shows through there (a context menu over the render window); `None` restores the
+/// whole window.
+pub fn hole(child: isize, rect: Option<[i32; 4]>) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, RGN_DIFF};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    unsafe {
+        let Some([x, y, w, h]) = rect else {
+            SetWindowRgn(hwnd(child), None, true);
+            return;
+        };
+        let mut r = RECT::default();
+        if GetClientRect(hwnd(child), &mut r).is_err() {
+            return;
+        }
+        let all = CreateRectRgn(0, 0, r.right, r.bottom);
+        let cut = CreateRectRgn(x, y, x + w, y + h);
+        let _ = CombineRgn(Some(all), Some(all), Some(cut), RGN_DIFF);
+        let _ = DeleteObject(cut.into());
+        // The window owns the region from here on.
+        SetWindowRgn(hwnd(child), Some(all), true);
     }
 }
 

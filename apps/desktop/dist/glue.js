@@ -12,6 +12,8 @@ function apply(patch) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
     if (id === '@center') { document.body.dataset.center = html; continue; }
     if (id === '@editor' || id === '@reveal') continue;
+    // A context menu Rust built for a right-click (empty: close it).
+    if (id === '@menu') { const m = JSON.parse(html); if (m.html) showMenu(m); else closeMenu(); continue; }
     // One element by id (e.g. a Connections group's rows while its filter keeps focus).
     if (id === '@fragment') {
       const f = JSON.parse(html);
@@ -103,8 +105,71 @@ document.addEventListener('pointerup', (e) => {
 document.addEventListener('pointercancel', endTabDrag);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && tabDrag) { suppressClick = !!tabDrag.ghost; endTabDrag(); } });
 
+// Context menu (Nif Kit contextMenu.ts): Rust decides what it offers; this places it at the
+// pointer, moves focus with the arrow keys, and closes it on a choice, Escape, Tab, a press
+// elsewhere, scrolling, resizing or blur. Over the native render window a hole is cut in that
+// window where the menu sits, so the page's menu shows through.
+let menu = null;
+let menuHole = false;
+function closeMenu() {
+  if (!menu) return;
+  menu.remove();
+  menu = null;
+  if (menuHole) { menuHole = false; invoke('menu_hole', { rect: null }); }
+}
+function showMenu(m) {
+  closeMenu();
+  const wrap = document.createElement('div');
+  wrap.className = 'context-menu-host';
+  wrap.innerHTML = m.html;
+  document.body.append(wrap);
+  menu = wrap;
+  const r = host.getBoundingClientRect();
+  let x = m.x, y = m.y;
+  if (m.space === 'render') { x = r.left + m.x / devicePixelRatio; y = r.top + m.y / devicePixelRatio; }
+  const b = wrap.getBoundingClientRect();
+  x = Math.max(4, Math.min(x, innerWidth - b.width - 4));
+  y = Math.max(4, Math.min(y, innerHeight - b.height - 4));
+  wrap.style.left = `${x}px`;
+  wrap.style.top = `${y}px`;
+  const overlaps = document.body.dataset.center === 'render'
+    && x < r.right && x + b.width > r.left && y < r.bottom && y + b.height > r.top;
+  if (overlaps) {
+    menuHole = true;
+    invoke('menu_hole', { rect: [x - r.left, y - r.top, b.width, b.height] });
+  }
+  const first = wrap.querySelector('.menu-item');
+  if (first) first.focus({ preventScroll: true });
+}
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target.closest('[data-menu]');
+  if (!t) return;
+  e.preventDefault();
+  run('context_menu', { target: JSON.parse(t.dataset.menu), x: e.clientX, y: e.clientY });
+});
+document.addEventListener('pointerdown', (e) => {
+  if (menu && !menu.contains(e.target)) closeMenu();
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (!menu) return;
+  const items = [...menu.querySelectorAll('.menu-item')];
+  const at = items.indexOf(document.activeElement);
+  if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); return; }
+  const next = e.key === 'ArrowDown' ? (at + 1) % items.length
+    : e.key === 'ArrowUp' ? (at - 1 + items.length) % items.length
+    : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : -1;
+  if (next >= 0 && items.length) { e.preventDefault(); items[next].focus(); }
+}, true);
+document.addEventListener('scroll', (e) => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('resize', closeMenu);
+window.addEventListener('blur', closeMenu);
+
 document.addEventListener('click', (e) => {
   if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
+  // A menu choice runs, then the menu closes.
+  const copy = e.target.closest('[data-copy]');
+  if (copy) { navigator.clipboard.writeText(copy.dataset.copy); closeMenu(); return; }
+  if (menu && menu.contains(e.target)) setTimeout(closeMenu, 0);
   const t = e.target.closest('[data-cmd]');
   if (t && !t.disabled) {
     e.preventDefault();

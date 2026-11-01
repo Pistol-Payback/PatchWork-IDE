@@ -42,6 +42,14 @@ pub enum Icon {
     Outbound,
     /// A call to a Stitch's function (Nif Kit's `arrow-right`).
     Call,
+    /// Source code: open a definition (Lucide `code`).
+    Code,
+    /// Copy to the clipboard (Lucide `copy`).
+    Copy,
+    /// Show what a node contains in its place (Lucide `unfold-vertical`).
+    Explode,
+    /// Fold it back (Lucide `fold-vertical`).
+    Collapse,
 }
 
 fn paths(i: Icon) -> &'static str {
@@ -85,6 +93,16 @@ fn paths(i: Icon) -> &'static str {
         Icon::Inbound => r#"<path d="M17 12H3"/><path d="m11 18 6-6-6-6"/><path d="M21 5v14"/>"#,
         Icon::Outbound => r#"<path d="M3 19V5"/><path d="m13 6-6 6 6 6"/><path d="M7 12h14"/>"#,
         Icon::Call => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
+        Icon::Code => r#"<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>"#,
+        Icon::Copy => {
+            r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+        }
+        Icon::Explode => {
+            r#"<path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3 3-3-3"/><path d="m15 5-3-3-3 3"/>"#
+        }
+        Icon::Collapse => {
+            r#"<path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3-3-3 3"/><path d="m15 5-3 3-3-3"/>"#
+        }
     }
 }
 
@@ -122,6 +140,10 @@ mod tests {
             Icon::Inbound,
             Icon::Outbound,
             Icon::Call,
+            Icon::Code,
+            Icon::Copy,
+            Icon::Explode,
+            Icon::Collapse,
         ] {
             let s = icon(i, 20);
             assert!(s.starts_with("<svg") && s.ends_with("</svg>"));

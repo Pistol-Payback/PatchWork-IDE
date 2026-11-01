@@ -187,6 +187,57 @@ fn tree_search(app: Cmd, query: String) -> Out {
     Ok(with(&app, |s| s.tree_search(&query)))
 }
 
+/// Right-click on the page: `target` names what (`{"function": id, "key": …}`); the menu comes
+/// back as an `@menu` patch at the pointer.
+#[tauri::command]
+fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
+    let t = match target.get("function").and_then(|v| v.as_str()) {
+        Some(id) => session::MenuTarget::Function {
+            id: id.to_owned(),
+            key: target
+                .get("key")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+        },
+        None => return Ok(Patch::new()),
+    };
+    Ok(with(&app, |s| {
+        session::Session::menu_patch(&s.context_menu(&t), x, y, "page")
+    }))
+}
+
+#[tauri::command]
+fn show_block(app: Cmd, id: String, tab: String) -> Out {
+    let tab = Tab::parse(&tab).ok_or("unknown tab")?;
+    Ok(with(&app, |s| s.show_block(&id, tab)))
+}
+
+#[tauri::command]
+fn block_callers(app: Cmd, id: String, block: bool) -> Out {
+    Ok(with(&app, |s| s.block_callers(&id, block)))
+}
+
+/// While a context menu overlaps the render window, cut its rectangle (page CSS px, relative
+/// to the render host) out of the native window so the page's menu shows through; `None`
+/// restores it.
+#[tauri::command]
+fn menu_hole(app: Cmd, rect: Option<[f64; 4]>) {
+    let f = *app.scale.lock().unwrap();
+    #[cfg(windows)]
+    win::hole(
+        *app.child.lock().unwrap(),
+        rect.map(|[x, y, w, h]| {
+            [
+                (x * f).floor() as i32,
+                (y * f).floor() as i32,
+                (w * f).ceil() as i32,
+                (h * f).ceil() as i32,
+            ]
+        }),
+    );
+    let _ = (f, rect);
+}
+
 #[tauri::command]
 fn details_toggle(app: Cmd, key: String) -> Out {
     Ok(with(&app, |s| s.toggle_link(&key)))
@@ -517,6 +568,10 @@ fn main() {
             tree_search,
             details_toggle,
             details_filter,
+            context_menu,
+            show_block,
+            block_callers,
+            menu_hole,
             tree_mode,
             details_tab,
             set_focus,

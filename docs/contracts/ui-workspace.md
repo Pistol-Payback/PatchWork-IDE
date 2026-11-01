@@ -82,6 +82,28 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - The matching **activity wheel** marks a control that is working (e.g. *Running…* on the Run
   button); a large wheel is for an empty panel that is still loading.
 
+## Context menus (Nif Kit's context menu)
+
+Right-click opens a context menu at the pointer (Nif Kit `contextMenu.ts`: icon and label per
+item, arrow keys and Home / End move, Enter runs; Escape, Tab, a press elsewhere, scrolling,
+resizing or blur close it). Rust decides what each menu offers (`Session::context_menu`); the
+page only places and dismisses it.
+
+- **A function row** (anywhere an Endpoint is listed): *Go to Endpoint*, *Open Definition*,
+  *Go to Declaration* (Rust: when the public name is a re-export, its `pub use`), *Show
+  Callers*, *Copy Symbol*, and — in a Stitch direction — *Block / Unblock calls to …* for that
+  one function.
+- **A Stitch edge** in the render window: *Select* it and *Show Calls* (one Stitch), and
+  *Block / Unblock A → B* per direction it carries.
+- **A System or group node**: *Select*, *Enter*, *Explode* (what it contains takes its place
+  at this level, until the level changes), *Collapse to …* (for a node shown in place of an
+  exploded one), and *Block / Unblock all callers of …* — every direction into it, so no other
+  System reaches it in their isolated builds.
+
+Directions into an External System never offer blocking. The render window is a native
+window over the page, so while a menu overlaps it a hole is cut in that window where the menu
+sits (`menu_hole`), and any press in the render window closes the menu.
+
 ## Hot reload
 
 - The open ACF is polled (250 ms). An edit made elsewhere — an editor, an agent, git — is
@@ -299,11 +321,11 @@ while the body scrolls (no title bar; the Concept Tree's
 search row is likewise its header):
 
 - **Calls** — a selected Stitch or Endpoint opens on it. A Stitch: per direction (`CLI → Isolation`;
-  a direction with no functions is left out), each function as the shared function row — its
-  name opens the definition — with its call sites indented under it (`file:line` and the line). An Endpoint: one **Callers** list of every place it is
-  called (the Stitches that reference it are in Connections), each line linking to the file at
-  that line and tagged with the calling System. An Endpoint's definition is in its **Details**
-  (the function row, and `file:line`).
+  a direction with no functions is left out), each function as the shared function row
+  (selects the Endpoint) with its call sites indented under it (`file:line` and the line). An
+  Endpoint: one **Callers** list of every place it is called (the Stitches that reference it are in Connections), each line linking to the file at
+  that line and tagged with the calling System. An Endpoint's definition is in its **Details**:
+  the same row, which there opens the definition when clicked, and its `file:line`.
 - **Details** (default) — the block itself: *Identity* (name, type, id); the actions the app
   offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this level* Expand /
   Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —
@@ -325,18 +347,17 @@ search row is likewise its header):
   (the Stitches others call it through); a two-way Stitch is in both. Rows have no icon and name
   only the other System (*Isolation* under the CLI's Calling, *CLI* under Isolation's Callers):
   the group already gives the direction. Opened, a row lists the functions used in that direction — under Calling the other
-  System's, under Callers this System's own — each as its declaration from the language pack
-  (return type, name, arguments) with the name in blue linking to its definition (opens the file
-  at the line and reveals it; symbol, location and full declaration in tooltips), or plain text
-  with *Planned*, *External package* or *Not defined*. Other targets show their ID and values. No nested Connections: select the Stitch for those.
+  System's, under Callers this System's own — each as the shared function row (its
+  declaration from the language pack; selects the Endpoint), with *Planned*, *External package*
+  or *Not defined* where there is no definition. Other targets show their ID and values. No nested Connections: select the Stitch for those.
   Rows carry Nif Kit-style **hover actions** (the `ban` icon in red, like Nif Kit's trash can,
   shown when the row is hovered):
   on a Stitch row it blocks that row's direction (under Calling, this System calling the other;
   under Callers, the other calling this one); on a function, just that Endpoint. A blocked row keeps its icon visible, on a red tint, and
   clicking it unblocks. Directions into an External System have no action.
   An **Endpoint** is drawn with one component wherever it is listed (a System's Endpoints, a
-  Stitch's, Calling / Callers rows): its declaration — return type, name linking to its
-  definition, arguments. Empty groups are not shown at all (no empty Callers, Members, …).
+  Stitch's, Calling / Callers rows, Calls): its declaration — return type, name, arguments — as
+  one row; clicking anywhere on it selects the Endpoint, whose Details open the definition. Empty groups are not shown at all (no empty Callers, Members, …).
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
 - **Scripts** — PatchScript actions for the block's type (not yet).

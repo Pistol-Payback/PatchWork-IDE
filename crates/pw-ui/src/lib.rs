@@ -71,6 +71,23 @@ pub fn activity_line(labels: &[&str]) -> String {
 #[cfg(test)]
 mod activity_tests {
     #[test]
+    fn context_menus_list_items_with_icons_separators_and_danger() {
+        use super::{context_menu, icons::Icon, MenuItem};
+        assert_eq!(context_menu("Actions", &[]), "");
+        let html = context_menu(
+            "Actions",
+            &[
+                MenuItem::new("Go to <Endpoint>", Icon::Link, r#"data-cmd="x""#.into()),
+                MenuItem::separator(),
+                MenuItem::new("Block", Icon::Isolate, String::new()).danger(),
+            ],
+        );
+        assert!(html.contains(r#"role="menu""#) && html.contains("Go to &lt;Endpoint&gt;"));
+        assert!(html.contains(r#"class="menu-sep""#) && html.contains(r#"menu-item danger""#));
+        assert!(html.contains(r#"data-cmd="x""#));
+    }
+
+    #[test]
     fn the_activity_line_names_distinct_work_and_is_empty_when_idle() {
         assert_eq!(super::activity_line(&[]), "");
         let html = super::activity_line(&["Loading", "Loading", "Running <x>"]);
@@ -95,6 +112,67 @@ pub fn block_toggle(key: &str, blocked: bool, what: &str) -> String {
             serde_json::json!({ "stitch": key, "policy": if blocked { "pass" } else { "block" } })
         ),
         icons::icon(icons::Icon::Isolate, 14)
+    )
+}
+
+/// One entry of a context menu (Nif Kit `ContextMenuItem`): a label, an icon, and what it runs
+/// — a `data-cmd` attribute string (see [`cmd`]), or `data-copy="…"` to copy text. An empty
+/// label is a separator.
+#[derive(Debug, Clone, Default)]
+pub struct MenuItem {
+    pub label: String,
+    pub icon: Option<icons::Icon>,
+    pub action: String,
+    /// Destructive or blocking: drawn in the red token (Nif Kit's danger icon).
+    pub danger: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, icon: icons::Icon, action: String) -> MenuItem {
+        MenuItem {
+            label: label.into(),
+            icon: Some(icon),
+            action,
+            danger: false,
+        }
+    }
+
+    pub fn danger(mut self) -> MenuItem {
+        self.danger = true;
+        self
+    }
+
+    pub fn separator() -> MenuItem {
+        MenuItem::default()
+    }
+}
+
+/// A context menu (Nif Kit `contextMenu.ts`): a `role="menu"` list of items, each an icon and
+/// a label. The page shows it at the pointer and closes it on a choice, Escape, a click
+/// elsewhere, scrolling or blur; Rust decides what is in it. Empty when there is nothing to
+/// offer.
+pub fn context_menu(label: &str, items: &[MenuItem]) -> String {
+    let body: String = items
+        .iter()
+        .map(|i| {
+            if i.label.is_empty() {
+                return r#"<div class="menu-sep" role="separator"></div>"#.to_owned();
+            }
+            format!(
+                r#"<button class="menu-item{}" role="menuitem" tabindex="-1" {}><span class="menu-icon" aria-hidden="true">{}</span><span class="menu-label">{}</span></button>"#,
+                if i.danger { " danger" } else { "" },
+                i.action,
+                i.icon.map(|ic| icons::icon(ic, 16)).unwrap_or_default(),
+                esc(&i.label)
+            )
+        })
+        .collect();
+    if body.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<div class="context-menu" role="menu" aria-label="{}">{body}</div>"#,
+        esc(label)
     )
 }
 

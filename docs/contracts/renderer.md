@@ -82,8 +82,9 @@ and draws it. Rules:
   at its highest abstraction: the edge's own end (for a Stitch, its System) lifted through its
   owning parents while they hold nothing of the level (entering Plugins, a call from Runs shows
   as Verification), so the context reads at the level's altitude; the exact ends stay in the
-  Stitch's Block Details. `SceneInput.exploded` lists outside neighbours the user exploded one
-  level down: an end does not lift into them, so their sub-Systems are drawn instead
+  Stitch's Block Details. `SceneInput.exploded` lists nodes the user exploded one level down:
+  an outside end does not lift into them, and a node of the level itself gives way to its
+  `enter` targets, drawn at the level — so their sub-Systems are drawn instead
   (`owner_of` names what a sub-System collapses back into). At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
   edges omitted. Edges with both ends outside the focus are omitted. The top level has no
   outside.

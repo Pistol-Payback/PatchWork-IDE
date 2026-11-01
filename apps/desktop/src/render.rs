@@ -44,7 +44,8 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
                 dragging: false,
                 node,
             };
-            Patch::new()
+            // A press in the native window closes any open menu (the page never sees it).
+            Session::menu_patch("", x, y, "render")
         }
         Input::Move(x, y) => {
             if let Some(p) = ptr.press {
@@ -86,6 +87,14 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
         Input::DoubleClick(x, y) => {
             let hit = s.hit([x, y]);
             s.double_click(hit)
+        }
+        Input::Context(x, y) => {
+            // A node or edge's context menu, shown by the page at this point of the window.
+            let html = s
+                .hit([x, y])
+                .map(|h| s.context_menu(&crate::session::MenuTarget::Hit(h)))
+                .unwrap_or_default();
+            Session::menu_patch(&html, x, y, "render")
         }
         Input::Wheel(x, y, notches) => {
             let region = s.region;

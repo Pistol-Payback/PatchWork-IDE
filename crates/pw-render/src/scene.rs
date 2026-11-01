@@ -263,6 +263,32 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                 .collect(),
         )
     };
+    // A node of this level the user exploded gives way to what it contains (its `enter`
+    // targets), drawn at this level; repeated for exploded nodes inside, bounded by the file.
+    let mut visible = visible;
+    for _ in 0..acf.blocks.len() {
+        let Some(at) = visible.iter().position(|b| {
+            input.exploded.iter().any(|x| x == &b.id)
+                && rule_for(b)
+                    .and_then(|r| r.enter.as_deref())
+                    .is_some_and(|l| !targets(b, l).is_empty())
+        }) else {
+            break;
+        };
+        let b = visible.remove(at);
+        let enter = rule_for(b).and_then(|r| r.enter.as_deref()).unwrap_or("");
+        for t in targets(b, enter) {
+            if let Some(c) = by_id
+                .get(t.as_str())
+                .copied()
+                .filter(|c| rule_for(c).is_some())
+            {
+                if !visible.iter().any(|v| v.id == c.id) {
+                    visible.insert(at, c);
+                }
+            }
+        }
+    }
     let visible: Vec<&Block> = visible
         .into_iter()
         .filter(|b| rule_for(b).is_none_or(|r| r.shape != NodeShape::Hidden))
@@ -544,6 +570,32 @@ pub fn related(
         })
         .collect();
     Some(Related { outgoing, incoming })
+}
+
+/// The exploded block that `id` was drawn in place of: the first of `exploded` whose `enter`
+/// targets include it (a group's `includes`, a System's `subsystems`). What it collapses back
+/// into.
+pub fn exploded_parent(
+    acf: &ConceptFile,
+    reg: &Registry,
+    profile: &RenderProfile,
+    exploded: &[String],
+    id: &str,
+) -> Option<String> {
+    exploded
+        .iter()
+        .find(|x| {
+            acf.blocks.iter().any(|b| {
+                &b.id == *x
+                    && profile
+                        .nodes
+                        .iter()
+                        .find(|r| reg.is_a(&b.ty, &r.ty))
+                        .and_then(|r| r.enter.as_deref())
+                        .is_some_and(|l| b.links.get(l).is_some_and(|t| t.iter().any(|t| t == id)))
+            })
+        })
+        .cloned()
 }
 
 /// The owning parent of `id` under `profile` (its place in the tree, not a group), if any:

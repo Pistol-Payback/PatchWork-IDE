@@ -405,8 +405,10 @@ body[data-center="render"] .editor-root { display: none; }
   flex: 1; min-width: 0; margin-left: -0.5rem; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: color-mix(in srgb, var(--color-cream) 70%, transparent);
 }
-.fn-def { color: var(--color-blue); cursor: pointer; }
-.fn-def:hover { text-decoration: underline; }
+.fn-row .fn-name { color: var(--color-blue); }
+/* The whole row is the target: select the Endpoint (or, in its Details, open the definition). */
+.fn-link { cursor: pointer; border-radius: 3px; }
+.fn-link:hover .fn-name { text-decoration: underline; }
 .fn-note { font-size: 0.6875rem; }
 /* Nif Kit's hover row actions (its trash cans): red, shown on row hover; a blocked row keeps
    its action visible on a red tint. Geometry is reserved so hover never shifts the row. */
@@ -500,3 +502,29 @@ body[data-center="render"] .editor-root { display: none; }
 .run-status.st-warning b { color: var(--color-yellow); }
 .run-status.st-ok { border-left-color: var(--color-green); }
 .run-status.st-ok b { color: var(--color-green); }
+
+/* Context menu, ported from Nif Kit (workspace.css `nk-menu__list` / `nk-menu__item`,
+   controls.css `nk-menu__icon`). */
+.context-menu-host { position: fixed; z-index: 100; }
+.context-menu {
+  display: grid; min-width: min(13rem, calc(100vw - 1rem)); padding: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent); border-radius: 6px;
+  background: color-mix(in srgb, var(--color-charcoal), var(--color-black) 22%);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--color-black) 35%, transparent);
+}
+.menu-item {
+  appearance: none; display: flex; align-items: center; gap: 0.75rem; min-height: 1.75rem;
+  padding: 0 0.625rem; border: 0; border-radius: 4px; background: transparent; text-align: left;
+  color: var(--color-cream); font: inherit; font-size: 0.8125rem; white-space: nowrap; cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus-visible {
+  background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%);
+}
+.menu-item:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--color-cream); }
+.menu-icon {
+  display: inline-flex; align-items: center; justify-content: center; inline-size: 16px;
+  block-size: 16px; flex: none; pointer-events: none; color: var(--text-dim);
+}
+.menu-item.danger .menu-icon { color: var(--color-red); }
+.menu-label { flex: 1; }
+.menu-sep { height: 1px; margin: 0.25rem 0.375rem; background: color-mix(in srgb, var(--color-white) 12%, transparent); }

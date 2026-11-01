@@ -32,6 +32,9 @@ pub struct EndpointRow {
     pub status: &'static str,
     /// Hover action on the row (e.g. block just this function); may be empty.
     pub toggle: String,
+    /// The isolation policy key of this function in the Stitch direction it is listed under
+    /// (`<stitch>@<caller>#<endpoint>`), for its context menu's Block item.
+    pub policy_key: Option<String>,
     /// The function's declaration as the language pack read it (`pub fn load(dirs: &[PathBuf])
     /// -> Loaded`), when known.
     pub signature: Option<String>,
@@ -130,39 +133,43 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
     html
 }
 
-/// One function (an Endpoint) in any list: its declaration — return type, name, arguments — with
-/// the name in blue linking to its definition (symbol and location in the tooltip), or plain text
-/// with why there is nothing to open; its hover action on the right. The one component wherever
-/// an Endpoint is listed.
+/// One function (an Endpoint) in any list: its declaration — return type, name, arguments — as
+/// one row; clicking anywhere on it selects the Endpoint (its Details hold the definition). A
+/// function with nothing to open says why; its hover action sits on the right. The one component
+/// wherever an Endpoint is listed.
 pub fn function_row(root: &Path, r: &EndpointRow) -> String {
-    let (name, note) = match (&r.definition, r.status) {
-        (Some((file, line)), _) => (
-            format!(
-                r#"<button class="fn-name fn-def" title="{} — {}:{}" {}>{}</button>"#,
-                esc(&r.symbol),
-                esc(file),
-                line,
-                cmd(
-                    "open_location",
-                    json!({ "path": root.join(file), "line": line })
-                ),
-                esc(&display_name(r))
+    let _ = root;
+    fn_row(
+        r,
+        &cmd("select_block", json!({ "id": r.id })),
+        &format!("Select {}", r.symbol),
+    )
+}
+
+/// The same row in an Endpoint's own Details: clicking it opens the definition in a code tab
+/// at its line (and reveals it in the Explorer), when there is one.
+pub fn definition_row(root: &Path, r: &EndpointRow) -> String {
+    match &r.definition {
+        Some((file, line)) => fn_row(
+            r,
+            &cmd(
+                "open_location",
+                json!({ "path": root.join(file), "line": line }),
             ),
-            "",
+            &format!("Open {file}:{line}"),
         ),
-        (None, status) => (
-            format!(
-                r#"<span class="fn-name" title="{}">{}</span>"#,
-                esc(&r.symbol),
-                esc(&display_name(r))
-            ),
-            match status {
-                "planned" => r#"<span class="fn-note dim">Planned</span>"#,
-                "external" => r#"<span class="fn-note dim">External package</span>"#,
-                "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
-                _ => r#"<span class="fn-note dim">Not located</span>"#,
-            },
-        ),
+        None => fn_row(r, "", &r.symbol),
+    }
+}
+
+/// A function row whose whole surface runs `action` (a `data-cmd` attribute; empty: inert).
+fn fn_row(r: &EndpointRow, action: &str, hint: &str) -> String {
+    let note = match r.status {
+        "resolved" => "",
+        "planned" => r#"<span class="fn-note dim">Planned</span>"#,
+        "external" => r#"<span class="fn-note dim">External package</span>"#,
+        "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
+        _ => r#"<span class="fn-note dim">Not located</span>"#,
     };
     let (ret, args) = match r.signature.as_deref().and_then(split_signature) {
         Some((ret, _, args)) => (
@@ -171,12 +178,17 @@ pub fn function_row(root: &Path, r: &EndpointRow) -> String {
         ),
         None => (String::new(), String::new()),
     };
+    let title = match r.signature.as_deref() {
+        Some(sig) => format!("{sig}\n{hint}"),
+        None => hint.to_owned(),
+    };
+    // Right-click: the function's context menu (the host's `context_menu` command).
+    let menu = esc(&json!({ "function": r.id, "key": r.policy_key }).to_string());
     format!(
-        r#"<div class="fn-row"{}>{ret}{name}{args}{note}{}</div>"#,
-        r.signature
-            .as_deref()
-            .map(|s| format!(r#" title="{}""#, esc(s)))
-            .unwrap_or_default(),
+        r#"<div class="fn-row{}" title="{}" data-menu="{menu}" {action}>{ret}<span class="fn-name">{}</span>{args}{note}{}</div>"#,
+        if action.is_empty() { "" } else { " fn-link" },
+        esc(&title),
+        esc(&display_name(r)),
         r.toggle
     )
 }
@@ -314,6 +326,7 @@ mod tests {
             definition: Some(("crates/pw-isolate/src/lib.rs".into(), 171)),
             status: "resolved",
             toggle: String::new(),
+            policy_key: None,
             signature: Some("pub fn plan(acf: &ConceptFile) -> Plan".into()),
         };
         let html = stitch_calls(
@@ -331,7 +344,9 @@ mod tests {
             ],
         );
         assert!(html.contains(">CLI → Isolation<") && !html.contains("Isolation → CLI"));
-        assert!(html.contains(r#"<span class="fn-ret">Plan</span>"#) && html.contains("fn-def"));
+        assert!(html.contains(r#"<span class="fn-ret">Plan</span>"#));
+        // The whole row selects the Endpoint; its Details row opens the definition.
+        assert!(html.contains(r#"<div class="fn-row fn-link""#) && html.contains("select_block"));
         assert!(
             html.contains(r#"&quot;line&quot;:42"#) && html.contains("apps/cli/src/main.rs:42")
         );

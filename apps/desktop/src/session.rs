@@ -68,6 +68,16 @@ pub struct Doc {
     pub stamp: Stamp,
 }
 
+/// What a context menu was opened on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuTarget {
+    /// A function row (an Endpoint), with its isolation policy key when it sits in a Stitch
+    /// direction.
+    Function { id: String, key: Option<String> },
+    /// A node or edge of the render window.
+    Hit(Hit),
+}
+
 /// What inline rows of a block's Connections show, by target id: bodies (a Stitch's
 /// functions), hover actions, and titles (`CLI → Isolation`).
 type InlineViews = (
@@ -411,7 +421,7 @@ impl Session {
             return String::new();
         };
         let root = pw_run::plain(root);
-        let row = self.endpoint_row(b, String::new());
+        let row = self.endpoint_row(b, String::new(), None);
         let at = row
             .definition
             .as_ref()
@@ -421,7 +431,7 @@ impl Session {
             .unwrap_or_default();
         format!(
             r#"<div class="sec"><div class="sec-h">Definition</div><div class="def-row">{}{}</div></div>"#,
-            pw_ui::code_nav::function_row(&root, &row),
+            pw_ui::code_nav::definition_row(&root, &row),
             if at.is_empty() {
                 String::new()
             } else {
@@ -462,7 +472,11 @@ impl Session {
                                     _ => (vec![], false),
                                 };
                             pw_ui::code_nav::FunctionCalls {
-                                row: self.endpoint_row(e, String::new()),
+                                row: self.endpoint_row(
+                                    e,
+                                    String::new(),
+                                    Some(pw_isolate::item_key(id, c, &e.id)),
+                                ),
                                 sites,
                                 truncated,
                             }
@@ -1517,18 +1531,13 @@ impl Session {
         self.patch_selection()
     }
 
-    /// Show the sub-Systems of outside neighbour `id` in its place, one level down (until the
-    /// level changes).
+    /// Show what node `id` contains (its sub-Systems, a group's Systems) in its place, one level
+    /// down — an outside neighbour or a node of this level — until the level changes.
     pub fn explode(&mut self, id: &str) -> Patch {
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
-        if !d
-            .scene
-            .nodes
-            .iter()
-            .any(|n| n.id == id && n.outside && n.enterable)
-        {
+        if !d.scene.nodes.iter().any(|n| n.id == id && n.enterable) {
             return Patch::new();
         }
         d.exploded.push(id.to_owned());
@@ -1536,7 +1545,8 @@ impl Session {
         self.patch_selection()
     }
 
-    /// Fold an exploded neighbour back into its owner `id` (and anything exploded inside it).
+    /// Fold an exploded node back into `id`, the node it was drawn in place of (and anything
+    /// exploded inside it).
     pub fn collapse(&mut self, id: &str) -> Patch {
         let Some(profile) = self.profile().cloned() else {
             return Patch::new();
@@ -1545,12 +1555,17 @@ impl Session {
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
+        let exploded = d.exploded.clone();
         let within = |x: &str| {
             let mut cur = Some(x.to_owned());
             for _ in 0..d.acf.blocks.len() {
                 match cur {
                     Some(c) if c == id => return true,
-                    Some(c) => cur = scene::owner_of(&d.acf, reg, &profile.profile, &c),
+                    Some(c) => {
+                        cur = scene::exploded_parent(&d.acf, reg, &profile.profile, &exploded, &c)
+                            .filter(|p| p != &c)
+                            .or_else(|| scene::owner_of(&d.acf, reg, &profile.profile, &c))
+                    }
                     None => return false,
                 }
             }
@@ -1690,6 +1705,7 @@ impl Session {
         &self,
         e: &pw_core::acf::Block,
         toggle: String,
+        policy_key: Option<String>,
     ) -> pw_ui::code_nav::EndpointRow {
         use pw_isolate::code::SymbolStatus;
         let status = self.membership.as_ref().and_then(|m| {
@@ -1715,6 +1731,7 @@ impl Session {
             .to_owned();
         pw_ui::code_nav::EndpointRow {
             toggle,
+            policy_key,
             id: e.id.clone(),
             name: pw_ui::label(e).to_owned(),
             signature: self
@@ -1742,7 +1759,10 @@ impl Session {
             .map(|b| {
                 (
                     b.id.clone(),
-                    pw_ui::code_nav::function_row(&root, &self.endpoint_row(b, String::new())),
+                    pw_ui::code_nav::function_row(
+                        &root,
+                        &self.endpoint_row(b, String::new(), None),
+                    ),
                 )
             })
             .collect()
@@ -1809,6 +1829,7 @@ impl Session {
                                 &pw_isolate::item_key(t, c, &e.id),
                                 &format!("{} → {}", name(c), pw_ui::label(e)),
                             ),
+                            Some(pw_isolate::item_key(t, c, &e.id)),
                         )
                     })
                     .collect();
@@ -1833,6 +1854,246 @@ impl Session {
             }
         }
         (out, actions, titles)
+    }
+
+    /// The context menu for what was right-clicked (Nif Kit's context menu; Rust decides what
+    /// it offers): a function row, or a node or edge of the render window. Empty when there is
+    /// nothing to offer.
+    pub fn context_menu(&self, target: &MenuTarget) -> String {
+        use pw_ui::icons::Icon;
+        use pw_ui::MenuItem;
+        let Some(d) = self.doc.as_ref() else {
+            return String::new();
+        };
+        let acf = &d.acf;
+        let reg = &self.loaded.registry;
+        let name = |i: &str| {
+            acf.blocks
+                .iter()
+                .find(|b| b.id == i)
+                .map_or(i, pw_ui::label)
+                .to_owned()
+        };
+        let root = self.roots.first().map(|r| pw_run::plain(r));
+        let open = |file: &str, line: u32| match &root {
+            Some(r) => cmd(
+                "open_location",
+                json!({ "path": r.join(file), "line": line }),
+            ),
+            None => String::new(),
+        };
+        let blocked = |key: &str| self.draft_policies.get(key).is_some_and(|p| p == "block");
+        let block_item = |key: &str, what: &str| {
+            let on = blocked(key);
+            MenuItem::new(
+                format!("{} {what}", if on { "Unblock" } else { "Block" }),
+                Icon::Isolate,
+                cmd(
+                    "iso_policy",
+                    json!({ "stitch": key, "policy": if on { "pass" } else { "block" } }),
+                ),
+            )
+            .danger()
+        };
+        let mut items: Vec<MenuItem> = Vec::new();
+        match target {
+            MenuTarget::Function { id, key } => {
+                let Some(e) = acf.blocks.iter().find(|b| &b.id == id) else {
+                    return String::new();
+                };
+                let row = self.endpoint_row(e, String::new(), None);
+                items.push(MenuItem::new(
+                    "Go to Endpoint",
+                    Icon::Link,
+                    cmd("select_block", json!({ "id": id })),
+                ));
+                if let Some((file, line)) = &row.definition {
+                    items.push(MenuItem::new(
+                        "Open Definition",
+                        Icon::Code,
+                        open(file, *line),
+                    ));
+                }
+                // Rust: a public name re-exported elsewhere is declared at its `pub use`.
+                let declaration = self.facts.borrow().as_ref().and_then(|f| {
+                    f.entities
+                        .iter()
+                        .find(|x| x.path == row.symbol && x.kind == "reexport")
+                        .map(|x| (x.file.clone(), x.span.start_line))
+                });
+                if let Some((file, line)) = declaration {
+                    items.push(MenuItem::new(
+                        "Go to Declaration",
+                        Icon::Code,
+                        open(&file, line),
+                    ));
+                }
+                items.push(MenuItem::new(
+                    "Show Callers",
+                    Icon::Inbound,
+                    cmd("show_block", json!({ "id": id, "tab": "calls" })),
+                ));
+                if !row.symbol.is_empty() {
+                    items.push(MenuItem::new(
+                        "Copy Symbol",
+                        Icon::Copy,
+                        format!(r#"data-copy="{}""#, pw_ui::esc(&row.symbol)),
+                    ));
+                }
+                if let Some(key) = key
+                    .as_deref()
+                    .filter(|k| !pw_isolate::session::external_direction(acf, reg, k))
+                {
+                    items.push(MenuItem::separator());
+                    items.push(block_item(key, &format!("calls to {}", pw_ui::label(e))));
+                }
+            }
+            MenuTarget::Hit(Hit::Edge(k)) => {
+                let Some(edge) = d.scene.edges.get(*k) else {
+                    return String::new();
+                };
+                if let [stitch] = edge.blocks.as_slice() {
+                    items.push(MenuItem::new(
+                        format!("Select {}", name(stitch)),
+                        Icon::Link,
+                        cmd("select_block", json!({ "id": stitch })),
+                    ));
+                    items.push(MenuItem::new(
+                        "Show Calls",
+                        Icon::Call,
+                        cmd("show_block", json!({ "id": stitch, "tab": "calls" })),
+                    ));
+                }
+                let dirs = pw_isolate::crossings(acf, reg);
+                let keys: Vec<(String, String)> = dirs
+                    .iter()
+                    .filter(|(s, _, c, _)| edge.keys.contains(&pw_isolate::direction_key(s, c)))
+                    .filter(|(s, _, c, _)| {
+                        !pw_isolate::session::external_direction(
+                            acf,
+                            reg,
+                            &pw_isolate::direction_key(s, c),
+                        )
+                    })
+                    .map(|(s, p, c, _)| {
+                        (
+                            pw_isolate::direction_key(s, c),
+                            format!("{} → {}", name(c), name(p)),
+                        )
+                    })
+                    .collect();
+                if !keys.is_empty() {
+                    items.push(MenuItem::separator());
+                }
+                for (key, what) in keys {
+                    items.push(block_item(&key, &what));
+                }
+            }
+            MenuTarget::Hit(Hit::Node(i)) => {
+                let Some(n) = d.scene.nodes.get(*i) else {
+                    return String::new();
+                };
+                let profile = self.profile();
+                items.push(MenuItem::new(
+                    format!("Select {}", n.label),
+                    Icon::Link,
+                    cmd("select_block", json!({ "id": n.id })),
+                ));
+                if n.enterable && !n.outside {
+                    items.push(MenuItem::new(
+                        "Enter",
+                        Icon::Graph,
+                        cmd("set_focus", json!({ "id": n.id })),
+                    ));
+                }
+                if n.enterable {
+                    items.push(MenuItem::new(
+                        "Explode",
+                        Icon::Explode,
+                        cmd("scene_explode", json!({ "id": n.id })),
+                    ));
+                }
+                let parent = profile.and_then(|p| {
+                    scene::exploded_parent(acf, reg, &p.profile, &d.exploded, &n.id).or_else(|| {
+                        scene::owner_of(acf, reg, &p.profile, &n.id)
+                            .filter(|o| d.exploded.contains(o))
+                    })
+                });
+                if let Some(o) = parent {
+                    items.push(MenuItem::new(
+                        format!("Collapse to {}", name(&o)),
+                        Icon::Collapse,
+                        cmd("scene_collapse", json!({ "id": o })),
+                    ));
+                }
+                // Block every caller of this System (the directions into it), for isolated
+                // testing of everything that depends on it.
+                let callers: Vec<String> = pw_isolate::crossings(acf, reg)
+                    .iter()
+                    .filter(|(_, p, _, _)| p == &n.id)
+                    .map(|(s, _, c, _)| pw_isolate::direction_key(s, c))
+                    .filter(|k| !pw_isolate::session::external_direction(acf, reg, k))
+                    .collect();
+                if !callers.is_empty() {
+                    let all = callers.iter().all(|k| blocked(k));
+                    items.push(MenuItem::separator());
+                    items.push(
+                        MenuItem::new(
+                            format!(
+                                "{} all callers of {} ({})",
+                                if all { "Unblock" } else { "Block" },
+                                n.label,
+                                callers.len()
+                            ),
+                            Icon::Isolate,
+                            cmd("block_callers", json!({ "id": n.id, "block": !all })),
+                        )
+                        .danger(),
+                    );
+                }
+            }
+        }
+        pw_ui::context_menu("Actions", &items)
+    }
+
+    /// Block (or unblock) every direction into System `id`: no other System calls it in their
+    /// isolated builds. Directions into an External System are left alone.
+    pub fn block_callers(&mut self, id: &str, block: bool) -> Patch {
+        let keys: Vec<String> = match self.doc.as_ref() {
+            Some(d) => pw_isolate::crossings(&d.acf, &self.loaded.registry)
+                .iter()
+                .filter(|(_, p, _, _)| p == id)
+                .map(|(s, _, c, _)| pw_isolate::direction_key(s, c))
+                .filter(|k| {
+                    !pw_isolate::session::external_direction(&d.acf, &self.loaded.registry, k)
+                })
+                .collect(),
+            None => vec![],
+        };
+        for k in keys {
+            self.draft_policies
+                .insert(k, if block { "block" } else { "pass" }.to_owned());
+        }
+        self.patch_selection()
+    }
+
+    /// The page patch that shows `html` as a context menu at `(x, y)`: page CSS px for
+    /// `space` `page`, the render window's client px for `render` (`@menu`, read by the glue).
+    pub fn menu_patch(html: &str, x: f32, y: f32, space: &str) -> Patch {
+        let mut p = Patch::new();
+        p.insert(
+            "@menu",
+            json!({ "html": html, "x": x, "y": y, "space": space }).to_string(),
+        );
+        p
+    }
+
+    /// Select `id` and show one of its Block Details tabs.
+    pub fn show_block(&mut self, id: &str, tab: Tab) -> Patch {
+        let mut p = self.select_with(id, false);
+        self.details_tab = tab;
+        p.insert("details", self.details_html());
+        p
     }
 
     /// Open or close a Connections group or an inline row.
@@ -2886,7 +3147,8 @@ mod tests {
         let details = &p["details"];
         assert!(details.contains(">CLI → Isolation<"), "{details}");
         assert!(
-            details.contains("fn-name fn-def") && details.contains("crates/pw-isolate/src/lib.rs:")
+            details.contains(r#"data-cmd="select_block" data-args="{&quot;id&quot;:&quot;ep.isolate.plan&quot;}""#)
+                && details.contains("apps/cli/src/main.rs:")
         );
         assert!(details.contains("apps/cli/src/main.rs:"));
         assert!(!details.contains("View Definition"));
@@ -2922,7 +3184,9 @@ mod tests {
         let p = s.set_details_tab(Tab::Details);
         let d = &p["details"];
         assert!(
-            d.contains(">Definition<") && d.contains("fn-name fn-def"),
+            d.contains(">Definition<")
+                && d.contains(r#"fn-row fn-link" title="pub fn plan"#)
+                && d.contains("open_location"),
             "{d}"
         );
         assert!(d.contains("crates/pw-isolate/src/lib.rs:"));
@@ -3029,7 +3293,8 @@ mod tests {
         let d = &p["details"];
         assert!(d.contains(r#"details-tab active" data-cmd="details_tab" data-args="{&quot;tab&quot;:&quot;calls&quot;}"#), "{d}");
         assert!(
-            d.contains(">CLI → Workspace Store<") && d.contains(">discover</button>"),
+            d.contains(">CLI → Workspace Store<")
+                && d.contains(r#"<span class="fn-name">discover</span>"#),
             "{d}"
         );
         assert!(!d.contains("Workspace Store → CLI"));
@@ -3551,7 +3816,7 @@ mod tests {
         );
         // The function's name is the link to its definition; its symbol is only the tooltip.
         assert!(
-            d.contains(r#"class="fn-name fn-def" title="pw_isolate::plan"#),
+            d.contains(r#"data-cmd="select_block" data-args="{&quot;id&quot;:&quot;ep.isolate.plan&quot;}""#),
             "{d}"
         );
         assert!(!d.contains(">View Definition<") && !d.contains("inline-id-input"));
@@ -3585,9 +3850,104 @@ mod tests {
         // The System's own Endpoints group lists them with the same function component.
         let endpoints = d.split(">Endpoints<").nth(1).unwrap_or_default();
         assert!(
-            endpoints.contains(r#"<span class="fn-ret">Plan</span><button class="fn-name fn-def""#),
+            endpoints
+                .contains(r#"<span class="fn-ret">Plan</span><span class="fn-name">plan</span>"#),
             "{endpoints}"
         );
+    }
+
+    #[test]
+    fn right_click_menus_offer_what_the_target_can_do() {
+        let mut s = session();
+        s.open(&s.roots[0].join("architecture/patchwork.acf"))
+            .unwrap();
+        // A function row: go to it, open its definition, its callers, copy, block this call.
+        let key = pw_isolate::item_key("stitch.cli.isolate", "sys.cli", "ep.isolate.plan");
+        let m = s.context_menu(&MenuTarget::Function {
+            id: "ep.isolate.plan".into(),
+            key: Some(key.clone()),
+        });
+        for item in [
+            "Go to Endpoint",
+            "Open Definition",
+            "Show Callers",
+            "Copy Symbol",
+        ] {
+            assert!(m.contains(item), "{item}: {m}");
+        }
+        assert!(
+            m.contains(r#"data-copy="pw_isolate::plan""#)
+                && m.contains("Block calls to PlanIsland")
+        );
+        // The render window: a System at its level offers Explode and blocking all its callers.
+        s.set_focus(Some("grp.evidence".into()));
+        let i = s
+            .doc
+            .as_ref()
+            .unwrap()
+            .scene
+            .nodes
+            .iter()
+            .position(|n| n.id == "sys.isolate")
+            .unwrap();
+        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(i)));
+        assert!(
+            m.contains("Select Isolation") && m.contains("Block all callers of Isolation"),
+            "{m}"
+        );
+        s.block_callers("sys.isolate", true);
+        let into: Vec<String> = s.blocked_keys().into_iter().collect();
+        assert!(
+            !into.is_empty() && into.iter().all(|k| k.contains("isolate")),
+            "{into:?}"
+        );
+        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(i)));
+        assert!(m.contains("Unblock all callers of Isolation"));
+        s.block_callers("sys.isolate", false);
+        assert!(s.blocked_keys().is_empty());
+        // An edge offers its directions to block.
+        let k = s
+            .doc
+            .as_ref()
+            .unwrap()
+            .scene
+            .edges
+            .iter()
+            .position(|e| !e.keys.is_empty())
+            .unwrap();
+        assert!(s
+            .context_menu(&MenuTarget::Hit(Hit::Edge(k)))
+            .contains(">Block "));
+        // Explode works on a node of this level: what it contains takes its place.
+        s.set_focus(Some("sys.patchwork".into()));
+        let group = "grp.evidence";
+        s.explode(group);
+        let ids: Vec<String> = s
+            .doc
+            .as_ref()
+            .unwrap()
+            .scene
+            .nodes
+            .iter()
+            .map(|n| n.id.clone())
+            .collect();
+        assert!(
+            !ids.contains(&group.to_owned()) && ids.contains(&"sys.isolate".to_owned()),
+            "{ids:?}"
+        );
+        let i = ids.iter().position(|x| x == "sys.isolate").unwrap();
+        assert!(s
+            .context_menu(&MenuTarget::Hit(Hit::Node(i)))
+            .contains("Collapse to Verification &amp; Evidence"));
+        s.collapse(group);
+        assert!(s
+            .doc
+            .as_ref()
+            .unwrap()
+            .scene
+            .nodes
+            .iter()
+            .any(|n| n.id == group));
     }
 
     #[test]
@@ -3879,7 +4239,7 @@ mod tests {
             "Stitches have no related tab"
         );
         assert!(
-            p["details"].contains("fn-name fn-def"),
+            p["details"].contains("fn-row fn-link"),
             "a Stitch opens on its Calls"
         );
         // Its two Systems and its Endpoints are in Connections.
