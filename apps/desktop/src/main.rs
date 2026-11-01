@@ -13,6 +13,7 @@
 
 mod render;
 mod session;
+mod watch;
 #[cfg(windows)]
 mod win;
 
@@ -406,6 +407,12 @@ fn main() {
             _ => {}
         })
         .setup(move |app| {
+            // Live activity: code changes pulse their Systems and Stitches.
+            {
+                let handle = app.handle().clone();
+                let s = session.clone();
+                std::thread::spawn(move || watch::run(s, handle));
+            }
             // Hot reload: poll the open ACF; an edit made elsewhere (an editor, an agent, git)
             // is adopted in place once the file settles.
             {

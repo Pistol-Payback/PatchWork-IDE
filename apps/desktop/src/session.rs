@@ -64,6 +64,65 @@ pub struct Doc {
     pub stamp: Stamp,
 }
 
+/// A code change the watcher attributed (live activity).
+#[derive(Debug, Clone)]
+pub struct ActivityEvent {
+    pub at: std::time::Instant,
+    pub touch: pw_isolate::code::Touch,
+}
+
+/// Events kept for the session (oldest dropped first).
+const ACTIVITY_MAX: usize = 500;
+
+/// The first primary root, as a plain path.
+pub fn primary_root(ws: &Workspace) -> Option<PathBuf> {
+    ws.primary().next().map(|r| pw_run::plain(&r.path))
+}
+
+/// Every file of the primary roots (bounded; `true` when cut).
+pub fn primary_files(ws: &Workspace) -> (Vec<pw_store::search::FileRef>, bool) {
+    pw_store::search::list_files(
+        ws,
+        Some(Role::Primary),
+        pw_store::search::MAX_FILES_PER_ROOT,
+    )
+}
+
+/// Map `acf` onto the primary root's files with `facts` (or a fresh cut when `None`), and save
+/// the bindings. Free of session state so the watcher can run it outside the session lock.
+pub fn map_code(
+    ws: &Workspace,
+    reg: &pw_core::registry::Registry,
+    acf: &ConceptFile,
+    facts: Option<&pw_index::Facts>,
+) -> Option<(pw_isolate::code::Membership, Option<pw_index::Facts>)> {
+    if !acf.blocks.iter().any(|b| b.fields.contains_key("paths")) {
+        return None;
+    }
+    let (files, truncated) = primary_files(ws);
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|f| pw_isolate::code::SourceFile {
+            rel: f.rel,
+            abs: f.abs,
+        })
+        .collect();
+    let root = primary_root(ws)?;
+    let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+    let fresh = match facts {
+        Some(_) => None,
+        None => pw_index::rust_facts(&root, &rels).ok(),
+    };
+    let facts = facts.or(fresh.as_ref());
+    let previous = pw_index::load_bindings(&root);
+    let m = pw_isolate::code::membership(acf, reg, &files, truncated, facts, &previous);
+    if facts.is_some() {
+        let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
+        let _ = pw_index::save_bindings(&root, &m.bindings, &lost);
+    }
+    Some((m, fresh))
+}
+
 /// Modification time and length of a file, as last handled.
 pub type FileMeta = (Option<std::time::SystemTime>, u64);
 
@@ -167,6 +226,10 @@ pub struct Session {
     /// for each boundary Stitch (stitch → pass / stub / block / fault), saved with the session.
     pub active_session: Option<String>,
     pub draft_policies: BTreeMap<String, String>,
+    /// Live activity: code changes the watcher attributed this session, oldest first; and per
+    /// node of the current scene, every block it contains (to light the node it lifts to).
+    pub activity: Vec<ActivityEvent>,
+    pub node_reach: Vec<(String, HashSet<String>)>,
     /// Code tabs in the center lane, and the active one (`None`: the render window).
     pub code_tabs: Vec<CodeTab>,
     pub active_code: Option<PathBuf>,
@@ -237,6 +300,8 @@ impl Session {
             iso_mode: pw_isolate::Mode::Together,
             active_session: None,
             draft_policies: BTreeMap::new(),
+            activity: vec![],
+            node_reach: vec![],
             island_plan: None,
             island_view: None,
             membership: None,
@@ -583,43 +648,13 @@ impl Session {
         acf: &ConceptFile,
         reuse_facts: bool,
     ) -> Option<pw_isolate::code::Membership> {
-        if !acf.blocks.iter().any(|b| b.fields.contains_key("paths")) {
-            return None;
-        }
-        let (files, truncated) = pw_store::search::list_files(
-            &self.ws,
-            Some(Role::Primary),
-            pw_store::search::MAX_FILES_PER_ROOT,
-        );
-        let files: Vec<_> = files
-            .into_iter()
-            .map(|f| pw_isolate::code::SourceFile {
-                rel: f.rel,
-                abs: f.abs,
-            })
-            .collect();
-        let root = self.roots.first()?;
-        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
         let cached = if reuse_facts {
             self.facts.borrow_mut().take()
         } else {
             None
         };
-        let facts = cached.or_else(|| pw_index::rust_facts(root, &rels).ok());
-        let previous = pw_index::load_bindings(root);
-        let m = pw_isolate::code::membership(
-            acf,
-            &self.loaded.registry,
-            &files,
-            truncated,
-            facts.as_ref(),
-            &previous,
-        );
-        if facts.is_some() {
-            let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
-            let _ = pw_index::save_bindings(root, &m.bindings, &lost);
-        }
-        self.facts.replace(facts);
+        let (m, fresh) = map_code(&self.ws, &self.loaded.registry, acf, cached.as_ref())?;
+        self.facts.replace(fresh.or(cached));
         Some(m)
     }
 
@@ -812,6 +847,125 @@ impl Session {
         d.frame = frame;
         d.sim = Some(sim);
         d.scene = scene;
+        self.refresh_reach();
+    }
+
+    /// Per node of the current scene, every block it contains (live activity lifts a touched
+    /// System onto the nodes that contain it).
+    fn refresh_reach(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        self.node_reach = d
+            .scene
+            .nodes
+            .iter()
+            .map(|n| {
+                let reach = pw_isolate::island(&d.acf, &self.loaded.registry, &[n.id.as_str()]);
+                (n.id.clone(), reach.into_iter().collect())
+            })
+            .collect();
+    }
+
+    /// Live activity at the current level for the render window: each touched System lights
+    /// the nodes that contain it, each touched Stitch the edges that carry it; newest wins.
+    pub fn activity_view(&self, now: std::time::Instant) -> pw_render::view::ActivityView {
+        use pw_render::view::{ActivityView, Pulse, HEAT_SECONDS};
+        let mut v = ActivityView::default();
+        for e in self.activity.iter().rev() {
+            let age = now.saturating_duration_since(e.at).as_secs_f32();
+            if age > HEAT_SECONDS {
+                break;
+            }
+            let t = &e.touch;
+            if t.block.is_empty() {
+                continue;
+            }
+            let pulse = if t.kind == "boundary" {
+                Pulse::Boundary
+            } else {
+                Pulse::Change
+            };
+            if t.kind == "stitch" || t.kind == "boundary" {
+                v.blocks.entry(t.block.clone()).or_insert((age, pulse));
+            } else {
+                for (id, reach) in &self.node_reach {
+                    if id == &t.block || reach.contains(&t.block) {
+                        v.nodes.entry(id.clone()).or_insert((age, pulse));
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// Adopt what the watcher computed after code changed: the new facts and code mapping
+    /// (problems follow), and the touches as activity. Returns the patch to apply.
+    pub fn adopt_code(
+        &mut self,
+        facts: pw_index::Facts,
+        membership: Option<pw_isolate::code::Membership>,
+        touches: Vec<pw_isolate::code::Touch>,
+    ) -> Patch {
+        self.facts.replace(Some(facts));
+        if let (Some(m), Some(d)) = (&membership, self.doc.as_mut()) {
+            let mut problems = d.acf.validate(&self.loaded.registry);
+            problems.extend(pw_isolate::code::diagnostics(m));
+            d.problems = problems;
+        }
+        if membership.is_some() {
+            self.membership = membership;
+        }
+        self.replan();
+        self.record_activity(touches);
+        let mut p = self.patch_selection();
+        p.insert("status", self.status_html());
+        p
+    }
+
+    /// Record touches as activity and say what changed in the status bar.
+    pub fn record_activity(&mut self, touches: Vec<pw_isolate::code::Touch>) {
+        if touches.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let systems: std::collections::BTreeSet<String> = touches
+            .iter()
+            .filter(|t| matches!(t.kind.as_str(), "item" | "call" | "text"))
+            .map(|t| t.block.clone())
+            .collect();
+        let stitches = touches
+            .iter()
+            .filter(|t| t.kind == "stitch" || t.kind == "boundary")
+            .map(|t| &t.block)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let unowned = touches.iter().filter(|t| t.kind == "unowned").count();
+        let names: Vec<String> = systems
+            .iter()
+            .map(|id| {
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                    .map_or(id.clone(), |b| pw_ui::label(b).to_owned())
+            })
+            .collect();
+        let mut msg = format!("Changed: {}", names.join(", "));
+        if stitches > 0 {
+            msg.push_str(&format!(
+                " · {stitches} Stitch{}",
+                if stitches == 1 { "" } else { "es" }
+            ));
+        }
+        if unowned > 0 {
+            msg.push_str(&format!(" · {unowned} change(s) no System owns"));
+        }
+        self.notice = Some(msg);
+        self.activity.extend(
+            touches
+                .into_iter()
+                .map(|touch| ActivityEvent { at: now, touch }),
+        );
+        let extra = self.activity.len().saturating_sub(ACTIVITY_MAX);
+        self.activity.drain(..extra);
     }
 
     /// Advance the live layout one frame. Returns whether anything moved.
@@ -1752,15 +1906,37 @@ impl Session {
                     .selected
                     .as_deref()
                     .and_then(|id| self.calls_html(&d.acf, id));
-                pw_ui::details::render(
-                    &d.acf,
-                    &self.loaded.registry,
-                    d.selected.as_deref(),
-                    self.details_tab,
-                    related.as_ref(),
-                    errors.as_ref(),
-                    calls.as_deref(),
-                )
+                let changes = d
+                    .selected
+                    .as_deref()
+                    .map(|id| {
+                        let inside = pw_isolate::island(&d.acf, &self.loaded.registry, &[id]);
+                        let now = std::time::Instant::now();
+                        let events: Vec<(f32, &pw_isolate::code::Touch)> = self
+                            .activity
+                            .iter()
+                            .rev()
+                            .filter(|e| inside.contains(&e.touch.block))
+                            .map(|e| (now.saturating_duration_since(e.at).as_secs_f32(), &e.touch))
+                            .collect();
+                        let root = self
+                            .roots
+                            .first()
+                            .map(|r| pw_run::plain(r))
+                            .unwrap_or_default();
+                        pw_ui::activity::changes(&d.acf, &events, &root, 30)
+                    })
+                    .unwrap_or_default();
+                changes
+                    + &pw_ui::details::render(
+                        &d.acf,
+                        &self.loaded.registry,
+                        d.selected.as_deref(),
+                        self.details_tab,
+                        related.as_ref(),
+                        errors.as_ref(),
+                        calls.as_deref(),
+                    )
             }
         }
     }
@@ -2126,7 +2302,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("26 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("28 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
@@ -2281,6 +2457,60 @@ mod tests {
         s.save_session().unwrap();
         assert!(s.poll_acf().is_none() && s.poll_acf().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_changes_light_the_nodes_and_stitches_that_own_them() {
+        use pw_isolate::code::Touch;
+        use pw_render::view::Pulse;
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        s.enter("sys.patchwork");
+        let touch = |block: &str, kind: &str| Touch {
+            block: block.into(),
+            kind: kind.into(),
+            change: "body".into(),
+            what: "pw_isolate::plan".into(),
+            file: "crates/pw-isolate/src/lib.rs".into(),
+            line: 1,
+        };
+        let facts = s
+            .facts
+            .borrow()
+            .clone()
+            .expect("the open ACF was mapped with the pack");
+        let m = s.membership.clone();
+        let p = s.adopt_code(
+            facts,
+            m,
+            vec![
+                touch("sys.isolate", "item"),
+                touch("stitch.isolate.plan.cli", "boundary"),
+                touch("", "unowned"),
+            ],
+        );
+        assert!(
+            p["status"].contains("Changed: Isolation") && p["status"].contains("no System owns")
+        );
+        let v = s.activity_view(std::time::Instant::now());
+        // At PatchWork's level, Isolation is drawn inside Verification & Evidence.
+        assert!(matches!(
+            v.nodes.get("grp.evidence"),
+            Some((_, Pulse::Change))
+        ));
+        assert!(!v.nodes.contains_key("grp.model"));
+        assert!(matches!(
+            v.blocks.get("stitch.isolate.plan.cli"),
+            Some((_, Pulse::Boundary))
+        ));
+        // Long after, nothing glows.
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        assert!(s.activity_view(later).nodes.is_empty());
+        // Block Details lists the change under the System, with its code location.
+        let p = s.select("sys.isolate");
+        assert!(p["details"].contains("Changes") && p["details"].contains("pw_isolate::plan"));
+        assert!(p["details"].contains("crates/pw-isolate/src/lib.rs:1"));
     }
 
     #[test]

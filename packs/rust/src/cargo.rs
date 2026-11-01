@@ -231,6 +231,14 @@ pub fn units(root: &Path, manifests: &[String]) -> (Vec<Unit>, Vec<String>) {
 /// The targets to cut: every target of every unit, with the dependency crate names its paths
 /// can use (normal and build deps; dev deps too for tests, examples and benches; the package's
 /// own library for its binaries and tests).
+/// The unit owning `file`: the one whose folder is the longest prefix of it.
+pub fn unit_of<'a>(units: &'a [Unit], file: &str) -> Option<&'a Unit> {
+    units
+        .iter()
+        .filter(|u| u.dir.is_empty() || file.starts_with(&format!("{}/", u.dir)))
+        .max_by_key(|u| u.dir.len())
+}
+
 pub fn cut_targets(units: &[Unit]) -> Vec<crate::cut::Target> {
     let mut out = Vec::new();
     for u in units {

@@ -1,6 +1,6 @@
 # Design (proposed): live activity — code edits light up their Systems and Stitches
 
-- **Status:** proposed, for review. Phase A1 (hot reload of the open ACF) is built.
+- **Status:** accepted; phases A1–A4 are built (A3 by polling, see §6). A5 and A6 are next.
 - **Date:** 2026-10-31
 - **Depends on:** code membership and `stitch.symbol-called`
   ([systems-and-stitches](../contracts/systems-and-stitches.md#code-membership)), the Rust pack
@@ -126,20 +126,37 @@ result itself.
 | Phase | Delivers | Exit criteria |
 |---|---|---|
 | **A1 ACF hot reload** ✅ | Poll, settle, adopt in place, keep last valid, ignore own writes | Editing `patchwork.acf` elsewhere updates the render window within a second, keeping level, selection and layout |
-| **A2 `acf set/remove`** | CLI commands over `pw_core::edit`; AGENTS.md rule | An agent adds a group with one command; `check` passes; the desktop shows it |
-| **A3 Watch, re-cut, diff** | Watcher, settle, crate-level incremental cut, item and call diff, attribution | Saving a function in `pw-isolate` reports that item on `sys.isolate` within 250 ms |
-| **A4 Show** | Pulses on nodes and Stitch arrows (lifted to groups), Changes list, unowned and live crossing warnings | Editing code pulses its System at every level; an unowned new file is flagged |
+| **A2 `acf set/remove`** ✅ | CLI commands over `pw_core::edit`; AGENTS.md rule | An agent adds a group with one command; `check` passes; the desktop shows it |
+| **A3 Watch, re-cut, diff** ✅ | Watcher, settle, crate-level incremental cut, item and call diff, attribution | Saving a function in `pw-isolate` reports that item on `sys.isolate` within 250 ms |
+| **A4 Show** ✅ | Pulses on nodes and Stitch arrows (lifted to groups), Changes list, unowned and live crossing warnings | Editing code pulses its System at every level; an unowned new file is flagged |
 | **A5 Stale evidence** | Runs marked stale per System by changed code | Halos of changed Systems desaturate until re-run |
 | **A6 Finer and wider** | Per-file incremental cut; file-level activity for other languages | JS, Lean and Bend edits pulse their System |
 
-## 7. Questions for review
+What is built (2026-10-31):
 
-1. Pulse only, or pulse plus fading heat? How long should heat last?
-2. "Changed since": the session start (default here), the last commit, or both?
-3. Should activity also show the **blast radius** (callers of a changed function, through
-   Stitches), or only the edit? Blast radius is more useful and noisier.
-4. Where should unowned code appear first: Problems only, or a marker in the graph?
-5. Do signature changes on Stitch symbols deserve their own colour (boundary changed)?
+- **A3** polls the primary root's source files and manifests every 400 ms (OS notifications
+  are not used yet) and releases a batch once a poll sees no further change. The Rust pack's
+  `cut` takes `changed` and re-cuts only the units that own those files (`cutUnits`); the host
+  merges them into the cached facts (`pw_index::rust_facts_update`; a changed manifest re-cuts
+  everything). A one-file edit in PatchWork takes ≈ 100 ms in a release build, most of it
+  `cargo metadata`. `pw_index::diff` names added, removed, moved, body and signature changes and
+  added or removed calls; `pw_isolate::code::attribute` maps them to Systems and Stitches
+  (`item`, `call`, `stitch`, `boundary`, `text`, `unowned`). The code mapping and Problems are
+  refreshed with the new facts.
+- **A4** pulses (1.5 s) and then glows (fading over 120 s): touched Systems light every node
+  that contains them at the current level; touched Stitches light the edges that carry them;
+  Stitch boundary changes are orange, other changes violet. Block Details lists the session's
+  changes under the selected block (newest first, each opening its code). The status bar says
+  what changed, including changes no System owns. Not built yet: the overflow path for huge
+  batches and live `stitch.crossing-declared` warnings beyond the refreshed Problems.
+
+## 7. Decisions on the review questions
+
+1. Pulse and heat: a 1.5 s pulse, then a glow fading over 120 s.
+2. "Changed since": the session start.
+3. Only the edit; blast radius is a later option.
+4. Unowned code: the status bar, Problems (`system.code-owned`) and the Changes list.
+5. Stitch boundary changes (signature, move, removal) have their own colour (orange).
 
 ## 8. Risks
 

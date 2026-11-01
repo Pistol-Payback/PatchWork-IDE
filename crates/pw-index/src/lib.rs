@@ -248,6 +248,207 @@ impl Transport for InProcess {
     }
 }
 
+/// The unit owning `file`: the longest folder prefix (`""` is the root unit).
+fn unit_dir<'a>(units: &'a [Unit], file: &str) -> Option<&'a str> {
+    units
+        .iter()
+        .map(|u| u.dir.as_str())
+        .filter(|d| d.is_empty() || file.starts_with(&format!("{d}/")))
+        .max_by_key(|d| d.len())
+}
+
+impl Facts {
+    /// Replace the facts of the units in `dirs` with `cut`'s (an incremental re-cut).
+    fn merge(mut self, cut: Facts, dirs: &[String]) -> Facts {
+        let units = cut.units.clone();
+        let replaced =
+            |file: &str| unit_dir(&units, file).is_some_and(|d| dirs.iter().any(|x| x == d));
+        self.entities.retain(|e| !replaced(&e.file));
+        self.references.retain(|r| !replaced(&r.file));
+        self.files.retain(|f| !replaced(f));
+        self.entities.extend(cut.entities);
+        self.references.extend(cut.references);
+        self.files.extend(cut.files);
+        self.files.sort();
+        self.files.dedup();
+        self.unsupported.extend(cut.unsupported);
+        self.unsupported.sort();
+        self.unsupported.dedup();
+        self.units = units;
+        self
+    }
+}
+
+/// Facts after `changed` files changed: only the units owning them are re-cut and merged
+/// into `old` (live activity). A changed manifest re-cuts everything.
+pub fn rust_facts_update(
+    root: &Path,
+    files: &[String],
+    old: &Facts,
+    changed: &[String],
+) -> Result<Facts, String> {
+    if changed
+        .iter()
+        .any(|f| f.ends_with("Cargo.toml") || f.ends_with("Cargo.lock"))
+    {
+        return rust_facts(root, files);
+    }
+    let params = json!({ "root": root, "files": files, "changed": changed });
+    let r = match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
+        Some(exe) => ProcessPack::spawn(&exe)?.call("cut", params),
+        None => InProcess(pw_pack_rust::rpc::handle).call("cut", params),
+    }?;
+    let dirs: Vec<String> = serde_json::from_value(r["cutUnits"].clone()).unwrap_or_default();
+    let cut: Facts = serde_json::from_value(r).map_err(|e| format!("pack cut result: {e}"))?;
+    Ok(old.clone().merge(cut, &dirs))
+}
+
+/// One item that changed between two facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemChange {
+    /// Qualified path (the new one for a move).
+    pub path: String,
+    pub file: String,
+    pub line: u32,
+    /// `added`, `removed`, `body`, `signature` or `moved` (same fingerprint, new path).
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// A reference from a function to an item, present on one side only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CallChange {
+    pub from: String,
+    pub to: String,
+    pub file: String,
+    pub line: u32,
+    pub added: bool,
+}
+
+/// What changed in `files` between two facts (live activity).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    pub items: Vec<ItemChange>,
+    pub calls: Vec<CallChange>,
+    /// Changed files where no item or call changed (comments, layout, other languages).
+    pub text_only: Vec<String>,
+}
+
+/// Items and calls that differ between `old` and `new` within `files`.
+pub fn diff(old: &Facts, new: &Facts, files: &[String]) -> Changes {
+    use std::collections::{BTreeMap, BTreeSet};
+    let within = |f: &str| files.iter().any(|x| x == f);
+    fn items<'a>(f: &'a Facts, files: &[String]) -> BTreeMap<String, &'a Entity> {
+        f.entities
+            .iter()
+            .filter(|e| files.iter().any(|x| x == &e.file) && e.kind != "impl")
+            .map(|e| (e.path.clone(), e))
+            .collect()
+    }
+    let (a, b) = (items(old, files), items(new, files));
+    let mut out = Changes::default();
+    let removed: Vec<&Entity> = a
+        .iter()
+        .filter(|(p, _)| !b.contains_key(*p))
+        .map(|(_, e)| *e)
+        .collect();
+    let mut moved_from: BTreeSet<String> = BTreeSet::new();
+    for (p, e) in &b {
+        let change = match a.get(p) {
+            None => {
+                // Same fingerprint and kind as a removed item: a rename or move.
+                match removed
+                    .iter()
+                    .find(|r| r.fingerprint == e.fingerprint && r.kind == e.kind)
+                {
+                    Some(r) => {
+                        moved_from.insert(r.path.clone());
+                        out.items.push(ItemChange {
+                            path: p.clone(),
+                            file: e.file.clone(),
+                            line: e.span.start_line,
+                            change: "moved".into(),
+                            from: Some(r.path.clone()),
+                        });
+                        continue;
+                    }
+                    None => "added",
+                }
+            }
+            Some(o) if o.signature != e.signature => "signature",
+            Some(o) if o.fingerprint != e.fingerprint => "body",
+            Some(_) => continue,
+        };
+        out.items.push(ItemChange {
+            path: p.clone(),
+            file: e.file.clone(),
+            line: e.span.start_line,
+            change: change.into(),
+            from: None,
+        });
+    }
+    for r in removed.iter().filter(|r| !moved_from.contains(&r.path)) {
+        out.items.push(ItemChange {
+            path: r.path.clone(),
+            file: r.file.clone(),
+            line: r.span.start_line,
+            change: "removed".into(),
+            from: None,
+        });
+    }
+    let calls = |f: &Facts| -> BTreeMap<(String, String), (String, u32)> {
+        f.references
+            .iter()
+            .filter(|r| within(&r.file) && r.kind != "use")
+            .filter_map(|r| {
+                Some((
+                    (r.from.clone()?, r.resolved.clone()?),
+                    (r.file.clone(), r.line),
+                ))
+            })
+            .collect()
+    };
+    let (ca, cb) = (calls(old), calls(new));
+    for ((from, to), (file, line)) in &cb {
+        if !ca.contains_key(&(from.clone(), to.clone())) {
+            out.calls.push(CallChange {
+                from: from.clone(),
+                to: to.clone(),
+                file: file.clone(),
+                line: *line,
+                added: true,
+            });
+        }
+    }
+    for ((from, to), (file, line)) in &ca {
+        if !cb.contains_key(&(from.clone(), to.clone())) {
+            out.calls.push(CallChange {
+                from: from.clone(),
+                to: to.clone(),
+                file: file.clone(),
+                line: *line,
+                added: false,
+            });
+        }
+    }
+    let touched: BTreeSet<&str> = out
+        .items
+        .iter()
+        .map(|i| i.file.as_str())
+        .chain(out.calls.iter().map(|c| c.file.as_str()))
+        .collect();
+    out.text_only = files
+        .iter()
+        .filter(|f| !touched.contains(f.as_str()))
+        .cloned()
+        .collect();
+    out
+}
+
 /// Facts from the Rust pack: an external pack process when `PW_PACK_RUST` names one, else the
 /// built-in pack in process.
 pub fn rust_facts(root: &Path, files: &[String]) -> Result<Facts, String> {
@@ -300,5 +501,77 @@ mod tests {
         assert_eq!(parse.file, "crates/pw-serve/src/http.rs");
         assert!(facts.entity("pw_isolate::plan").is_some());
         assert!(facts.units.iter().any(|u| u.package == "pw-index"));
+    }
+
+    #[test]
+    fn an_incremental_update_equals_a_full_cut_and_names_what_changed() {
+        let root = std::env::temp_dir().join(format!("pw-index-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |rel: &str, body: &str| {
+            let f = root.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        w(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+        );
+        w("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
+        w(
+            "a/src/lib.rs",
+            "pub fn run() { b::write(1); }\npub fn old_name() -> u8 { 7 }\n",
+        );
+        w(
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        w(
+            "b/src/lib.rs",
+            "pub fn write(x: u8) -> u8 { x }\npub fn read() {}\n",
+        );
+        let files: Vec<String> = [
+            "Cargo.toml",
+            "a/Cargo.toml",
+            "a/src/lib.rs",
+            "b/Cargo.toml",
+            "b/src/lib.rs",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let before = rust_facts(&root, &files).unwrap();
+
+        // A new call, a renamed function (same body) and a new function in `a`.
+        w("a/src/lib.rs", "pub fn run() { b::write(1); b::read(); }\npub fn new_name() -> u8 { 7 }\npub fn extra() {}\n");
+        let changed = vec!["a/src/lib.rs".to_owned()];
+        let after = rust_facts_update(&root, &files, &before, &changed).unwrap();
+        let full = rust_facts(&root, &files).unwrap();
+        let paths = |f: &Facts| {
+            let mut p: Vec<(String, String)> = f
+                .entities
+                .iter()
+                .map(|e| (e.path.clone(), e.fingerprint.clone()))
+                .collect();
+            p.sort();
+            p
+        };
+        assert_eq!(paths(&after), paths(&full), "same facts as a full cut");
+        assert_eq!(after.references.len(), full.references.len());
+
+        let d = diff(&before, &after, &changed);
+        let kinds: Vec<(&str, &str)> = d
+            .items
+            .iter()
+            .map(|i| (i.path.as_str(), i.change.as_str()))
+            .collect();
+        assert!(kinds.contains(&("a::new_name", "moved")), "{kinds:?}");
+        assert!(kinds.contains(&("a::extra", "added")), "{kinds:?}");
+        assert!(kinds.contains(&("a::run", "body")), "{kinds:?}");
+        assert!(d
+            .calls
+            .iter()
+            .any(|c| c.from == "a::run" && c.to == "b::read" && c.added));
+        assert!(d.text_only.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

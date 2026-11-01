@@ -133,6 +133,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                 let size = (s.region[2] as u32, s.region[3] as u32);
                 let (prims, labels, cam) = match (&s.doc, s.camera()) {
                     (Some(d), Some(cam)) => {
+                        let activity = s.activity_view(Instant::now());
                         let hl = Highlight {
                             selected: d.selected.as_deref(),
                             multi: &d.selection,
@@ -140,6 +141,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                             status: Some(&s.status_view),
                             hovered: s.hovered.as_ref(),
                             time: started.elapsed().as_secs_f32(),
+                            activity: Some(&activity),
                         };
                         let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);
                         (p, l, cam)

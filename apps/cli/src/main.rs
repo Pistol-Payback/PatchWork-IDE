@@ -137,6 +137,12 @@ enum Command {
         #[command(subcommand)]
         action: SessionCommand,
     },
+    /// Edit the ACF one block per line (line-preserving; refuses edits that make it invalid).
+    /// For agents: change Systems, Stitches and groups this way, then `patchwork check`.
+    Acf {
+        #[command(subcommand)]
+        action: AcfCommand,
+    },
     /// Serve a localhost-only, read-only HTTP JSON API over these commands (for agents, and as
     /// the target of security and reliability runs). Prints one envelope with the URL, then
     /// serves until stopped; request logs go to stderr. Honours `PW_FAULTS` (fault points).
@@ -277,6 +283,71 @@ enum SessionCommand {
 
 /// Load the ACF at `file` and the registry, apply `blocks` (and roots) with the line-preserving
 /// editor, validate, and write it back.
+#[derive(Subcommand)]
+enum AcfCommand {
+    /// Create or replace blocks: a JSON block, an array of blocks, or `@file` holding either.
+    Set {
+        blocks: String,
+        /// Also make these block ids roots of the ACF.
+        #[arg(long, value_delimiter = ',')]
+        root: Vec<String>,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+    /// Remove blocks (and their roots entries). Refused while other blocks still link to them.
+    Remove {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
+    },
+}
+
+/// `blocks` as given to `acf set`: one block or an array, inline or from `@file`.
+fn parse_blocks(arg: &str) -> Result<Vec<pw_core::acf::Block>, String> {
+    let text = match arg.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
+        None => arg.to_owned(),
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("blocks: {e}"))?;
+    let list = match v {
+        Value::Array(a) => a,
+        one => vec![one],
+    };
+    list.into_iter()
+        .map(|b| serde_json::from_value(b).map_err(|e| format!("block: {e}")))
+        .collect()
+}
+
+/// Remove `ids` from the ACF at `file`, line-preserving; refused when the result is invalid
+/// (e.g. another block still links to a removed one).
+fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Value, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if let Some(missing) = ids
+        .iter()
+        .find(|id| !before.blocks.iter().any(|b| &b.id == *id))
+    {
+        return Err(format!("no block `{missing}`"));
+    }
+    let out = pw_core::edit::remove(&text, ids)?;
+    let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    let reg = pw_plugins::load(plugin_dirs).registry;
+    let problems = acf.validate(&reg);
+    if !problems.is_empty() {
+        return Err(format!(
+            "the removal would make the ACF invalid: {}",
+            problems
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    std::fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(json!({ "file": file, "removed": ids }))
+}
+
 fn edit_acf(
     file: &Path,
     plugin_dirs: &[PathBuf],
@@ -734,6 +805,15 @@ fn run(
             }
             Ok((true, json!(pw_store::search::search(&ws, &q))))
         }
+        Command::Acf {
+            action: AcfCommand::Set { blocks, root, file },
+        } => {
+            let blocks = parse_blocks(&blocks)?;
+            Ok((true, edit_acf(&file, plugin_dirs, &blocks, &root)?))
+        }
+        Command::Acf {
+            action: AcfCommand::Remove { ids, file },
+        } => Ok((true, remove_acf(&file, plugin_dirs, &ids)?)),
         Command::Session {
             action: SessionCommand::List { file },
         } => {

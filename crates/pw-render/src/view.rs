@@ -229,6 +229,29 @@ pub struct Highlight<'a> {
     /// Seconds since the window started: drives the direction flow on the hovered or selected
     /// edge.
     pub time: f32,
+    /// Live activity: code changes on nodes and Stitch edges, by age.
+    pub activity: Option<&'a ActivityView>,
+}
+
+/// How long a change pulses, then how long its heat fades (seconds).
+pub const PULSE_SECONDS: f32 = 1.5;
+pub const HEAT_SECONDS: f32 = 120.0;
+
+/// What kind of change lit a node or edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulse {
+    /// Code changed (an item, a call, a file).
+    Change,
+    /// A Stitch's own symbol changed shape, moved or went away.
+    Boundary,
+}
+
+/// Live activity at the current level: per node id and per crossing block id (on the edges
+/// that carry it), the age in seconds of its newest change.
+#[derive(Debug, Clone, Default)]
+pub struct ActivityView {
+    pub nodes: std::collections::HashMap<String, (f32, Pulse)>,
+    pub blocks: std::collections::HashMap<String, (f32, Pulse)>,
 }
 
 /// A block's run status as the window shows it (its subtree's roll-up).
@@ -263,6 +286,9 @@ pub mod palette {
     /// Outbound crossings (dependencies): Nif Kit red.
     pub const RED: [f32; 4] = [0.953, 0.455, 0.416, 1.0];
     pub const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
+    /// Live activity: code changed (violet) and a Stitch's boundary changed (orange).
+    pub const CHANGE: [f32; 4] = [0.78, 0.58, 1.0, 1.0];
+    pub const BOUNDARY: [f32; 4] = [1.0, 0.62, 0.28, 1.0];
 }
 
 /// Direction flow: chevrons every `FLOW_GAP` px, moving at `FLOW_SPEED` px/s.
@@ -358,6 +384,26 @@ pub fn frame(
         };
         let (p, q) = (positions[a], positions[b]);
         prims.push(Prim::line(p, q, width, color));
+        // Live activity on a Stitch this edge carries: a bright pulse, then a fading glow.
+        if let Some((age, kind)) = hl.activity.and_then(|v| {
+            e.blocks
+                .iter()
+                .filter_map(|x| v.blocks.get(x))
+                .copied()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        }) {
+            let c = if kind == Pulse::Boundary {
+                BOUNDARY
+            } else {
+                CHANGE
+            };
+            let alpha = if age < PULSE_SECONDS {
+                0.9 * (1.0 - age / PULSE_SECONDS) + 0.25
+            } else {
+                0.25 * (1.0 - age / HEAT_SECONDS).max(0.0)
+            };
+            prims.push(Prim::line(p, q, width + 1.5, [c[0], c[1], c[2], alpha]));
+        }
         // Direction marker just outside the target node.
         let (sp, sq) = (cam.to_screen(p), cam.to_screen(q));
         // Direction flow, caller → owner: on the hovered or selected edge, and on the selected
@@ -413,6 +459,25 @@ pub fn frame(
                 c
             }
         };
+        // Live activity: an expanding ring while it pulses, then a faint ring that fades.
+        if let Some(&(age, kind)) = hl.activity.and_then(|v| v.nodes.get(&n.id)) {
+            let c = if kind == Pulse::Boundary {
+                BOUNDARY
+            } else {
+                CHANGE
+            };
+            if age < PULSE_SECONDS {
+                let k = age / PULSE_SECONDS;
+                prims.push(Prim::circle(
+                    p,
+                    r + 4.0 + 16.0 * k,
+                    [c[0], c[1], c[2], 0.55 * (1.0 - k)],
+                ));
+            }
+            let heat = 0.45 * (1.0 - age / HEAT_SECONDS).max(0.0);
+            prims.push(Prim::circle(p, r + 4.0, [c[0], c[1], c[2], heat]));
+            prims.push(Prim::circle(p, r + 2.5, [0.0, 0.0, 0.0, heat.min(1.0)]));
+        }
         let status = hl.status.and_then(|s| s.get(&n.id)).copied();
         match status {
             Some(Status::Error(_)) | Some(Status::Warning(_)) => {
@@ -618,6 +683,42 @@ mod tests {
     }
 
     #[test]
+    fn activity_pulses_nodes_and_stitch_edges_then_fades() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let at = |age: f32| {
+            let mut v = ActivityView::default();
+            v.nodes.insert("a".into(), (age, Pulse::Change));
+            v.blocks.insert("s2".into(), (age, Pulse::Boundary));
+            v
+        };
+        let lit = |v: &ActivityView, c: [f32; 4]| {
+            let hl = Highlight {
+                activity: Some(v),
+                ..Highlight::default()
+            };
+            frame(&s, &pos, cam, &hl)
+                .0
+                .into_iter()
+                .filter(|p| p.color[..3] == c[..3] && p.color[3] > 0.0)
+                .count()
+        };
+        assert!(
+            lit(&at(0.3), palette::CHANGE) >= 2,
+            "a ring pulses and glows"
+        );
+        assert!(
+            lit(&at(0.3), palette::BOUNDARY) >= 1,
+            "the Stitch edge lights"
+        );
+        assert_eq!(
+            lit(&at(HEAT_SECONDS + 1.0), palette::CHANGE),
+            0,
+            "faded out"
+        );
+    }
+
+    #[test]
     fn outside_neighbours_are_drawn_faded() {
         let (mut s, pos) = scene();
         s.nodes[1].outside = true;
@@ -670,6 +771,7 @@ mod tests {
                 selected: Some("s2"),
                 hovered: None,
                 time: 0.0,
+                activity: None,
             },
         );
         assert_eq!(prims[0].kind, 1);
@@ -694,6 +796,7 @@ mod tests {
             island: Some(&island),
             status: None,
             time: 0.0,
+            activity: None,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(

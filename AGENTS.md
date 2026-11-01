@@ -33,7 +33,8 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
-   `architecture/patchwork.acf`; `patchwork check` must pass.
+   `architecture/patchwork.acf` — with `patchwork acf set` / `acf remove`, which keep it one
+   block per line and refuse invalid edits; `patchwork check` must pass.
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
    their unknowns; stale evidence is marked stale.
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.

@@ -75,8 +75,19 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   of nodes still on screen are kept while the layout settles around new ones.
 - Text that does not parse keeps the last valid version and says so in the status bar.
 - The desktop's own writes (Save session) are recorded and not read back.
-- Code edits do not refresh the code mapping yet; see
-  [live activity](../design/live-activity.md).
+
+## Live activity
+
+- The desktop watches the primary root's code ([live activity](../design/live-activity.md)).
+  When an edit settles — by a person, an agent or git — only the changed crates are re-read; the
+  code mapping and Problems refresh, and what changed is attributed to Systems and Stitches.
+- The render window pulses each touched System on every node that contains it at the current
+  level (groups included), and each touched Stitch on the edge that carries it; a glow then
+  fades over two minutes. Violet: code changed; orange: a Stitch's own symbol changed shape,
+  moved or went away.
+- Block Details lists the session's changes under the selected block (newest first: change,
+  item, System, location that opens the code). The status bar names the Systems that changed
+  and counts changes no System owns.
 
 ## Groups (ADR 0011)
 

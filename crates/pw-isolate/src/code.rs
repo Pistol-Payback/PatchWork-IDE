@@ -302,7 +302,7 @@ fn read(f: &SourceFile) -> Option<String> {
     std::fs::read_to_string(&f.abs).ok()
 }
 
-fn is_source(rel: &str) -> bool {
+pub fn is_source(rel: &str) -> bool {
     rel.rsplit_once('.')
         .is_some_and(|(_, ext)| SOURCE_EXTENSIONS.contains(&ext))
 }
@@ -1235,6 +1235,177 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     out
 }
 
+/// One thing a code change touched, in ACF terms (live activity,
+/// `docs/design/live-activity.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Touch {
+    /// The System or Stitch touched; empty for unowned code.
+    pub block: String,
+    /// `item` (an owned item changed), `call` (a call from the System changed), `boundary` (a
+    /// Stitch's own symbol changed shape, was moved or removed), `stitch` (a call through a
+    /// Stitch was added, removed or sits in a changed function), `text` (no item changed) or
+    /// `unowned` (code no System owns).
+    pub kind: String,
+    /// `added`, `removed`, `body`, `signature`, `moved`, `call added`, `call removed`, `text`.
+    pub change: String,
+    /// The item path, the call `from → to`, or the file.
+    pub what: String,
+    pub file: String,
+    pub line: u32,
+}
+
+/// What `changes` (in the changed `files`) touched under membership `m`: owning Systems, the
+/// Stitches whose symbol or calls changed, and code no System owns.
+pub fn attribute(
+    acf: &ConceptFile,
+    reg: &Registry,
+    m: &Membership,
+    changes: &pw_index::Changes,
+) -> Vec<Touch> {
+    let file_owner: BTreeMap<&str, &str> = m
+        .files
+        .iter()
+        .flat_map(|(o, fs)| fs.iter().map(move |f| (f.as_str(), o.as_str())))
+        .collect();
+    let owner = |path: &str, file: &str| -> Option<String> {
+        m.entity_owner
+            .get(path)
+            .cloned()
+            .or_else(|| file_owner.get(file).map(|o| (*o).to_owned()))
+    };
+    // Stitch symbols by the item they bind to.
+    let symbol_of: BTreeMap<&str, Vec<&str>> = m.bindings.iter().fold(
+        BTreeMap::new(),
+        |mut acc: BTreeMap<&str, Vec<&str>>, (k, b)| {
+            if let Some(stitch) = k.strip_prefix("symbol:") {
+                acc.entry(b.path.as_str()).or_default().push(stitch);
+            }
+            acc
+        },
+    );
+    let declared = crossings(acf, reg);
+    let external_crates: BTreeMap<&str, BTreeSet<String>> = acf
+        .blocks
+        .iter()
+        .filter(|b| m.external_systems.contains(&b.id))
+        .map(|b| {
+            (
+                b.id.as_str(),
+                strings(b.fields.get("packages"))
+                    .iter()
+                    .filter_map(|p| crate_path(p))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut out: Vec<Touch> = Vec::new();
+    let mut push = |t: Touch| {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    };
+    for i in &changes.items {
+        let what = match &i.from {
+            Some(f) => format!("{f} → {}", i.path),
+            None => i.path.clone(),
+        };
+        match owner(&i.path, &i.file) {
+            Some(o) => push(Touch {
+                block: o,
+                kind: "item".into(),
+                change: i.change.clone(),
+                what: what.clone(),
+                file: i.file.clone(),
+                line: i.line,
+            }),
+            None => push(Touch {
+                block: String::new(),
+                kind: "unowned".into(),
+                change: i.change.clone(),
+                what: what.clone(),
+                file: i.file.clone(),
+                line: i.line,
+            }),
+        }
+        let old = i.from.as_deref().unwrap_or(&i.path);
+        for s in symbol_of.get(old).into_iter().flatten() {
+            let boundary = matches!(i.change.as_str(), "signature" | "moved" | "removed");
+            push(Touch {
+                block: (*s).to_owned(),
+                kind: if boundary { "boundary" } else { "stitch" }.into(),
+                change: i.change.clone(),
+                what: what.clone(),
+                file: i.file.clone(),
+                line: i.line,
+            });
+        }
+    }
+    for c in &changes.calls {
+        let Some(caller) = owner(&c.from, &c.file) else {
+            continue;
+        };
+        let change = if c.added {
+            "call added"
+        } else {
+            "call removed"
+        };
+        let what = format!("{} → {}", c.from, c.to);
+        push(Touch {
+            block: caller.clone(),
+            kind: "call".into(),
+            change: change.into(),
+            what: what.clone(),
+            file: c.file.clone(),
+            line: c.line,
+        });
+        let head = c.to.split("::").next().unwrap_or(&c.to);
+        for (id, provider, consumer) in &declared {
+            if !island(acf, reg, &[consumer.as_str()]).contains(&caller) {
+                continue;
+            }
+            let named = symbol_of
+                .get(c.to.as_str())
+                .is_some_and(|ss| ss.iter().any(|s| s == id));
+            let external = external_crates
+                .get(provider.as_str())
+                .is_some_and(|cs| cs.contains(head));
+            if named || external {
+                push(Touch {
+                    block: id.clone(),
+                    kind: "stitch".into(),
+                    change: change.into(),
+                    what: what.clone(),
+                    file: c.file.clone(),
+                    line: c.line,
+                });
+            }
+        }
+    }
+    for f in &changes.text_only {
+        match file_owner.get(f.as_str()) {
+            Some(o) => push(Touch {
+                block: (*o).to_owned(),
+                kind: "text".into(),
+                change: "text".into(),
+                what: f.clone(),
+                file: f.clone(),
+                line: 0,
+            }),
+            None if is_source(f) => push(Touch {
+                block: String::new(),
+                kind: "unowned".into(),
+                change: "text".into(),
+                what: f.clone(),
+                file: f.clone(),
+                line: 0,
+            }),
+            None => {}
+        }
+    }
+    out
+}
+
 /// What an island stands for in code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1432,6 +1603,57 @@ mod tests {
             "covered by the boundary, not a named Stitch"
         );
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+    }
+
+    #[test]
+    fn changes_are_attributed_to_their_systems_and_stitches() {
+        let fx = Fixture::new(
+            "activity",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let acf = Fixture::acf(None);
+        let reg = pw_plugins::load(&[
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
+        ])
+        .registry;
+        let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
+        let before = pw_index::rust_facts(&fx.dir, &rels).unwrap();
+        // b changes the Stitch's body; a stops calling it.
+        std::fs::write(
+            fx.dir.join("crates/b/src/lib.rs"),
+            "pub fn write(x: u8) -> u8 { x * 3 }\npub fn secret() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fx.dir.join("crates/a/src/lib.rs"),
+            "pub fn run() { b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\npub fn drive(s: b::S) { s.go(); }\n",
+        )
+        .unwrap();
+        let changed = vec![
+            "crates/a/src/lib.rs".to_owned(),
+            "crates/b/src/lib.rs".to_owned(),
+        ];
+        let after = pw_index::rust_facts_update(&fx.dir, &rels, &before, &changed).unwrap();
+        let mut changes = pw_index::diff(&before, &after, &changed);
+        let m = membership(
+            &acf,
+            &reg,
+            &fx.files(),
+            false,
+            Some(&after),
+            &BTreeMap::new(),
+        );
+        changes.text_only.push("tools/new.py".into());
+        let t = attribute(&acf, &reg, &m, &changes);
+        let has = |block: &str, kind: &str, change: &str| {
+            t.iter()
+                .any(|x| x.block == block && x.kind == kind && x.change == change)
+        };
+        assert!(has("sys.b", "item", "body"), "{t:#?}");
+        assert!(has("stitch.b.write.a", "stitch", "body"), "{t:#?}");
+        assert!(has("sys.a", "call", "call removed"), "{t:#?}");
+        assert!(has("stitch.b.write.a", "stitch", "call removed"), "{t:#?}");
+        assert!(has("", "unowned", "text"), "a new file no System owns");
     }
 
     #[test]

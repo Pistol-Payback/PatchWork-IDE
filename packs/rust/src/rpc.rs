@@ -56,13 +56,32 @@ pub fn cut(params: &Value) -> Result<Value, String> {
         root,
         &crate::cargo::manifests(files.iter().map(String::as_str)),
     );
+    // `changed` (incremental): cut only the units that own one of these files; the answer
+    // names them in `cutUnits` so the host replaces exactly their facts.
+    let changed: Option<Vec<String>> = params["changed"].as_array().map(|a| {
+        a.iter()
+            .filter_map(|f| f.as_str().map(str::to_owned))
+            .collect()
+    });
+    let selected: Vec<crate::cargo::Unit> = match &changed {
+        None => units.clone(),
+        Some(c) => units
+            .iter()
+            .filter(|u| {
+                c.iter()
+                    .any(|f| crate::cargo::unit_of(&units, f).is_some_and(|o| o.dir == u.dir))
+            })
+            .cloned()
+            .collect(),
+    };
     let mut out = crate::cut::Cut::default();
-    for t in crate::cargo::cut_targets(&units) {
+    for t in crate::cargo::cut_targets(&selected) {
         crate::cut::cut_target(root, &t, &mut out);
     }
     out.files.sort();
     out.files.dedup();
     Ok(json!({
+        "cutUnits": changed.map(|_| selected.iter().map(|u| u.dir.clone()).collect::<Vec<_>>()),
         "units": units,
         "entities": out.entities,
         "references": out.references,

@@ -289,6 +289,9 @@ body[data-center="render"] .editor-root { display: none; }
 }
 .status-right { color: var(--text-dim); }
 .iso-unknown .end, .iso-unknown .link-ic { color: var(--color-yellow); }
+.act-changes .sec-h { color: #c794ff; }
+.act-boundary b { color: #ff9e47; }
+.act-unowned b { color: var(--color-yellow); }
 .iso-policy { display: inline-flex; height: 20px; margin: 2px 0 2px 22px; }
 .iso-policy .seg { padding: 0 7px; font-size: 11px; }
 .iso-active .link-name { color: var(--color-cream); font-weight: 700; }
