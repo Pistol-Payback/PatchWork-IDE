@@ -30,7 +30,8 @@
             "architecture.group"
           ],
           "role": "back",
-          "delete": "back"
+          "delete": "back",
+          "incoming": "In sessions"
         },
         {
           "label": "policies",
@@ -39,7 +40,8 @@
             "testing.stitch-policy"
           ],
           "role": "forward",
-          "delete": "owned"
+          "delete": "owned",
+          "incoming": "Session"
         }
       ]
     },
@@ -70,7 +72,8 @@
           "role": "back",
           "delete": "back",
           "cardinality": "one",
-          "required": true
+          "required": true,
+          "incoming": "Policies"
         },
         {
           "label": "from",
@@ -81,7 +84,8 @@
           "role": "back",
           "delete": "back",
           "cardinality": "one",
-          "required": true
+          "required": true,
+          "incoming": "Policies on its calls"
         },
         {
           "label": "endpoint",
@@ -91,7 +95,8 @@
           ],
           "role": "back",
           "delete": "back",
-          "cardinality": "one"
+          "cardinality": "one",
+          "incoming": "Policies"
         }
       ]
     }

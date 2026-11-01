@@ -7,8 +7,8 @@
       "description": "The base of every block type. Instantiate it directly to map any concept that no plugin models yet; it accepts free-form fields and links to any block.",
       "openFields": true,
       "links": [
-        { "label": "children", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned" },
-        { "label": "references", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back" }
+        { "label": "children", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "incoming": "Parent" },
+        { "label": "references", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" }
       ]
     },
     {

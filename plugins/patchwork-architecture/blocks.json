@@ -40,7 +40,8 @@
             "architecture.group"
           ],
           "role": "forward",
-          "delete": "owned"
+          "delete": "owned",
+          "incoming": "Parent"
         },
         {
           "label": "members",
@@ -49,7 +50,8 @@
             "core.abstract"
           ],
           "role": "forward",
-          "delete": "back"
+          "delete": "back",
+          "incoming": "Member of"
         },
         {
           "label": "endpoints",
@@ -58,7 +60,8 @@
             "architecture.endpoint"
           ],
           "role": "forward",
-          "delete": "owned"
+          "delete": "owned",
+          "incoming": "Owned by"
         },
         {
           "label": "stitches",
@@ -68,7 +71,8 @@
           ],
           "role": "forward",
           "delete": "back",
-          "inline": true
+          "inline": true,
+          "incoming": "Systems"
         }
       ]
     },
@@ -91,7 +95,8 @@
             "architecture.group"
           ],
           "role": "forward",
-          "delete": "back"
+          "delete": "back",
+          "incoming": "In groups"
         }
       ]
     },
@@ -125,7 +130,8 @@
           "role": "back",
           "delete": "back",
           "required": true,
-          "crossing": "sides"
+          "crossing": "sides",
+          "incoming": "Stitches"
         },
         {
           "label": "endpoints",
@@ -135,7 +141,8 @@
           ],
           "role": "back",
           "delete": "back",
-          "crossing": "via"
+          "crossing": "via",
+          "incoming": "Used through"
         }
       ],
       "concealInSimple": true
@@ -174,7 +181,8 @@
           ],
           "role": "back",
           "delete": "back",
-          "cardinality": "one"
+          "cardinality": "one",
+          "incoming": "Implements"
         }
       ]
     }

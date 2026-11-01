@@ -308,6 +308,12 @@ body[data-center="render"] .editor-root { display: none; }
 .link-type { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
 .link.missing { color: var(--color-red); cursor: default; }
 .rel-row { padding: 3px 12px; }
+.rel-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rel-main > .link { flex: 1; min-width: 0; width: auto; }
+.rel-tag {
+  flex: none; padding: 0 6px; border-radius: 3px; font-size: 11px; line-height: 18px;
+  color: var(--text-dim); background: color-mix(in srgb, var(--color-white) 6%, transparent);
+}
 .rel-ends { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-left: 22px; font-size: 12px; color: var(--text-dim); }
 .rel-ends b { font-weight: 600; color: color-mix(in srgb, var(--color-white) 80%, transparent); }
 

@@ -57,6 +57,9 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   plugin's `from` and `to`). Inherited.
 - `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
   `concealSupporting`): no row, their forward-link children in their place. Inherited.
+- `incoming` on a link: its name seen from its targets (`subsystems` → `Parent`, `includes` →
+  `In groups`, `systems` → `Stitches`). Block Details tags each row of its **Referenced By**
+  list with it; without one, the link's label is the tag.
 - `inline` on a link: Block Details' Connections shows its targets inline — each row expands in
   place to the target's ID, values and own Connections (Nif Kit's Extra Data).
 - `crossing: "sides" | "via"` on a `many` link marks the block as a **crossing** (ADR 0013: a

@@ -303,26 +303,29 @@ search row is likewise its header):
   single-target links (a Stitch's owner and caller), `None` when unset. Multi-target links are
   not listed here.
 - **Connections** — every link, both ways, as Nif Kit's collapsible groups: one per outgoing
-  link (*Stitches*, *Endpoints*, *Subsystems*, …), then one per link pointing here (*Systems
-  of*, *Includes of*, …). Each group header has a disclosure, its title, its count and, with
+  link (*Stitches*, *Endpoints*, *Subsystems*, …), then Nif Kit's single **Referenced By** list
+  of the blocks linking here, each row tagged with how it links here — the link's `incoming`
+  name from its block pack (*Parent*, *In groups*, *Owned by*), else its label. Blocks an
+  outgoing group already lists (a System's Stitches, which also name it) are not repeated
+  there. Each group header has a disclosure, its title, its count and, with
   more than one row, a filter (UniQuery terms, as in the Concept Tree search; only that group's
   rows are re-rendered, so the box keeps focus). Rows: icon, name, type title, and the block's
   far ends. The render profile's `related` / `relatedIncoming` groups come first and start
   open; the others start closed; open / closed and filters are kept while the app runs. Links a
   plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
-  expands in place to what matters about it. A Stitch's row has no icon; its title reads from the
-  selected System's side with the call direction — `CLI → Isolation` (CLI calls Isolation),
-  `←` (the other way), `↔` (both), `–` (no functions yet). Opened, it lists its functions in one
-  list per owning System (the selected System's own first, *None* when it owns none), so
-  ownership reads at a glance. Each function is its declaration as the language pack read it —
-  return type, name, arguments — with the name in blue linking to its definition (opens the file
+  expands in place to what matters about it. A link to crossings (a System's `stitches`) is
+  split by direction into **Calling** (the Stitches this System calls through) and **Callers**
+  (the Stitches others call it through); a two-way Stitch is in both. Rows have no icon and are
+  titled from this System's side: `CLI → Isolation` under Calling, `Isolation ← CLI` under
+  Callers. Opened, a row lists the functions used in that direction — under Calling the other
+  System's, under Callers this System's own — each as its declaration from the language pack
+  (return type, name, arguments) with the name in blue linking to its definition (opens the file
   at the line and reveals it; symbol, location and full declaration in tooltips), or plain text
   with *Planned*, *External package* or *Not defined*. Other targets show their ID and values. No nested Connections: select the Stitch for those.
   Rows carry Nif Kit-style **hover actions** (the `ban` icon in red, like Nif Kit's trash can,
   shown when the row is hovered):
-  on the Stitch row it blocks the selected System calling the other side (or, if it only
-  receives calls, the other side calling it); on an owner's list, the other System calling those functions; on a
-  function, just that Endpoint. A blocked row keeps its icon visible, on a red tint, and
+  on a Stitch row it blocks that row's direction (under Calling, this System calling the other;
+  under Callers, the other calling this one); on a function, just that Endpoint. A blocked row keeps its icon visible, on a red tint, and
   clicking it unblocks. Directions into an External System have no action.
   Empty links inherited from the built-in `core.*` types are hidden.
 - **Changes · n** — only when live activity attributes changes to the block (newest first).

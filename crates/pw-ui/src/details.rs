@@ -352,10 +352,16 @@ struct Group {
     inline: bool,
     /// Open unless the user closed it.
     open: bool,
+    /// Per row, how it links here (`Parent`, `In groups`): the Referenced By group's tags.
+    tags: Vec<String>,
+    /// Per row, the key the host's views (bodies, titles, actions) are stored under: a
+    /// crossing's direction (`<stitch>@<calling System>`) in Calling / Callers, else the id.
+    views: Vec<String>,
 }
 
 /// The link groups of `b`: outgoing multi-target links (the profile's related links first),
-/// then the blocks linking here, one group per link label. `prefix` namespaces nested groups.
+/// then one **Referenced By** group (Nif Kit) of the blocks linking here, each tagged with the
+/// link's name from this side. `prefix` namespaces nested groups.
 fn groups(
     acf: &ConceptFile,
     reg: &Registry,
@@ -377,34 +383,94 @@ fn groups(
         .collect();
     let rel_out = || related.map(|r| r.outgoing.iter().map(|(l, _)| l.as_str()).collect());
     out_links.sort_by_key(|l| first(&l.label, rel_out()));
-    let mut gs: Vec<Group> = out_links
-        .into_iter()
-        .map(|l| Group {
+    let dirs = pw_isolate::crossings(acf, reg);
+    let mut gs: Vec<Group> = Vec::new();
+    for l in out_links {
+        let ids = b.links.get(&l.label).cloned().unwrap_or_default();
+        let open = prefix.is_empty() && (l.inline || first(&l.label, rel_out()) != usize::MAX);
+        let crossing = ids
+            .iter()
+            .any(|t| find(acf, t).is_some_and(|x| reg.crossing(&x.ty).is_some()));
+        if l.inline && crossing {
+            // A link to crossings (a System's Stitches) splits by direction: the ones this
+            // block calls through, and the ones others call it through. A two-way crossing is
+            // in both; one with no direction yet is under Calling.
+            let mut calling = (vec![], vec![]);
+            let mut callers = (vec![], vec![]);
+            for t in &ids {
+                let out = dirs.iter().find(|(s, _, c, _)| s == t && c == &b.id);
+                let inc = dirs.iter().find(|(s, p, _, _)| s == t && p == &b.id);
+                if let Some((s, _, c, _)) = out {
+                    calling.0.push(t.clone());
+                    calling.1.push(pw_isolate::direction_key(s, c));
+                }
+                if let Some((s, _, c, _)) = inc {
+                    callers.0.push(t.clone());
+                    callers.1.push(pw_isolate::direction_key(s, c));
+                }
+                if out.is_none() && inc.is_none() {
+                    calling.0.push(t.clone());
+                    calling.1.push(t.clone());
+                }
+            }
+            for (part, title, (ids, views)) in [
+                ("calling", "Calling", calling),
+                ("callers", "Callers", callers),
+            ] {
+                gs.push(Group {
+                    key: format!("{prefix}out:{}:{part}", l.label),
+                    title: title.to_owned(),
+                    ids,
+                    inline: prefix.is_empty(),
+                    open,
+                    tags: vec![],
+                    views,
+                });
+            }
+            continue;
+        }
+        gs.push(Group {
             key: format!("{prefix}out:{}", l.label),
             title: humanize(&l.label),
-            ids: b.links.get(&l.label).cloned().unwrap_or_default(),
+            views: ids.clone(),
+            ids,
             inline: l.inline && prefix.is_empty(),
-            open: prefix.is_empty() && (l.inline || first(&l.label, rel_out()) != usize::MAX),
-        })
-        .collect();
-    let mut incoming: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            open,
+            tags: vec![],
+        });
+    }
+    // Incoming (Nif Kit's single Referenced By list): every block linking here, tagged with the
+    // link's name from this side (`incoming` in the block pack: `Parent`, `In groups`), the
+    // profile's related links first. A block an outgoing group already lists (a Stitch's
+    // Systems, which also list it) says nothing new and is left out.
+    let listed: std::collections::HashSet<&String> = gs.iter().flat_map(|g| &g.ids).collect();
+    let rel_in = || related.map(|r| r.incoming.iter().map(|(l, _)| l.as_str()).collect());
+    let mut refs: Vec<(usize, String, String)> = Vec::new();
     for o in &acf.blocks {
         for (l, targets) in &o.links {
-            if targets.contains(&b.id) {
-                incoming.entry(l).or_default().push(o.id.clone());
+            if targets.contains(&b.id) && !listed.contains(&o.id) {
+                let tag = reg
+                    .link(&o.ty, l)
+                    .and_then(|d| d.incoming.clone())
+                    .unwrap_or_else(|| humanize(l));
+                if !refs.iter().any(|(_, id, t)| id == &o.id && t == &tag) {
+                    refs.push((first(l, rel_in()), o.id.clone(), tag));
+                }
             }
         }
     }
-    let rel_in = || related.map(|r| r.incoming.iter().map(|(l, _)| l.as_str()).collect());
-    let mut incoming: Vec<(&str, Vec<String>)> = incoming.into_iter().collect();
-    incoming.sort_by_key(|(l, _)| first(l, rel_in()));
-    gs.extend(incoming.into_iter().map(|(l, from)| Group {
-        key: format!("{prefix}in:{l}"),
-        title: format!("{} of", humanize(l)),
-        open: prefix.is_empty() && first(l, rel_in()) != usize::MAX,
-        ids: from,
-        inline: false,
-    }));
+    refs.sort_by_key(|(rank, _, _)| *rank);
+    if !refs.is_empty() {
+        gs.push(Group {
+            key: format!("{prefix}in"),
+            title: "Referenced By".to_owned(),
+            open: prefix.is_empty() && refs.iter().any(|(rank, _, _)| *rank != usize::MAX),
+            ids: refs.iter().map(|(_, id, _)| id.clone()).collect(),
+            views: refs.iter().map(|(_, id, _)| id.clone()).collect(),
+            inline: false,
+            tags: refs.into_iter().map(|(_, _, t)| t).collect(),
+        });
+    }
     gs
 }
 
@@ -417,14 +483,17 @@ pub fn group_dom_id(key: &str) -> String {
     format!("lg-{safe}")
 }
 
-/// One row: the linked block with its far ends (a Stitch's two Systems).
-fn link_row(acf: &ConceptFile, reg: &Registry, id: &str, here: &str) -> String {
+/// One row: the linked block with its far ends (a Stitch's two Systems), and how it links
+/// here when it is a Referenced By row (`tag`).
+fn link_row(acf: &ConceptFile, reg: &Registry, id: &str, here: &str, tag: Option<&str>) -> String {
     let ends = find(acf, id)
         .map(|o| ends(acf, reg, o, here))
         .unwrap_or_default();
     format!(
-        r#"<div class="rel-row">{}<div class="rel-ends">{ends}</div></div>"#,
-        link_value(acf, reg, id)
+        r#"<div class="rel-row"><div class="rel-main">{}{}</div><div class="rel-ends">{ends}</div></div>"#,
+        link_value(acf, reg, id),
+        tag.map(|t| format!(r#"<span class="rel-tag">{}</span>"#, esc(t)))
+            .unwrap_or_default()
     )
 }
 
@@ -435,15 +504,15 @@ fn inline_row(
     acf: &ConceptFile,
     reg: &Registry,
     id: &str,
-    here: &str,
+    view: &str,
     group: &str,
     links: &LinkState,
 ) -> String {
     let key = format!("{group}#{id}");
     let open = links.open(&key, false);
     // Nif Kit's Extra Data header: the whole row toggles; a chevron, then the identity
-    // `Title · Type` (the title selects the block), hover actions on the right.
-    let _ = here;
+    // `Title · Type` (the title selects the block), hover actions on the right. The host's
+    // title, body and actions are looked up by the row's `view` (its direction).
     let identity = match find(acf, id) {
         Some(o) => format!(
             r#"<button class="inline-name" title="{}" {}>{}</button><span class="inline-type"> · {}</span>"#,
@@ -451,7 +520,7 @@ fn inline_row(
             cmd("select_block", json!({ "id": o.id })),
             esc(links
                 .titles
-                .and_then(|t| t.get(id))
+                .and_then(|t| t.get(view))
                 .map_or(label(o), String::as_str)),
             esc(type_title(reg, &o.ty))
         ),
@@ -463,7 +532,7 @@ fn inline_row(
         CHEVRON,
         links
             .actions
-            .and_then(|a| a.get(id))
+            .and_then(|a| a.get(view))
             .map_or("", String::as_str)
     );
     let body = match find(acf, id).filter(|_| open) {
@@ -481,7 +550,7 @@ fn inline_row(
                 .collect();
             // The host's body (a Stitch's functions) is all that matters; otherwise the
             // block's ID and values, as Nif Kit shows Extra Data.
-            let content = match links.bodies.and_then(|b| b.get(&o.id)) {
+            let content = match links.bodies.and_then(|b| b.get(view)) {
                 Some(html) => html.clone(),
                 None => format!(
                     r#"<div class="inline-id"><span>ID</span><input class="inline-id-input" value="{}" readonly></div>{}"#,
@@ -514,14 +583,18 @@ fn group_rows(
     links: &LinkState,
 ) -> String {
     let query = links.filter(&g.key);
-    let shown: Vec<&String> = if query.trim().is_empty() {
-        g.ids.iter().collect()
+    let shown: Vec<(usize, &String)> = if query.trim().is_empty() {
+        g.ids.iter().enumerate().collect()
     } else {
         let hits: std::collections::HashSet<&str> = crate::tree::search(acf, reg, query)
             .into_iter()
             .map(|b| b.id.as_str())
             .collect();
-        g.ids.iter().filter(|i| hits.contains(i.as_str())).collect()
+        g.ids
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| hits.contains(i.as_str()))
+            .collect()
     };
     if g.ids.is_empty() {
         return format!(r#"<div class="rel-row">{NONE}</div>"#);
@@ -531,11 +604,12 @@ fn group_rows(
     }
     shown
         .into_iter()
-        .map(|id| {
+        .map(|(n, id)| {
             if g.inline {
-                inline_row(acf, reg, id, here, &g.key, links)
+                let view = g.views.get(n).map_or(id.as_str(), String::as_str);
+                inline_row(acf, reg, id, view, &g.key, links)
             } else {
-                link_row(acf, reg, id, here)
+                link_row(acf, reg, id, here, g.tags.get(n).map(String::as_str))
             }
         })
         .collect()
@@ -745,8 +819,21 @@ mod tests {
             !w.contains(">Children<"),
             "empty inherited core links are hidden"
         );
-        let f = render(&acf, &reg, Some("f"), Tab::Connections, &Extras::default());
-        assert!(f.contains(">References of<"), "{f}");
+        let open_in: std::collections::HashSet<String> = ["in".to_owned()].into();
+        let x = Extras {
+            links: LinkState {
+                toggled: Some(&open_in),
+                ..LinkState::default()
+            },
+            ..Extras::default()
+        };
+        let f = render(&acf, &reg, Some("f"), Tab::Connections, &x);
+        // One Referenced By list (Nif Kit), each row tagged with the link's name from this side.
+        assert!(
+            f.contains(">Referenced By<")
+                && f.contains(r#"<span class="rel-tag">Referenced by</span>"#),
+            "{f}"
+        );
         assert!(
             render(&acf, &reg, None, Tab::Details, &Extras::default()).contains("Select a block")
         );

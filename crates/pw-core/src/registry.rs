@@ -104,6 +104,11 @@ pub struct LinkDecl {
     /// target's values and its own Connections (Nif Kit's Extra Data).
     #[serde(default, skip_serializing_if = "is_false")]
     pub inline: bool,
+    /// The name of this link seen from its targets: how Block Details titles the blocks that
+    /// link to a block through it (`subsystems` → `Parent`, `includes` → `In groups`). Without
+    /// one, Nif Kit's `Referenced by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

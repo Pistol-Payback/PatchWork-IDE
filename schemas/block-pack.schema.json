@@ -151,6 +151,13 @@
         "delete": {
           "$ref": "#/definitions/DeletePolicy"
         },
+        "incoming": {
+          "description": "The name of this link seen from its targets: how Block Details tags the blocks that link to a block through it (`subsystems` → `Parent`, `includes` → `In groups`). Without one, the link's own label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "inline": {
           "description": "Block Details shows this link's targets inline: each row expands in place to the target's values and its own Connections (Nif Kit's Extra Data).",
           "type": "boolean"

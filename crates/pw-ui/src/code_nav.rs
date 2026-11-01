@@ -103,14 +103,18 @@ pub fn split_signature(sig: &str) -> Option<(String, String, String)> {
 /// text with why.
 pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> String {
     let mut html = String::new();
-    for d in directions {
-        html.push_str(&format!(
+    // One direction (a Calling or Callers row) needs no heading; several get one per owner.
+    let headed = directions.len() > 1;
+    for d in directions.iter() {
+        if headed {
+            html.push_str(&format!(
             r#"<div class="fn-dir" title="{} uses these"><span>{}</span><span class="fn-count">{}</span>{}</div>"#,
             esc(&d.from),
             esc(&d.to),
             d.rows.len(),
             d.toggle
         ));
+        }
         if d.rows.is_empty() {
             html.push_str(r#"<div class="fn-row"><span class="none">None</span></div>"#);
         }

@@ -1695,10 +1695,10 @@ impl Session {
         p
     }
 
-    /// What each inline Stitch of block `id` shows when opened in Connections — its functions
-    /// per direction, each with View Definition (ADR 0013) — and the hover block actions: on the
-    /// Stitch row (block `id` calling the other side, else the other side calling `id`), on each
-    /// direction and on each function. Directions into an External System get none.
+    /// What each inline Stitch of block `id` shows in Connections, per direction as Calling and
+    /// Callers list it (ADR 0013): its title (`CLI → Isolation`, `CLI ← Desktop UI`), the
+    /// functions used that way, and hover block actions for the direction and each function.
+    /// Directions into an External System get none.
     fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> InlineViews {
         use pw_isolate::code::SymbolStatus;
         let reg = &self.loaded.registry;
@@ -1733,115 +1733,85 @@ impl Session {
         let mut actions = BTreeMap::new();
         let mut titles = BTreeMap::new();
         for t in targets {
-            // Seen from the selected System: `CLI → Isolation` (CLI calls Isolation), `←` (the
-            // other way), `↔` (both), `–` (no functions yet).
             let other = acf
                 .blocks
                 .iter()
                 .find(|x| &x.id == t)
                 .and_then(|x| pw_isolate::sides(reg, x))
                 .and_then(|s| s.into_iter().find(|x| x != id));
-            if let Some(other) = &other {
-                let out_dir = dirs.iter().any(|(s, _, c, _)| s == t && c == id);
-                let in_dir = dirs.iter().any(|(s, _, c, _)| s == t && c == other);
-                let arrow = match (out_dir, in_dir) {
-                    (true, true) => "↔",
-                    (true, false) => "→",
-                    (false, true) => "←",
-                    (false, false) => "–",
-                };
-                titles.insert(t.clone(), format!("{} {arrow} {}", name(id), name(other)));
-            }
-            let row_dir = dirs
-                .iter()
-                .find(|(s, _, c, _)| s == t && c == id)
-                .or_else(|| dirs.iter().find(|(s, _, _, _)| s == t));
-            if let Some((_, p, c, _)) = row_dir {
+            let mut directed = false;
+            // One view per direction, keyed `<stitch>@<calling System>` as Connections lists
+            // it: under Calling `CLI → Isolation` (the functions of Isolation the CLI uses),
+            // under Callers `CLI ← Desktop UI` (the CLI's functions Desktop UI uses).
+            for (_, p, c, via) in dirs.iter().filter(|(s, _, _, _)| s == t) {
+                directed = true;
                 let key = pw_isolate::direction_key(t, c);
+                let title = if c == id {
+                    format!("{} → {}", name(id), name(p))
+                } else {
+                    format!("{} ← {}", name(id), name(c))
+                };
+                let rows = via
+                    .iter()
+                    .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
+                    .map(|e| {
+                        let status = self.membership.as_ref().and_then(|m| {
+                            m.symbols
+                                .iter()
+                                .find(|s| s.block == e.id)
+                                .map(|s| &s.status)
+                        });
+                        let (definition, status) = match status {
+                            Some(SymbolStatus::Resolved { file, line }) => {
+                                (Some((file.clone(), *line as u32)), "resolved")
+                            }
+                            Some(SymbolStatus::Planned) => (None, "planned"),
+                            Some(SymbolStatus::Package { .. }) => (None, "external"),
+                            Some(SymbolStatus::Missing) => (None, "missing"),
+                            _ => (None, "unknown"),
+                        };
+                        let symbol = e
+                            .fields
+                            .get("symbol")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        pw_ui::code_nav::EndpointRow {
+                            toggle: toggle(
+                                &pw_isolate::item_key(t, c, &e.id),
+                                &format!("{} → {}", name(c), pw_ui::label(e)),
+                            ),
+                            id: e.id.clone(),
+                            name: pw_ui::label(e).to_owned(),
+                            signature: facts
+                                .as_ref()
+                                .and_then(|f| f.entity(&symbol))
+                                .and_then(|x| x.signature.clone()),
+                            symbol,
+                            definition,
+                            status,
+                        }
+                    })
+                    .collect();
+                let direction = pw_ui::code_nav::FunctionsDirection {
+                    from: name(c),
+                    to: name(p),
+                    toggle: String::new(),
+                    rows,
+                };
+                out.insert(
+                    key.clone(),
+                    pw_ui::code_nav::stitch_functions(&pw_run::plain(root), &[direction]),
+                );
                 actions.insert(
-                    t.clone(),
+                    key.clone(),
                     toggle(&key, &format!("{} → {}", name(c), name(p))),
                 );
+                titles.insert(key, title);
             }
-            // One list per owning System, the selected System's own first; a side that owns
-            // none of the Stitch's functions still shows, empty.
-            let owners: Vec<(String, String)> = match &other {
-                Some(o) => vec![(id.to_owned(), o.clone()), (o.clone(), id.to_owned())],
-                None => vec![],
-            };
-            let empty: Vec<String> = Vec::new();
-            let directions: Vec<pw_ui::code_nav::FunctionsDirection> = owners
-                .iter()
-                .map(|(p, c)| {
-                    let via = dirs
-                        .iter()
-                        .find(|(s, dp, dc, _)| s == t && dp == p && dc == c)
-                        .map_or(&empty, |(_, _, _, v)| v);
-                    (p, c, via)
-                })
-                .map(|(p, c, via)| {
-                    let rows = via
-                        .iter()
-                        .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
-                        .map(|e| {
-                            let status = self.membership.as_ref().and_then(|m| {
-                                m.symbols
-                                    .iter()
-                                    .find(|s| s.block == e.id)
-                                    .map(|s| &s.status)
-                            });
-                            let (definition, status) = match status {
-                                Some(SymbolStatus::Resolved { file, line }) => {
-                                    (Some((file.clone(), *line as u32)), "resolved")
-                                }
-                                Some(SymbolStatus::Planned) => (None, "planned"),
-                                Some(SymbolStatus::Package { .. }) => (None, "external"),
-                                Some(SymbolStatus::Missing) => (None, "missing"),
-                                _ => (None, "unknown"),
-                            };
-                            pw_ui::code_nav::EndpointRow {
-                                toggle: toggle(
-                                    &pw_isolate::item_key(t, c, &e.id),
-                                    &format!("{} → {}", name(c), pw_ui::label(e)),
-                                ),
-                                id: e.id.clone(),
-                                name: pw_ui::label(e).to_owned(),
-                                symbol: e
-                                    .fields
-                                    .get("symbol")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_owned(),
-                                signature: e
-                                    .fields
-                                    .get("symbol")
-                                    .and_then(|v| v.as_str())
-                                    .and_then(|s| facts.as_ref()?.entity(s))
-                                    .and_then(|x| x.signature.clone()),
-                                definition,
-                                status,
-                            }
-                        })
-                        .collect();
-                    pw_ui::code_nav::FunctionsDirection {
-                        from: name(c),
-                        to: name(p),
-                        toggle: if via.is_empty() {
-                            String::new()
-                        } else {
-                            toggle(
-                                &pw_isolate::direction_key(t, c),
-                                &format!("{} → {}", name(c), name(p)),
-                            )
-                        },
-                        rows,
-                    }
-                })
-                .collect();
-            out.insert(
-                t.clone(),
-                pw_ui::code_nav::stitch_functions(&pw_run::plain(root), &directions),
-            );
+            if let (false, Some(other)) = (directed, &other) {
+                titles.insert(t.clone(), format!("{} – {}", name(id), name(other)));
+            }
         }
         (out, actions, titles)
     }
@@ -3506,20 +3476,15 @@ mod tests {
             .unwrap();
         s.select("sys.cli");
         s.set_details_tab(Tab::Connections);
-        let p = s.toggle_link("out:stitches#stitch.cli.isolate");
+        // Stitches split into Calling (the CLI calls through them) and Callers (others call
+        // the CLI through them); a row opens to the functions used in its direction.
+        let p = s.toggle_link("out:stitches:calling#stitch.cli.isolate");
         let d = &p["details"];
+        assert!(d.contains(">Calling<") && d.contains(">Callers<"), "{d}");
         assert!(d.contains("inline-body"), "{d}");
-        // Titled from CLI's side with the call direction; one list per owning System, CLI's
-        // own (none here) first; each function as return type, name, arguments.
         assert!(d.contains(">CLI → Isolation<"), "{d}");
         assert!(!d.contains("inline-leading"), "no icon next to the Stitch");
-        let cli = d
-            .find(r#"<div class="fn-dir" title="Isolation uses these"><span>CLI<"#)
-            .unwrap();
-        let iso = d
-            .find(r#"<div class="fn-dir" title="CLI uses these"><span>Isolation<"#)
-            .unwrap();
-        assert!(cli < iso);
+        assert!(!d.contains("fn-dir"), "one direction: no owner headings");
         assert!(
             d.contains(r#"<span class="fn-ret">Plan</span>"#)
                 && d.contains(r#"<span class="fn-args">(acf: &amp;ConceptFile"#)
@@ -3542,11 +3507,19 @@ mod tests {
         assert!(p["details"].contains(r#"row-action on" title="Unblock CLI → Isolation""#));
         s.set_policy(&key, "pass").unwrap();
         // External functions are packages: no definition to open.
-        let p = s.toggle_link("out:stitches#stitch.cli.external");
+        let p = s.toggle_link("out:stitches:calling#stitch.cli.external");
         assert!(p["details"].contains("clap") && p["details"].contains("External package"));
         assert!(
             !p["details"].contains("Block CLI → External"),
             "external stays real"
+        );
+        // Under Callers, the same kind of row lists the System's own functions others use.
+        s.select("sys.isolate");
+        let p = s.toggle_link("out:stitches:callers#stitch.cli.isolate");
+        let d = &p["details"];
+        assert!(
+            d.contains(">Isolation ← CLI<") && d.contains("pw_isolate::plan"),
+            "{d}"
         );
     }
 
@@ -3798,15 +3771,25 @@ mod tests {
         // A System's Stitches are in Block Details' Connections (the Stitches it calls listed
         // first, by the profile's related links), not a render-window card.
         s.select("sys.cli");
-        let p = s.set_details_tab(Tab::Connections);
+        s.set_details_tab(Tab::Connections);
+        let p = s.toggle_link("in");
         assert!(
-            p["details"].contains(">Systems of<") && p["details"].contains("CLI ↔ Render Core"),
+            p["details"].contains(">Referenced By<")
+                && p["details"].contains(">Parent</span>")
+                && p["details"].contains(">In groups</span>")
+                && p["details"].contains("CLI → Render Core"),
             "{}",
             p["details"]
         );
         assert!(
             !p["details"].contains(">Stitches</button>"),
             "no separate related tab"
+        );
+        // Incoming links read from this side; the Stitches joining it, already listed, are not
+        // repeated under Referenced By.
+        assert!(
+            !p["details"].contains(" of<")
+                && !p["details"].contains(r#"<span class="rel-tag">Systems</span>"#)
         );
 
         // Selecting a Stitch shows it in Details. The Simple tree abstracts Stitches away (Nif
