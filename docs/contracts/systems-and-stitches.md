@@ -71,6 +71,13 @@ block names its implementation in `symbol` and may be `status: "planned"`.
 | `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
 | `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch owned by A (or a sub-System) and called by B (or a sub-System). |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. |
+| `external.crossing-declared` | A System using a package an external System claims needs a Stitch owned by that external System (or a part of it) and called by the System (or a part of it). One violation per System and external System, naming the packages. |
+
+- **External Stitches:** a Stitch owned by an external System names a claimed package's crate
+  path as its `symbol` (`tauri` for `cargo:tauri`; another crate is a `stitch.symbol-resolves`
+  violation). With a language pack it is *used* when code its caller owns refers into any
+  package its owner claims — calls, types, paths and imports alike, since a derive needs only its
+  `use`. External Systems are roots under an `External` group; E1 builds keep them real (E0).
 
 - **Item selectors** (with a language pack, ADR 0009): `crates/x/src/lib.rs#helper` (items named
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`

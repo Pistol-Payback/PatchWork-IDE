@@ -111,6 +111,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   It is syntax tier: Cargo manifests and Rust item definitions, no call sites or other
   languages' dependencies until language packs land.
 
+- External Stitches: one per consumer × external System, verified at package level (any
+  reference into a claimed package); E1 isolated builds cannot substitute external packages, so
+  their policies are advisory (E0) until shims land (isolation V4/V5).
 - Groups (ADR 0011): group totals are Rust only (the Bend kernel folds the ownership tree);
   no Lean model of groups, many-parent scenes or `runs.group-distinct` yet.
 - `docs/contracts` rules marked "Rust check" have no Lean counterpart yet (uniqueness,

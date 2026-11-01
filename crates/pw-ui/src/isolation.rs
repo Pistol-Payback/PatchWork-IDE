@@ -333,6 +333,7 @@ mod tests {
                 package: "cargo:serde".into(),
                 tier: "manifest",
                 mapped_by: Some("b".into()),
+                declared_by: vec![],
             }],
         };
         let html = render(Some(&acf), Some(&plan), Mode::Together, &[code], &none());

@@ -137,6 +137,14 @@ pub fn run(
         let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
             continue;
         };
+        // Packages outside the Work Space have no projection to substitute: they stay real.
+        if ctx.membership.external_systems.contains(&c.provider) {
+            skipped.push(format!(
+                "{}: external System {} stays real (packages outside the Work Space are not substituted at E1)",
+                c.block, c.provider
+            ));
+            continue;
+        }
         let owner_crates: Vec<&str> = ctx
             .membership
             .crates

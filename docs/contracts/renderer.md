@@ -62,9 +62,20 @@ and draws it. Rules:
   stands in for what it includes (ADR 0011).
 - **Lifting:** each edge end is replaced by its nearest visible ancestors through `enter` links —
   all of them, owning parents first. Ends that lift to the same node make an internal edge
-  (hidden at this level, visible once you enter); an end outside the focus omits the edge.
+  (hidden at this level, visible once you enter).
+- **Outside neighbours:** on an entered level, an edge with one end inside and the other
+  outside the focus keeps its arrow: the outside end is drawn as a faded node (`outside: true`)
+  — the edge's own end (for a Stitch, its System), not lifted, so the neighbour is named
+  exactly. At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
+  edges omitted. Edges with both ends outside the focus are omitted. The top level has no
+  outside.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
+- **Direction flow** (`pw_render::view`): small, half-transparent chevrons slide from an edge's
+  `from` end to its `to` end (for Stitches, caller → owner) between the two nodes' rims — on the
+  hovered or selected edge, and on the selected System's island boundary (inbound green,
+  outbound red), so a selected System shows what flows in and out. When edges run both ways between the same two nodes (and link) there is
+  no single direction, so neither shows the flow; the static end marker stays.
 - **Breadcrumb:** the focus's ancestors through `enter` links, each step the parent at whose
   level the block is drawn (owning parent first, unless a group there stands in for it).
 - A profile with no node rules (the fallback) shows every block, forward links as edges.

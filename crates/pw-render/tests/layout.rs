@@ -13,6 +13,7 @@ fn graph(n: usize, m: usize) -> Scene {
             label: String::new(),
             shape: NodeShape::Circle,
             enterable: false,
+            outside: false,
         })
         .collect();
     let edges = (0..m)
@@ -32,6 +33,7 @@ fn graph(n: usize, m: usize) -> Scene {
         plugin: String::new(),
         focus: None,
         breadcrumb: vec![],
+        outside_cut: 0,
         nodes,
         edges,
     }
@@ -70,6 +72,7 @@ fn disconnected_nodes_stay_near_the_rest() {
         label: String::new(),
         shape: NodeShape::Circle,
         enterable: false,
+        outside: false,
     });
     let p = KnowledgeGraph::default().layout(&s);
     let n = p.len() as f32;

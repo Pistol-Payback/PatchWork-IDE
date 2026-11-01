@@ -1844,6 +1844,7 @@ fn empty_scene() -> Scene {
         plugin: String::new(),
         focus: None,
         breadcrumb: vec![],
+        outside_cut: 0,
         nodes: vec![],
         edges: vec![],
     }
@@ -2227,8 +2228,8 @@ mod tests {
         .unwrap()
         .replace(r#""name": "Code Understanding""#, r#""name": "Code Insight""#);
         let edited = edited.replace(
-            r#""sys.external", "grp.model""#,
-            r#""sys.external", "grp.tools", "grp.model""#,
+            r#""sys.spikes", "grp.model""#,
+            r#""sys.spikes", "grp.tools", "grp.model""#,
         );
         std::fs::write(&path, &edited).unwrap();
         assert!(
@@ -2434,16 +2435,34 @@ mod tests {
         assert!(p["status"].contains("patchwork.acf"));
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
-        assert_eq!(d.scene.nodes.len(), 1);
+        // PatchWork and what it depends on outside the Work Space.
+        let top: Vec<&str> = d.scene.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(top, ["sys.patchwork", "grp.external"]);
 
         // PatchWork's level shows its groups in place of the Systems they include (ADR 0011).
+        // Its outside neighbours are the external Systems the groups use.
         s.enter("sys.patchwork");
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.scene.nodes.len(), 8);
+        let inside = |d: &Doc| d.scene.nodes.iter().filter(|n| !n.outside).count();
+        assert_eq!(inside(d), 7);
         assert!(d.scene.nodes.iter().any(|n| n.id == "grp.surfaces"));
         assert!(!d.scene.nodes.iter().any(|n| n.id == "sys.cli"));
+        assert!(d
+            .scene
+            .nodes
+            .iter()
+            .filter(|n| n.outside)
+            .all(|n| n.id.starts_with("sys.ext.")));
         s.enter("grp.surfaces");
-        assert_eq!(s.doc.as_ref().unwrap().scene.nodes.len(), 4);
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(inside(d), 4);
+        assert!(
+            d.scene
+                .edges
+                .iter()
+                .any(|e| e.from == "sys.ui" && e.to == "sys.ext.tauri"),
+            "Desktop UI uses Tauri"
+        );
 
         // A System's Stitches are a Block Details tab, not a render-window card.
         s.select("sys.cli");

@@ -32,7 +32,7 @@ the code is unowned: declare or extend a System before writing it.
 | New crate depends on another System's crate | A Stitch for that crossing, or `check` reports `stitch.crossing-declared` |
 | One function in a shared file belongs to another System | An item selector in that System's `paths`: `crates/x/src/util.rs#helper` or `rust:x::util::helper` |
 | Stitch for something not built yet | Field `status: "planned"` (its `symbol` is then not resolved) |
-| New dependency on a package outside the Work Space | Add it to an external System's `packages` under `sys.external` (or a new `kind: "external"` System), or `check` reports `external.mapped` |
+| New dependency on a package outside the Work Space | Claim it in an external System's `packages` (or a new root `kind: "external"` System included by `grp.external`), else `check` reports `external.mapped`; and declare a Stitch owned by that external System, called by the using System, `symbol` = the crate path (`stitch.ext.<ext>.<caller>`), else `external.crossing-declared` |
 
 Stitch ids: `stitch.<owner-short>.<verb-noun>.<caller-short>`. System ids: `sys.<name>` /
 `sys.<parent>.<child>`.

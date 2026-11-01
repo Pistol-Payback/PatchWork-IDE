@@ -32,8 +32,9 @@ membership, islands and the Stitch checks rely on that tree.
    - **Render window:** at a level, a node drawn inside another node of the same level is
      hidden, so a group stands in for what it includes; Stitch ends lift to every visible
      ancestor (owning parents first), so a group's arrows are the Stitches crossing its edge.
-     Entering a group shows its Systems. A System's breadcrumb, Up and "navigate to" follow the
-     parent at whose level it is drawn.
+     Entering a group shows its Systems, and every Stitch crossing its edge with the System at
+     the other end as a faded outside neighbour. A System's breadcrumb, Up and "navigate to"
+     follow the parent at whose level it is drawn.
 4. `architecture/patchwork.acf` groups PatchWork into *Model & Plugins*, *Code Understanding*,
    *Verification & Evidence* and *Desktop & Agents*, plus a cross-cutting *Plugins* group that
    overlaps them (Plugin Host, Render Core, Rust Language Pack).

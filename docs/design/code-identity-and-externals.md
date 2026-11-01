@@ -1,6 +1,7 @@
 # Design (proposed): external boundaries, derived code identity, `patchwork map`
 
-- **Status:** proposed. Phase X1 (manifest-tier external crossings) is built.
+- **Status:** proposed. Phases X1 (manifest-tier external crossings) and X1b (Stitches to
+  external Systems, checked against resolved references) are built.
 - **Date:** 2026-10-31
 - **Depends on:** code membership ([systems-and-stitches](../contracts/systems-and-stitches.md#code-membership)),
   Work Spaces (ADR 0007), language packs (ADR 0006).
@@ -24,8 +25,9 @@ survives edits, renames and moves, including in code we may not modify.
 
 Code we do not own is a System with `kind: "external"`: no `paths`, an identity instead —
 `packages` (`cargo:serde`, `npm:react`, `nuget:…`), a DLL name, a repository, or a target
-binary with its hash. External Systems group naturally (serialization, GPU, OS API) and live
-under one `External` System so the knowledge graph shows them as one boundary.
+binary with its hash. External Systems are **roots**: the Work Space's Systems do not own
+them. An `External` **group** (ADR 0011) includes them, so the knowledge graph shows them as one
+boundary next to the project, and every Stitch into them lifts onto that boundary.
 
 ### 2.2 How an external crossing is known
 
@@ -56,7 +58,8 @@ For each external crossing, AI or a person records one decision in the ACF:
 | Decision | ACF | Isolation effect |
 |---|---|---|
 | Map it | An external System claims the package (`packages`) | Visible boundary; policy chooses pass/stub |
-| Declare calls | Stitches from the consumer to the external System (`ffi` tier and up) | Per-call policies |
+| Declare use | One Stitch per consumer System and external System, owned by the external System; `symbol` names a claimed package's crate path (`tauri`). Required for every mapped use (`external.crossing-declared`); verified when code the caller owns refers into any package the owner claims (`stitch.symbol-called`) | A visible, checked boundary with its own policy |
+| Declare calls | Finer Stitches from the consumer to single external items (`ffi` tier and up) | Per-call policies |
 | Stub | A Stitch policy `stub` (isolation V4) | Shim: mock crate, proxy DLL, `LD_PRELOAD` (E2) |
 | Accept | Mapped, policy `pass`, noted as a known unknown | Reported, not enforced |
 
@@ -113,6 +116,7 @@ symbol vanished, new undeclared crossings, stale memory-level Stitches.
 | Phase | Scope | Done when |
 |---|---|---|
 | **X1 Manifest externals** ✅ | Cargo runtime dependencies outside the Work Space → external crossings; `packages` on Systems; rule `external.mapped`; islands list externals | PatchWork maps its externals; `session plan` shows them per island |
+| **X1b External Stitches** ✅ | External Systems as roots under an `External` group; a Stitch per consumer × external System; rules `external.crossing-declared`, `stitch.symbol-resolves` (claimed package), `stitch.symbol-called` (resolved references, imports included); E1 builds keep externals real and say so | PatchWork's 22 external uses are declared, drawn and verified |
 | X2 Other manifests | `package.json`, `.csproj`, `go.mod`, CMake | A mixed repo reports every manifest dependency |
 | X3 FFI and binaries | `extern`/P/Invoke via language packs; PE/ELF import tables | A DLL's imports appear as `ffi` crossings |
 | X4 Dynamic and memory | `dynamic`/`memory` tiers; target hashes; staleness | A mod's hooks show as memory Stitches that go stale on a game update |

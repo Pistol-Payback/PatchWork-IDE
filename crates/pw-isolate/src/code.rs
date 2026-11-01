@@ -53,6 +53,13 @@ pub enum SymbolStatus {
     Missing,
     /// The provider owns no files a syntax check can read.
     Unknown,
+    /// Owned by an external System: the symbol names a package it claims (its crate path,
+    /// e.g. `tauri` for `cargo:tauri`).
+    Package {
+        package: String,
+    },
+    /// Owned by an external System, but the symbol's crate is not one of its `packages`.
+    Unclaimed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -100,6 +107,29 @@ pub struct ExternalCrossing {
     pub tier: &'static str,
     /// The external System that claims the package (`packages` field); `None` = unmapped.
     pub mapped_by: Option<String>,
+    /// Stitches owned by that external System (or a part of it) and called by the consumer (or
+    /// a part of it); empty = undeclared (`external.crossing-declared`).
+    pub declared_by: Vec<String>,
+}
+
+/// The crate path of a claimed package (`cargo:tree-sitter` → `tree_sitter`).
+fn crate_path(package: &str) -> Option<String> {
+    package.strip_prefix("cargo:").map(|c| c.replace('-', "_"))
+}
+
+/// For a Stitch owned by an external System: the claimed package its symbol's first segment
+/// names.
+fn external_symbol(acf: &ConceptFile, provider: &str, symbol: &str) -> SymbolStatus {
+    let head = symbol.split("::").next().unwrap_or(symbol);
+    acf.blocks
+        .iter()
+        .find(|b| b.id == provider)
+        .into_iter()
+        .flat_map(|b| strings(b.fields.get("packages")))
+        .find(|p| crate_path(p).as_deref() == Some(head))
+        .map_or(SymbolStatus::Unclaimed, |package| SymbolStatus::Package {
+            package,
+        })
 }
 
 /// An item owned by a System other than its file's (function-level ownership).
@@ -561,10 +591,23 @@ pub fn membership(
         let from_owner = crate_owner.get(from.as_str()).copied().unwrap_or_default();
         for to in ds.iter().filter(|d| !crate_owner.contains_key(d.as_str())) {
             let package = format!("cargo:{to}");
+            let mapped_by = claims.get(&package).cloned();
+            let declared_by = match &mapped_by {
+                Some(x) => {
+                    let (consumers, providers) = (subtree(from_owner), subtree(x));
+                    declared
+                        .iter()
+                        .filter(|(_, p, c)| providers.contains(p) && consumers.contains(c))
+                        .map(|(id, _, _)| id.clone())
+                        .collect()
+                }
+                None => vec![],
+            };
             m.externals.push(ExternalCrossing {
                 consumer: from_owner.to_owned(),
                 from_crate: from.clone(),
-                mapped_by: claims.get(&package).cloned(),
+                mapped_by,
+                declared_by,
                 package,
                 tier: "manifest",
             });
@@ -618,6 +661,8 @@ pub fn membership(
         };
         let status = if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
             SymbolStatus::Planned
+        } else if m.external_systems.contains(provider) {
+            external_symbol(acf, provider, symbol)
         } else {
             let name = symbol.rsplit("::").next().unwrap_or(symbol);
             let mine = subtree(provider);
@@ -761,6 +806,8 @@ fn items(
         let key = format!("symbol:{block}");
         let status = if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
             SymbolStatus::Planned
+        } else if m.external_systems.contains(provider) {
+            external_symbol(acf, provider, symbol)
         } else {
             match f.entity(symbol) {
                 Some(e) => {
@@ -905,6 +952,57 @@ fn items(
             block: s.block.clone(),
             symbol: s.symbol.clone(),
             status,
+            sites: sites.into_iter().take(SITES).collect(),
+        });
+    }
+    // External Stitches: used when code their caller owns refers into any package their
+    // owner claims — calls, types, paths and imports alike (a derive needs only its `use`).
+    // References outside functions count for the file's owner.
+    for s in &m.symbols {
+        if !matches!(s.status, SymbolStatus::Package { .. }) {
+            continue;
+        }
+        let Some((_, provider, _)) = declared.iter().find(|(id, _, _)| id == &s.block) else {
+            continue;
+        };
+        let crates: BTreeSet<String> = acf
+            .blocks
+            .iter()
+            .filter(|b| &b.id == provider)
+            .flat_map(|b| strings(b.fields.get("packages")))
+            .filter_map(|p| crate_path(&p))
+            .collect();
+        let callers: BTreeSet<String> = declared
+            .iter()
+            .filter(|(id, _, _)| id == &s.block)
+            .flat_map(|(_, _, c)| subtree(c))
+            .collect();
+        let sites: Vec<(String, u32)> = f
+            .references
+            .iter()
+            .filter(|r| {
+                r.resolved
+                    .as_deref()
+                    .and_then(|x| x.split("::").next())
+                    .is_some_and(|head| crates.contains(head))
+            })
+            .filter(|r| {
+                let owner = match &r.from {
+                    Some(from) => m.entity_owner.get(from).map(String::as_str),
+                    None => owner_of.get(r.file.as_str()).copied(),
+                };
+                owner.is_some_and(|o| callers.contains(o))
+            })
+            .map(|r| (r.file.clone(), r.line))
+            .collect();
+        uses.push(StitchUse {
+            block: s.block.clone(),
+            symbol: s.symbol.clone(),
+            status: if sites.is_empty() {
+                "uncalled"
+            } else {
+                "called"
+            },
             sites: sites.into_iter().take(SITES).collect(),
         });
     }
@@ -1057,6 +1155,26 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             ),
         ));
     }
+    let mut undeclared: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    for e in m.externals.iter().filter(|e| e.declared_by.is_empty()) {
+        if let Some(x) = &e.mapped_by {
+            undeclared
+                .entry((e.consumer.as_str(), x.as_str()))
+                .or_default()
+                .push(&e.package);
+        }
+    }
+    for ((consumer, external), mut packages) in undeclared {
+        packages.dedup();
+        out.push(d(
+            "external.crossing-declared",
+            consumer,
+            format!(
+                "{consumer} uses {} ({external}) but no Stitch owned by {external} is called by {consumer}",
+                packages.join(", ")
+            ),
+        ));
+    }
     for f in &m.unowned {
         out.push(d(
             "system.code-owned",
@@ -1093,6 +1211,7 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             }
             SymbolStatus::Missing => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is not defined in its owner's code (mark the Stitch `status: \"planned\"` if it is not built yet)", s.symbol))),
             SymbolStatus::Elsewhere { file, .. } => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is defined in `{file}`, outside its owner's code", s.symbol))),
+            SymbolStatus::Unclaimed => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` names a crate its external owner does not claim in `packages`", s.symbol))),
             _ => {}
         }
     }
@@ -1429,6 +1548,62 @@ mod tests {
         );
         let m = edited.membership(&acf, &previous);
         assert!(m.lost.is_empty() && matches!(m.symbols[0].status, SymbolStatus::Resolved { .. }));
+    }
+
+    #[test]
+    fn external_use_needs_a_stitch_naming_a_claimed_package_and_used_by_its_caller() {
+        let (acf, reg, files) = patchwork();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+        let facts = pw_index::rust_facts(&root, &rels).unwrap();
+        let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
+        let ext: Vec<&StitchUse> = m
+            .stitch_use
+            .iter()
+            .filter(|u| u.block.starts_with("stitch.ext."))
+            .collect();
+        assert_eq!(ext.len(), 22);
+        assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
+        assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
+        assert!(matches!(
+            &m.symbols.iter().find(|s| s.block == "stitch.ext.treesitter.index-rust").unwrap().status,
+            SymbolStatus::Package { package } if package == "cargo:tree-sitter"
+        ));
+
+        // No Stitch to clap: the CLI's use of it is undeclared.
+        let mut without = acf.clone();
+        without.blocks.retain(|b| b.id != "stitch.ext.clap.cli");
+        let m = membership(
+            &without,
+            &reg,
+            &files,
+            false,
+            Some(&facts),
+            &BTreeMap::new(),
+        );
+        assert!(diagnostics(&m)
+            .iter()
+            .any(|d| d.rule == "external.crossing-declared"
+                && d.subject == "sys.cli"
+                && d.message.contains("cargo:clap")));
+
+        // A symbol naming a crate its owner does not claim.
+        let mut wrong = acf.clone();
+        let b = wrong
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "stitch.ext.tauri.ui")
+            .unwrap();
+        b.fields.insert("symbol".into(), serde_json::json!("serde"));
+        let m = membership(&wrong, &reg, &files, false, Some(&facts), &BTreeMap::new());
+        assert!(diagnostics(&m)
+            .iter()
+            .any(|d| d.rule == "stitch.symbol-resolves"
+                && d.subject == "stitch.ext.tauri.ui"
+                && d.message.contains("does not claim")));
     }
 
     #[test]

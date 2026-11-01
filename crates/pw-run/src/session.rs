@@ -99,9 +99,13 @@ pub fn tests(
             .chain(&isl.outbound)
             .map(|c| {
                 let p = session.policy_of(&c.block).to_owned();
+                let external = ctx.membership.external_systems.contains(&c.provider);
                 let tier = match (p.as_str(), isl.outbound.iter().any(|o| o.block == c.block)) {
                     ("pass", _) => "—",
                     ("fault", _) => "E2 where a fault point exists",
+                    (_, true) if external => {
+                        "E0 (external: packages outside the Work Space are not substituted)"
+                    }
                     (_, true) => "E1",
                     (_, false) => "E0 (inbound: callers are outside the island)",
                 };

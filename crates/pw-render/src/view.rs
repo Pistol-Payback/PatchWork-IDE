@@ -226,6 +226,9 @@ pub struct Highlight<'a> {
     pub island: Option<&'a IslandView>,
     /// Run results per block (ADR 0008): halos on Systems with errors, warnings or evidence.
     pub status: Option<&'a StatusView>,
+    /// Seconds since the window started: drives the direction flow on the hovered or selected
+    /// edge.
+    pub time: f32,
 }
 
 /// A block's run status as the window shows it (its subtree's roll-up).
@@ -260,6 +263,51 @@ pub mod palette {
     /// Outbound crossings (dependencies): Nif Kit red.
     pub const RED: [f32; 4] = [0.953, 0.455, 0.416, 1.0];
     pub const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
+}
+
+/// Direction flow: chevrons every `FLOW_GAP` px, moving at `FLOW_SPEED` px/s.
+const FLOW_GAP: f32 = 34.0;
+const FLOW_SPEED: f32 = 26.0;
+const CHEVRON: f32 = 3.5;
+/// Chevron stroke (px) and opacity: a hint of direction, quieter than the edge itself.
+const FLOW_WIDTH: f32 = 1.25;
+const FLOW_ALPHA: f32 = 0.55;
+const FLOW_MAX: usize = 256;
+
+/// Chevrons sliding from screen point `from` to `to` between the two nodes' rims (`rim` px),
+/// pointing the way the edge goes; `time` in seconds moves them along.
+fn flow(
+    from: [f32; 2],
+    to: [f32; 2],
+    rim: f32,
+    time: f32,
+    color: [f32; 4],
+    cam: Camera,
+) -> Vec<Prim> {
+    let d = [to[0] - from[0], to[1] - from[1]];
+    let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let (start, end) = (rim + CHEVRON + 2.0, len - rim - 4.0);
+    if end - start < CHEVRON {
+        return vec![];
+    }
+    let u = [d[0] / len, d[1] / len];
+    let n = [-u[1], u[0]];
+    let at = |s: f32, side: f32, back: f32| {
+        cam.to_world([
+            from[0] + u[0] * (s - back) + n[0] * side,
+            from[1] + u[1] * (s - back) + n[1] * side,
+        ])
+    };
+    let mut out = Vec::new();
+    let mut s = start + (time * FLOW_SPEED).rem_euclid(FLOW_GAP);
+    while s < end && out.len() < FLOW_MAX * 2 {
+        let tip = at(s, 0.0, 0.0);
+        for side in [CHEVRON, -CHEVRON] {
+            out.push(Prim::line(at(s, side, CHEVRON), tip, FLOW_WIDTH, color));
+        }
+        s += FLOW_GAP;
+    }
+    out
 }
 
 /// Build the frame: edges, direction markers, nodes, labels.
@@ -312,6 +360,23 @@ pub fn frame(
         prims.push(Prim::line(p, q, width, color));
         // Direction marker just outside the target node.
         let (sp, sq) = (cam.to_screen(p), cam.to_screen(q));
+        // Direction flow, caller → owner: on the hovered or selected edge, and on the selected
+        // System's island boundary (inbound green, outbound red) — unless Stitches run both
+        // ways between the two nodes: then there is no one direction to show.
+        let two_way = scene
+            .edges
+            .iter()
+            .any(|o| o.from == e.to && o.to == e.from && o.link == e.link);
+        if (selected || hovered || inbound || outbound) && !two_way {
+            prims.extend(flow(
+                sp,
+                sq,
+                r,
+                hl.time,
+                [color[0], color[1], color[2], FLOW_ALPHA],
+                cam,
+            ));
+        }
         let len = ((sq[0] - sp[0]).powi(2) + (sq[1] - sp[1]).powi(2))
             .sqrt()
             .max(1.0);
@@ -339,7 +404,8 @@ pub fn frame(
         let p = positions[i];
         let selected = hl.selected == Some(n.id.as_str()) || hl.multi.contains(&n.id);
         let hovered = hl.hovered == Some(&Hit::Node(i));
-        let dimmed = hl.island.is_some_and(|isl| !isl.members.contains(&n.id));
+        // Outside neighbours (context of an entered level) and blocks outside the island fade.
+        let dimmed = n.outside || hl.island.is_some_and(|isl| !isl.members.contains(&n.id));
         let fade = |c: [f32; 4]| {
             if dimmed {
                 [c[0], c[1], c[2], c[3] * 0.3]
@@ -429,12 +495,14 @@ mod tests {
             label: id.into(),
             shape: NodeShape::Circle,
             enterable: false,
+            outside: false,
         };
         let s = Scene {
             profile: "p".into(),
             plugin: "knowledge-graph@1".into(),
             focus: None,
             breadcrumb: vec![],
+            outside_cut: 0,
             nodes: vec![node("a"), node("b")],
             edges: vec![SceneEdge {
                 from: "a".into(),
@@ -483,6 +551,92 @@ mod tests {
     }
 
     #[test]
+    fn hovered_or_selected_edges_flow_from_caller_to_owner_unless_two_way() {
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        // Chevron wings are the only FLOW_WIDTH lines (edges are 1.5, 2.5 or 3 px).
+        let chevrons = |s: &Scene, hl: &Highlight| -> Vec<Prim> {
+            frame(s, &pos, cam, hl)
+                .0
+                .into_iter()
+                .filter(|p| p.kind == 1 && p.size == FLOW_WIDTH)
+                .collect()
+        };
+        let hover = Hit::Edge(0);
+        let at = |time: f32| Highlight {
+            hovered: Some(&hover),
+            time,
+            ..Highlight::default()
+        };
+        let flowing = chevrons(&s, &at(0.0));
+        assert!(
+            flowing.len() >= 4 && flowing.len() % 2 == 0,
+            "pairs of wings"
+        );
+        // Each chevron points from a (left) towards b (right): the tip is right of the wings.
+        for w in flowing.chunks(2) {
+            assert!(w.iter().all(|l| l.b[0] > l.a[0]), "{w:?}");
+        }
+        let selected = Highlight {
+            selected: Some("s2"),
+            ..Highlight::default()
+        };
+        assert!(!chevrons(&s, &selected).is_empty(), "selection flows too");
+        // They move with time, towards b.
+        let later = chevrons(&s, &at(0.25));
+        assert!(later[0].b[0] > flowing[0].b[0]);
+        assert!(
+            chevrons(&s, &Highlight::default()).is_empty(),
+            "idle edges stay still"
+        );
+        assert!(
+            flowing.iter().all(|l| l.color[3] < 1.0),
+            "quieter than the edge"
+        );
+        // The selected System's island boundary flows too (here: an outbound crossing).
+        let island = IslandView {
+            members: ["a".to_owned()].into(),
+            inbound: Default::default(),
+            outbound: ["s1".to_owned()].into(),
+        };
+        let boundary = Highlight {
+            island: Some(&island),
+            ..Highlight::default()
+        };
+        let out = chevrons(&s, &boundary);
+        assert!(!out.is_empty() && out.iter().all(|l| l.color[0] == palette::RED[0]));
+
+        // Stitches both ways between a and b: no single direction, no flow.
+        let mut both = s.clone();
+        both.edges.push(SceneEdge {
+            from: "b".into(),
+            to: "a".into(),
+            blocks: vec!["s3".into()],
+            link: None,
+        });
+        assert!(chevrons(&both, &at(0.0)).is_empty());
+    }
+
+    #[test]
+    fn outside_neighbours_are_drawn_faded() {
+        let (mut s, pos) = scene();
+        s.nodes[1].outside = true;
+        let cam = camera(REGION, &pos, ViewState::default());
+        let (prims, labels) = frame(&s, &pos, cam, &Highlight::default());
+        let fill = |i: usize| {
+            prims
+                .iter()
+                .rev()
+                .find(|p| p.kind == 0 && p.a == [pos[i].x, pos[i].y])
+                .unwrap()
+                .color
+        };
+        assert_eq!(fill(0), palette::BLUE);
+        assert!(fill(1)[3] < 0.5, "outside fill fades");
+        assert!(labels.iter().any(|l| l.text == "b" && l.color[3] < 1.0));
+    }
+
+    #[test]
     fn run_status_draws_halos_and_counts() {
         let (s, pos) = scene();
         let cam = camera(REGION, &pos, ViewState::default());
@@ -515,6 +669,7 @@ mod tests {
                 status: None,
                 selected: Some("s2"),
                 hovered: None,
+                time: 0.0,
             },
         );
         assert_eq!(prims[0].kind, 1);
@@ -538,6 +693,7 @@ mod tests {
             hovered: None,
             island: Some(&island),
             status: None,
+            time: 0.0,
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(

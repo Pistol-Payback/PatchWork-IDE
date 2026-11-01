@@ -323,12 +323,14 @@ mod tests {
             label: format!("n{i}"),
             shape: NodeShape::Circle,
             enterable: false,
+            outside: false,
         };
         Scene {
             profile: "p".into(),
             plugin: "knowledge-graph@1".into(),
             focus: None,
             breadcrumb: vec![],
+            outside_cut: 0,
             nodes: (0..n).map(node).collect(),
             edges: edges
                 .iter()

@@ -36,9 +36,20 @@ pub struct Scene {
     pub focus: Option<String>,
     /// Ancestors of the focus through `enter` links, outermost first, focus last.
     pub breadcrumb: Vec<String>,
+    /// Outside neighbours left out past `OUTSIDE_MAX` (their edges are omitted too).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outside_cut: usize,
+    /// The level's nodes, then its outside neighbours.
     pub nodes: Vec<SceneNode>,
     pub edges: Vec<SceneEdge>,
 }
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Outside neighbours an entered level shows at most.
+pub const OUTSIDE_MAX: usize = 48;
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +61,10 @@ pub struct SceneNode {
     pub shape: NodeShape,
     /// Double-click enters it (it has an `enter` link with at least one target).
     pub enterable: bool,
+    /// Not part of this level: the other end of an edge crossing the level's edge (drawn
+    /// faded).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -256,21 +271,54 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         out
     };
 
-    let nodes = visible
-        .iter()
-        .map(|b| {
-            let rule = rule_for(b);
-            SceneNode {
-                id: b.id.clone(),
-                ty: b.ty.clone(),
-                label: b.name.clone().unwrap_or_else(|| b.id.clone()),
-                shape: rule.map_or(NodeShape::Box, |r| r.shape),
-                enterable: rule
-                    .and_then(|r| r.enter.as_deref())
-                    .is_some_and(|l| !targets(b, l).is_empty()),
+    let node = |b: &Block, outside: bool| {
+        let rule = rule_for(b);
+        SceneNode {
+            id: b.id.clone(),
+            ty: b.ty.clone(),
+            label: b.name.clone().unwrap_or_else(|| b.id.clone()),
+            shape: rule.map_or(NodeShape::Box, |r| r.shape),
+            enterable: rule
+                .and_then(|r| r.enter.as_deref())
+                .is_some_and(|l| !targets(b, l).is_empty()),
+            outside,
+        }
+    };
+    let mut nodes: Vec<SceneNode> = visible.iter().map(|b| node(b, false)).collect();
+
+    // An entered level also shows its context: when an edge has one end inside the level and
+    // the other outside, that other end is drawn as a faded outside node — the edge's own
+    // end (e.g. the Stitch's System), not lifted, so the neighbour is named exactly.
+    let entered = input.focus.is_some() && !generic;
+    let drawable = |id: &str| {
+        input.focus != Some(id)
+            && by_id
+                .get(id)
+                .and_then(|b| rule_for(b))
+                .is_some_and(|r| r.shape != NodeShape::Hidden)
+    };
+    let mut outside: Vec<String> = Vec::new();
+    let mut outside_cut: Vec<String> = Vec::new();
+    let mut ends = |a: Vec<String>, b: Vec<String>, a_id: &str, b_id: &str| {
+        let mut out = |id: &str| -> Vec<String> {
+            if outside.iter().any(|o| o == id) {
+                return vec![id.to_owned()];
             }
-        })
-        .collect();
+            if outside.len() >= OUTSIDE_MAX {
+                if !outside_cut.iter().any(|o| o == id) {
+                    outside_cut.push(id.to_owned());
+                }
+                return vec![];
+            }
+            outside.push(id.to_owned());
+            vec![id.to_owned()]
+        };
+        match (entered, a.is_empty(), b.is_empty()) {
+            (true, true, false) if drawable(a_id) && !shown.contains(a_id) => (out(a_id), b),
+            (true, false, true) if drawable(b_id) && !shown.contains(b_id) => (a, out(b_id)),
+            _ => (a, b),
+        }
+    };
 
     let mut merged: BTreeMap<(String, String, Option<String>), Vec<String>> = BTreeMap::new();
     let mut add =
@@ -302,24 +350,29 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         match rule {
             EdgeRule::Block { ty, from, to } => {
                 for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, ty)) {
-                    let end = |label: &str| {
-                        targets(b, label)
-                            .first()
-                            .map(|t| lift(t))
-                            .unwrap_or_default()
-                    };
-                    add(end(from), end(to), None, Some(&b.id));
+                    let id = |label: &str| targets(b, label).first().cloned().unwrap_or_default();
+                    let (f, t) = (id(from), id(to));
+                    let (f, t) = ends(lift(&f), lift(&t), &f, &t);
+                    add(f, t, None, Some(&b.id));
                 }
             }
             EdgeRule::Link { source, link } => {
                 for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, source)) {
                     for t in targets(b, link) {
-                        add(lift(&b.id), lift(&t), Some(link.clone()), None);
+                        let (f, t) = ends(lift(&b.id), lift(&t), &b.id, &t);
+                        add(f, t, Some(link.clone()), None);
                     }
                 }
             }
         }
     }
+    nodes.extend(
+        outside
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()))
+            .map(|b| node(b, true)),
+    );
+    let outside_cut = outside_cut.len();
     let edges = merged
         .into_iter()
         .map(|((from, to, link), blocks)| SceneEdge {
@@ -346,6 +399,7 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         plugin: profile.plugin.clone(),
         focus: input.focus.map(str::to_owned),
         breadcrumb,
+        outside_cut,
         nodes,
         edges,
     })
@@ -492,12 +546,18 @@ mod tests {
             edges(&s),
             [("sys.c".into(), "grp.ab".into(), vec!["st.a.c".to_owned()])]
         );
-        // Entering the group shows its Systems and the Stitch between them; C is outside.
+        // Entering the group shows its Systems and the Stitch between them; C, which calls A
+        // from outside, is shown faded as an outside neighbour with its arrow.
         let s = at(Some("grp.ab"));
-        assert_eq!(ids(&s), ["sys.a", "sys.b"]);
+        assert_eq!(ids(&s), ["sys.a", "sys.b", "sys.c"]);
+        let outside: Vec<bool> = s.nodes.iter().map(|n| n.outside).collect();
+        assert_eq!(outside, [false, false, true]);
         assert_eq!(
             edges(&s),
-            [("sys.b".into(), "sys.a".into(), vec!["st.a.b".to_owned()])]
+            [
+                ("sys.b".into(), "sys.a".into(), vec!["st.a.b".to_owned()]),
+                ("sys.c".into(), "sys.a".into(), vec!["st.a.c".to_owned()])
+            ]
         );
         assert_eq!(s.breadcrumb, ["sys.top", "grp.ab"]);
         // A is drawn at the group's level, so that is where selecting it navigates.

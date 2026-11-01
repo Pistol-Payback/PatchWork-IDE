@@ -115,6 +115,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
     let mut last = Instant::now();
     let mut frame_ms = 16.0f32;
     let mut last_stats = Instant::now();
+    let started = Instant::now();
     while !STOP.load(Ordering::Relaxed) {
         let inputs: Vec<Input> = win::INPUT.lock().unwrap().drain(..).collect();
         for i in inputs {
@@ -138,6 +139,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                             island: s.island_view.as_ref(),
                             status: Some(&s.status_view),
                             hovered: s.hovered.as_ref(),
+                            time: started.elapsed().as_secs_f32(),
                         };
                         let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);
                         (p, l, cam)
