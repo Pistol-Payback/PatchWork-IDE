@@ -32,21 +32,28 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   "plugin": "knowledge-graph@1",
   "admits": ["architecture.system"],
   "nodes": [{ "type": "architecture.system", "shape": "circle", "enter": "subsystems",
-              "related": ["ownedStitches"], "relatedIncoming": ["caller"] }],
-  "edges": [{ "type": "architecture.stitch", "from": "caller", "to": "owner" }]
+              "related": ["stitches", "endpoints"], "relatedIncoming": ["systems"] }],
+  "edges": [{ "type": "architecture.stitch" }]
 }
 ```
 
 - `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden`; `enter`
   is the forward link whose targets become the nodes on double-click; `related` /
   `relatedIncoming` are the outgoing / incoming link labels Block Details' Connections lists
-  first (e.g. a System's owned Stitches and the Stitches it calls); there is no separate related
+  first (e.g. a System's Endpoints and the Stitches that join it); there is no separate related
   tab. Nothing is drawn over the graph for them.
   `icon` (`box | layers`, Lucide shapes the render plugins draw) marks the node's type inside
   it: the default architecture profile gives Systems `box` and groups `layers`.
-- `edges[]`: either a **block edge** (`type`, `from`, `to`: one arrow per block of that type,
-  between the targets of two single-target links — a Stitch from `caller` to `owner`) or a
-  **link edge** (`source`, `link`: one arrow per target of that link).
+- `edges[]`: a **block edge** (`type`, `from`, `to`: one arrow per block of that type, between
+  the targets of two single-target links), a **link edge** (`source`, `link`: one arrow per
+  target of that link) or a **crossing edge** (`type` only, a crossing type — ADR 0013: one
+  arrow per direction of each Stitch, from the System that calls to the System whose Endpoints
+  it calls; rule `renderer.edge-crossing`). A crossing edge records its directions in `keys`
+  (`<stitch>@<calling System>`, the isolation policy key).
+- **Two-way Stitches** (directions both ways between the same two nodes, carrying the same
+  Stitches) are one line without arrowheads or flow.
+- **Blocked:** a line is red when every direction it carries is blocked; when only some are (or
+  one Endpoint in one), it keeps its colour and its arrowhead is red.
 - Qualified id `<plugin id>:<profile id>`.
 
 Users get custom visuals for custom concepts by shipping a profile for their own block types

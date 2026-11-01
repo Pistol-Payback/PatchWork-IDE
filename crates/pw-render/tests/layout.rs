@@ -25,6 +25,7 @@ fn graph(n: usize, m: usize) -> Scene {
                 from: format!("s{b}"),
                 to: format!("s{a}"),
                 blocks: vec![],
+                keys: vec![],
                 link: None,
             }
         })

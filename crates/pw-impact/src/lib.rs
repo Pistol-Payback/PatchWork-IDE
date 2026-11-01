@@ -178,9 +178,9 @@ fn callers_index(facts: &Facts) -> BTreeMap<String, Vec<String>> {
     idx
 }
 
-/// The Stitch a step from caller item `a` to callee item `b` crosses: the one whose symbol is
-/// exactly `b`. A crossing through any other item is still reached, but names no Stitch (the
-/// boundary allows it; no single Stitch is it).
+/// The Stitch a step from caller item `a` to callee item `b` crosses: the one referencing the
+/// Endpoint whose symbol is exactly `b` (ADR 0013). A crossing through any other item is still
+/// reached, but names no Stitch (the boundary allows it; no Endpoint is it).
 fn stitch_between(m: &Membership, a: &str, b: &str) -> Option<String> {
     m.calls
         .iter()

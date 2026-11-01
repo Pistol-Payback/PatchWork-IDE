@@ -3,8 +3,8 @@ import PatchWorkProofs.SystemGraph
 /-!
 # Isolation — islands and their boundary (ADR 0005, design `isolated-verification.md` §8)
 
-An **island** is a set of Systems closed under containment (`parent`). Every Stitch (a
-crossing: provider = owner, consumer = caller) is classified against an island as
+An **island** is a set of Systems closed under containment (`parent`). Every crossing (one
+direction of a Stitch: provider = owner, consumer = caller; ADR 0013) is classified as
 **inbound** (entry point), **outbound** (dependency), **internal** or **external**.
 
 `pw_isolate::classify` is the executable mirror of `classify`; the Rust island closure mirrors
@@ -31,40 +31,40 @@ def classify (providerIn consumerIn : Bool) : Side :=
   | false, false => .external
 
 /-- The side of Stitch `s` for the island given by the membership test `inI`. -/
-def side (inI : SystemId → Bool) (s : Stitch) : Side :=
+def side (inI : SystemId → Bool) (s : Crossing) : Side :=
   classify (inI s.owner) (inI s.caller)
 
 /-! ## Contract `isolate.boundary-partition` -/
 
-theorem side_inbound_iff (inI : SystemId → Bool) (s : Stitch) :
+theorem side_inbound_iff (inI : SystemId → Bool) (s : Crossing) :
     side inI s = .inbound ↔ inI s.owner = true ∧ inI s.caller = false := by
   unfold side classify
   cases inI s.owner <;> cases inI s.caller <;> simp
 
-theorem side_outbound_iff (inI : SystemId → Bool) (s : Stitch) :
+theorem side_outbound_iff (inI : SystemId → Bool) (s : Crossing) :
     side inI s = .outbound ↔ inI s.owner = false ∧ inI s.caller = true := by
   unfold side classify
   cases inI s.owner <;> cases inI s.caller <;> simp
 
-theorem side_internal_iff (inI : SystemId → Bool) (s : Stitch) :
+theorem side_internal_iff (inI : SystemId → Bool) (s : Crossing) :
     side inI s = .internal ↔ inI s.owner = true ∧ inI s.caller = true := by
   unfold side classify
   cases inI s.owner <;> cases inI s.caller <;> simp
 
-theorem side_external_iff (inI : SystemId → Bool) (s : Stitch) :
+theorem side_external_iff (inI : SystemId → Bool) (s : Crossing) :
     side inI s = .external ↔ inI s.owner = false ∧ inI s.caller = false := by
   unfold side classify
   cases inI s.owner <;> cases inI s.caller <;> simp
 
 /-- Exhaustive: every Stitch is in one of the four classes. Exclusivity is constructor
     distinctness of `Side` (`side` is a function). -/
-theorem side_exhaustive (inI : SystemId → Bool) (s : Stitch) :
+theorem side_exhaustive (inI : SystemId → Bool) (s : Crossing) :
     side inI s = .inbound ∨ side inI s = .outbound ∨ side inI s = .internal ∨
       side inI s = .external := by
   cases side inI s <;> simp
 
 /-- Exactly the boundary Stitches cross: inbound or outbound ↔ the ends disagree. -/
-theorem crosses_iff (inI : SystemId → Bool) (s : Stitch) :
+theorem crosses_iff (inI : SystemId → Bool) (s : Crossing) :
     (side inI s = .inbound ∨ side inI s = .outbound) ↔ inI s.owner ≠ inI s.caller := by
   unfold side classify
   cases inI s.owner <;> cases inI s.caller <;> simp
@@ -77,7 +77,7 @@ def Side.flip : Side → Side
   | .internal => .external
   | .external => .internal
 
-theorem side_complement (inI : SystemId → Bool) (s : Stitch) :
+theorem side_complement (inI : SystemId → Bool) (s : Crossing) :
     side (fun x => !inI x) s = (side inI s).flip := by
   unfold side classify
   cases h1 : inI s.owner <;> cases h2 : inI s.caller <;> simp [h1, h2, Side.flip]

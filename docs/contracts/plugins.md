@@ -46,7 +46,7 @@ Script and block plugins run no host code, so they need no enable step.
 | `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
 | `patchwork-evidence` | `evidence` | `contract`, `record`, `workload`, `observation`, `criticality` — verification and statistics |
-| `patchwork-testing` | `testing` | `session` (selected Systems, mode, suites; owns policies), `stitch-policy` (pass / stub / block / fault on one Stitch) — ADR 0010 |
+| `patchwork-testing` | `testing` | `session` (selected Systems, mode, suites; owns policies), `stitch-policy` (pass / stub / block / fault on one direction of a Stitch — `stitch`, `from` — or one `endpoint` in it) — ADR 0010, 0013 |
 | `patchwork-distributed` | `distributed` | `zone`, `component`, `service`, `function`, `endpoint`, `channel`, `datastore`, `schedule` |
 
 `examples/plugins/aws-shop` shows a user plugin extending `patchwork-distributed` with AWS

@@ -52,7 +52,16 @@
           "delete": "back"
         },
         {
-          "label": "ownedStitches",
+          "label": "endpoints",
+          "kind": "endpoint",
+          "targets": [
+            "architecture.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        },
+        {
+          "label": "stitches",
           "kind": "stitch",
           "targets": [
             "architecture.stitch"
@@ -88,16 +97,11 @@
     {
       "id": "stitch",
       "title": "Stitch",
-      "description": "A function/API call across a System boundary, owned by one System and called by another.",
+      "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems; the direction of each call comes from which System owns the Endpoint.",
       "fields": [
         {
-          "name": "signature",
+          "name": "summary",
           "type": "string"
-        },
-        {
-          "name": "symbol",
-          "type": "string",
-          "description": "Fully qualified callable in the owner that implements the Stitch."
         },
         {
           "name": "contracts",
@@ -107,34 +111,59 @@
         {
           "name": "status",
           "type": "string",
-          "description": "built (default) | planned. A planned Stitch's symbol is not expected to exist yet."
+          "description": "built (default) | planned. A planned Stitch's Endpoints are not expected to exist yet."
         }
       ],
       "links": [
         {
-          "label": "owner",
-          "kind": "endpoint",
+          "label": "systems",
+          "kind": "side",
           "targets": [
             "architecture.system"
           ],
           "role": "back",
           "delete": "back",
-          "cardinality": "one",
           "required": true,
-          "endpoint": "provider"
+          "crossing": "sides"
         },
         {
-          "label": "caller",
-          "kind": "endpoint",
+          "label": "endpoints",
+          "kind": "reference",
           "targets": [
-            "architecture.system"
+            "architecture.endpoint"
           ],
           "role": "back",
           "delete": "back",
-          "cardinality": "one",
-          "required": true,
-          "endpoint": "consumer"
+          "crossing": "via"
+        }
+      ]
+    },
+    {
+      "id": "endpoint",
+      "title": "Endpoint",
+      "description": "A function or API in a System's code that another System reaches. Owned by the System whose code defines it; Stitches reference it.",
+      "fields": [
+        {
+          "name": "symbol",
+          "type": "string",
+          "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
         },
+        {
+          "name": "signature",
+          "type": "string"
+        },
+        {
+          "name": "contracts",
+          "type": "stringList",
+          "description": "Ids of architecture contracts on this Endpoint."
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "built (default) | planned. A planned Endpoint's symbol is not expected to exist yet."
+        }
+      ],
+      "links": [
         {
           "label": "implementation",
           "kind": "reference",
@@ -145,12 +174,6 @@
           "delete": "back",
           "cardinality": "one"
         }
-      ],
-      "distinctLinks": [
-        [
-          "owner",
-          "caller"
-        ]
       ]
     }
   ]

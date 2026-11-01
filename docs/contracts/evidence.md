@@ -11,7 +11,7 @@ A machine-readable claim about a System, Stitch or symbol. One file per contract
 {
   "id": "workspace.write-is-transactional",
   "category": "safety",
-  "constrains": ["sys.workspace", "stitch.workspace.write-file.editor"],
+  "constrains": ["sys.workspace", "ep.workspace.write-file"],
   "statement": "A write either produces exactly one new revision or leaves the store unchanged.",
   "verification": [
     { "kind": "proof", "ref": "proofs/PatchWorkProofs/Store.lean#write_atomic", "status": "planned" },

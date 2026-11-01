@@ -247,10 +247,17 @@ fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
                 }
             ));
         }
-        for (stitch, policy, tier) in i.boundary.iter().filter(|b| b.1 != "pass") {
+        for (key, policy, tier) in i.boundary.iter().filter(|b| b.1 != "pass") {
+            // A direction key, `<stitch>@<calling System>`: the Stitch and who calls.
+            let (stitch, from) = key.split_once('@').unwrap_or((key, ""));
+            let from = from.split('#').next().unwrap_or(from);
             body.push_str(&format!(
                 r#"<div class="rel-row"><span class="end">{} · <b>{}</b> · {}</span></div>"#,
-                esc(name(acf, stitch)),
+                esc(&if from.is_empty() {
+                    name(acf, stitch).to_owned()
+                } else {
+                    format!("{} (from {})", name(acf, stitch), name(acf, from))
+                }),
                 esc(policy),
                 esc(tier)
             ));

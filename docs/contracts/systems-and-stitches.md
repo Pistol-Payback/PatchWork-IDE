@@ -4,8 +4,8 @@ Normative. Types: `plugins/patchwork-architecture/blocks.json`. Lean model:
 `proofs/PatchWorkProofs/SystemGraph.lean`. PatchWork's own System tree:
 `architecture/patchwork.acf`, checked by `patchwork check`.
 
-Systems and Stitches are the default `patchwork-architecture` plugin's block types
-(`architecture.system`, `architecture.stitch`). Their generic rules come from
+Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin's block types
+(`architecture.system`, `architecture.endpoint`, `architecture.stitch`; ADR 0013). Their generic rules come from
 [block-model](block-model.md); the rules below are the plugin's extra invariants.
 
 ## Definitions
@@ -19,19 +19,22 @@ Systems and Stitches are the default `patchwork-architecture` plugin's block typ
   can be in several groups while keeping one owner. A group owns no code and no Stitch names it.
   Its code, crossings, island and evidence are derived from the distinct Systems it contains,
   and at its owner's level it stands in for them in the render window.
-- **Stitch** — a function or API call that crosses a System boundary. A Stitch has exactly
-  one **owner** (the System that defines/exports the callable) and one **caller** (the
-  System that invokes it). The same callable used by two callers is two Stitches with the
-  same `name` and `symbol`; this keeps "who depends on whom" explicit per edge.
-- **Two-way boundaries** (A calls B and B calls A: callbacks, mutual recursion, events) are two
-  Stitches, one owned by each System. Direction matters for isolation: isolating A makes the
-  first an outbound dependency and the second an inbound entry point, each with its own policy.
-  The desktop's Calls tab shows both directions together.
+- **Endpoint** — a function or API in a System's code (`symbol`) that another System reaches.
+  It belongs to the System whose code defines it (`endpoints` on the System). Endpoints are what
+  exists in the code.
+- **Stitch** — the connection between two Systems (`systems`: exactly two): the Endpoints of
+  either one that the other uses (`endpoints`, references). There is **one Stitch per pair**. It
+  is what a reader sees between two Systems; the Endpoints are what it is made of. A System
+  keeps the Stitches between the Systems it contains (`stitches`).
+- **Direction** is derived per Endpoint: an Endpoint owned by A means B calls A through it. A
+  Stitch with Endpoints of both sides goes **both ways** (callbacks, mutual calls). Each side
+  whose Endpoints are referenced is one **crossing** (direction): isolating B makes B → A an
+  outbound dependency and A → B, if present, an inbound entry point, each with its own policy.
 
 ```
    ┌──────────┐      Stitch       ┌──────────┐
-   │ System B │ ────────────────► │ System A │     arrow points caller → owner
-   └──────────┘                   └──────────┘     owner = A, caller = B
+   │ System B │ ────────────────► │ System A │     B uses Endpoints A owns:
+   └──────────┘                   └──────────┘     arrow points B → A
 ```
 
 Rendering: the plugin's `knowledge-graph` profile ([renderer](renderer.md)); interaction in
@@ -48,35 +51,39 @@ Every invariant is plain pack data enforced by the generic ACF rules
 |---|---|---|---|
 | Ids are unique | — | `block.unique-id` | |
 | A sub-System's parent exists; containment is a tree | `subsystems`: forward, owned | `block.link-target-exists`, `block.single-owner`, `block.tree-acyclic` | |
-| Both ends of a Stitch are declared Systems | `owner`, `caller`: `required`, `cardinality: one`, target `architecture.system` | `block.required-link`, `block.link-target-exists`, `block.link-target-type` | Lean `SystemGraph.check_iff` |
-| A Stitch crosses a boundary (owner ≠ caller) | `distinctLinks: [["owner","caller"]]` | `block.links-distinct` | |
-| Contract ids on a Stitch resolve | `contracts` field | `block.contract-exists` (`patchwork check`) | |
-| Removing a System is safe only when no Stitch names it | — (operation rule) | — | Lean `removeSystem_wellFormed` |
-| Adding a Stitch whose ends exist keeps the graph valid | — (operation rule) | — | Lean `addStitch_wellFormed` |
+| A Stitch joins exactly two different declared Systems | `systems`: `required`, `crossing: sides`, target `architecture.system` | `block.required-link`, `block.link-target-type`, `block.crossing-two-sides` | Lean `SystemGraph.check_iff` |
+| Each Endpoint a Stitch references is owned by one of its two Systems | `endpoints`: `crossing: via`; System `endpoints`: forward, owned | `block.crossing-via-owned` | Lean `SystemGraph.check_iff` |
+| One Stitch per pair of Systems | — (crossing types) | `block.crossing-unique` | Lean `SystemGraph.check_iff` |
+| Contract ids on a Stitch or Endpoint resolve | `contracts` field | `block.contract-exists` (`patchwork check`) | |
+| Removing a System is safe only when no Stitch joins it | — (operation rule) | — | Lean `removeSystem_wellFormed` |
+| Adding a well-formed Stitch for a new pair keeps the graph valid | — (operation rule) | — | Lean `addStitch_wellFormed` |
+| Adding an Endpoint never breaks a Stitch | — (operation rule) | — | Lean `addEndpoint_wellFormed` |
+| Each direction runs between a Stitch's two Systems | — (derived) | — | Lean `Stitch.crossing_joins` |
 
 ## Code membership
 
 Systems encapsulate real code; isolation is only as honest as that mapping. `patchwork check`
 (when the ACF declares any `paths`) and every island plan (`patchwork session plan`, the desktop
 Isolation panel) map the ACF onto the Work Space's **primary** roots (ADR 0007). Implementation:
-`pw_isolate::code` — generic over types: a block owns code through its `paths` field, a crossing
-block names its implementation in `symbol` and may be `status: "planned"`.
+`pw_isolate::code` — generic over types: a block owns code through its `paths` field, an item a
+crossing goes through (an Endpoint) names its implementation in `symbol`, and either may be
+`status: "planned"`.
 
 | Rule id | Statement |
 |---|---|
 | `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in a primary root is owned by a System. |
 | `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
-| `stitch.symbol-resolves` | A Stitch's `symbol` is defined in its owner's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
-| `stitch.symbol-called` | With a language pack, a Stitch's resolved `symbol` is used — called, or named in a type or path, not merely imported — by a function its caller (or a sub-System) owns. A method is matched by name only (`by-name`: receivers are not resolved at the syntax tier); otherwise unused is a violation. `check` reports `stitchUse` (`called`, `byName`, `uncalled`). |
+| `endpoint.symbol-resolves` | An Endpoint's `symbol` is defined in its owning System's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
+| `endpoint.symbol-called` | With a language pack, each resolved Endpoint a Stitch references is used — called, or named in a type or path, not merely imported — by a function the Stitch's other System (or a sub-System) owns. A method is matched by name only (`by-name`: receivers are not resolved at the syntax tier); otherwise unused is a violation, reported on the Stitch. A planned Stitch is not checked. `check` reports `endpointUse` (`called`, `byName`, `uncalled`). |
 | `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
-| `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch owned by A (or a sub-System) and called by B (or a sub-System). |
+| `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch between A (or a sub-System) and B (or a sub-System) referencing Endpoints A owns. |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. |
-| `external.crossing-declared` | A System using a package an external System claims needs a Stitch owned by that external System (or a part of it) and called by the System (or a part of it). One violation per System and external System, naming the packages. |
+| `external.crossing-declared` | A System using a package an external System claims needs a Stitch between the System (or a part of it) and that external System (or a part of it) referencing an Endpoint the external System owns. One violation per System and external System, naming the packages. |
 
-- **External Stitches:** a Stitch owned by an external System names a claimed package's crate
-  path as its `symbol` (`tauri` for `cargo:tauri`; another crate is a `stitch.symbol-resolves`
-  violation). With a language pack it is *used* when code its caller owns refers into any
-  package its owner claims — calls, types, paths and imports alike, since a derive needs only its
+- **External Endpoints:** an Endpoint owned by an external System names a claimed package's
+  crate path as its `symbol` (`tauri` for `cargo:tauri`; another crate is an
+  `endpoint.symbol-resolves` violation). With a language pack it is *used* when code on the
+  Stitch's other side refers into any package its owner claims — calls, types, paths and imports alike, since a derive needs only its
   `use`. External Systems are roots (one, or several under an `External` group — the ACF's
   choice); E1 builds keep them real (E0).
 
@@ -84,10 +91,11 @@ block names its implementation in `symbol` and may be `status: "planned"`.
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`
   (a qualified item). They beat file patterns; methods follow their type and module contents
   their module. A file keeps one owner; a selector *carves* an item out of it.
-- **Exact symbols and call crossings** (with a pack): a Stitch `symbol` resolves to the exact item,
-  re-exports followed. Every resolved reference from one System's function to another System's
-  item is a call crossing; `stitch.crossing-declared` applies to it as to crate dependencies, and
-  the crossing records the Stitch whose symbol it is, when one is.
+- **Exact symbols and call crossings** (with a pack): an Endpoint `symbol` resolves to the exact
+  item, re-exports followed. Every resolved reference from one System's function to another
+  System's item is a call crossing; `stitch.crossing-declared` applies to it as to crate
+  dependencies, and the crossing records the Endpoint it reaches (and the Stitch that references
+  it), when there is one.
 - Globs: `*` and `?` within a segment, `**` across segments; relative to the primary root.
   Globs matching nothing are reported as `emptyGlobs`, not violations. A System marked
   `status: "planned"` (code not written yet) is listed in `plannedSystems` and its globs are not
@@ -106,8 +114,8 @@ block names its implementation in `symbol` and may be `status: "planned"`.
 
 ## Visibility across levels
 
-When viewing System *P*, a Stitch whose owner is inside sub-tree *A* and whose caller is
-inside sibling sub-tree *B* is drawn as an edge between the children of *P* that contain
+When viewing System *P*, a Stitch direction whose owner is inside sub-tree *A* and whose caller
+is inside sibling sub-tree *B* is drawn as an edge between the children of *P* that contain
 them. Stitches between two Systems inside the same child are hidden at that level and
 appear when the child is entered. (Lean lemma: planned, `liftStitch`.)
 

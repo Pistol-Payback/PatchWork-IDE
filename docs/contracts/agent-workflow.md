@@ -9,8 +9,9 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
    of them (`--role primary` for the project only, `--role reference` for prior art).
 1. Find the owning System: `patchwork children` → `patchwork children <id>` until the file's
    System is found (match its `paths` field), or read `architecture/patchwork.acf`.
-2. List its Stitches: `patchwork links <system>` (`ownedStitches` out; `owner`/`caller` in). A change to an **owned** Stitch's
-   signature or behaviour affects every caller — treat it as an API change.
+2. List its Endpoints and Stitches: `patchwork links <system>` (`endpoints` out; Stitches that
+   join it in, through `systems`). A change to an **Endpoint**'s signature or behaviour affects
+   every System on the other side of a Stitch that references it — treat it as an API change.
 3. Read the contracts on that System/Stitch (`architecture/contracts/`).
 4. Once `patchwork impact` exists, run it on the symbol and keep its `unknowns` in mind.
 

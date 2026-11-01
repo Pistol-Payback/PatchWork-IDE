@@ -48,14 +48,14 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 | `workspace.references-read-only` | Nothing writes to, builds in, or discovers plugins/ACFs from a `reference` root. |
 | `workspace.publish-explicit` | Projecting the workspace store back to the working tree (`patchwork publish`) is an explicit command. |
 
-## Stitches it owns
+## Endpoints it owns
 
-`Stitch_ReadFile(path, revision?) → bytes`, `Stitch_WriteFile(path, bytes, baseRevision) →
-revision`, `Stitch_DeleteFile(path, baseRevision) → revision`, `Stitch_Snapshot(revision) →
-read handle`. Built: `Stitch_LoadWorkspace(dir | file) → Workspace` and
-`Stitch_Search(Workspace, Query) → Results`, called by `sys.cli` and `sys.ui`; and, for code
-tabs at file level until revisions exist, `Stitch_ReadFile(path) → (text, base)` and
-`Stitch_WriteFile(path, text, base) → base` (`pw_store::files`): UTF-8 text only, `base` a
+`ReadFile(path, revision?) → bytes`, `WriteFile(path, bytes, baseRevision) →
+revision`, `DeleteFile(path, baseRevision) → revision`, `Snapshot(revision) →
+read handle`. Built: `LoadWorkspace(dir | file) → Workspace` and
+`Search(Workspace, Query) → Results`, called by `sys.cli` and `sys.ui`; and, for code
+tabs at file level until revisions exist, `ReadFile(path) → (text, base)` and
+`WriteFile(path, text, base) → base` (`pw_store::files`): UTF-8 text only, `base` a
 content fingerprint (a stale base is a `conflict`), atomic replace, reference roots refused.
 
 ## Open questions

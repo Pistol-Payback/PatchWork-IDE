@@ -80,7 +80,7 @@ pub fn tests(
         .iter()
         .map(|p| {
             (
-                p.stitch.clone(),
+                p.key(),
                 if p.policy == "fault" {
                     "pass".to_owned()
                 } else {
@@ -101,9 +101,9 @@ pub fn tests(
             .iter()
             .chain(&isl.outbound)
             .map(|c| {
-                let p = session.policy_of(&c.block).to_owned();
+                let p = session.policy_of(&c.key()).to_owned();
                 let external = ctx.membership.external_systems.contains(&c.provider);
-                let tier = match (p.as_str(), isl.outbound.iter().any(|o| o.block == c.block)) {
+                let tier = match (p.as_str(), isl.outbound.iter().any(|o| o.key() == c.key())) {
                     ("pass", _) => "—",
                     ("fault", _) => "E2 where a fault point exists",
                     (_, true) if external => {
@@ -112,7 +112,7 @@ pub fn tests(
                     (_, true) => "E1",
                     (_, false) => "E0 (inbound: callers are outside the island)",
                 };
-                (c.block.clone(), p, tier.to_owned())
+                (c.key(), p, tier.to_owned())
             })
             .collect();
         let mut crates = Vec::new();
@@ -127,11 +127,14 @@ pub fn tests(
             let ev = match island::run(opts, ctx, files, &c.owner, &policies, "pass", &inside) {
                 Ok(r) => {
                     findings.extend(island::findings(&r));
+                    let stitch_of = |hit: &str| {
+                        pw_isolate::session::parse_key(hit).map(|(s, _, _)| s.to_owned())
+                    };
                     for hit in &r.stub_hits {
                         findings.push(Finding {
                             suite: Suite::Tests,
                             system: r.system.clone(),
-                            stitch: Some(hit.clone()),
+                            stitch: stitch_of(hit),
                             severity: Severity::Info,
                             title: format!("Stub reached: {hit}"),
                             detail: "A test reached this Stitch's stub, so the substitution was live; the test's failure at the stub is expected under the `stub` policy.".into(),
@@ -143,7 +146,7 @@ pub fn tests(
                         findings.push(Finding {
                             suite: Suite::Tests,
                             system: r.system.clone(),
-                            stitch: Some(hit.clone()),
+                            stitch: stitch_of(hit),
                             severity: Severity::Info,
                             title: format!("Blocked Stitch reached: {hit}"),
                             detail: "A test reached this blocked Stitch's stand-in; under `block` the real code is not compiled into the island, so the test is set aside, not failed.".into(),
@@ -215,17 +218,13 @@ pub fn tests(
     Ok(Outcome::Ran(findings))
 }
 
-/// The session's `fault` policies as fault rules (stitch → `error@0.5`, …).
+/// The session's `fault` policies as fault rules (policy key → `error@0.5`, …): a key without
+/// an Endpoint applies to every fault point in that direction.
 pub fn fault_rules(session: &Session) -> BTreeMap<String, String> {
     session
         .policies
         .iter()
         .filter(|p| p.policy == "fault")
-        .map(|p| {
-            (
-                p.stitch.clone(),
-                p.fault.clone().unwrap_or_else(|| "error".into()),
-            )
-        })
+        .map(|p| (p.key(), p.fault.clone().unwrap_or_else(|| "error".into())))
         .collect()
 }

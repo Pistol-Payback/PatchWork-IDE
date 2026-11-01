@@ -24,10 +24,11 @@ the code is unowned: declare or extend a System before writing it.
 | Change | Required update |
 |---|---|
 | New crate / package / service | New `architecture.system` block (`kind`, `paths`, `summary`) listed in its parent's `subsystems` |
-| New public function called from another System | New `architecture.stitch` block: links `owner`, `caller`; field `symbol`; add it to the owner's `ownedStitches` |
-| Same callable gains another caller System | Another Stitch (same `name`/`symbol`, new `id`, new `caller`) |
-| Signature/behaviour change to an owned Stitch | Treat as API change: update every caller; check its `contracts` |
-| Remove a System | Allowed only when no Stitch touches it (Lean `removeSystem_wellFormed`) |
+| New public function called from another System | New `architecture.endpoint` block (field `symbol`) in the owner's `endpoints`, referenced from the `endpoints` of the Stitch between the two Systems (ADR 0013) |
+| Two Systems start talking for the first time | New `architecture.stitch`: `systems` [caller, owner], `endpoints` [the Endpoints used], kept in the lowest System containing both (`stitches`); one Stitch per pair |
+| Same Endpoint gains another caller System | Reference it from the Stitch between that System and the owner — never a second Endpoint |
+| Signature/behaviour change to an Endpoint | Treat as API change: update every System across its Stitches; check its `contracts` |
+| Remove a System | Allowed only when no Stitch joins it (Lean `removeSystem_wellFormed`) |
 | New block type or link field | A plugin block pack (skill `block-mapping`), never Rust |
 | New crate depends on another System's crate | A Stitch for that crossing, or `check` reports `stitch.crossing-declared` |
 | One function in a shared file belongs to another System | An item selector in that System's `paths`: `crates/x/src/util.rs#helper` or `rust:x::util::helper` |

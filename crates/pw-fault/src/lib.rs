@@ -1,11 +1,12 @@
 //! Fault points at Stitch call sites (reliability runs, ADR 0008; isolated verification E1).
 //!
-//! A caller places `pw_fault::point("<stitch id>")?` just before it crosses a Stitch. With no
+//! A caller places `pw_fault::point("<stitch>@<caller>#<endpoint>")?` just before it calls an
+//! Endpoint through a Stitch (the key isolation policies use, ADR 0013). With no
 //! rules installed this is one relaxed atomic load. A run installs rules (from `PW_FAULTS` at
 //! startup or [`install`]) to make chosen Stitches fail, panic or stall, deterministically:
 //!
 //! ```text
-//! PW_FAULTS="stitch.workspace.search.serve=error@0.5;stitch.core.validate-document.serve=delay:1500@1"
+//! PW_FAULTS="stitch.serve.workspace@sys.serve#ep.workspace.search=error@0.5;stitch.core.serve@sys.serve#ep.core.validate=delay:1500@1"
 //! ```
 //!
 //! `rate` 0..=1 fires on a fixed schedule (call n fires when ⌊(n+1)·rate⌋ > ⌊n·rate⌋), so a run

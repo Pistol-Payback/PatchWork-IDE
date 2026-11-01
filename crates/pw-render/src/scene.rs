@@ -75,8 +75,13 @@ pub struct SceneNode {
 pub struct SceneEdge {
     pub from: String,
     pub to: String,
-    /// Block edges: the blocks drawn on this edge (e.g. Stitch ids). Link edges: empty.
+    /// Block and crossing edges: the blocks drawn on this edge (e.g. Stitch ids). Link edges:
+    /// empty.
     pub blocks: Vec<String>,
+    /// Crossing edges: the directions drawn on this edge, as `<stitch>@<calling System>` (the
+    /// key isolation policies use). Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     /// Link edges: the link label. Block edges: `None`.
     pub link: Option<String>,
 }
@@ -358,18 +363,27 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
         }
     };
 
-    let mut merged: BTreeMap<(String, String, Option<String>), Vec<String>> = BTreeMap::new();
-    let mut add =
-        |from: Vec<String>, to: Vec<String>, link: Option<String>, block: Option<&str>| {
-            for a in &from {
-                for b in to.iter().filter(|b| *b != a) {
-                    let entry = merged
-                        .entry((a.clone(), b.clone(), link.clone()))
-                        .or_default();
-                    entry.extend(block.map(str::to_owned));
+    type Drawn = (Vec<String>, Vec<String>);
+    let mut merged: BTreeMap<(String, String, Option<String>), Drawn> = BTreeMap::new();
+    let mut add = |from: Vec<String>,
+                   to: Vec<String>,
+                   link: Option<String>,
+                   block: Option<&str>,
+                   key: Option<String>| {
+        for a in &from {
+            for b in to.iter().filter(|b| *b != a) {
+                let (blocks, keys) = merged
+                    .entry((a.clone(), b.clone(), link.clone()))
+                    .or_default();
+                if let Some(x) = block {
+                    if !blocks.iter().any(|y| y == x) {
+                        blocks.push(x.to_owned());
+                    }
                 }
+                keys.extend(key.clone());
             }
-        };
+        }
+    };
     if generic {
         for b in &acf.blocks {
             for (label, ts) in &b.links {
@@ -378,7 +392,7 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                     .is_some_and(|l| l.role == Role::Forward)
                 {
                     for t in ts {
-                        add(lift(&b.id), lift(t), Some(label.clone()), None);
+                        add(lift(&b.id), lift(t), Some(label.clone()), None, None);
                     }
                 }
             }
@@ -391,14 +405,58 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                     let id = |label: &str| targets(b, label).first().cloned().unwrap_or_default();
                     let (f, t) = (id(from), id(to));
                     let (f, t) = ends(lift(&f), lift(&t), &f, &t);
-                    add(f, t, None, Some(&b.id));
+                    add(f, t, None, Some(&b.id), None);
+                }
+            }
+            EdgeRule::Crossing { ty } => {
+                let Some((sides, via)) = reg.crossing(ty) else {
+                    continue;
+                };
+                // A side owns an item through one of its forward links.
+                let owns = |side: &str, item: &str| {
+                    by_id.get(side).is_some_and(|s| {
+                        s.links.iter().any(|(label, ts)| {
+                            reg.link(&s.ty, label)
+                                .is_some_and(|l| l.role == Role::Forward)
+                                && ts.iter().any(|t| t == item)
+                        })
+                    })
+                };
+                for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, ty)) {
+                    let ends_of = targets(b, &sides.label);
+                    let [x, y] = &ends_of[..] else {
+                        continue;
+                    };
+                    let (x, y) = (x.clone(), y.clone());
+                    let items = targets(b, &via.label);
+                    let mut drawn = false;
+                    // One edge per direction: from the side that calls to the side whose
+                    // items are called. `<stitch>@<caller>` is pw-isolate's direction key.
+                    for (provider, consumer) in [(&x, &y), (&y, &x)] {
+                        if items.iter().any(|i| owns(provider, i)) {
+                            drawn = true;
+                            let (f, t) = ends(lift(consumer), lift(provider), consumer, provider);
+                            add(
+                                f,
+                                t,
+                                None,
+                                Some(&b.id),
+                                Some(format!("{}@{consumer}", b.id)),
+                            );
+                        }
+                    }
+                    if !drawn {
+                        // Nothing referenced yet (e.g. planned): an edge without a direction.
+                        let (f, t) = ends(lift(&x), lift(&y), &x, &y);
+                        add(f, t, None, Some(&b.id), None);
+                    }
                 }
             }
             EdgeRule::Link { source, link } => {
                 for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, source)) {
                     for t in targets(b, link) {
                         let (f, t) = ends(lift(&b.id), lift(&t), &b.id, &t);
-                        add(f, t, Some(link.clone()), None);
+                        add(f, t, Some(link.clone()), None, None);
                     }
                 }
             }
@@ -413,10 +471,11 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     let outside_cut = outside_cut.len();
     let edges = merged
         .into_iter()
-        .map(|((from, to, link), blocks)| SceneEdge {
+        .map(|((from, to, link), (blocks, keys))| SceneEdge {
             from,
             to,
             blocks,
+            keys,
             link,
         })
         .collect();
@@ -544,16 +603,19 @@ mod tests {
     /// `sys.top` owns a, b, c and the group `grp.ab` (a, b); the root group `grp.bc` includes
     /// b and c as well: b has one owner and two groups.
     fn grouped() -> ConceptFile {
-        let st = |id: &str, owner: &str, caller: &str| serde_json::json!({ "id": id, "type": "architecture.stitch", "name": id, "links": { "owner": [owner], "caller": [caller] } });
+        // A Stitch from `caller` into an Endpoint `endpoint` that A owns.
+        let st = |id: &str, caller: &str, endpoint: &str| serde_json::json!({ "id": id, "type": "architecture.stitch", "name": id, "links": { "systems": [caller, "sys.a"], "endpoints": [endpoint] } });
         serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.top", "grp.bc"], "blocks": [
-            { "id": "sys.top", "type": "architecture.system", "name": "Top", "links": { "subsystems": ["sys.a", "sys.b", "sys.c", "grp.ab"] } },
+            { "id": "sys.top", "type": "architecture.system", "name": "Top", "links": { "subsystems": ["sys.a", "sys.b", "sys.c", "grp.ab"], "stitches": ["st.a.c", "st.a.b"] } },
             { "id": "grp.ab", "type": "architecture.group", "name": "AB", "links": { "includes": ["sys.a", "sys.b"] } },
             { "id": "grp.bc", "type": "architecture.group", "name": "BC", "links": { "includes": ["sys.b", "sys.c"] } },
-            { "id": "sys.a", "type": "architecture.system", "name": "A", "links": { "ownedStitches": ["st.a.c", "st.a.b"] } },
+            { "id": "sys.a", "type": "architecture.system", "name": "A", "links": { "endpoints": ["ep.a.x", "ep.a.y"] } },
+            { "id": "ep.a.x", "type": "architecture.endpoint", "name": "X" },
+            { "id": "ep.a.y", "type": "architecture.endpoint", "name": "Y" },
             { "id": "sys.b", "type": "architecture.system", "name": "B" },
             { "id": "sys.c", "type": "architecture.system", "name": "C" },
-            st("st.a.c", "sys.a", "sys.c"),
-            st("st.a.b", "sys.a", "sys.b")
+            st("st.a.c", "sys.c", "ep.a.x"),
+            st("st.a.b", "sys.b", "ep.a.y")
         ] }))
         .unwrap()
     }
@@ -636,8 +698,8 @@ mod tests {
             { "id": "sys.v", "type": "architecture.system", "name": "V", "links": { "subsystems": ["sys.v.r", "sys.v.f"] } },
             { "id": "sys.v.r", "type": "architecture.system", "name": "R" },
             { "id": "sys.v.f", "type": "architecture.system", "name": "F" },
-            { "id": "st.a.r", "type": "architecture.stitch", "name": "st.a.r", "links": { "owner": ["sys.a"], "caller": ["sys.v.r"] } },
-            { "id": "st.a.f", "type": "architecture.stitch", "name": "st.a.f", "links": { "owner": ["sys.a"], "caller": ["sys.v.f"] } }
+            { "id": "st.a.r", "type": "architecture.stitch", "name": "st.a.r", "links": { "systems": ["sys.v.r", "sys.a"], "endpoints": ["ep.a.x"] } },
+            { "id": "st.a.f", "type": "architecture.stitch", "name": "st.a.f", "links": { "systems": ["sys.v.f", "sys.a"], "endpoints": ["ep.a.x"] } }
         ] }))
         .unwrap();
         acf.blocks.extend(extra.blocks);
@@ -646,9 +708,8 @@ mod tests {
             .get_mut("subsystems")
             .unwrap()
             .push("sys.v".into());
-        let a = acf.blocks.iter_mut().find(|b| b.id == "sys.a").unwrap();
-        a.links
-            .get_mut("ownedStitches")
+        top.links
+            .get_mut("stitches")
             .unwrap()
             .extend(["st.a.r".into(), "st.a.f".into()]);
         assert!(acf.validate(&loaded.registry).is_empty());
@@ -719,7 +780,12 @@ mod tests {
             (e.from.as_str(), e.to.as_str()),
             ("sys.fulfilment", "sys.orders")
         );
-        assert_eq!(e.blocks, ["st.enqueue-order"]);
+        assert_eq!(e.blocks, ["st.fulfilment-orders"]);
+        assert_eq!(
+            e.keys,
+            ["st.fulfilment-orders@sys.fulfilment"],
+            "one direction: Fulfilment calls an Endpoint Orders owns"
+        );
         let (acf, loaded) = fixture();
         let r = related(
             &acf,
@@ -730,13 +796,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             r.incoming,
-            [("caller".to_owned(), vec!["st.enqueue-order".to_owned()])]
+            [(
+                "systems".to_owned(),
+                vec!["st.fulfilment-orders".to_owned()]
+            )]
         );
         assert!(related(
             &acf,
             &loaded.registry,
             &loaded.profiles[0].profile,
-            "st.enqueue-order"
+            "st.fulfilment-orders"
         )
         .is_none());
     }

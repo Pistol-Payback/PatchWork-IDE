@@ -93,8 +93,10 @@ pub fn parse_blocked(stderr: &str, root: &std::path::Path) -> Vec<Blocked> {
     out
 }
 
-/// Build `system` in isolation: its outbound Stitches' policies come from `policies` (Stitch
-/// id → `pass` / `stub` / `block`), else `default`.
+/// Build `system` in isolation: the Endpoints its outbound Stitch directions reach get their
+/// policy from `policies` (keyed by `pw_isolate::item_key`, else `direction_key`; `pass` /
+/// `stub` / `block`), else `default`. Facade entries are named by their item key, so stub and
+/// blocked hits name the Stitch, the calling System and the Endpoint.
 pub fn run(
     opts: &Options,
     ctx: &Context,
@@ -126,49 +128,56 @@ pub fn run(
     let island = plan.islands.first().ok_or("no island for this System")?;
     let mut facades: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut skipped = Vec::new();
+    let planned = |id: &str| {
+        ctx.acf.blocks.iter().any(|b| {
+            b.id == id && b.fields.get("status").and_then(Value::as_str) == Some("planned")
+        })
+    };
     for c in &island.outbound {
         // A Stitch to a System inside the session's island stays real.
-        if inside.contains(&c.provider) {
+        if inside.contains(&c.provider) || planned(&c.block) {
             continue;
         }
-        let Some(b) = ctx.acf.blocks.iter().find(|b| b.id == c.block) else {
-            continue;
-        };
-        if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
-            continue;
+        for e in &c.via {
+            let Some(b) = ctx.acf.blocks.iter().find(|b| &b.id == e) else {
+                continue;
+            };
+            if planned(e) {
+                continue;
+            }
+            let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
+                continue;
+            };
+            let key = pw_isolate::item_key(&c.block, &c.consumer, e);
+            // Packages outside the Work Space have no projection to substitute: they stay real.
+            if ctx.membership.external_systems.contains(&c.provider) {
+                skipped.push(format!(
+                    "{key}: external System {} stays real (packages outside the Work Space are not substituted at E1)",
+                    c.provider
+                ));
+                continue;
+            }
+            let owner_crates: Vec<&str> = ctx
+                .membership
+                .crates
+                .iter()
+                .filter(|k| k.owner == c.provider)
+                .map(|k| k.name.as_str())
+                .collect();
+            let [pkg] = owner_crates.as_slice() else {
+                skipped.push(format!(
+                    "{key}: provider {} owns {} crates",
+                    c.provider,
+                    owner_crates.len()
+                ));
+                continue;
+            };
+            let policy = pw_isolate::session::resolve(policies, &c.block, &c.consumer, e, default);
+            facades
+                .entry((*pkg).to_owned())
+                .or_default()
+                .push(json!({ "id": key, "symbol": symbol, "policy": policy }));
         }
-        let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
-            continue;
-        };
-        // Packages outside the Work Space have no projection to substitute: they stay real.
-        if ctx.membership.external_systems.contains(&c.provider) {
-            skipped.push(format!(
-                "{}: external System {} stays real (packages outside the Work Space are not substituted at E1)",
-                c.block, c.provider
-            ));
-            continue;
-        }
-        let owner_crates: Vec<&str> = ctx
-            .membership
-            .crates
-            .iter()
-            .filter(|k| k.owner == c.provider)
-            .map(|k| k.name.as_str())
-            .collect();
-        let [pkg] = owner_crates.as_slice() else {
-            skipped.push(format!(
-                "{}: provider {} owns {} crates",
-                c.block,
-                c.provider,
-                owner_crates.len()
-            ));
-            continue;
-        };
-        let policy = policies.get(&c.block).map_or(default, String::as_str);
-        facades
-            .entry((*pkg).to_owned())
-            .or_default()
-            .push(json!({ "id": c.block, "symbol": symbol, "policy": policy }));
     }
     // At the package's depth below the root (`crates/pw-store` → `.patchwork/pw-store`), so
     // `CARGO_MANIFEST_DIR`-relative paths in its tests still reach the same files.
@@ -360,10 +369,11 @@ mod qualification {
         w(
             "architecture.acf",
             r#"{ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "architecture.acf"] }, "links": { "subsystems": ["sys.a", "sys.b"] } },
+                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "architecture.acf"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
                 { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "ownedStitches": ["stitch.b.write.a"] } },
-                { "id": "stitch.b.write.a", "type": "architecture.stitch", "name": "Stitch_Write", "fields": { "symbol": "b::write" }, "links": { "owner": ["sys.b"], "caller": ["sys.a"] } }
+                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
+                { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+                { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
             ] }"#,
         );
         Fixture {
@@ -431,8 +441,8 @@ mod qualification {
         assert_eq!((r.passed, r.failed), (0, 1), "{r:#?}");
         assert_eq!(
             r.stub_hits,
-            ["stitch.b.write.a"],
-            "the stub is what the test reached"
+            ["stitch.a.b@sys.a#ep.b.write"],
+            "the stub is what the test reached: the Stitch, its calling side and the Endpoint"
         );
         assert_eq!(r.stub_failures, r.failed, "every failure is a stub hit");
         let src = std::fs::read_to_string(
@@ -452,7 +462,7 @@ mod qualification {
         // The rest of the package builds: the blocked function is a stand-in, not missing.
         assert!(r.built && r.blocked.is_empty(), "{r:#?}");
         assert_eq!((r.passed, r.failed), (0, 1), "{r:#?}");
-        assert_eq!(r.blocked_hits, ["stitch.b.write.a"]);
+        assert_eq!(r.blocked_hits, ["stitch.a.b@sys.a#ep.b.write"]);
         assert_eq!(
             (r.blocked_failures, r.stub_failures),
             (1, 0),
@@ -463,7 +473,7 @@ mod qualification {
         )
         .unwrap();
         assert!(
-            src.contains("PatchWork blocked: stitch.b.write.a")
+            src.contains("PatchWork blocked: stitch.a.b@sys.a#ep.b.write")
                 && !src.contains("pw_real_b::write"),
             "the real code is not compiled into the island"
         );

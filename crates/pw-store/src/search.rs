@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn finds_primary_content_and_path_hits_but_not_excluded_folders() {
         let ws = ws();
-        let mut q = Query::new("pub fn is_endpoint_target");
+        let mut q = Query::new("pub fn is_crossing_side");
         q.role = Some(Role::Primary);
         let r = search(&ws, &q);
         assert!(

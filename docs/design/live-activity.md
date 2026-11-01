@@ -22,7 +22,7 @@ from an agent announcing what it does, so every edit counts the same.
 |---|---|
 | ACF hot reload | ✅ The desktop polls the open ACF (250 ms), waits one quiet poll, adopts the edit in place (selection, level, pins and the positions of unchanged nodes kept), keeps the last valid version when the text does not parse, and ignores its own writes (content hash). |
 | Code → items | The Rust pack cuts the whole primary root: items with qualified paths, spans and fingerprints; references attributed to their enclosing function. |
-| Items → Systems | `Membership.entity_owner` (file globs and item selectors, most specific wins); Stitch symbols resolved exactly; call crossings with the Stitch they name. |
+| Items → Systems | `Membership.entity_owner` (file globs and item selectors, most specific wins); Endpoint symbols resolved exactly; call crossings with the Endpoint they reach and its Stitch (ADR 0013). |
 | Showing it | Scene lifting to every visible ancestor (groups included); halos per System from runs. |
 
 What is missing: noticing code edits, re-reading only what changed, comparing it with what was

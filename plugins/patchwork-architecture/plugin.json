@@ -1,9 +1,9 @@
 {
   "manifestVersion": 1,
   "id": "patchwork-architecture",
-  "title": "Architecture: Systems and Stitches",
+  "title": "Architecture: Systems, Endpoints and Stitches",
   "version": "0.1.0",
-  "description": "Abstract Systems with declared boundaries, joined by Stitches (calls across a boundary).",
+  "description": "Abstract Systems with declared boundaries that own Endpoints (functions in their code), joined by Stitches (one per pair of Systems).",
   "context": [
     "README.md"
   ],

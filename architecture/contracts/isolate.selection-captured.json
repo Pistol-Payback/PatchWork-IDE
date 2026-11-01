@@ -3,8 +3,8 @@
   "category": "safety",
   "constrains": [
     "sys.isolate",
-    "stitch.isolate.plan.cli",
-    "stitch.isolate.plan.ui"
+    "ep.isolate.plan",
+    "ep.isolate.plan"
   ],
   "statement": "A run's island is computed once from the selection captured when it starts and is never broadened: selecting more never removes members, and no block outside the closure of the captured selection is a member.",
   "scenarios": [

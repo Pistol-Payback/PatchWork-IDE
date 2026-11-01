@@ -263,10 +263,11 @@ enum Command {
         /// The System to isolate (it must own exactly one crate).
         #[arg(long)]
         select: String,
-        /// Per-Stitch policy, `stitch-id=pass|stub|block` (repeatable).
+        /// Policy on one direction or Endpoint, `<stitch>@<calling System>[#<endpoint>]=
+        /// pass|stub|block` (repeatable).
         #[arg(long = "policy")]
         policies: Vec<String>,
-        /// Policy for outbound Stitches not named by `--policy`.
+        /// Policy for outbound Endpoints not named by `--policy`.
         #[arg(long, default_value = "pass")]
         default: String,
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
@@ -337,10 +338,11 @@ enum SessionCommand {
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
-    /// Set the policy on one boundary Stitch: pass, stub, block or fault (`--fault error@0.5`).
+    /// Set the policy on one direction of a Stitch (`<stitch>@<calling System>`) or one
+    /// Endpoint in it (`…#<endpoint>`): pass, stub, block or fault (`--fault error@0.5`).
     Policy {
         session: String,
-        stitch: String,
+        key: String,
         policy: String,
         /// For `fault`: error | panic | delay:<ms>, optionally @<rate>.
         #[arg(long)]
@@ -560,11 +562,11 @@ fn run(
                     "entities": m.entity_owner.len(),
                     "carved": m.carved,
                     "calls": m.calls.len(),
-                    "callsNamingStitches": m.calls.iter().filter(|c| c.stitch.is_some()).count(),
-                    "stitchUse": {
-                        "called": m.stitch_use.iter().filter(|u| u.status == "called").count(),
-                        "byName": m.stitch_use.iter().filter(|u| u.status == "by-name").map(|u| &u.block).collect::<Vec<_>>(),
-                        "uncalled": m.stitch_use.iter().filter(|u| u.status == "uncalled").map(|u| &u.block).collect::<Vec<_>>(),
+                    "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
+                    "endpointUse": {
+                        "called": m.endpoint_use.iter().filter(|u| u.status == "called").count(),
+                        "byName": m.endpoint_use.iter().filter(|u| u.status == "by-name").map(|u| &u.block).collect::<Vec<_>>(),
+                        "uncalled": m.endpoint_use.iter().filter(|u| u.status == "uncalled").map(|u| &u.block).collect::<Vec<_>>(),
                     },
                     "lost": m.lost,
                     "plannedSystems": m.planned_systems,
@@ -775,9 +777,9 @@ fn run(
             check(&default)?;
             let mut map = std::collections::BTreeMap::new();
             for p in &policies {
-                let (id, policy) = p
-                    .split_once('=')
-                    .ok_or_else(|| format!("`{p}`: expected stitch-id=policy"))?;
+                let (id, policy) = p.split_once('=').ok_or_else(|| {
+                    format!("`{p}`: expected <stitch>@<caller>[#<endpoint>]=policy")
+                })?;
                 check(policy)?;
                 map.insert(id.to_owned(), policy.to_owned());
             }
@@ -959,7 +961,7 @@ fn run(
             action:
                 SessionCommand::Policy {
                     session,
-                    stitch,
+                    key,
                     policy,
                     fault,
                     file,
@@ -971,7 +973,7 @@ fn run(
                 &acf,
                 &reg,
                 &session,
-                &stitch,
+                &key,
                 &policy,
                 fault.as_deref(),
             )?;

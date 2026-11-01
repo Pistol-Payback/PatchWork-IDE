@@ -339,6 +339,7 @@ mod tests {
                     from: format!("n{a}"),
                     to: format!("n{b}"),
                     blocks: vec![format!("e{a}{b}")],
+                    keys: vec![],
                     link: None,
                 })
                 .collect(),

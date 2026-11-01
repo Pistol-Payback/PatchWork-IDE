@@ -130,8 +130,8 @@ const KINDS: [(&str, &str); 3] = [
 const REQUESTS: usize = 6;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `only`: run just these Stitches with these rules (a session's `fault` policies); `None`
-/// runs every fault point with every kind.
+/// `only`: run just these fault points with these rules (a session's `fault` policies, by
+/// policy key); `None` runs every fault point with every kind.
 pub fn run(
     opts: &Options,
     ctx: &Context,
@@ -163,11 +163,19 @@ pub fn run(
     }
     build_cli(opts, progress)?;
     let mut findings = Vec::new();
+    // A fault point is an Endpoint key (`<stitch>@<caller>#<endpoint>`); a rule on its whole
+    // direction (`<stitch>@<caller>`) covers it too.
+    let rule_for = |only: &std::collections::BTreeMap<String, String>, point: &str| {
+        only.get(point).cloned().or_else(|| {
+            let (s, from, _) = pw_isolate::session::parse_key(point)?;
+            only.get(&pw_isolate::direction_key(s, from)).cloned()
+        })
+    };
     if let Some(only) = only {
-        points.retain(|(s, _)| only.contains_key(*s));
+        points.retain(|(s, _)| rule_for(only, s).is_some());
     }
     for (stitch, route) in points {
-        let kinds: Vec<(String, String)> = match only.and_then(|o| o.get(stitch)) {
+        let kinds: Vec<(String, String)> = match only.and_then(|o| rule_for(o, stitch)) {
             Some(rule) => {
                 let rule = if rule.contains('@') {
                     rule.clone()

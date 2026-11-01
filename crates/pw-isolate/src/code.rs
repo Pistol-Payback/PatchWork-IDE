@@ -157,16 +157,25 @@ pub struct CallCrossing {
     pub kind: String,
     /// Crossing blocks (Stitches) declared between the two Systems; empty = undeclared.
     pub declared_by: Vec<String>,
-    /// The declared Stitch whose symbol is exactly this item, if any.
+    /// The Endpoint (referenced by a declared Stitch) whose symbol is exactly this item, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The declared Stitch that references that Endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stitch: Option<String>,
 }
 
-/// Whether a Stitch's symbol is used by code its caller owns (rule `stitch.symbol-called`).
+/// Whether an Endpoint a Stitch references is used by code on the Stitch's other side (rule
+/// `endpoint.symbol-called`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct StitchUse {
+pub struct EndpointUse {
+    /// The Endpoint.
     pub block: String,
+    /// The Stitch that references it.
+    pub stitch: String,
+    /// The System expected to use it (the Stitch's other side).
+    pub consumer: String,
     pub symbol: String,
     /// `called` (resolved references to the exact item), `by-name` (a method: only calls with
     /// its name were seen, receivers are not resolved at the syntax tier) or `uncalled`.
@@ -218,19 +227,19 @@ pub struct Membership {
     pub carved: Vec<Carved>,
     /// Resolved references between Systems' items (with a pack).
     pub calls: Vec<CallCrossing>,
-    /// Current bindings of item selectors (`selector:<system>:<selector>`) and Stitch symbols
-    /// (`symbol:<stitch>`), to remember for the next snapshot.
+    /// Current bindings of item selectors (`selector:<system>:<selector>`) and Endpoint
+    /// symbols (`symbol:<endpoint>`), to remember for the next snapshot.
     pub bindings: BTreeMap<String, Binding>,
     /// Names that bound in the previous snapshot and no longer do.
     pub lost: Vec<Lost>,
     /// Item selectors that bind to nothing: (System, selector).
     pub unbound: Vec<(String, String)>,
-    /// Per resolved Stitch symbol, whether its caller's code uses it (with a pack).
-    pub stitch_use: Vec<StitchUse>,
+    /// Per Stitch and resolved Endpoint, whether the other side's code uses it (with a pack).
+    pub endpoint_use: Vec<EndpointUse>,
     /// Item path → owning System (with a pack).
     #[serde(skip)]
     pub entity_owner: BTreeMap<String, String>,
-    /// Blocks that can own code: ends of a crossing type (e.g. Systems).
+    /// Blocks that can own code: sides of a crossing type (e.g. Systems).
     #[serde(skip)]
     pub mappable: BTreeSet<String>,
     /// Blocks that stand for external packages (non-empty `packages`).
@@ -463,7 +472,7 @@ pub fn membership(
         mappable: acf
             .blocks
             .iter()
-            .filter(|b| reg.is_endpoint_target(&b.ty))
+            .filter(|b| reg.is_crossing_side(&b.ty))
             .map(|b| b.id.clone())
             .collect(),
         pack: facts.map(|f| f.pack.clone()),
@@ -595,7 +604,12 @@ pub fn membership(
         .iter()
         .map(|c| (c.name.as_str(), c.owner.as_str()))
         .collect();
-    let declared = crossings(acf, reg);
+    let dirs = crossings(acf, reg);
+    let declared: Vec<(String, String, String)> = dirs
+        .iter()
+        .map(|(b, p, c, _)| (b.clone(), p.clone(), c.clone()))
+        .collect();
+    let channels = channels(&dirs);
     for (from, ds) in &deps {
         let from_owner = crate_owner.get(from.as_str()).copied().unwrap_or_default();
         for to in ds.iter().filter(|d| !crate_owner.contains_key(d.as_str())) {
@@ -650,19 +664,19 @@ pub fn membership(
 
     if let Some(f) = facts {
         items(
-            &mut m, acf, reg, f, &selectors, &owner_of, &declared, previous,
+            &mut m, acf, reg, f, &selectors, &owner_of, &declared, &channels, previous,
         );
         return m;
     }
 
-    // Symbols named by crossing blocks resolve in their provider's code.
+    // Endpoint symbols resolve in their owning System's code.
     let rust_files: Vec<&SourceFile> = files.iter().filter(|f| f.rel.ends_with(".rs")).collect();
     let texts: BTreeMap<&str, String> = rust_files
         .iter()
         .filter_map(|f| Some((f.rel.as_str(), read(f)?)))
         .collect();
-    for (block, provider, _) in &declared {
-        let Some(b) = acf.blocks.iter().find(|b| &b.id == block) else {
+    for (block, provider) in endpoints_of(&channels) {
+        let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
             continue;
         };
         let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
@@ -697,7 +711,7 @@ pub fn membership(
             }
         };
         m.symbols.push(SymbolCheck {
-            block: block.clone(),
+            block: block.to_owned(),
             symbol: symbol.to_owned(),
             status,
         });
@@ -705,8 +719,31 @@ pub fn membership(
     m
 }
 
+/// One Endpoint as one Stitch direction uses it: `(endpoint, stitch, provider, consumer)`.
+type Channel = (String, String, String, String);
+
+fn channels(dirs: &[crate::Direction]) -> Vec<Channel> {
+    dirs.iter()
+        .flat_map(|(b, p, c, via)| {
+            via.iter()
+                .map(move |e| (e.clone(), b.clone(), p.clone(), c.clone()))
+        })
+        .collect()
+}
+
+/// Each Endpoint some Stitch references, once, with its owning System.
+fn endpoints_of(channels: &[Channel]) -> Vec<(&str, &str)> {
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    for (e, _, p, _) in channels {
+        if !out.iter().any(|(x, _)| x == e) {
+            out.push((e, p));
+        }
+    }
+    out
+}
+
 /// Function-level membership from pack facts: entity ownership (item selectors over file
-/// ownership), exact Stitch symbols, call crossings and bindings.
+/// ownership), exact Endpoint symbols, call crossings and bindings.
 #[allow(clippy::too_many_arguments)]
 fn items(
     m: &mut Membership,
@@ -716,6 +753,7 @@ fn items(
     selectors: &[(&str, String, ItemSelector)],
     owner_of: &BTreeMap<&str, &str>,
     declared: &[(String, String, String)],
+    channels: &[Channel],
     previous: &BTreeMap<String, Binding>,
 ) {
     let subtree = |id: &str| island(acf, reg, &[id]);
@@ -804,9 +842,10 @@ fn items(
         }
     }
 
-    // Stitch symbols: the exact item, re-exports followed, owned within the provider's subtree.
-    for (block, provider, _) in declared {
-        let Some(b) = acf.blocks.iter().find(|b| &b.id == block) else {
+    // Endpoint symbols: the exact item, re-exports followed, owned within the provider's
+    // subtree.
+    for (block, provider) in endpoints_of(channels) {
+        let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
             continue;
         };
         let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
@@ -845,7 +884,7 @@ fn items(
             }
         };
         m.symbols.push(SymbolCheck {
-            block: block.clone(),
+            block: block.to_owned(),
             symbol: symbol.to_owned(),
             status,
         });
@@ -887,10 +926,15 @@ fn items(
             .filter(|(_, p, c)| providers.contains(p) && consumers.contains(c))
             .map(|(id, _, _)| id.clone())
             .collect();
-        let stitch = symbol_of
+        let (endpoint, stitch) = symbol_of
             .get(&target.path)
-            .and_then(|ss| ss.iter().find(|s| declared_by.iter().any(|d| d == *s)))
-            .map(|s| (*s).to_owned());
+            .and_then(|es| {
+                channels.iter().find(|(x, s, _, _)| {
+                    es.iter().any(|e| e == x) && declared_by.iter().any(|d| d == s)
+                })
+            })
+            .map(|(e, s, _, _)| (Some(e.clone()), Some(s.clone())))
+            .unwrap_or_default();
         m.calls.push(CallCrossing {
             from: from.clone(),
             to: target.path.clone(),
@@ -900,28 +944,36 @@ fn items(
             line: r.line,
             kind: r.kind.clone(),
             declared_by,
+            endpoint,
             stitch,
         });
     }
 
-    // Stitch use: each resolved symbol must be referenced (not merely imported) by a function
-    // its caller's subtree owns. Methods are matched by name only: the syntax tier does not
-    // resolve receivers.
+    // Endpoint use: per Stitch, each resolved Endpoint it references must be referenced (not
+    // merely imported) by a function the Stitch's other side owns. Methods are matched by name
+    // only: the syntax tier does not resolve receivers.
     const SITES: usize = 3;
+    let planned = |id: &str| {
+        acf.blocks.iter().any(|b| {
+            b.id == id && b.fields.get("status").and_then(Value::as_str) == Some("planned")
+        })
+    };
     let mut uses = Vec::new();
-    for s in m
-        .symbols
-        .iter()
-        .filter(|s| matches!(s.status, SymbolStatus::Resolved { .. }))
-    {
+    for (e, stitch, _, consumer) in channels {
+        let Some(s) = m
+            .symbols
+            .iter()
+            .find(|s| &s.block == e && matches!(s.status, SymbolStatus::Resolved { .. }))
+        else {
+            continue;
+        };
+        if planned(stitch) {
+            continue;
+        }
         let Some(target) = f.entity(&s.symbol) else {
             continue;
         };
-        let callers: BTreeSet<String> = declared
-            .iter()
-            .filter(|(id, _, _)| id == &s.block)
-            .flat_map(|(_, _, c)| subtree(c))
-            .collect();
+        let callers: BTreeSet<String> = subtree(consumer);
         let by_caller = |r: &&pw_index::Reference| {
             r.from
                 .as_ref()
@@ -957,21 +1009,24 @@ fn items(
             (true, false) => ("by-name", named),
             (true, true) => ("uncalled", vec![]),
         };
-        uses.push(StitchUse {
+        uses.push(EndpointUse {
             block: s.block.clone(),
+            stitch: stitch.clone(),
+            consumer: consumer.clone(),
             symbol: s.symbol.clone(),
             status,
             sites: sites.into_iter().take(SITES).collect(),
         });
     }
-    // External Stitches: used when code their caller owns refers into any package their
+    // External Endpoints: used when code the other side owns refers into any package their
     // owner claims — calls, types, paths and imports alike (a derive needs only its `use`).
     // References outside functions count for the file's owner.
-    for s in &m.symbols {
-        if !matches!(s.status, SymbolStatus::Package { .. }) {
-            continue;
-        }
-        let Some((_, provider, _)) = declared.iter().find(|(id, _, _)| id == &s.block) else {
+    for (e, stitch, provider, consumer) in channels {
+        let Some(s) = m
+            .symbols
+            .iter()
+            .find(|s| &s.block == e && matches!(s.status, SymbolStatus::Package { .. }))
+        else {
             continue;
         };
         let crates: BTreeSet<String> = acf
@@ -981,11 +1036,7 @@ fn items(
             .flat_map(|b| strings(b.fields.get("packages")))
             .filter_map(|p| crate_path(&p))
             .collect();
-        let callers: BTreeSet<String> = declared
-            .iter()
-            .filter(|(id, _, _)| id == &s.block)
-            .flat_map(|(_, _, c)| subtree(c))
-            .collect();
+        let callers: BTreeSet<String> = subtree(consumer);
         let sites: Vec<(String, u32)> = f
             .references
             .iter()
@@ -1004,8 +1055,10 @@ fn items(
             })
             .map(|r| (r.file.clone(), r.line))
             .collect();
-        uses.push(StitchUse {
+        uses.push(EndpointUse {
             block: s.block.clone(),
+            stitch: stitch.clone(),
+            consumer: consumer.clone(),
             symbol: s.symbol.clone(),
             status: if sites.is_empty() {
                 "uncalled"
@@ -1015,7 +1068,7 @@ fn items(
             sites: sites.into_iter().take(SITES).collect(),
         });
     }
-    m.stitch_use = uses;
+    m.endpoint_use = uses;
 }
 
 /// Exact call sites of item `target` (re-exports followed) from functions owned by `systems`
@@ -1179,7 +1232,7 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             "external.crossing-declared",
             consumer,
             format!(
-                "{consumer} uses {} ({external}) but no Stitch owned by {external} is called by {consumer}",
+                "{consumer} uses {} ({external}) but no Stitch joins {consumer} to {external} through an Endpoint {external} owns",
                 packages.join(", ")
             ),
         ));
@@ -1210,25 +1263,25 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             SymbolStatus::Missing if lost.is_some_and(|l| !l.candidates.is_empty()) => {
                 let l = lost.unwrap();
                 out.push(d(
-                    "stitch.symbol-resolves",
+                    "endpoint.symbol-resolves",
                     &s.block,
                     format!(
-                        "`{}` no longer exists; it was at {}:{} — {}: {} (update the Stitch's symbol to confirm)",
+                        "`{}` no longer exists; it was at {}:{} — {}: {} (update the Endpoint's symbol to confirm)",
                         s.symbol, l.previous.file, l.previous.line, l.verdict, l.candidates.join(", ")
                     ),
                 ));
             }
-            SymbolStatus::Missing => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is not defined in its owner's code (mark the Stitch `status: \"planned\"` if it is not built yet)", s.symbol))),
-            SymbolStatus::Elsewhere { file, .. } => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` is defined in `{file}`, outside its owner's code", s.symbol))),
-            SymbolStatus::Unclaimed => out.push(d("stitch.symbol-resolves", &s.block, format!("`{}` names a crate its external owner does not claim in `packages`", s.symbol))),
+            SymbolStatus::Missing => out.push(d("endpoint.symbol-resolves", &s.block, format!("`{}` is not defined in its owner's code (mark the Endpoint `status: \"planned\"` if it is not built yet)", s.symbol))),
+            SymbolStatus::Elsewhere { file, .. } => out.push(d("endpoint.symbol-resolves", &s.block, format!("`{}` is defined in `{file}`, outside its owner's code", s.symbol))),
+            SymbolStatus::Unclaimed => out.push(d("endpoint.symbol-resolves", &s.block, format!("`{}` names a crate its external owner does not claim in `packages`", s.symbol))),
             _ => {}
         }
     }
-    for u in m.stitch_use.iter().filter(|u| u.status == "uncalled") {
+    for u in m.endpoint_use.iter().filter(|u| u.status == "uncalled") {
         out.push(d(
-            "stitch.symbol-called",
-            &u.block,
-            format!("`{}` is never used by code its caller owns (fix the symbol or the caller, or mark the Stitch `status: \"planned\"`)", u.symbol),
+            "endpoint.symbol-called",
+            &u.stitch,
+            format!("`{}` ({}) is never used by code {} owns (fix the symbol, drop it from this Stitch, or mark the Stitch `status: \"planned\"`)", u.symbol, u.block, u.consumer),
         ));
     }
     for c in m.crossings.iter().filter(|c| c.declared_by.is_empty()) {
@@ -1236,8 +1289,8 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             "stitch.crossing-declared",
             &c.consumer,
             format!(
-                "crate `{}` ({}) depends on `{}` ({}) but no Stitch owned by {} is called by {}",
-                c.from_crate, c.consumer, c.to_crate, c.provider, c.provider, c.consumer
+                "crate `{}` ({}) depends on `{}` ({}) but no Stitch joins them through an Endpoint {} owns",
+                c.from_crate, c.consumer, c.to_crate, c.provider, c.provider
             ),
         ));
     }
@@ -1251,10 +1304,10 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
 pub struct Touch {
     /// The System or Stitch touched; empty for unowned code.
     pub block: String,
-    /// `item` (an owned item changed), `call` (a call from the System changed), `boundary` (a
-    /// Stitch's own symbol changed shape, was moved or removed), `stitch` (a call through a
-    /// Stitch was added, removed or sits in a changed function), `text` (no item changed) or
-    /// `unowned` (code no System owns).
+    /// `item` (an owned item changed), `call` (a call from the System changed), `boundary` (an
+    /// Endpoint a Stitch references changed shape, was moved or removed), `stitch` (a call
+    /// through a Stitch was added, removed or sits in a changed function), `text` (no item
+    /// changed) or `unowned` (code no System owns).
     pub kind: String,
     /// `added`, `removed`, `body`, `signature`, `moved`, `call added`, `call removed`, `text`.
     pub change: String,
@@ -1283,17 +1336,27 @@ pub fn attribute(
             .cloned()
             .or_else(|| file_owner.get(file).map(|o| (*o).to_owned()))
     };
-    // Stitch symbols by the item they bind to.
+    // Endpoint symbols by the item they bind to.
     let symbol_of: BTreeMap<&str, Vec<&str>> = m.bindings.iter().fold(
         BTreeMap::new(),
         |mut acc: BTreeMap<&str, Vec<&str>>, (k, b)| {
-            if let Some(stitch) = k.strip_prefix("symbol:") {
-                acc.entry(b.path.as_str()).or_default().push(stitch);
+            if let Some(endpoint) = k.strip_prefix("symbol:") {
+                acc.entry(b.path.as_str()).or_default().push(endpoint);
             }
             acc
         },
     );
     let declared = crossings(acf, reg);
+    // The Stitches referencing an Endpoint.
+    let stitches_of = |e: &str| -> Vec<String> {
+        let mut out: Vec<String> = declared
+            .iter()
+            .filter(|(_, _, _, via)| via.iter().any(|v| v == e))
+            .map(|(id, _, _, _)| id.clone())
+            .collect();
+        out.dedup();
+        out
+    };
     let external_crates: BTreeMap<&str, BTreeSet<String>> = acf
         .blocks
         .iter()
@@ -1338,10 +1401,15 @@ pub fn attribute(
             }),
         }
         let old = i.from.as_deref().unwrap_or(&i.path);
-        for s in symbol_of.get(old).into_iter().flatten() {
+        for s in symbol_of
+            .get(old)
+            .into_iter()
+            .flatten()
+            .flat_map(|e| stitches_of(e))
+        {
             let boundary = matches!(i.change.as_str(), "signature" | "moved" | "removed");
             push(Touch {
-                block: (*s).to_owned(),
+                block: s,
                 kind: if boundary { "boundary" } else { "stitch" }.into(),
                 change: i.change.clone(),
                 what: what.clone(),
@@ -1369,13 +1437,13 @@ pub fn attribute(
             line: c.line,
         });
         let head = c.to.split("::").next().unwrap_or(&c.to);
-        for (id, provider, consumer) in &declared {
+        for (id, provider, consumer, via) in &declared {
             if !island(acf, reg, &[consumer.as_str()]).contains(&caller) {
                 continue;
             }
             let named = symbol_of
                 .get(c.to.as_str())
-                .is_some_and(|ss| ss.iter().any(|s| s == id));
+                .is_some_and(|es| es.iter().any(|e| via.iter().any(|v| v == e)));
             let external = external_crates
                 .get(provider.as_str())
                 .is_some_and(|cs| cs.contains(head));
@@ -1536,11 +1604,29 @@ mod tests {
                 b_paths.push(serde_json::json!(s));
             }
             serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"] } },
+                { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
                 { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "ownedStitches": ["stitch.b.write.a"] } },
-                { "id": "stitch.b.write.a", "type": "architecture.stitch", "name": "Stitch_Write", "fields": { "symbol": "b::write" }, "links": { "owner": ["sys.b"], "caller": ["sys.a"] } }
+                { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "endpoints": ["ep.b.write"] } },
+                { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+                { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
             ] })).unwrap()
+        }
+
+        /// Add Endpoint `id` (`symbol`) to B and to the Stitch between A and B.
+        fn add_endpoint(acf: &mut ConceptFile, id: &str, symbol: &str) {
+            acf.blocks.push(
+                serde_json::from_value(serde_json::json!({ "id": id, "type": "architecture.endpoint", "name": id, "fields": { "symbol": symbol } })).unwrap(),
+            );
+            for (owner, label) in [("sys.b", "endpoints"), ("stitch.a.b", "endpoints")] {
+                acf.blocks
+                    .iter_mut()
+                    .find(|b| b.id == owner)
+                    .unwrap()
+                    .links
+                    .get_mut(label)
+                    .unwrap()
+                    .push(id.into());
+            }
         }
 
         fn files(&self) -> Vec<SourceFile> {
@@ -1602,14 +1688,14 @@ mod tests {
         );
         let call = |to: &str| m.calls.iter().find(|c| c.to == to).unwrap();
         assert_eq!(
-            call("b::write").stitch.as_deref(),
-            Some("stitch.b.write.a"),
-            "the call is the declared Stitch"
+            call("b::write").endpoint.as_deref(),
+            Some("ep.b.write"),
+            "the call reaches the Stitch's Endpoint"
         );
         let secret = call("b::secret");
         assert!(
-            secret.stitch.is_none() && !secret.declared_by.is_empty(),
-            "covered by the boundary, not a named Stitch"
+            secret.endpoint.is_none() && secret.declared_by == ["stitch.a.b"],
+            "covered by the Stitch, not one of its Endpoints"
         );
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
     }
@@ -1659,9 +1745,9 @@ mod tests {
                 .any(|x| x.block == block && x.kind == kind && x.change == change)
         };
         assert!(has("sys.b", "item", "body"), "{t:#?}");
-        assert!(has("stitch.b.write.a", "stitch", "body"), "{t:#?}");
+        assert!(has("stitch.a.b", "stitch", "body"), "{t:#?}");
         assert!(has("sys.a", "call", "call removed"), "{t:#?}");
-        assert!(has("stitch.b.write.a", "stitch", "call removed"), "{t:#?}");
+        assert!(has("stitch.a.b", "stitch", "call removed"), "{t:#?}");
         assert!(has("", "unowned", "text"), "a new file no System owns");
         assert!(
             has("sys.a", "text", "text"),
@@ -1677,43 +1763,38 @@ mod tests {
         );
         let mut acf = Fixture::acf(None);
         for (id, symbol) in [
-            ("stitch.b.unused.a", "b::unused"),
-            ("stitch.b.go.a", "b::S::go"),
-            ("stitch.b.stop.a", "b::S::stop"),
+            ("ep.b.unused", "b::unused"),
+            ("ep.b.go", "b::S::go"),
+            ("ep.b.stop", "b::S::stop"),
         ] {
-            acf.blocks.push(
-                serde_json::from_value(serde_json::json!({ "id": id, "type": "architecture.stitch", "name": "Stitch_X", "fields": { "symbol": symbol }, "links": { "owner": ["sys.b"], "caller": ["sys.a"] } })).unwrap(),
-            );
-            acf.blocks
-                .iter_mut()
-                .find(|b| b.id == "sys.b")
-                .unwrap()
-                .links
-                .get_mut("ownedStitches")
-                .unwrap()
-                .push(id.into());
+            Fixture::add_endpoint(&mut acf, id, symbol);
         }
         let m = fx.membership(&acf, &BTreeMap::new());
         let status = |id: &str| {
-            m.stitch_use
+            m.endpoint_use
                 .iter()
                 .find(|u| u.block == id)
                 .map(|u| u.status)
         };
-        assert_eq!(status("stitch.b.write.a"), Some("called"));
-        assert_eq!(status("stitch.b.unused.a"), Some("uncalled"));
+        assert_eq!(status("ep.b.write"), Some("called"));
+        assert_eq!(status("ep.b.unused"), Some("uncalled"));
         assert_eq!(
-            status("stitch.b.go.a"),
+            status("ep.b.go"),
             Some("by-name"),
             "a method is matched by name only"
         );
-        assert_eq!(status("stitch.b.stop.a"), Some("uncalled"));
-        let flagged: Vec<String> = diagnostics(&m)
+        assert_eq!(status("ep.b.stop"), Some("uncalled"));
+        let flagged: Vec<(String, String)> = diagnostics(&m)
             .into_iter()
-            .filter(|d| d.rule == "stitch.symbol-called")
-            .map(|d| d.subject)
+            .filter(|d| d.rule == "endpoint.symbol-called")
+            .map(|d| (d.subject, d.message))
             .collect();
-        assert_eq!(flagged, ["stitch.b.unused.a", "stitch.b.stop.a"]);
+        assert_eq!(flagged.len(), 2);
+        assert!(
+            flagged.iter().all(|(s, _)| s == "stitch.a.b"),
+            "on the Stitch"
+        );
+        assert!(flagged[0].1.contains("ep.b.unused") && flagged[1].1.contains("ep.b.stop"));
     }
 
     #[test]
@@ -1760,13 +1841,14 @@ mod tests {
         let lost = &m.lost[0];
         assert_eq!(
             (lost.key.as_str(), lost.verdict.as_str()),
-            ("symbol:stitch.b.write.a", "probable rename or move")
+            ("symbol:ep.b.write", "probable rename or move")
         );
         assert_eq!(lost.candidates, ["b::put_record"]);
         let d = diagnostics(&m);
         assert!(
-            d.iter()
-                .any(|d| d.rule == "stitch.symbol-resolves" && d.message.contains("b::put_record")),
+            d.iter().any(
+                |d| d.rule == "endpoint.symbol-resolves" && d.message.contains("b::put_record")
+            ),
             "{d:#?}"
         );
         drop(renamed);
@@ -1795,22 +1877,22 @@ mod tests {
         let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
         let facts = pw_index::rust_facts(&root, &rels).unwrap();
         let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
-        let ext: Vec<&StitchUse> = m
-            .stitch_use
+        let ext: Vec<&EndpointUse> = m
+            .endpoint_use
             .iter()
-            .filter(|u| u.block.starts_with("stitch.ext."))
+            .filter(|u| u.block.starts_with("ep.external."))
             .collect();
         assert_eq!(ext.len(), 13, "one per System that uses anything external");
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
         assert!(matches!(
-            &m.symbols.iter().find(|s| s.block == "stitch.ext.index-rust").unwrap().status,
+            &m.symbols.iter().find(|s| s.block == "ep.external.tree-sitter").unwrap().status,
             SymbolStatus::Package { package } if package == "cargo:tree-sitter"
         ));
 
         // No Stitch to clap: the CLI's use of it is undeclared.
         let mut without = acf.clone();
-        without.blocks.retain(|b| b.id != "stitch.ext.cli");
+        without.blocks.retain(|b| b.id != "stitch.cli.external");
         let m = membership(
             &without,
             &reg,
@@ -1830,15 +1912,15 @@ mod tests {
         let b = wrong
             .blocks
             .iter_mut()
-            .find(|b| b.id == "stitch.ext.ui")
+            .find(|b| b.id == "ep.external.tauri")
             .unwrap();
         b.fields
             .insert("symbol".into(), serde_json::json!("serde_yaml"));
         let m = membership(&wrong, &reg, &files, false, Some(&facts), &BTreeMap::new());
         assert!(diagnostics(&m)
             .iter()
-            .any(|d| d.rule == "stitch.symbol-resolves"
-                && d.subject == "stitch.ext.ui"
+            .any(|d| d.rule == "endpoint.symbol-resolves"
+                && d.subject == "ep.external.tauri"
                 && d.message.contains("does not claim")));
     }
 
@@ -1856,8 +1938,9 @@ mod tests {
         assert!(
             m.calls
                 .iter()
-                .any(|c| c.to == "pw_isolate::plan" && c.stitch.is_some()),
-            "call-level Stitches"
+                .any(|c| c.to == "pw_isolate::plan"
+                    && c.endpoint.as_deref() == Some("ep.isolate.plan")),
+            "calls reach Endpoints"
         );
         assert!(m.calls.len() > 50);
     }
@@ -1880,13 +1963,11 @@ mod tests {
             .find(|c| c.from_crate == "pw-isolate" && c.to_crate == "pw-core")
             .unwrap();
         assert!(
-            c.declared_by
-                .iter()
-                .any(|s| s == "stitch.core.endpoints.isolate"),
+            c.declared_by.iter().any(|s| s == "stitch.core.isolate"),
             "{:?}",
             c.declared_by
         );
-        assert!(m.symbols.iter().any(|s| s.block == "stitch.isolate.plan.cli"
+        assert!(m.symbols.iter().any(|s| s.block == "ep.isolate.plan"
             && matches!(&s.status, SymbolStatus::Resolved { file, .. } if file == "crates/pw-isolate/src/lib.rs")));
     }
 
@@ -1896,7 +1977,7 @@ mod tests {
         let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cli: BTreeSet<String> = ["sys.cli".to_owned()].into();
-        // `pw_isolate::plan` (stitch.isolate.plan.cli) is called from the CLI.
+        // `pw_isolate::plan` (ep.isolate.plan, via stitch.cli.isolate) is called from the CLI.
         let (refs, _) = references(&m, &root, &cli, "plan", 50);
         assert!(
             refs.iter()
@@ -1914,15 +1995,8 @@ mod tests {
     #[test]
     fn a_missing_stitch_is_an_undeclared_crossing_on_the_island_boundary() {
         let (mut acf, reg, files) = patchwork();
-        // Every Stitch from sys.core to sys.isolate goes, so the crossing is undeclared.
-        acf.blocks.retain(|b| {
-            !(b.links
-                .get("owner")
-                .is_some_and(|o| o.iter().any(|x| x == "sys.core"))
-                && b.links
-                    .get("caller")
-                    .is_some_and(|c| c.iter().any(|x| x == "sys.isolate")))
-        });
+        // The Stitch between sys.core and sys.isolate goes, so the crossing is undeclared.
+        acf.blocks.retain(|b| b.id != "stitch.core.isolate");
         let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
         let d = diagnostics(&m);
         assert!(

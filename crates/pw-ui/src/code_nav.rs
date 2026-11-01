@@ -85,23 +85,25 @@ pub fn section(c: &CodeLinks, root: &Path) -> String {
     )
 }
 
-/// One Stitch in the Calls tab: its id, name and Code section.
+/// One Endpoint in the Calls tab: its id, name and Code section.
 pub struct CallEntry {
     pub id: String,
     pub name: String,
     pub code: String,
 }
 
-/// The Calls tab of a Stitch: this Stitch, the other Stitches in the same direction between
-/// the same two Systems (a boundary is often a group of functions), and the Stitches going
-/// back the other way (two-way boundaries: callbacks, mutual calls).
-pub fn calls_tab(
-    this: &str,
-    caller: &str,
-    owner: &str,
-    same: &[CallEntry],
-    reverse: &[CallEntry],
-) -> String {
+/// One direction of a Stitch in the Calls tab: who calls, whose Endpoints, and those
+/// Endpoints.
+pub struct Direction {
+    pub from: String,
+    pub to: String,
+    pub entries: Vec<CallEntry>,
+}
+
+/// The Calls tab (ADR 0013): per direction between the Stitch's two Systems, the Endpoints one
+/// System uses of the other's, each with its definition and call sites. A direction with no
+/// Endpoints says so: the Stitch is one-way.
+pub fn calls_tab(directions: &[Direction]) -> String {
     let entries = |es: &[CallEntry]| -> String {
         es.iter()
             .map(|e| {
@@ -115,31 +117,24 @@ pub fn calls_tab(
             })
             .collect()
     };
-    let dir = |from: &str, to: &str| format!("{} → {}", esc(from), esc(to));
-    let mut html = format!(
-        r#"<div class="calls-dir">{}<span class="dim"> · this Stitch</span></div>{this}"#,
-        dir(caller, owner)
-    );
-    if !same.is_empty() {
+    let mut html = String::new();
+    for d in directions {
+        let n = d.entries.len();
         html.push_str(&format!(
-            r#"<div class="calls-dir">{}<span class="dim"> · {} more in this direction</span></div>{}"#,
-            dir(caller, owner),
-            same.len(),
-            entries(same)
+            r#"<div class="calls-dir">{} → {}<span class="dim"> · {n} Endpoint{}</span></div>"#,
+            esc(&d.from),
+            esc(&d.to),
+            if n == 1 { "" } else { "s" }
         ));
-    }
-    html.push_str(&format!(
-        r#"<div class="calls-dir">{}<span class="dim"> · the other direction</span></div>"#,
-        dir(owner, caller)
-    ));
-    if reverse.is_empty() {
-        html.push_str(&format!(
-            r#"<div class="rel-row"><span class="none">No Stitch declared from {} back to {}.</span></div>"#,
-            esc(owner),
-            esc(caller)
-        ));
-    } else {
-        html.push_str(&entries(reverse));
+        if d.entries.is_empty() {
+            html.push_str(&format!(
+                r#"<div class="rel-row"><span class="none">{} uses no Endpoint of {} through this Stitch.</span></div>"#,
+                esc(&d.from),
+                esc(&d.to)
+            ));
+        } else {
+            html.push_str(&entries(&d.entries));
+        }
     }
     html
 }
@@ -177,11 +172,22 @@ mod tests {
             name: id.into(),
             code: "<i>code</i>".into(),
         };
-        let tab = calls_tab("<b>this</b>", "CLI", "Isolation", &[entry("s2")], &[]);
-        assert!(tab.contains("CLI → Isolation") && tab.contains("1 more in this direction"));
-        assert!(tab.contains("No Stitch declared from Isolation back to CLI."));
-        let tab = calls_tab("x", "A", "B", &[], &[entry("back")]);
-        assert!(tab.contains("B → A") && tab.contains(r#"&quot;id&quot;:&quot;back&quot;"#));
+        let dir = |from: &str, to: &str, entries: Vec<CallEntry>| Direction {
+            from: from.into(),
+            to: to.into(),
+            entries,
+        };
+        let tab = calls_tab(&[
+            dir(
+                "CLI",
+                "Isolation",
+                vec![entry("ep.plan"), entry("ep.island")],
+            ),
+            dir("Isolation", "CLI", vec![]),
+        ]);
+        assert!(tab.contains("CLI → Isolation") && tab.contains("2 Endpoints"));
+        assert!(tab.contains(r#"&quot;id&quot;:&quot;ep.plan&quot;"#));
+        assert!(tab.contains("Isolation uses no Endpoint of CLI through this Stitch."));
         let planned = CodeLinks {
             status: "planned",
             definition: None,

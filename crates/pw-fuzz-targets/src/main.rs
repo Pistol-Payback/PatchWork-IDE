@@ -196,9 +196,9 @@ fn acf() -> Node {
         fixed("\""),
         choice([
             fixed("subsystems"),
-            fixed("ownedStitches"),
-            fixed("owner"),
-            fixed("caller"),
+            fixed("stitches"),
+            fixed("endpoints"),
+            fixed("systems"),
             fixed("members"),
             hole("label", Gen::text(TOKEN, 0, 8)),
         ]),
@@ -259,7 +259,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "serve.request",
         system: "sys.serve",
-        stitch: Some("stitch.serve.handle.fuzz"),
+        stitch: Some("stitch.fuzz.serve"),
         summary: "HTTP requests (method, route, query, headers, Content-Length framed body) into the serve parser and handlers.",
         layout: http_request,
         run: run_http_request,
@@ -267,7 +267,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "isolate.glob",
         system: "sys.isolate",
-        stitch: Some("stitch.isolate.glob.fuzz"),
+        stitch: Some("stitch.fuzz.isolate"),
         summary: "System `paths` globs (*, **, ?, literals) against file paths.",
         layout: glob,
         run: run_glob,
@@ -275,7 +275,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "isolate.cargo-manifest",
         system: "sys.isolate",
-        stitch: Some("stitch.isolate.cargo-manifest.fuzz"),
+        stitch: Some("stitch.fuzz.isolate"),
         summary: "Cargo.toml sections and dependency lines for code membership.",
         layout: cargo_manifest,
         run: run_cargo_manifest,
@@ -283,7 +283,7 @@ const TARGETS: &[Target] = &[
     Target {
         name: "core.acf",
         system: "sys.core",
-        stitch: Some("stitch.core.concept-file.fuzz"),
+        stitch: Some("stitch.core.fuzz"),
         summary: "ACF documents (blocks, types, links, cycles) through validation and island planning.",
         layout: acf,
         run: run_acf,

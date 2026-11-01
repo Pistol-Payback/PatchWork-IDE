@@ -312,7 +312,7 @@ pub fn group_rollups(
     let systems: BTreeSet<&str> = acf
         .blocks
         .iter()
-        .filter(|b| reg.is_endpoint_target(&b.ty))
+        .filter(|b| reg.is_crossing_side(&b.ty))
         .map(|b| b.id.as_str())
         .collect();
     let mut out = Vec::new();

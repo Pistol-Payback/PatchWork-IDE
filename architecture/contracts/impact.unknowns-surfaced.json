@@ -3,7 +3,7 @@
   "category": "safety",
   "constrains": [
     "sys.impact",
-    "stitch.impact.report.cli"
+    "ep.impact.report"
   ],
   "statement": "An impact report lists every edge class or region it could not resolve; a report with unresolved dynamic calls and an empty `unknowns` array is a defect.",
   "verification": [

@@ -38,10 +38,11 @@ impl Fixture {
             "pub fn write(x: u8) -> u8 { x }\npub struct Store;\nimpl Store { pub fn save(&self) {} }\n",
         );
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-            { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"] } },
+            { "id": "sys.root", "type": "architecture.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
             { "id": "sys.a", "type": "architecture.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-            { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "ownedStitches": ["stitch.b.write.a"] } },
-            { "id": "stitch.b.write.a", "type": "architecture.stitch", "name": "Stitch_Write", "fields": { "symbol": "b::write" }, "links": { "owner": ["sys.b"], "caller": ["sys.a"] } }
+            { "id": "sys.b", "type": "architecture.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
+            { "id": "ep.b.write", "type": "architecture.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+            { "id": "stitch.a.b", "type": "architecture.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
         ] }))
         .unwrap();
         let rels = [
@@ -98,10 +99,10 @@ fn reach_walks_callers_across_the_stitch_into_other_systems() {
     let find = |b: &str| r.potential.iter().find(|p| p.block == b);
     let run = find("a::run").expect("a direct caller");
     assert_eq!(run.distance, 1);
-    assert_eq!(run.via, ["b::write", "stitch.b.write.a", "a::run"]);
+    assert_eq!(run.via, ["b::write", "stitch.a.b", "a::run"]);
     assert_eq!(find("a::main").unwrap().distance, 2);
     assert!(find("a::idle").is_none(), "only callers are reached");
-    let stitch = find("stitch.b.write.a").expect("the Stitch crossed");
+    let stitch = find("stitch.a.b").expect("the Stitch crossed");
     assert_eq!(stitch.system.as_deref(), Some("sys.a"));
     assert!(find("sys.a").is_some() && !r.truncated);
     assert_eq!(r.recommended_tests, ["cargo test -p a", "cargo test -p b"]);
@@ -147,10 +148,7 @@ fn blast_radius_names_other_systems_and_the_stitches_crossed() {
     let (systems, stitches) = blast_radius(&fx.input(), &["b::write".into()]);
     // `a::run` calls `b::write` directly: one call step, through the Stitch.
     assert_eq!(systems.get("sys.a"), Some(&1));
-    assert_eq!(stitches.get("stitch.b.write.a"), Some(&1));
+    assert_eq!(stitches.get("stitch.a.b"), Some(&1));
     assert_eq!(systems.into_keys().collect::<Vec<_>>(), ["sys.a"]);
-    assert_eq!(
-        stitches.into_keys().collect::<Vec<_>>(),
-        ["stitch.b.write.a"]
-    );
+    assert_eq!(stitches.into_keys().collect::<Vec<_>>(), ["stitch.a.b"]);
 }

@@ -102,9 +102,10 @@ fn crossing_rows(
                     // External packages are never substituted (E1): no policy to choose.
                     Some(_) if pw_isolate::code::is_external_system(acf, &c.provider) =>
                         r#"<span class="end iso-real">External: stays real</span>"#.to_owned(),
+                    // The policy is on this direction of the Stitch (ADR 0013).
                     Some(p) => policy_control(
-                        &c.block,
-                        p.get(&c.block).map_or("pass", String::as_str)
+                        &c.key(),
+                        p.get(&c.key()).map_or("pass", String::as_str)
                     ),
                     None => String::new(),
                 },
@@ -303,6 +304,7 @@ mod tests {
             block: "s".into(),
             provider: "a".into(),
             consumer: "b".into(),
+            via: vec![],
             side: Side::Inbound,
         };
         let plan = Plan {
@@ -354,7 +356,7 @@ mod tests {
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
         // Each boundary row carries its policy; the default is pass.
         assert!(html.contains(r#"seg active" title="pass" data-cmd="iso_policy""#));
-        let policies: BTreeMap<String, String> = [("s".to_owned(), "stub".to_owned())].into();
+        let policies: BTreeMap<String, String> = [("s@b".to_owned(), "stub".to_owned())].into();
         let session = Session {
             id: "session.a".into(),
             name: "A alone".into(),

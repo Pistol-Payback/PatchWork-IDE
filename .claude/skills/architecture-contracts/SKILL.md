@@ -13,7 +13,7 @@ Schema: `schemas/architecture-contract.schema.json`. Rules: `docs/contracts/evid
 {
   "id": "<system-short>.<claim-slug>",
   "category": "safety | liveness | security | performance | optimization | structure",
-  "constrains": ["sys.x", "stitch.x.y.z"],
+  "constrains": ["sys.x", "ep.x.function"],
   "statement": "One falsifiable sentence. Say exactly when it applies.",
   "scenarios": ["optional adversarial or edge cases"],
   "verification": [

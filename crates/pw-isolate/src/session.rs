@@ -28,6 +28,11 @@ pub struct Policy {
     /// The policy block's id.
     pub block: String,
     pub stitch: String,
+    /// The calling System: the policy applies to this direction of the Stitch (ADR 0013).
+    pub from: String,
+    /// One Endpoint the policy overrides the direction's policy for, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
     /// `pass`, `stub`, `block` or `fault`.
     pub policy: String,
     /// For `fault`: `error`, `panic` or `delay:<ms>`, optionally `@<rate>`.
@@ -46,13 +51,56 @@ pub struct Session {
     pub policies: Vec<Policy>,
 }
 
+impl Policy {
+    /// The key it is stored under: [`crate::direction_key`] or, with an Endpoint,
+    /// [`crate::item_key`].
+    pub fn key(&self) -> String {
+        match &self.endpoint {
+            Some(e) => crate::item_key(&self.stitch, &self.from, e),
+            None => crate::direction_key(&self.stitch, &self.from),
+        }
+    }
+}
+
+/// The policy for Endpoint `item` of the direction `stitch` ← `from`, from `policies` keyed by
+/// [`Policy::key`]: the Endpoint's own, else the direction's, else `default`.
+pub fn resolve<'a>(
+    policies: &'a BTreeMap<String, String>,
+    stitch: &str,
+    from: &str,
+    item: &str,
+    default: &'a str,
+) -> &'a str {
+    policies
+        .get(&crate::item_key(stitch, from, item))
+        .or_else(|| policies.get(&crate::direction_key(stitch, from)))
+        .map_or(default, String::as_str)
+}
+
+/// `(stitch, from, endpoint)` of a policy key.
+pub fn parse_key(key: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (stitch, rest) = key.split_once('@')?;
+    match rest.split_once('#') {
+        Some((from, e)) => Some((stitch, from, Some(e))),
+        None => Some((stitch, rest, None)),
+    }
+}
+
 impl Session {
-    /// The policy on `stitch` (`pass` when none is set).
-    pub fn policy_of(&self, stitch: &str) -> &str {
+    /// The policy stored under `key` ([`Policy::key`]; `pass` when none is set).
+    pub fn policy_of(&self, key: &str) -> &str {
         self.policies
             .iter()
-            .find(|p| p.stitch == stitch)
+            .find(|p| p.key() == key)
             .map_or("pass", |p| p.policy.as_str())
+    }
+
+    /// Every policy by key.
+    pub fn policy_map(&self) -> BTreeMap<String, String> {
+        self.policies
+            .iter()
+            .map(|p| (p.key(), p.policy.clone()))
+            .collect()
     }
 
     pub fn plan(&self, acf: &ConceptFile, reg: &Registry) -> Plan {
@@ -86,6 +134,8 @@ pub fn sessions(acf: &ConceptFile) -> Vec<Session> {
                     Some(Policy {
                         block: p.id.clone(),
                         stitch: p.links.get("stitch")?.first()?.clone(),
+                        from: p.links.get("from")?.first()?.clone(),
+                        endpoint: p.links.get("endpoint").and_then(|e| e.first()).cloned(),
                         policy: p.fields.get("policy")?.as_str()?.to_owned(),
                         fault: p
                             .fields
@@ -144,7 +194,7 @@ pub fn session_block(
         }
         if !crate::can_root(acf, reg, s) {
             return Err(format!(
-                "`{s}` is not a System or a group of Systems (not the end of any Stitch type)"
+                "`{s}` is not a System or a group of Systems (not a side of any Stitch type)"
             ));
         }
     }
@@ -177,31 +227,34 @@ pub fn session_block(
     .map_err(|e| e.to_string())
 }
 
-/// Why a Stitch to an External System takes no policy but `pass`.
-pub const EXTERNAL_STAYS_REAL: &str = "`{stitch}` calls an External System: external packages stay real in isolated builds (E1), so it can only pass";
+/// Why a direction into an External System takes no policy but `pass`.
+pub const EXTERNAL_STAYS_REAL: &str = "`{key}` calls an External System: external packages stay real in isolated builds (E1), so it can only pass";
 
-/// Whether `stitch` is a Stitch whose provider is an External System
-/// ([`crate::code::is_external_system`]): isolated builds keep it real whatever its policy, so
-/// only `pass` may be set on it.
-pub fn external_stitch(acf: &ConceptFile, reg: &Registry, stitch: &str) -> bool {
-    acf.blocks.iter().any(|b| {
-        b.id == stitch
-            && reg.endpoints(&b.ty).is_some_and(|(p, _)| {
-                b.links
-                    .get(&p.label)
-                    .and_then(|t| t.first())
-                    .is_some_and(|o| crate::code::is_external_system(acf, o))
-            })
-    })
+/// The System called in the direction `stitch` ← `from`: the Stitch's other side.
+pub fn called(acf: &ConceptFile, reg: &Registry, stitch: &str, from: &str) -> Option<String> {
+    let b = acf.blocks.iter().find(|b| b.id == stitch)?;
+    let sides = crate::sides(reg, b)?;
+    let i = sides.iter().position(|s| s == from)?;
+    Some(sides[1 - i].clone())
 }
 
-/// The blocks that set `stitch`'s policy in `session`: the policy block and the session with it
-/// linked. `pass` keeps an explicit block (a recorded decision), like any other policy.
+/// Whether the direction (or Endpoint) under policy key `key` calls an External System
+/// ([`crate::code::is_external_system`]): isolated builds keep it real whatever its policy, so
+/// only `pass` may be set on it.
+pub fn external_direction(acf: &ConceptFile, reg: &Registry, key: &str) -> bool {
+    parse_key(key)
+        .and_then(|(stitch, from, _)| called(acf, reg, stitch, from))
+        .is_some_and(|to| crate::code::is_external_system(acf, &to))
+}
+
+/// The blocks that set the policy under `key` ([`Policy::key`]: a Stitch direction, or one
+/// Endpoint in it) in `session`: the policy block and the session with it linked. `pass` keeps
+/// an explicit block (a recorded decision), like any other policy.
 pub fn policy_blocks(
     acf: &ConceptFile,
     reg: &Registry,
     session_id: &str,
-    stitch: &str,
+    key: &str,
     policy: &str,
     fault: Option<&str>,
 ) -> Result<Vec<Block>, String> {
@@ -217,27 +270,49 @@ pub fn policy_blocks(
         .iter()
         .find(|b| b.id == session_id && b.links.contains_key("selects"))
         .ok_or_else(|| format!("no session `{session_id}`"))?;
+    let (stitch, from, endpoint) = parse_key(key).ok_or_else(|| {
+        format!("`{key}` is not a policy key (`<stitch>@<calling System>[#<endpoint>]`)")
+    })?;
     let st = acf
         .blocks
         .iter()
         .find(|b| b.id == stitch)
         .ok_or_else(|| format!("no block `{stitch}`"))?;
-    if reg.endpoints(&st.ty).is_none() {
+    if reg.crossing(&st.ty).is_none() {
         return Err(format!("`{stitch}` is not a Stitch"));
     }
-    if policy != "pass" && external_stitch(acf, reg, stitch) {
-        return Err(EXTERNAL_STAYS_REAL.replace("{stitch}", stitch));
+    let to = called(acf, reg, stitch, from)
+        .ok_or_else(|| format!("`{from}` is not one of `{stitch}`'s two Systems"))?;
+    if let Some(e) = endpoint {
+        let dirs = crate::crossings(acf, reg);
+        if !dirs.iter().any(|(b, p, c, via)| {
+            b == stitch && p == &to && c == from && via.iter().any(|v| v == e)
+        }) {
+            return Err(format!(
+                "`{e}` is not an Endpoint of `{to}` that `{stitch}` references"
+            ));
+        }
     }
-    let id = format!("{session_id}.policy.{stitch}");
+    if policy != "pass" && external_direction(acf, reg, key) {
+        return Err(EXTERNAL_STAYS_REAL.replace("{key}", key));
+    }
+    let id = format!(
+        "{session_id}.policy.{}",
+        key.replace('@', ".from.").replace('#', ".")
+    );
     let mut fields = json!({ "policy": policy });
     if let Some(f) = fault.filter(|_| policy == "fault") {
         fields["fault"] = json!(f);
+    }
+    let mut links = json!({ "stitch": [stitch], "from": [from] });
+    if let Some(e) = endpoint {
+        links["endpoint"] = json!([e]);
     }
     let block: Block = serde_json::from_value(json!({
         "id": id,
         "type": POLICY_TYPE,
         "fields": fields,
-        "links": { "stitch": [stitch] },
+        "links": links,
     }))
     .map_err(|e| e.to_string())?;
     let mut session = s.clone();
@@ -279,15 +354,9 @@ mod tests {
         .unwrap();
         let text = pw_core::edit::upsert(&text, &[s], &["session.store".into()]).unwrap();
         let acf: ConceptFile = serde_json::from_str(&text).unwrap();
-        let blocks = policy_blocks(
-            &acf,
-            &reg,
-            "session.store",
-            "stitch.workspace.search.cli",
-            "stub",
-            None,
-        )
-        .unwrap();
+        // Stub one Endpoint of the CLI's calls into the Workspace Store.
+        let search = crate::item_key("stitch.cli.workspace", "sys.cli", "ep.workspace.search");
+        let blocks = policy_blocks(&acf, &reg, "session.store", &search, "stub", None).unwrap();
         let text = pw_core::edit::upsert(&text, &blocks, &[]).unwrap();
         let acf: ConceptFile = serde_json::from_str(&text).unwrap();
         assert!(acf.validate(&reg).is_empty(), "{:#?}", acf.validate(&reg));
@@ -296,17 +365,44 @@ mod tests {
             (s.name.as_str(), s.mode, s.suites.len()),
             ("Store alone", Mode::Together, 2)
         );
-        assert_eq!(s.policy_of("stitch.workspace.search.cli"), "stub");
-        assert_eq!(s.policy_of("stitch.workspace.load.cli"), "pass");
-        // A Stitch to an External System stays real: only `pass` may be set on it.
-        let ext = acf
-            .blocks
-            .iter()
-            .find(|b| external_stitch(&acf, &reg, &b.id))
-            .expect("an External Stitch")
-            .id
-            .clone();
-        assert!(!external_stitch(&acf, &reg, "stitch.workspace.search.cli"));
+        assert_eq!(s.policy_of(&search), "stub");
+        let map = s.policy_map();
+        assert_eq!(
+            resolve(
+                &map,
+                "stitch.cli.workspace",
+                "sys.cli",
+                "ep.workspace.search",
+                "pass"
+            ),
+            "stub"
+        );
+        assert_eq!(
+            resolve(
+                &map,
+                "stitch.cli.workspace",
+                "sys.cli",
+                "ep.workspace.discover",
+                "pass"
+            ),
+            "pass",
+            "the override is one Endpoint's; the direction keeps its own"
+        );
+        // A direction is named by its calling side, which must be one of the two Systems.
+        assert!(policy_blocks(
+            &acf,
+            &reg,
+            "session.store",
+            "stitch.cli.workspace@sys.core",
+            "block",
+            None
+        )
+        .unwrap_err()
+        .contains("not one of"));
+        // A direction into an External System stays real: only `pass` may be set on it.
+        let ext = crate::direction_key("stitch.external.workspace", "sys.workspace");
+        assert!(external_direction(&acf, &reg, &ext));
+        assert!(!external_direction(&acf, &reg, &search));
         let err = policy_blocks(&acf, &reg, "session.store", &ext, "block", None).unwrap_err();
         assert!(err.contains("stay real"), "{err}");
         assert!(policy_blocks(&acf, &reg, "session.store", &ext, "pass", None).is_ok());
@@ -323,12 +419,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             again.links["policies"],
-            ["session.store.policy.stitch.workspace.search.cli"]
+            ["session.store.policy.stitch.cli.workspace.from.sys.cli.ep.workspace.search"]
         );
         assert!(s.plan(&acf, &reg).islands[0]
             .inbound
             .iter()
-            .any(|c| c.block == "stitch.workspace.search.cli"));
+            .any(|c| c.block == "stitch.cli.workspace" && c.consumer == "sys.cli"));
     }
 
     #[test]
@@ -339,7 +435,7 @@ mod tests {
             &reg,
             "s",
             None,
-            &["stitch.isolate.plan.ui".into()],
+            &["stitch.isolate.ui".into()],
             Mode::Together,
             &[]
         )

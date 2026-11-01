@@ -6,25 +6,93 @@
       "title": "Session",
       "description": "A reproducible isolated verification campaign: the Systems selected, how they become islands, the policy on each boundary Stitch, and the suites to run.",
       "fields": [
-        { "name": "mode", "type": "string", "description": "together (one island, the default) | separately (one island per selected System)" },
-        { "name": "suites", "type": "stringList", "description": "tests | fuzz | faults | proofs | zap" },
-        { "name": "summary", "type": "string" }
+        {
+          "name": "mode",
+          "type": "string",
+          "description": "together (one island, the default) | separately (one island per selected System)"
+        },
+        {
+          "name": "suites",
+          "type": "stringList",
+          "description": "tests | fuzz | faults | proofs | zap"
+        },
+        {
+          "name": "summary",
+          "type": "string"
+        }
       ],
       "links": [
-        { "label": "selects", "kind": "reference", "targets": ["architecture.system", "architecture.group"], "role": "back", "delete": "back" },
-        { "label": "policies", "kind": "child", "targets": ["testing.stitch-policy"], "role": "forward", "delete": "owned" }
+        {
+          "label": "selects",
+          "kind": "reference",
+          "targets": [
+            "architecture.system",
+            "architecture.group"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "policies",
+          "kind": "child",
+          "targets": [
+            "testing.stitch-policy"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        }
       ]
     },
     {
       "id": "stitch-policy",
       "title": "Stitch policy",
-      "description": "What happens at one boundary Stitch during a session's runs. Stitches without a policy pass.",
+      "description": "What happens when one System calls another through a Stitch during a session's runs: the Stitch, the calling System (`from`), and optionally one Endpoint it overrides. Directions without a policy pass.",
       "fields": [
-        { "name": "policy", "type": "string", "required": true, "description": "pass | stub | block | fault" },
-        { "name": "fault", "type": "string", "description": "For policy fault: error | panic | delay:<ms>, optionally @<rate> (default @0.5)" }
+        {
+          "name": "policy",
+          "type": "string",
+          "required": true,
+          "description": "pass | stub | block | fault"
+        },
+        {
+          "name": "fault",
+          "type": "string",
+          "description": "For policy fault: error | panic | delay:<ms>, optionally @<rate> (default @0.5)"
+        }
       ],
       "links": [
-        { "label": "stitch", "kind": "reference", "targets": ["architecture.stitch"], "role": "back", "delete": "back", "cardinality": "one", "required": true }
+        {
+          "label": "stitch",
+          "kind": "reference",
+          "targets": [
+            "architecture.stitch"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true
+        },
+        {
+          "label": "from",
+          "kind": "reference",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true
+        },
+        {
+          "label": "endpoint",
+          "kind": "reference",
+          "targets": [
+            "architecture.endpoint"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one"
+        }
       ]
     }
   ]

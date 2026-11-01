@@ -1,7 +1,7 @@
 {
   "id": "workspace.write-is-transactional",
   "category": "safety",
-  "constrains": ["sys.workspace", "stitch.workspace.write-file.editor", "stitch.workspace.write-file.cli", "stitch.workspace.delete-file.editor"],
+  "constrains": ["sys.workspace", "ep.workspace.write-file", "ep.workspace.write-file-2", "ep.workspace.delete-file"],
   "statement": "A write or delete either produces exactly one new revision whose tree differs from its parent only at the named path, or leaves the store unchanged; a write based on a stale revision of that path is rejected with `conflict`.",
   "scenarios": ["concurrent agent writes to one file", "crash mid-transaction", "stale base revision"],
   "verification": [

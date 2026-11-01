@@ -135,7 +135,7 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                     (Some(d), Some(cam)) => {
                         let activity = s.activity_view(Instant::now());
                         let stale = s.stale_nodes();
-                        let blocked = s.blocked_stitches();
+                        let blocked = s.blocked_keys();
                         let hl = Highlight {
                             selected: d.selected.as_deref(),
                             multi: &d.selection,

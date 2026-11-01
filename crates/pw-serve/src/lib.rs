@@ -45,7 +45,7 @@ pub const ROUTES: &[Route] = &[
         path: "/api/workspace",
         summary: "The Work Space: roots with roles and whether each exists.",
         params: &[],
-        stitches: &["stitch.workspace.load.serve"],
+        stitches: &["stitch.serve.workspace@sys.serve#ep.workspace.workspace"],
     },
     Route {
         path: "/api/search",
@@ -56,16 +56,16 @@ pub const ROUTES: &[Route] = &[
             ("root", false, "Comma-separated root ids"),
             ("max", false, "Maximum hits (default 200, at most 1000)"),
         ],
-        stitches: &["stitch.workspace.search.serve"],
+        stitches: &["stitch.serve.workspace@sys.serve#ep.workspace.search"],
     },
     Route {
         path: "/api/check",
         summary: "Validate the architecture ACF and its code membership.",
         params: &[],
         stitches: &[
-            "stitch.core.validate-document.serve",
-            "stitch.workspace.list-files.serve",
-            "stitch.isolate.membership.serve",
+            "stitch.core.serve@sys.serve#ep.core.validate",
+            "stitch.serve.workspace@sys.serve#ep.workspace.list-files",
+            "stitch.isolate.serve@sys.serve#ep.isolate.membership",
         ],
     },
     Route {
@@ -75,7 +75,7 @@ pub const ROUTES: &[Route] = &[
             ("select", true, "Comma-separated block ids"),
             ("mode", false, "together (default) or separately"),
         ],
-        stitches: &["stitch.isolate.plan.serve"],
+        stitches: &["stitch.isolate.serve@sys.serve#ep.isolate.plan"],
     },
     Route {
         path: "/api/blocks",
@@ -189,7 +189,7 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
             body: serde_json::to_vec(&openapi()).unwrap_or_default(),
         },
         "/api/workspace" => {
-            fault("stitch.workspace.load.serve")?;
+            fault("stitch.serve.workspace@sys.serve#ep.workspace.workspace")?;
             ok(
                 json!({ "name": state.ws.name, "roots": state.ws.roots, "violations": state.ws.problems }),
             )
@@ -218,14 +218,14 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
                     .map_err(|_| error(400, "max must be a number"))?;
                 q.max_hits = n.min(1000);
             }
-            fault("stitch.workspace.search.serve")?;
+            fault("stitch.serve.workspace@sys.serve#ep.workspace.search")?;
             ok(json!(pw_store::search::search(&state.ws, &q)))
         }
         "/api/check" => {
-            fault("stitch.core.validate-document.serve")?;
+            fault("stitch.core.serve@sys.serve#ep.core.validate")?;
             let mut violations = state.loaded.diagnostics.clone();
             violations.extend(state.acf.validate(&state.loaded.registry));
-            fault("stitch.workspace.list-files.serve")?;
+            fault("stitch.serve.workspace@sys.serve#ep.workspace.list-files")?;
             let (files, truncated) = pw_store::search::list_files(
                 &state.ws,
                 Some(Role::Primary),
@@ -238,7 +238,7 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
                     abs: f.abs,
                 })
                 .collect();
-            fault("stitch.isolate.membership.serve")?;
+            fault("stitch.isolate.serve@sys.serve#ep.isolate.membership")?;
             let m = pw_isolate::code::membership(
                 &state.acf,
                 &state.loaded.registry,
@@ -262,7 +262,7 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
                 Some(m) => pw_isolate::Mode::parse(m)
                     .ok_or_else(|| error(400, "mode must be together or separately"))?,
             };
-            fault("stitch.isolate.plan.serve")?;
+            fault("stitch.isolate.serve@sys.serve#ep.isolate.plan")?;
             ok(json!(pw_isolate::plan(
                 &state.acf,
                 &state.loaded.registry,

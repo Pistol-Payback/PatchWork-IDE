@@ -546,14 +546,39 @@ pub fn frame(
     let mut labels = Vec::new();
     let rim = |i: usize| radius_of(&scene.nodes[i], cam);
     let index = |id: &str| scene.nodes.iter().position(|n| n.id == id);
+    // What an edge stands for in highlight sets: its Stitch directions (`<stitch>@<caller>`,
+    // ADR 0013) when it draws crossings, else its blocks.
+    let ids_of = |e: &crate::scene::SceneEdge| -> Vec<String> {
+        if e.keys.is_empty() {
+            e.blocks.clone()
+        } else {
+            e.keys.clone()
+        }
+    };
+    // The same Stitches drawn both ways between two nodes (a two-way Stitch): one line, no
+    // direction.
+    let mirror = |e: &crate::scene::SceneEdge| {
+        scene.edges.iter().position(|o| {
+            o.from == e.to && o.to == e.from && o.link == e.link && o.blocks == e.blocks
+        })
+    };
     for (k, e) in scene.edges.iter().enumerate() {
         let (Some(a), Some(b)) = (index(&e.from), index(&e.to)) else {
             continue;
         };
+        let mirrored = mirror(e);
+        if mirrored.is_some_and(|m| m < k) {
+            continue;
+        }
+        let mut ids = ids_of(e);
+        if let Some(m) = mirrored {
+            ids.extend(ids_of(&scene.edges[m]));
+        }
         let selected = hl.selected.is_some_and(|s| e.blocks.iter().any(|x| x == s));
-        let hovered = hl.hovered == Some(&Hit::Edge(k));
+        let hovered = hl.hovered == Some(&Hit::Edge(k))
+            || mirrored.is_some_and(|m| hl.hovered == Some(&Hit::Edge(m)));
         let crossing =
-            |set: &std::collections::HashSet<String>| e.blocks.iter().any(|x| set.contains(x));
+            |set: &std::collections::HashSet<String>| ids.iter().any(|x| set.contains(x));
         let (outbound, inbound) = hl.island.map_or((false, false), |i| {
             (crossing(&i.outbound), crossing(&i.inbound))
         });
@@ -563,18 +588,24 @@ pub fn frame(
         // A blocked Stitch is red wherever it is drawn. Otherwise selection and hover are
         // cream, and for the selected System: calls it receives green, calls it makes orange,
         // calls both ways with a neighbour cream — arrowheads flowing the same way.
-        let blocked = hl
-            .blocked
-            .is_some_and(|b| e.blocks.iter().any(|x| b.contains(x)));
-        let reverse_crossing = scene.edges.iter().any(|o| {
-            o.from == e.to
-                && o.to == e.from
-                && hl.island.is_some_and(|i| {
-                    o.blocks
-                        .iter()
-                        .any(|x| i.inbound.contains(x) || i.outbound.contains(x))
-                })
+        // Red when every direction it draws is blocked; partly blocked (some direction, or one
+        // Endpoint in one) keeps its colour and gets a red arrowhead.
+        let (blocked, part_blocked) = hl.blocked.map_or((false, false), |set| {
+            let hit =
+                |k: &String| set.contains(k) || set.iter().any(|x| x.starts_with(&format!("{k}#")));
+            let full = !ids.is_empty() && ids.iter().all(|k| set.contains(k));
+            (full, !full && ids.iter().any(hit))
         });
+        let reverse_crossing = mirrored.is_some_and(|_| inbound && outbound)
+            || scene.edges.iter().any(|o| {
+                o.from == e.to
+                    && o.to == e.from
+                    && hl.island.is_some_and(|i| {
+                        ids_of(o)
+                            .iter()
+                            .any(|x| i.inbound.contains(x) || i.outbound.contains(x))
+                    })
+            });
         let color = if blocked {
             RED
         } else if selected {
@@ -668,10 +699,11 @@ pub fn frame(
         // Direction flow, caller → owner: on the hovered or selected edge, and on the selected
         // System's island boundary (inbound green, outbound red) — unless Stitches run both
         // ways between the two nodes: then there is no one direction to show.
-        let two_way = scene
-            .edges
-            .iter()
-            .any(|o| o.from == e.to && o.to == e.from && o.link == e.link);
+        let two_way = mirrored.is_some()
+            || scene
+                .edges
+                .iter()
+                .any(|o| o.from == e.to && o.to == e.from && o.link == e.link);
         if (selected || hovered || inbound || outbound) && !two_way {
             prims.extend(flow(
                 sp,
@@ -692,13 +724,20 @@ pub fn frame(
                 y: p.y + (q.y - p.y) * t,
             }
         };
-        // The end arrowhead is as strong as its edge (a faint edge gets a faint tip).
-        prims.push(Prim::arrow(
-            along(rim(b) + 4.0 + 9.0),
-            along(rim(b) + 4.0),
-            4.5,
-            arrow_shade(color, (color[3] * 1.6).min(1.0)),
-        ));
+        // The end arrowhead is as strong as its edge (a faint edge gets a faint tip); red when
+        // the edge is partly blocked. A two-way Stitch has no end to point at.
+        if mirrored.is_none() || part_blocked {
+            prims.push(Prim::arrow(
+                along(rim(b) + 4.0 + 9.0),
+                along(rim(b) + 4.0),
+                4.5,
+                if part_blocked {
+                    RED
+                } else {
+                    arrow_shade(color, (color[3] * 1.6).min(1.0))
+                },
+            ));
+        }
     }
     for (i, n) in scene.nodes.iter().enumerate() {
         let p = positions[i];
@@ -951,6 +990,7 @@ mod tests {
                 from: "a".into(),
                 to: "b".into(),
                 blocks: vec!["s1".into(), "s2".into()],
+                keys: vec![],
                 link: None,
             }],
         };
@@ -1056,6 +1096,7 @@ mod tests {
             from: "b".into(),
             to: "a".into(),
             blocks: vec!["s3".into()],
+            keys: vec![],
             link: None,
         });
         assert!(chevrons(&both, &at(0.0)).is_empty());
@@ -1449,8 +1490,9 @@ mod tests {
             tip.color[..3] != palette::GREEN[..3] && tip.color[0] > palette::GREEN[0],
             "arrowheads are a lighter shade than their line"
         );
-        // Blocked Stitches are red, even on the selected System's boundary.
-        let blocked: std::collections::HashSet<String> = ["s2".to_owned()].into();
+        // Blocked Stitches are red, even on the selected System's boundary — when everything
+        // the line carries is blocked; partly blocked keeps its colour with a red arrowhead.
+        let blocked: std::collections::HashSet<String> = ["s1".to_owned(), "s2".to_owned()].into();
         let hl = Highlight {
             island: Some(&island),
             blocked: Some(&blocked),
@@ -1458,12 +1500,26 @@ mod tests {
         };
         let (prims, _) = frame(&s, &pos, cam, &hl);
         assert_eq!(prims[0].color, palette::RED, "a blocked Stitch is red");
+        let part: std::collections::HashSet<String> = ["s2".to_owned()].into();
+        let hl = Highlight {
+            island: Some(&island),
+            blocked: Some(&part),
+            ..Highlight::default()
+        };
+        let (prims, _) = frame(&s, &pos, cam, &hl);
+        assert_eq!(
+            prims[0].color,
+            palette::GREEN,
+            "partly blocked keeps its colour"
+        );
+        assert!(prims.iter().any(|p| p.kind == 3 && p.color == palette::RED));
         // Calls both ways with a neighbour: cream, not the selected node's own cream.
         let mut both = s.clone();
         both.edges.push(crate::scene::SceneEdge {
             from: "b".into(),
             to: "a".into(),
             blocks: vec!["s3".into()],
+            keys: vec![],
             link: None,
         });
         let island2 = IslandView {

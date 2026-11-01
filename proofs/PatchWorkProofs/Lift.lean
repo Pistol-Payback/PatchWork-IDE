@@ -79,14 +79,14 @@ theorem lift_in_island (g : SystemGraph) (vis : SystemId → Bool) :
 
 /-- **liftStitch**: a Stitch whose owner and caller lift to the same visible node is internal to
     that node's island, so hiding it at this level hides no boundary crossing. -/
-theorem liftStitch_hidden (g : SystemGraph) (vis : SystemId → Bool) (n : Nat) (s : Stitch)
+theorem liftStitch_hidden (g : SystemGraph) (vis : SystemId → Bool) (n : Nat) (s : Crossing)
     (v : SystemId) (ho : lift g vis n s.owner = some v) (hc : lift g vis n s.caller = some v) :
     side (inIsland g (fun z => z == v) n) s = .internal := by
   rw [side_internal_iff]
   exact ⟨lift_in_island g vis n s.owner v ho, lift_in_island g vis n s.caller v hc⟩
 
 /-- A drawn edge joins visible nodes: both lifted ends are visible. -/
-theorem liftStitch_drawn (g : SystemGraph) (vis : SystemId → Bool) (n : Nat) (s : Stitch)
+theorem liftStitch_drawn (g : SystemGraph) (vis : SystemId → Bool) (n : Nat) (s : Crossing)
     (v w : SystemId) (ho : lift g vis n s.owner = some v) (hc : lift g vis n s.caller = some w) :
     vis v = true ∧ vis w = true :=
   ⟨lift_visible g vis n s.owner v ho, lift_visible g vis n s.caller w hc⟩

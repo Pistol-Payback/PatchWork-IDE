@@ -349,9 +349,9 @@ impl Session {
         s
     }
 
-    /// The Code section for a block naming a `symbol` (e.g. a Stitch): its definition in the
-    /// owner's code and its mentions in the caller's code (View Definition).
-    fn code_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
+    /// The Code section for a block naming a `symbol` (an Endpoint): its definition in its
+    /// owner's code and its mentions in `caller`'s code (View Definition).
+    fn code_html(&self, acf: &ConceptFile, id: &str, caller: Option<&str>) -> Option<String> {
         use pw_isolate::code::SymbolStatus;
         let b = acf.blocks.iter().find(|b| b.id == id)?;
         let symbol = b.fields.get("symbol")?.as_str()?;
@@ -370,10 +370,8 @@ impl Session {
             Some(SymbolStatus::Missing) => ("missing", None),
             _ => ("unknown", None),
         };
-        let ends = reg.endpoints(&b.ty);
-        let end = |label: &str| b.links.get(label).and_then(|t| t.first()).cloned();
-        let owner = ends.and_then(|(p, _)| end(&p.label));
-        let caller = ends.and_then(|(_, c)| end(&c.label));
+        let owner = self.owner_of(acf, id);
+        let caller = caller.map(str::to_owned);
         let name = |x: &Option<String>| {
             x.as_deref().map(|i| {
                 acf.blocks
@@ -420,18 +418,28 @@ impl Session {
         ))
     }
 
-    /// The Calls tab for a Stitch: this one, its siblings in the same direction, and the
-    /// Stitches going back between the same two Systems.
-    fn calls_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
-        let this = self.code_html(acf, id)?;
+    /// The System that owns item `id` (an Endpoint): a crossing side holding it through a
+    /// forward link.
+    fn owner_of(&self, acf: &ConceptFile, id: &str) -> Option<String> {
         let reg = &self.loaded.registry;
-        let ends = |b: &pw_core::acf::Block| {
-            let (p, c) = reg.endpoints(&b.ty)?;
-            let end = |l: &str| b.links.get(l).and_then(|t| t.first()).cloned();
-            Some((end(&p.label)?, end(&c.label)?))
-        };
+        acf.blocks
+            .iter()
+            .find(|b| {
+                reg.is_crossing_side(&b.ty)
+                    && b.links.iter().any(|(label, ts)| {
+                        reg.link(&b.ty, label)
+                            .is_some_and(|l| l.role == pw_core::registry::Role::Forward)
+                            && ts.iter().any(|t| t == id)
+                    })
+            })
+            .map(|b| b.id.clone())
+    }
+
+    /// The Calls tab (ADR 0013). For a Stitch: each direction between its two Systems with the
+    /// Endpoints it uses. For an Endpoint: each Stitch direction that reaches it.
+    fn calls_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
+        let reg = &self.loaded.registry;
         let b = acf.blocks.iter().find(|b| b.id == id)?;
-        let (owner, caller) = ends(b)?;
         let name = |i: &str| {
             acf.blocks
                 .iter()
@@ -439,26 +447,42 @@ impl Session {
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
-        let entry = |b: &pw_core::acf::Block| pw_ui::code_nav::CallEntry {
-            id: b.id.clone(),
-            name: pw_ui::label(b).to_owned(),
-            code: self.code_html(acf, &b.id).unwrap_or_default(),
+        let entry = |e: &str, caller: &str| pw_ui::code_nav::CallEntry {
+            id: e.to_owned(),
+            name: name(e),
+            code: self.code_html(acf, e, Some(caller)).unwrap_or_default(),
         };
-        let (mut same, mut reverse) = (vec![], vec![]);
-        for o in acf.blocks.iter().filter(|o| o.id != id) {
-            match ends(o) {
-                Some((ow, ca)) if ow == owner && ca == caller => same.push(entry(o)),
-                Some((ow, ca)) if ow == caller && ca == owner => reverse.push(entry(o)),
-                _ => {}
-            }
+        let dirs = pw_isolate::crossings(acf, reg);
+        let directions: Vec<pw_ui::code_nav::Direction> = if reg.crossing(&b.ty).is_some() {
+            let sides = pw_isolate::sides(reg, b)?;
+            [(&sides[0], &sides[1]), (&sides[1], &sides[0])]
+                .into_iter()
+                .map(|(from, to)| pw_ui::code_nav::Direction {
+                    from: name(from),
+                    to: name(to),
+                    entries: dirs
+                        .iter()
+                        .filter(|(s, p, c, _)| s == id && p == to && c == from)
+                        .flat_map(|(_, _, _, via)| via.iter().map(|e| entry(e, from)))
+                        .collect(),
+                })
+                .collect()
+        } else if b.fields.contains_key("symbol") {
+            dirs.iter()
+                .filter(|(_, _, _, via)| via.iter().any(|e| e == id))
+                .map(|(_, p, c, _)| pw_ui::code_nav::Direction {
+                    from: name(c),
+                    to: name(p),
+                    entries: vec![entry(id, c)],
+                })
+                .collect()
+        } else {
+            return None;
+        };
+        if directions.is_empty() {
+            return self.code_html(acf, id, None);
         }
-        Some(pw_ui::code_nav::calls_tab(
-            &this,
-            &name(&caller),
-            &name(&owner),
-            &same,
-            &reverse,
-        ))
+        Some(pw_ui::code_nav::calls_tab(&directions))
     }
 
     /// View Definition: open `path` (a code tab, or the render window for an ACF), jump to
@@ -542,12 +566,13 @@ impl Session {
         };
     }
 
-    /// Stitches blocked for isolated testing (their edges are red; session runs compile a
-    /// failing stand-in in their place and set aside the tests that reach it).
-    pub fn blocked_stitches(&self) -> HashSet<String> {
+    /// Policy keys blocked for isolated testing — Stitch directions (`<stitch>@<caller>`) and
+    /// single Endpoints in them (`…#<endpoint>`). Their edges are red; session runs compile a
+    /// failing stand-in in their place and set aside the tests that reach it.
+    pub fn blocked_keys(&self) -> HashSet<String> {
         let ext = |s: &str| {
             self.doc.as_ref().is_some_and(|d| {
-                pw_isolate::session::external_stitch(&d.acf, &self.loaded.registry, s)
+                pw_isolate::session::external_direction(&d.acf, &self.loaded.registry, s)
             })
         };
         self.draft_policies
@@ -557,34 +582,69 @@ impl Session {
             .collect()
     }
 
-    /// Block Details for a selected Stitch: whether it is blocked for isolated testing, and the
-    /// control that toggles it (the session's `block` policy on that Stitch).
+    /// Block Details for a selected Stitch or Endpoint: per direction it is used in (`A → B`),
+    /// whether that is blocked for isolated testing, and the control that toggles it — the
+    /// session's `block` policy on the direction (a Stitch) or on that one Endpoint in it.
     fn testing_html(&self, acf: &ConceptFile, id: &str) -> String {
-        let is_stitch = acf
-            .blocks
-            .iter()
-            .any(|b| b.id == id && self.loaded.registry.endpoints(&b.ty).is_some());
-        if !is_stitch {
+        let reg = &self.loaded.registry;
+        let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
+            return String::new();
+        };
+        let is_stitch = reg.crossing(&b.ty).is_some();
+        let name = |i: &str| {
+            acf.blocks
+                .iter()
+                .find(|b| b.id == i)
+                .map_or(i, pw_ui::label)
+                .to_owned()
+        };
+        // (key, from, to) per direction this block takes part in.
+        let rows: Vec<(String, String, String)> = pw_isolate::crossings(acf, reg)
+            .into_iter()
+            .filter_map(|(s, p, c, via)| {
+                if is_stitch && s == id {
+                    Some((pw_isolate::direction_key(&s, &c), c, p))
+                } else if !is_stitch && via.iter().any(|e| e == id) {
+                    Some((pw_isolate::item_key(&s, &c, id), c, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if rows.is_empty() {
             return String::new();
         }
-        if pw_isolate::session::external_stitch(acf, &self.loaded.registry, id) {
-            return r#"<div class="sec stitch-testing"><div class="sec-h">Isolated testing</div><div class="rel-row"><span class="end">External: isolated builds keep external packages real, so this Stitch always calls the real code and cannot be blocked or stubbed.</span></div></div>"#.to_owned();
+        let mut body = String::new();
+        for (key, from, to) in rows {
+            let dir = format!("{} → {}", name(&from), name(&to));
+            if pw_isolate::session::external_direction(acf, reg, &key) {
+                body.push_str(&format!(
+                    r#"<div class="rel-row"><span class="end"><b>{}</b> · External: isolated builds keep external packages real, so this always calls the real code and cannot be blocked or stubbed.</span></div>"#,
+                    pw_ui::esc(&dir)
+                ));
+                continue;
+            }
+            let blocked = self.draft_policies.get(&key).is_some_and(|p| p == "block");
+            body.push_str(&format!(
+                r#"<div class="rel-row stitch-testing{}"><span class="end"><b>{}</b> · {}</span><button class="btn{}" {}>{} {}</button></div>"#,
+                if blocked { " blocked" } else { "" },
+                pw_ui::esc(&dir),
+                if blocked {
+                    "Blocked: isolated builds compile a stand-in that fails at once instead of the real code, and set aside the tests that reach it."
+                } else {
+                    "Live: isolated builds call the real code (or a stub, by the session's policy)."
+                },
+                if blocked { "" } else { " danger" },
+                cmd(
+                    "iso_policy",
+                    json!({ "stitch": key, "policy": if blocked { "pass" } else { "block" } })
+                ),
+                if blocked { "Unblock" } else { "Block" },
+                pw_ui::esc(&dir),
+            ));
         }
-        let blocked = self.draft_policies.get(id).is_some_and(|p| p == "block");
         format!(
-            r#"<div class="sec stitch-testing{}"><div class="sec-h">Isolated testing</div><div class="rel-row"><span class="end">{}</span></div><div class="rel-row"><button class="btn{}" {}>{}</button></div></div>"#,
-            if blocked { " blocked" } else { "" },
-            if blocked {
-                "Blocked: isolated builds compile a stand-in that fails at once instead of the real code, and set aside the tests that reach it. Run the session from the Isolation panel."
-            } else {
-                "Live: isolated builds call the real code (or a stub, by the session's policy)."
-            },
-            if blocked { "" } else { " danger" },
-            cmd(
-                "iso_policy",
-                json!({ "stitch": id, "policy": if blocked { "pass" } else { "block" } })
-            ),
-            if blocked { "Unblock" } else { "Block" },
+            r#"<div class="sec stitch-testing"><div class="sec-h">Isolated testing</div>{body}</div>"#
         )
     }
 
@@ -1198,12 +1258,10 @@ impl Session {
             return Patch::new();
         }
         d.selected = Some(id.to_owned());
-        // A Stitch opens on its Calls (its functions in code).
-        if d.acf
-            .blocks
-            .iter()
-            .any(|b| b.id == id && b.fields.contains_key("symbol"))
-        {
+        // A Stitch or an Endpoint opens on its Calls (its functions in code).
+        if d.acf.blocks.iter().any(|b| {
+            b.id == id && (b.fields.contains_key("symbol") || reg.crossing(&b.ty).is_some())
+        }) {
             self.details_tab = Tab::Calls;
         }
         if additive {
@@ -1251,9 +1309,8 @@ impl Session {
             let mut v = pw_render::view::IslandView::default();
             for i in &p.islands {
                 v.members.extend(i.members.iter().cloned());
-                v.inbound.extend(i.inbound.iter().map(|c| c.block.clone()));
-                v.outbound
-                    .extend(i.outbound.iter().map(|c| c.block.clone()));
+                v.inbound.extend(i.inbound.iter().map(|c| c.key()));
+                v.outbound.extend(i.outbound.iter().map(|c| c.key()));
             }
             v
         });
@@ -1266,10 +1323,10 @@ impl Session {
         }
         if policy != "pass"
             && self.doc.as_ref().is_some_and(|d| {
-                pw_isolate::session::external_stitch(&d.acf, &self.loaded.registry, stitch)
+                pw_isolate::session::external_direction(&d.acf, &self.loaded.registry, stitch)
             })
         {
-            return Err(pw_isolate::session::EXTERNAL_STAYS_REAL.replace("{stitch}", stitch));
+            return Err(pw_isolate::session::EXTERNAL_STAYS_REAL.replace("{key}", stitch));
         }
         self.draft_policies
             .insert(stitch.to_owned(), policy.to_owned());
@@ -1295,7 +1352,7 @@ impl Session {
         self.draft_policies = s
             .policies
             .iter()
-            .map(|p| (p.stitch.clone(), p.policy.clone()))
+            .map(|p| (p.key(), p.policy.clone()))
             .collect();
         self.iso_mode = s.mode;
         let suites: Vec<pw_run::Suite> = s
@@ -2573,7 +2630,8 @@ mod tests {
         let root = s.roots[0].clone();
         s.open(&root.join("architecture/patchwork.acf")).unwrap();
         s.enter("sys.patchwork");
-        let p = s.select("stitch.isolate.plan.cli");
+        // A Stitch opens on its Calls: the Endpoints the CLI uses of Isolation's.
+        let p = s.select("stitch.cli.isolate");
         let details = &p["details"];
         assert!(details.contains("View Definition"), "{details}");
         assert!(details.contains("crates/pw-isolate/src/lib.rs:"));
@@ -2595,11 +2653,10 @@ mod tests {
         let p = s.open_location(&def, Some(12));
         assert_eq!(s.code_tabs.len(), 1);
         assert!(p["@editor"].contains(r#""line":12"#));
-        // A planned Stitch has no definition to view (its built siblings in the same direction,
-        // listed after it, do).
-        let p = s.select("stitch.index.query.cli");
-        let this = p["details"].split("more in this direction").next().unwrap();
-        assert!(this.contains("Planned") && !this.contains("View Definition"));
+        // A planned Endpoint has no definition to view, wherever it is called from.
+        let p = s.select("ep.index.query");
+        assert_eq!(s.details_tab, Tab::Calls);
+        assert!(p["details"].contains("Planned") && !p["details"].contains("View Definition"));
     }
 
     #[test]
@@ -2690,37 +2747,49 @@ mod tests {
         let mut s = session();
         let root = s.roots[0].clone();
         s.open(&root.join("architecture/patchwork.acf")).unwrap();
-        // Selecting a Stitch opens its Calls: this direction, siblings, the way back.
-        let p = s.select("stitch.workspace.search.cli");
+        // Selecting a Stitch opens its Calls: each direction with the Endpoints it uses.
+        let p = s.select("stitch.cli.workspace");
         assert_eq!(s.details_tab, Tab::Calls);
         let d = &p["details"];
         assert!(d.contains(r#"details-tab active" data-cmd="details_tab" data-args="{&quot;tab&quot;:&quot;calls&quot;}"#), "{d}");
-        assert!(d.contains("CLI → Workspace Store") && d.contains("more in this direction"));
+        assert!(d.contains("CLI → Workspace Store") && d.contains(" Endpoints<"));
         assert!(
-            d.contains("Stitch_LoadWorkspace")
-                && d.contains("No Stitch declared from Workspace Store back to CLI.")
+            d.contains("LoadWorkspace")
+                && d.contains("Workspace Store uses no Endpoint of CLI through this Stitch.")
         );
         // A System has no Calls tab; the panel falls back to Details.
         let p = s.select("sys.cli");
         assert!(!p["details"].contains(">Calls<"));
 
-        // A two-way boundary: add a Stitch from the Workspace Store back to the CLI.
+        // A two-way boundary: the same Stitch also references an Endpoint the CLI owns.
         let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
-        let back = r#"{"id": "stitch.cli.callback.workspace", "type": "architecture.stitch", "name": "Stitch_Callback", "fields": {"symbol": "main"}, "links": {"owner": ["sys.cli"], "caller": ["sys.workspace"]}},
-    {"id": "stitch.workspace.load.cli""#;
-        let two_way = text.replacen(r#"{"id": "stitch.workspace.load.cli""#, back, 1);
+        let mut acf: ConceptFile = serde_json::from_str(&text).unwrap();
+        acf.blocks.push(
+            serde_json::from_value(serde_json::json!({ "id": "ep.cli.callback", "type": "architecture.endpoint", "name": "Callback", "fields": { "symbol": "main" } })).unwrap(),
+        );
+        for (owner, label) in [
+            ("sys.cli", "endpoints"),
+            ("stitch.cli.workspace", "endpoints"),
+        ] {
+            let b = acf.blocks.iter_mut().find(|b| b.id == owner).unwrap();
+            b.links
+                .entry(label.into())
+                .or_default()
+                .push("ep.cli.callback".into());
+        }
+        let two_way = serde_json::to_string_pretty(&acf).unwrap();
         let dir = std::env::temp_dir().join(format!("pw-desktop-calls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("two-way.acf");
         std::fs::write(&path, two_way).unwrap();
         s.open(&path).unwrap();
-        let p = s.select("stitch.workspace.search.cli");
+        let p = s.select("stitch.cli.workspace");
         let d = &p["details"];
         assert!(
-            d.contains("Workspace Store → CLI") && d.contains("Stitch_Callback"),
+            d.contains("Workspace Store → CLI") && d.contains("Callback"),
             "{d}"
         );
-        assert!(!d.contains("No Stitch declared from"));
+        assert!(!d.contains("uses no Endpoint of"));
         // The way back links to the CLI's `main` definition.
         assert!(d.contains("apps/cli/src/main.rs:"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2755,7 +2824,7 @@ mod tests {
             findings: vec![pw_run::Finding {
                 suite: pw_run::Suite::Fuzz,
                 system: "sys.isolate".into(),
-                stitch: Some("stitch.isolate.glob.fuzz".into()),
+                stitch: Some("stitch.fuzz.isolate".into()),
                 severity: pw_run::Severity::Error,
                 title: "Hang in fuzz target `isolate.glob`".into(),
                 detail: "one execution ran longer than 2000 ms".into(),
@@ -2850,10 +2919,10 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("29 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("13 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
-            view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")
+            view.members.contains("sys.index") && view.inbound.contains("stitch.cli.index@sys.cli")
         );
 
         let p = s.set_iso_mode(pw_isolate::Mode::Separately);
@@ -2891,9 +2960,10 @@ mod tests {
         s.open(&path).unwrap();
         s.set_left(LeftPanel::Isolation);
         s.select("sys.workspace");
-        let p = s.set_policy("stitch.workspace.search.cli", "stub").unwrap();
+        let search = pw_isolate::item_key("stitch.cli.workspace", "sys.cli", "ep.workspace.search");
+        let p = s.set_policy(&search, "stub").unwrap();
         assert!(p["left"].contains("Sessions") && p["left"].contains("Save session"));
-        assert!(s.set_policy("stitch.workspace.search.cli", "nope").is_err());
+        assert!(s.set_policy(&search, "nope").is_err());
 
         assert_eq!(s.save_session().unwrap(), "session.workspace");
         let after = std::fs::read_to_string(&path).unwrap();
@@ -2911,9 +2981,8 @@ mod tests {
         assert!(s.active_session.is_none() && s.draft_policies.is_empty());
         let p = s.load_session(Some("session.workspace"));
         assert_eq!(s.doc.as_ref().unwrap().selection, ["sys.workspace"]);
-        assert_eq!(s.draft_policies["stitch.workspace.search.cli"], "stub");
+        assert_eq!(s.draft_policies[&search], "stub");
         assert!(p["left"].contains("Session <code>session.workspace</code>"));
-        assert!(p["left"].contains(r#"seg active" title="stub""#));
         // Saving again updates the same session; a new id is only for a new session.
         assert_eq!(s.save_session().unwrap(), "session.workspace");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3034,12 +3103,12 @@ mod tests {
             m,
             vec![
                 touch("sys.isolate", "item"),
-                touch("stitch.isolate.plan.cli", "boundary"),
+                touch("stitch.cli.isolate", "boundary"),
                 touch("", "unowned"),
             ],
             (
                 [("sys.cli".to_owned(), 1)].into(),
-                [("stitch.isolate.plan.cli".to_owned(), 1)].into(),
+                [("stitch.cli.isolate".to_owned(), 1)].into(),
             ),
         );
         assert!(
@@ -3054,12 +3123,12 @@ mod tests {
         ));
         assert!(!v.nodes.contains_key("grp.model"));
         assert!(matches!(
-            v.blocks.get("stitch.isolate.plan.cli"),
+            v.blocks.get("stitch.cli.isolate"),
             Some((_, Pulse::Boundary))
         ));
         // The blast radius: CLI could be affected (it lives in Desktop & Agents here).
         assert!(v.reach_nodes.contains_key("grp.surfaces"));
-        assert!(v.reach_blocks.contains_key("stitch.isolate.plan.cli"));
+        assert!(v.reach_blocks.contains_key("stitch.cli.isolate"));
         // Long after, nothing glows.
         let later = std::time::Instant::now() + std::time::Duration::from_secs(600);
         assert!(s.activity_view(later).nodes.is_empty());
@@ -3183,49 +3252,42 @@ mod tests {
         let mut s = session();
         let path = s.roots[0].join("architecture/patchwork.acf");
         s.open(&path).unwrap();
-        // A Stitch opens on its Calls; its actions are in Details.
-        s.select("stitch.index.rust-facts.isolate");
+        // A Stitch opens on its Calls; its actions are in Details, one per direction: "block
+        // Isolation from calling the Indexer".
+        s.select("stitch.index.isolate");
         let p = s.set_details_tab(Tab::Details);
-        assert!(p["details"].contains("Isolated testing") && p["details"].contains(">Block<"));
-        let p = s
-            .set_policy("stitch.index.rust-facts.isolate", "block")
-            .unwrap();
-        assert!(p["details"].contains(">Unblock<") && p["details"].contains("stand-in"));
-        assert!(s
-            .blocked_stitches()
-            .contains("stitch.index.rust-facts.isolate"));
-        s.set_policy("stitch.index.rust-facts.isolate", "pass")
-            .unwrap();
-        assert!(s.blocked_stitches().is_empty());
+        assert!(
+            p["details"].contains("Isolated testing")
+                && p["details"].contains(">Block Isolation → Code Graph Indexer<"),
+            "{}",
+            p["details"]
+        );
+        let key = pw_isolate::direction_key("stitch.index.isolate", "sys.isolate");
+        let p = s.set_policy(&key, "block").unwrap();
+        assert!(
+            p["details"].contains(">Unblock Isolation → Code Graph Indexer<")
+                && p["details"].contains("stand-in")
+        );
+        assert!(s.blocked_keys().contains(&key));
+        s.set_policy(&key, "pass").unwrap();
+        assert!(s.blocked_keys().is_empty());
+        // An Endpoint can be blocked on its own, within one direction.
+        s.select("ep.index.rust-facts");
+        let p = s.set_details_tab(Tab::Details);
+        assert!(p["details"].contains(">Block Isolation → Code Graph Indexer<"));
         // Systems have no such control.
         assert!(!s.select("sys.core")["details"].contains("Isolated testing"));
-        // A Stitch to an External System stays real: a note, no button, and no block.
-        let ext = s
-            .doc
-            .as_ref()
-            .unwrap()
-            .acf
-            .blocks
-            .iter()
-            .find(|b| {
-                pw_isolate::session::external_stitch(
-                    &s.doc.as_ref().unwrap().acf,
-                    &s.loaded.registry,
-                    &b.id,
-                )
-            })
-            .expect("an External Stitch")
-            .id
-            .clone();
-        s.select(&ext);
+        // A direction into an External System stays real: a note, no button, and no block.
+        let ext = pw_isolate::direction_key("stitch.external.workspace", "sys.workspace");
+        s.select("stitch.external.workspace");
         let p = s.set_details_tab(Tab::Details);
         assert!(
             p["details"].contains("External: isolated builds keep")
-                && !p["details"].contains(">Block<")
+                && !p["details"].contains(">Block ")
         );
         assert!(s.set_policy(&ext, "block").is_err());
         assert!(s.set_policy(&ext, "pass").is_ok());
-        assert!(s.blocked_stitches().is_empty());
+        assert!(s.blocked_keys().is_empty());
     }
 
     #[test]
@@ -3414,17 +3476,19 @@ mod tests {
         s.select("sys.cli");
         let p = s.set_details_tab(Tab::Connections);
         assert!(
-            p["details"].contains(">Caller of<") && p["details"].contains("Stitch_ProjectScene")
+            p["details"].contains(">Systems of<") && p["details"].contains("CLI ↔ Render Core"),
+            "{}",
+            p["details"]
         );
         assert!(
-            !p["details"].contains(">Stitches<"),
+            !p["details"].contains(">Stitches</button>"),
             "no separate related tab"
         );
 
         // Selecting a Stitch reveals it in the tree and shows it in Details.
-        let p = s.select("stitch.render.scene.cli");
+        let p = s.select("stitch.cli.render");
         assert!(p["tree"].contains(r#"tree-row selected"#));
-        assert!(p["details"].contains("Stitch_ProjectScene"));
+        assert!(p["details"].contains("ProjectScene"));
         assert!(
             !p["details"].contains("&quot;related&quot;"),
             "Stitches have no related tab"
@@ -3433,13 +3497,14 @@ mod tests {
             p["details"].contains("View Definition"),
             "a Stitch opens on its Calls"
         );
-        // Its ends are single slots in Details.
-        let p = s.set_details_tab(Tab::Details);
-        assert!(p["details"].contains(">Slots<") && p["details"].contains(">Owner<"));
+        // Its two Systems and its Endpoints are in Connections.
+        let p = s.set_details_tab(Tab::Connections);
+        assert!(p["details"].contains(">Systems<") && p["details"].contains(">Endpoints<"));
 
         // Tree search narrows to matching blocks.
-        let p = s.tree_search("type:stitch name:projectscene");
-        assert_eq!(p["tree"].matches("tree-row").count(), 2);
+        // (Two callers once meant two call-level Stitches; now it is one Endpoint.)
+        let p = s.tree_search("type:endpoint name:projectscene");
+        assert_eq!(p["tree"].matches("tree-row").count(), 1);
         s.tree_search("");
 
         // Picking a deeper System from the tree navigates the graph to its level.

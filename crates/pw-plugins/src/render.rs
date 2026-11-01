@@ -84,8 +84,9 @@ pub enum NodeShape {
     Hidden,
 }
 
-/// An edge drawn either for each block of a type (`from`/`to` are its single-target links,
-/// e.g. a Stitch from `caller` to `owner`) or for each target of a link on a node type.
+/// An edge drawn for each block of a type (`from`/`to` are its single-target links), for each
+/// target of a link on a node type, or for each direction of a crossing type (ADR 0013: a
+/// Stitch, from the System that calls to the System whose Endpoints it calls).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum EdgeRule {
@@ -98,6 +99,10 @@ pub enum EdgeRule {
     Link {
         source: String,
         link: String,
+    },
+    Crossing {
+        #[serde(rename = "type")]
+        ty: String,
     },
 }
 
@@ -149,7 +154,7 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
     types.extend(p.nodes.iter().map(|n| n.ty.as_str()));
     for e in &p.edges {
         types.push(match e {
-            EdgeRule::Block { ty, .. } => ty,
+            EdgeRule::Block { ty, .. } | EdgeRule::Crossing { ty } => ty,
             EdgeRule::Link { source, .. } => source,
         });
     }
@@ -222,6 +227,14 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                     err(
                         "renderer.link-declared",
                         format!("`{source}` has no link `{label}`"),
+                    );
+                }
+            }
+            EdgeRule::Crossing { ty } if !unknown.contains(ty.as_str()) => {
+                if reg.crossing(ty).is_none() {
+                    err(
+                        "renderer.edge-crossing",
+                        format!("`{ty}` declares no `sides` and `via` crossing links"),
                     );
                 }
             }

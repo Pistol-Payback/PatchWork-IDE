@@ -9,8 +9,8 @@ Rules: `docs/contracts/evidence.md` (impact reports), `docs/verification.md`.
 
 ## By hand (when the language pack has no facts)
 
-1. `patchwork links <system>` for the System you are changing. Every **owned** Stitch whose
-   symbol you touch reaches its `caller` System.
+1. `patchwork links <system>` for the System you are changing. Every **Endpoint** whose symbol
+   you touch reaches the Systems on the other side of the Stitches that reference it.
 2. Repeat for each caller System (depth ≤ 3) to build the potential reach by hand.
 3. Read the `contracts` on those Stitches — they set criticality, not call frequency.
 4. Search callers with grep for symbols inside your System.

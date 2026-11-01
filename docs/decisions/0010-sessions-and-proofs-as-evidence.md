@@ -16,9 +16,10 @@ the Lean proofs named by contracts were never run as part of a run.
 
 1. **Sessions are ACF blocks** of the default `patchwork-testing` plugin: a `testing.session`
    (`mode`, `suites`, `summary`; `selects` → Systems; owns `policies`) and one
-   `testing.stitch-policy` per boundary Stitch whose policy was set (`policy`
-   pass / stub / block / fault, optional `fault` spec; `stitch` → the Stitch; a Stitch to an
-   External System only takes `pass`, since isolated builds keep external packages real). Sessions are
+   `testing.stitch-policy` per boundary direction whose policy was set (`policy`
+   pass / stub / block / fault, optional `fault` spec; `stitch` → the Stitch, `from` → the
+   calling System, optional `endpoint` → one Endpoint it overrides, ADR 0013; a direction into
+   an External System only takes `pass`, since isolated builds keep external packages real). Sessions are
    read by shape — a block with a `selects` link — so a plugin may extend these types;
    creating them uses the default ids after checking the registry knows them.
 2. **Line-preserving ACF edits** (`pw_core::edit`): block upsert and removal keep every other

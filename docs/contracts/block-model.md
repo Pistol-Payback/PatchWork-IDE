@@ -39,9 +39,9 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 
 ```json
 { "namespace": "architecture",
-  "types": [{ "id": "stitch", "title": "Stitch", "extends": "core.abstract",
-    "fields": [{ "name": "signature", "type": "string" }],
-    "links": [{ "label": "owner", "kind": "stitch", "targets": ["architecture.system"],
+  "types": [{ "id": "endpoint", "title": "Endpoint", "extends": "core.abstract",
+    "fields": [{ "name": "symbol", "type": "string" }],
+    "links": [{ "label": "implementation", "kind": "reference", "targets": ["core.abstract"],
                 "role": "back", "delete": "back", "cardinality": "one" }] }] }
 ```
 
@@ -53,11 +53,15 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   `targets` (a target may be any subtype); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
   `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
-- `distinctLinks`: groups of `one` links whose targets must differ on a block (a Stitch's
-  `owner` and `caller`). Inherited.
-- `endpoint: "provider" | "consumer"` on a `one` link marks the block as a **crossing** (a
-  Stitch: owner = provider, caller = consumer). Isolation classifies crossings against an island
-  (ADR 0005). A type with endpoints declares exactly one of each.
+- `distinctLinks`: groups of `one` links whose targets must differ on a block (e.g. a
+  plugin's `from` and `to`). Inherited.
+- `crossing: "sides" | "via"` on a `many` link marks the block as a **crossing** (ADR 0013: a
+  Stitch's two Systems and the Endpoints it references). Each `via` item is owned, through a
+  forward link, by one side — its provider — and the other side is its consumer; each side
+  whose items are referenced is one direction. Isolation classifies directions against an island
+  (ADR 0005). A crossing type declares exactly one of each. ACF rules: `block.crossing-two-sides`
+  (exactly two different sides), `block.crossing-via-owned`, `block.crossing-unique` (one
+  crossing of a type per pair).
 - Packs may reference other packs' types in any order; the registry resolves them as a set.
 
 ### Pack rules (`patchwork plugins`)
@@ -74,7 +78,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |
 | `link.has-targets` | Every link names at least one target type. |
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
-| `link.endpoint-single`, `type.endpoints-paired` | Endpoint links have cardinality `one`; a crossing type has one provider and one consumer. |
+| `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.

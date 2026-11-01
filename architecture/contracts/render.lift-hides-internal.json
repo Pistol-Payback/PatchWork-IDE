@@ -3,8 +3,8 @@
   "category": "structure",
   "constrains": [
     "sys.render",
-    "stitch.render.scene.ui-graph",
-    "stitch.render.scene.cli"
+    "ep.render.project",
+    "ep.render.project"
   ],
   "statement": "At any level of the render window, a Stitch whose owner and caller lift to the same visible node is internal to that node's island, so hiding it hides no boundary crossing; every drawn edge joins visible nodes.",
   "verification": [

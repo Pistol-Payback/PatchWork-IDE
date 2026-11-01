@@ -89,18 +89,21 @@ pub struct LinkDecl {
     /// Every block of the type must set this link to at least one target.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
-    /// Marks a crossing: the block connects a `provider` (what it is defined by) and a
-    /// `consumer` (what uses it), e.g. a Stitch's owner and caller. Isolation classifies such
-    /// blocks against an island (ADR 0005). Requires cardinality `one`.
+    /// Marks a crossing (ADR 0013): a block that connects two blocks (`sides`, e.g. a Stitch's
+    /// two Systems) through items they own (`via`, e.g. its Endpoints). Each `via` item is owned
+    /// by one side, its provider; the other side is its consumer. Isolation classifies each
+    /// direction against an island (ADR 0005).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<EndpointRole>,
+    pub crossing: Option<CrossingRole>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum EndpointRole {
-    Provider,
-    Consumer,
+pub enum CrossingRole {
+    /// The two blocks the crossing connects (cardinality `many`; a block names exactly two).
+    Sides,
+    /// The items the crossing goes through, each owned by one of the sides.
+    Via,
 }
 
 /// Forward links build the tree; back links are navigational only.
@@ -258,19 +261,20 @@ impl Registry {
         self.links(id).into_iter().find(|l| l.label == label)
     }
 
-    /// The `(provider, consumer)` endpoint links of `id`, if its type is a crossing.
-    pub fn endpoints(&self, id: &str) -> Option<(&LinkDecl, &LinkDecl)> {
+    /// The `(sides, via)` links of `id`, if its type is a crossing.
+    pub fn crossing(&self, id: &str) -> Option<(&LinkDecl, &LinkDecl)> {
         let links = self.links(id);
-        let role = |r: EndpointRole| links.iter().copied().find(|l| l.endpoint == Some(r));
-        Some((role(EndpointRole::Provider)?, role(EndpointRole::Consumer)?))
+        let role = |r: CrossingRole| links.iter().copied().find(|l| l.crossing == Some(r));
+        Some((role(CrossingRole::Sides)?, role(CrossingRole::Via)?))
     }
 
-    /// Whether blocks of type `id` can be the end of some crossing type (a System can; a file
+    /// Whether blocks of type `id` can be a side of some crossing type (a System can; a file
     /// usually cannot). Isolation only roots islands at such blocks.
-    pub fn is_endpoint_target(&self, id: &str) -> bool {
+    pub fn is_crossing_side(&self, id: &str) -> bool {
         self.types().any(|t| {
             self.links(&t.id).iter().any(|l| {
-                l.endpoint.is_some() && l.targets.iter().any(|target| self.is_a(id, target))
+                l.crossing == Some(CrossingRole::Sides)
+                    && l.targets.iter().any(|target| self.is_a(id, target))
             })
         })
     }
@@ -436,35 +440,35 @@ impl Registry {
                 ));
             }
         }
-        let endpoint_links: Vec<&LinkDecl> = self
+        let crossing_links: Vec<&LinkDecl> = self
             .links(id)
             .into_iter()
-            .filter(|l| l.endpoint.is_some())
+            .filter(|l| l.crossing.is_some())
             .collect();
-        for l in &endpoint_links {
-            if l.cardinality != Cardinality::One {
+        for l in &crossing_links {
+            if l.cardinality != Cardinality::Many {
                 d.push(diag(
-                    "link.endpoint-single",
+                    "link.crossing-many",
                     plugin,
                     format!(
-                        "`{id}.{}` is an endpoint and must have cardinality `one`",
+                        "`{id}.{}` is a crossing link and must have cardinality `many`",
                         l.label
                     ),
                 ));
             }
         }
-        if !endpoint_links.is_empty() {
+        if !crossing_links.is_empty() {
             let count = |r| {
-                endpoint_links
+                crossing_links
                     .iter()
-                    .filter(|l| l.endpoint == Some(r))
+                    .filter(|l| l.crossing == Some(r))
                     .count()
             };
-            if count(EndpointRole::Provider) != 1 || count(EndpointRole::Consumer) != 1 {
+            if count(CrossingRole::Sides) != 1 || count(CrossingRole::Via) != 1 {
                 d.push(diag(
-                    "type.endpoints-paired",
+                    "type.crossing-paired",
                     plugin,
-                    format!("`{id}` must declare exactly one provider and one consumer endpoint"),
+                    format!("`{id}` must declare exactly one `sides` and one `via` crossing link"),
                 ));
             }
         }
@@ -546,32 +550,30 @@ mod tests {
     }
 
     #[test]
-    fn endpoints_must_be_single_and_paired() {
+    fn crossing_links_must_be_many_and_paired() {
         let p = pack(
             r#"{"namespace":"e","types":[
                 {"id":"s","title":"S"},
                 {"id":"x","title":"X","links":[
-                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","endpoint":"provider"}]},
-                {"id":"y","title":"Y","links":[
-                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"provider"},
-                  {"label":"c","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"consumer"}]}]}"#,
+                  {"label":"s","kind":"side","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","crossing":"sides"}]}]}"#,
         );
         let (_, diags) = Registry::build([("p".into(), p)]);
         let rules: Vec<_> = diags.iter().map(|d| d.rule).collect();
-        assert_eq!(rules, ["link.endpoint-single", "type.endpoints-paired"]);
+        assert_eq!(rules, ["link.crossing-many", "type.crossing-paired"]);
 
         let ok = pack(
             r#"{"namespace":"e","types":[
                 {"id":"s","title":"S"},
+                {"id":"i","title":"I"},
                 {"id":"y","title":"Y","links":[
-                  {"label":"p","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"provider"},
-                  {"label":"c","kind":"endpoint","targets":["e.s"],"role":"back","delete":"back","cardinality":"one","endpoint":"consumer"}]}]}"#,
+                  {"label":"s","kind":"side","targets":["e.s"],"role":"back","delete":"back","crossing":"sides"},
+                  {"label":"v","kind":"reference","targets":["e.i"],"role":"back","delete":"back","crossing":"via"}]}]}"#,
         );
         let (reg, diags) = Registry::build([("p".into(), ok)]);
         assert!(diags.is_empty(), "{diags:?}");
-        let (p, c) = reg.endpoints("e.y").unwrap();
-        assert_eq!((p.label.as_str(), c.label.as_str()), ("p", "c"));
-        assert!(reg.is_endpoint_target("e.s") && !reg.is_endpoint_target("e.y"));
+        let (s, v) = reg.crossing("e.y").unwrap();
+        assert_eq!((s.label.as_str(), v.label.as_str()), ("s", "v"));
+        assert!(reg.is_crossing_side("e.s") && !reg.is_crossing_side("e.y"));
     }
 
     #[test]

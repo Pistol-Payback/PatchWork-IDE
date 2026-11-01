@@ -82,7 +82,63 @@ impl ConceptFile {
             check_link_constraints(reg, b, &mut d);
         }
         check_ownership(reg, self, &mut d);
+        check_crossings(reg, self, &mut d);
         d
+    }
+}
+
+/// Crossings (ADR 0013): `block.crossing-two-sides` (a crossing joins exactly two different
+/// blocks), `block.crossing-via-owned` (each item it goes through is owned, through a forward
+/// link, by one of its two sides) and `block.crossing-unique` (one crossing of a type per pair).
+fn check_crossings(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
+    let by_id: HashMap<&str, &Block> = doc.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let owns = |side: &str, item: &str| {
+        by_id.get(side).is_some_and(|s| {
+            s.links.iter().any(|(label, ts)| {
+                reg.link(&s.ty, label)
+                    .is_some_and(|l| l.role == Role::Forward)
+                    && ts.iter().any(|t| t == item)
+            })
+        })
+    };
+    let mut pairs: HashMap<(&str, [&str; 2]), &str> = HashMap::new();
+    for b in &doc.blocks {
+        let Some((sides, via)) = reg.crossing(&b.ty) else {
+            continue;
+        };
+        let mut ends: Vec<&str> = b
+            .links
+            .get(&sides.label)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let [x, y] = ends[..] else {
+            d.push(diag(
+                "block.crossing-two-sides",
+                &b.id,
+                format!("`{}` must name exactly two different blocks", sides.label),
+            ));
+            continue;
+        };
+        if let Some(prev) = pairs.insert((b.ty.as_str(), [x, y]), &b.id) {
+            d.push(diag(
+                "block.crossing-unique",
+                &b.id,
+                format!("`{prev}` already joins `{x}` and `{y}`"),
+            ));
+        }
+        for item in b.links.get(&via.label).into_iter().flatten() {
+            if !owns(x, item) && !owns(y, item) {
+                d.push(diag(
+                    "block.crossing-via-owned",
+                    &b.id,
+                    format!("`{item}` is owned by neither `{x}` nor `{y}`"),
+                ));
+            }
+        }
     }
 }
 
@@ -345,6 +401,53 @@ mod tests {
                 {"id":"s","type":"a.st","links":{"owner":["x"],"caller":["x"]}}]}"#,
         );
         assert_eq!(same, ["block.links-distinct"]);
+    }
+
+    #[test]
+    fn crossings_join_two_sides_through_items_they_own_once_per_pair() {
+        let pack: crate::registry::BlockPack = serde_json::from_str(
+            r#"{"namespace":"a","types":[
+                {"id":"ep","title":"E"},
+                {"id":"sys","title":"S","links":[
+                  {"label":"endpoints","kind":"child","targets":["a.ep"],"role":"forward","delete":"owned"}]},
+                {"id":"st","title":"T","links":[
+                  {"label":"systems","kind":"side","targets":["a.sys"],"role":"back","delete":"back","required":true,"crossing":"sides"},
+                  {"label":"endpoints","kind":"reference","targets":["a.ep"],"role":"back","delete":"back","crossing":"via"}]}]}"#,
+        )
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let rules = |blocks: &str| -> Vec<&'static str> {
+            doc(&format!(
+                r#"{{"schemaVersion":1,"blocks":[
+                {{"id":"x","type":"a.sys","links":{{"endpoints":["ex"]}}}},{{"id":"ex","type":"a.ep"}},
+                {{"id":"y","type":"a.sys","links":{{"endpoints":["ey"]}}}},{{"id":"ey","type":"a.ep"}},
+                {{"id":"z","type":"a.sys","links":{{"endpoints":["ez"]}}}},{{"id":"ez","type":"a.ep"}},{blocks}]}}"#
+            ))
+            .validate(&reg)
+            .into_iter()
+            .map(|d| d.rule)
+            .collect()
+        };
+        let ok = rules(
+            r#"{"id":"s","type":"a.st","links":{"systems":["x","y"],"endpoints":["ex","ey"]}}"#,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        assert_eq!(
+            rules(r#"{"id":"s","type":"a.st","links":{"systems":["x","x"]}}"#),
+            ["block.crossing-two-sides"]
+        );
+        assert_eq!(
+            rules(r#"{"id":"s","type":"a.st","links":{"systems":["x","y"],"endpoints":["ez"]}}"#),
+            ["block.crossing-via-owned"]
+        );
+        assert_eq!(
+            rules(
+                r#"{"id":"s","type":"a.st","links":{"systems":["x","y"]}},
+                   {"id":"t","type":"a.st","links":{"systems":["y","x"]}}"#
+            ),
+            ["block.crossing-unique"]
+        );
     }
 
     #[test]

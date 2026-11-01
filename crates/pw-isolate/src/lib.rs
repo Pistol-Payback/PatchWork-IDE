@@ -1,7 +1,9 @@
 //! Isolation (ADR 0005, `docs/design/isolated-verification.md`): an **island** is a selection
-//! closed under containment; every **crossing** (a block whose type declares a `provider` and a
-//! `consumer` endpoint link — a Stitch's owner and caller) is classified against it as inbound
-//! (an entry point), outbound (a dependency), internal or external.
+//! closed under containment; every **crossing** is classified against it as inbound (an entry
+//! point), outbound (a dependency), internal or external. A crossing is one direction of a
+//! block whose type declares `sides` and `via` links (ADR 0013: a Stitch's two Systems and the
+//! Endpoints it references): the items owned by one side (its provider) that the other side
+//! (its consumer) uses.
 //!
 //! Lean model: `proofs/PatchWorkProofs/Isolation.lean` (`classify`, `inIsland`, partition and
 //! duality theorems). Nothing here knows a concept type by name: endpoints and containment are
@@ -60,11 +62,35 @@ pub fn classify(provider_in: bool, consumer_in: bool) -> Side {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Crossing {
+    /// The crossing block (a Stitch).
     pub block: String,
     pub provider: String,
     pub consumer: String,
+    /// The items this direction goes through (the Stitch's Endpoints owned by the provider).
+    pub via: Vec<String>,
     pub side: Side,
 }
+
+impl Crossing {
+    /// The key a policy on this direction is stored under ([`direction_key`]).
+    pub fn key(&self) -> String {
+        direction_key(&self.block, &self.consumer)
+    }
+}
+
+/// The key of one direction of a crossing: `<stitch>@<calling System>`. Policies, blocked
+/// sets and runs use it; a per-item override is keyed by [`item_key`].
+pub fn direction_key(block: &str, consumer: &str) -> String {
+    format!("{block}@{consumer}")
+}
+
+/// The key of one item (Endpoint) within a direction: `<stitch>@<calling System>#<endpoint>`.
+pub fn item_key(block: &str, consumer: &str, item: &str) -> String {
+    format!("{block}@{consumer}#{item}")
+}
+
+/// One direction of a crossing: `(block, provider, consumer, via items)`.
+pub type Direction = (String, String, String, Vec<String>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -125,32 +151,70 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
     members
 }
 
-/// Every crossing in the ACF with its provider and consumer ids.
-pub(crate) fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<(String, String, String)> {
-    acf.blocks
-        .iter()
-        .filter_map(|b| {
-            let (p, c) = reg.endpoints(&b.ty)?;
-            let end = |label: &str| b.links.get(label).and_then(|t| t.first()).cloned();
-            Some((b.id.clone(), end(&p.label)?, end(&c.label)?))
-        })
-        .collect()
+/// The two sides of crossing block `b`, if it names exactly two (`block.crossing-two-sides`).
+pub fn sides(reg: &Registry, b: &Block) -> Option<[String; 2]> {
+    let (s, _) = reg.crossing(&b.ty)?;
+    match b.links.get(&s.label).map(Vec::as_slice) {
+        Some([x, y]) if x != y => Some([x.clone(), y.clone()]),
+        _ => None,
+    }
 }
 
-fn island_plan(
+/// Which of `sides` owns `item` through a forward link (`block.crossing-via-owned`).
+pub fn owning_side<'a>(
     acf: &ConceptFile,
     reg: &Registry,
-    roots: &[&str],
-    all: &[(String, String, String)],
-) -> IslandPlan {
+    sides: &'a [String; 2],
+    item: &str,
+) -> Option<&'a String> {
+    sides.iter().find(|s| {
+        acf.blocks.iter().any(|b| {
+            &b.id == *s
+                && b.links.iter().any(|(label, ts)| {
+                    reg.link(&b.ty, label)
+                        .is_some_and(|l| l.role == Role::Forward)
+                        && ts.iter().any(|t| t == item)
+                })
+        })
+    })
+}
+
+/// Every direction of every crossing: per crossing block, one direction for each side that
+/// owns items it references, from the other side to it. A crossing with no items yet has no
+/// direction (nothing to call).
+pub fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<Direction> {
+    let mut out = Vec::new();
+    for b in &acf.blocks {
+        let (Some((_, via)), Some(sides)) = (reg.crossing(&b.ty), sides(reg, b)) else {
+            continue;
+        };
+        for (i, provider) in sides.iter().enumerate() {
+            let items: Vec<String> = b
+                .links
+                .get(&via.label)
+                .into_iter()
+                .flatten()
+                .filter(|item| owning_side(acf, reg, &sides, item) == Some(provider))
+                .cloned()
+                .collect();
+            if !items.is_empty() {
+                out.push((b.id.clone(), provider.clone(), sides[1 - i].clone(), items));
+            }
+        }
+    }
+    out
+}
+
+fn island_plan(acf: &ConceptFile, reg: &Registry, roots: &[&str], all: &[Direction]) -> IslandPlan {
     let members = island(acf, reg, roots);
     let (mut inbound, mut outbound, mut internal, mut external) = (vec![], vec![], vec![], 0);
-    for (block, provider, consumer) in all {
+    for (block, provider, consumer, via) in all {
         let side = classify(members.contains(provider), members.contains(consumer));
         let c = Crossing {
             block: block.clone(),
             provider: provider.clone(),
             consumer: consumer.clone(),
+            via: via.clone(),
             side,
         };
         match side {
@@ -179,13 +243,13 @@ pub fn is_group(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
     let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
         return false;
     };
-    !reg.is_endpoint_target(&b.ty)
+    !reg.is_crossing_side(&b.ty)
         && island(acf, reg, &[id]).iter().any(|m| {
             m != id
                 && acf
                     .blocks
                     .iter()
-                    .any(|x| &x.id == m && reg.is_endpoint_target(&x.ty))
+                    .any(|x| &x.id == m && reg.is_crossing_side(&x.ty))
         })
 }
 
@@ -193,7 +257,7 @@ pub fn is_group(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
 pub fn can_root(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
     acf.blocks
         .iter()
-        .any(|b| b.id == id && reg.is_endpoint_target(&b.ty))
+        .any(|b| b.id == id && reg.is_crossing_side(&b.ty))
         || is_group(acf, reg, id)
 }
 
@@ -253,7 +317,7 @@ mod tests {
         let (acf, reg) = fixture("architecture/patchwork.acf");
         assert!(is_group(&acf, &reg, "grp.evidence") && can_root(&acf, &reg, "grp.evidence"));
         assert!(!is_group(&acf, &reg, "sys.core") && can_root(&acf, &reg, "sys.core"));
-        assert!(!can_root(&acf, &reg, "stitch.isolate.plan.cli"));
+        assert!(!can_root(&acf, &reg, "stitch.cli.isolate"));
         let p = plan(&acf, &reg, &["grp.evidence".into()], Mode::Together);
         assert!(p.ignored.is_empty());
         let members = &p.islands[0].members;
@@ -292,10 +356,13 @@ mod tests {
     fn owner_island_sees_an_entry_point_and_caller_island_a_dependency() {
         let (acf, reg) = fixture("examples/aws-shop.acf");
         let orders = plan(&acf, &reg, &["sys.orders".into()], Mode::Together);
-        assert_eq!(ids(&orders.islands[0].inbound), ["st.enqueue-order"]);
+        assert_eq!(ids(&orders.islands[0].inbound), ["st.fulfilment-orders"]);
         assert!(orders.islands[0].outbound.is_empty());
         let fulfilment = plan(&acf, &reg, &["sys.fulfilment".into()], Mode::Together);
-        assert_eq!(ids(&fulfilment.islands[0].outbound), ["st.enqueue-order"]);
+        assert_eq!(
+            ids(&fulfilment.islands[0].outbound),
+            ["st.fulfilment-orders"]
+        );
     }
 
     #[test]
@@ -304,11 +371,11 @@ mod tests {
         let sel = vec!["sys.orders".into(), "sys.fulfilment".into()];
         let t = plan(&acf, &reg, &sel, Mode::Together);
         assert_eq!(t.islands.len(), 1);
-        assert_eq!(ids(&t.islands[0].internal), ["st.enqueue-order"]);
+        assert_eq!(ids(&t.islands[0].internal), ["st.fulfilment-orders"]);
         let s = plan(&acf, &reg, &sel, Mode::Separately);
         assert_eq!(s.islands.len(), 2);
-        assert_eq!(ids(&s.islands[0].inbound), ["st.enqueue-order"]);
-        assert_eq!(ids(&s.islands[1].outbound), ["st.enqueue-order"]);
+        assert_eq!(ids(&s.islands[0].inbound), ["st.fulfilment-orders"]);
+        assert_eq!(ids(&s.islands[1].outbound), ["st.fulfilment-orders"]);
     }
 
     #[test]
@@ -327,7 +394,7 @@ mod tests {
             i.members.contains(&"sys.orders".to_owned())
                 && i.members.contains(&"sys.fulfilment".to_owned())
         );
-        assert_eq!(ids(&i.internal), ["st.enqueue-order"]);
+        assert_eq!(ids(&i.internal), ["st.fulfilment-orders"]);
         assert!(i.inbound.is_empty() && i.outbound.is_empty());
     }
 
@@ -351,12 +418,12 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            17,
-            "the Workspace Store owns seventeen Stitches, all called from outside"
+            7,
+            "seven Systems call the Workspace Store's Endpoints, each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),
-            ["stitch.ext.workspace"],
+            ["stitch.external.workspace"],
             "its only dependency is outside the Work Space"
         );
         // PatchWork as a whole depends only on external Systems.

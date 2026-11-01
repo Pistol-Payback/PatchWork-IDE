@@ -127,20 +127,22 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 
 ## Blocking a Stitch for isolated testing
 
-- Selecting a Stitch shows **Isolated testing** in Block Details with **Block** / **Unblock**: it
-  sets the Isolation panel session's `block` policy on that Stitch (saved with the session; Run
-  session saves first). Blocked Stitches are red in the render window wherever they are drawn.
-- In a session run's isolated build, a blocked Stitch's real code is not compiled into the
+- Selecting a Stitch shows **Isolated testing** in Block Details with one **Block A → B** /
+  **Unblock A → B** per direction it has (ADR 0013): "block A from calling B". It sets the
+  Isolation panel session's `block` policy on that direction (key `<stitch>@<A>`; saved with the
+  session; Run session saves first). Selecting an Endpoint offers the same per direction it is
+  used in, for that one Endpoint (key `…#<endpoint>`, overriding its direction's policy).
+- In a session run's isolated build of A, the blocked Endpoints of B are not compiled into the
   island: a stand-in fails at once, the rest of the package builds, and tests that reach it are
   set aside (reported as "Blocked Stitch reached"), not counted as failures.
-- Blocking is per caller: a Stitch has one caller, and an isolated build is made for one System
-  at a time from its own outbound Stitches, so blocking A → B leaves C → B (even to the same
-  function) untouched. A System in two groups draws its Stitches on both lifted edges; both
-  turn red because they are the same Stitch.
-- **Stitches to an External System** take no policy but `pass`: isolated builds keep external
-  packages real (E1), so Block Details shows a note instead of **Block**, the Isolation panel
-  shows "External: stays real" instead of the policy control, and setting another policy is
-  refused (`pw_isolate::session::external_stitch`, also enforced by `session policy`).
+- Blocking is per direction: an isolated build is made for one System at a time from its own
+  outbound directions, so blocking A → B leaves C → B (even to the same Endpoint) and B → A
+  untouched. A line is red when everything it carries is blocked, and has a red arrowhead when
+  only part is; a System in two groups draws its Stitches on both lifted lines.
+- **Directions into an External System** take no policy but `pass`: isolated builds keep
+  external packages real (E1), so Block Details shows a note instead of **Block**, the Isolation
+  panel shows "External: stays real" instead of the policy control, and setting another policy
+  is refused (`pw_isolate::session::external_direction`, also enforced by `session policy`).
 
 ## Groups (ADR 0011)
 
@@ -211,7 +213,8 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - **Block types**, **Render profiles** — as before.
 - **Isolation** (ADR 0005) — the island planned from the selection: a Together / Separately
   toggle, then per island its blocks and three sections — **Inbound · entry points**,
-  **Outbound · dependencies**, **Internal** — one Stitch per row with `caller → owner`.
+  **Outbound · dependencies**, **Internal** — one Stitch direction per row with `caller → owner`
+  (a two-way Stitch is two rows).
   Sessions (ADR 0010): the ACF's sessions at the top (click to load: selection, mode, suites,
   policies); a pass / stub / block / fault control on every inbound and outbound row; **Save
   session** (writes the session and its policies into the ACF, line-preserving) and **Run

@@ -62,6 +62,24 @@
       ],
       "type": "string"
     },
+    "CrossingRole": {
+      "oneOf": [
+        {
+          "description": "The two blocks the crossing connects (cardinality `many`; a block names exactly two).",
+          "enum": [
+            "sides"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The items the crossing goes through, each owned by one of the sides.",
+          "enum": [
+            "via"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "DeletePolicy": {
       "description": "`owned`: target is deleted with the source. `back`: only the link is dropped.",
       "enum": [
@@ -114,6 +132,17 @@
             }
           ],
           "default": "many"
+        },
+        "crossing": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CrossingRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Marks a crossing (ADR 0013): a block that connects two blocks (`sides`, e.g. a Stitch's two Systems) through items they own (`via`, e.g. its Endpoints). Each `via` item is owned by one side, its provider; the other side is its consumer. Isolation classifies each direction against an island (ADR 0005)."
         },
         "delete": {
           "$ref": "#/definitions/DeletePolicy"
