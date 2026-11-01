@@ -670,11 +670,13 @@ fn connections_tab(
     links: &LinkState,
 ) -> String {
     let gs = groups(acf, reg, b, related, "");
-    if gs.is_empty() {
+    if gs.iter().all(|g| g.ids.is_empty()) {
         return r#"<div class="panel-empty">This block has no links, and none point at it.</div>"#
             .into();
     }
+    // Empty groups are left out: nothing to open.
     gs.iter()
+        .filter(|g| !g.ids.is_empty())
         .map(|g| group_html(acf, reg, &b.id, g, links))
         .collect()
 }

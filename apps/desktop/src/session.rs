@@ -3590,7 +3590,8 @@ mod tests {
         // the CLI through them); a row opens to the functions used in its direction.
         let p = s.toggle_link("out:stitches:calling#stitch.cli.isolate");
         let d = &p["details"];
-        assert!(d.contains(">Calling<") && d.contains(">Callers<"), "{d}");
+        // Nothing calls the CLI, so its empty Callers group is not shown at all.
+        assert!(d.contains(">Calling<") && !d.contains(">Callers<"), "{d}");
         assert!(d.contains("inline-body"), "{d}");
         assert!(
             d.contains(r#"<button class="inline-name" title="stitch.cli.isolate""#)
@@ -3635,6 +3636,7 @@ mod tests {
         s.select("sys.isolate");
         let p = s.toggle_link("out:stitches:callers#stitch.cli.isolate");
         let d = &p["details"];
+        assert!(d.contains(">Callers<"), "{d}");
         assert!(
             d.contains(">CLI</button>") && d.contains("pw_isolate::plan"),
             "{d}"

@@ -335,7 +335,7 @@ search row is likewise its header):
   clicking it unblocks. Directions into an External System have no action.
   An **Endpoint** is drawn with one component wherever it is listed (a System's Endpoints, a
   Stitch's, Calling / Callers rows): its declaration — return type, name linking to its
-  definition, arguments. Empty links inherited from the built-in `core.*` types are hidden.
+  definition, arguments. Empty groups are not shown at all (no empty Callers, Members, …).
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
 - **Scripts** — PatchScript actions for the block's type (not yet).
