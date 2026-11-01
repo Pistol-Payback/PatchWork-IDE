@@ -447,6 +447,30 @@ impl Host {
             .collect()
     }
 
+    /// The render plugins registered for `path`'s type, best priority first (ties in
+    /// registration order). The text viewer (`*`) is always last.
+    pub fn views_for(&self, path: &Path) -> Vec<RenderPluginInfo> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let matches = |pattern: &str| {
+            let p = pattern.to_lowercase();
+            match p.strip_prefix('*') {
+                Some("") => true,
+                Some(suffix) => name.ends_with(suffix),
+                None => name == p,
+            }
+        };
+        let mut out: Vec<RenderPluginInfo> = self
+            .render_plugins()
+            .into_iter()
+            .filter(|r| r.files.iter().any(|f| matches(f)))
+            .collect();
+        out.sort_by_key(|r| std::cmp::Reverse(r.priority));
+        out
+    }
+
     /// The render plugin a profile names, made fresh.
     pub fn render_plugin(&self, id: &str) -> Option<Box<dyn pw_render::RenderPlugin>> {
         self.renderers

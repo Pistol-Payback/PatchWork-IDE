@@ -3,6 +3,7 @@
 
 pub mod block_graph;
 pub mod knowledge_graph;
+pub mod text;
 
 /// Ideal distance between connected nodes (`k` in Fruchterman–Reingold).
 pub(crate) const SPACING: f32 = 120.0;

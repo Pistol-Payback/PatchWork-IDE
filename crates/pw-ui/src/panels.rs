@@ -264,6 +264,70 @@ pub fn warnings_trigger(warnings: usize, errors: usize) -> String {
     )
 }
 
+/// The text viewer's right rail (ADR 0017: the view owns the slot): the file's facts — where
+/// it lives in the Work Space, the System whose code it is, its size — and the views
+/// registered for its type, the active one marked; another opens the file in that view.
+pub fn file_rail(f: &pw_render::FileFacts) -> String {
+    let row = |k: &str, v: String| {
+        format!(
+            r#"<div class="kv-row"><span class="kv-k">{}</span><span class="kv-v">{v}</span></div>"#,
+            esc(k)
+        )
+    };
+    let mut rows = String::new();
+    rows.push_str(&row(
+        "Path",
+        format!(
+            "<code>{}</code>",
+            esc(f.rel.as_deref().unwrap_or(&f.path.to_string_lossy()))
+        ),
+    ));
+    if let (Some(g), Some(r)) = (&f.group, &f.root) {
+        let ro = if f.read_only { " · read-only" } else { "" };
+        rows.push_str(&row("Work Space", format!("{} · {}{ro}", esc(g), esc(r))));
+    }
+    rows.push_str(&row(
+        "Code of",
+        match &f.owner {
+            Some((id, name)) => format!(
+                r#"<button class="link" {}><span class="link-name">{}</span><span class="link-type"> · System</span></button>"#,
+                cmd("select_block", json!({ "id": id })),
+                esc(name)
+            ),
+            None => r#"<span class="dim">No System owns it</span>"#.to_owned(),
+        },
+    ));
+    let size = match f.lines {
+        Some(n) => format!("{n} lines · {} bytes", f.bytes),
+        None => format!("{} bytes", f.bytes),
+    };
+    rows.push_str(&row("Size", size));
+    let views: String = f
+        .views
+        .iter()
+        .map(|(id, label)| {
+            if *id == f.active_view {
+                format!(
+                    r#"<span class="view-chip active" title="{}">{}</span>"#,
+                    esc(id),
+                    esc(label)
+                )
+            } else {
+                format!(
+                    r#"<button class="view-chip" title="Open in {} ({})" {}>{}</button>"#,
+                    esc(label),
+                    esc(id),
+                    cmd("open_with", json!({ "path": f.path, "view": id })),
+                    esc(label)
+                )
+            }
+        })
+        .collect();
+    format!(
+        r#"<div class="details"><div class="sec"><div class="sec-h">File</div>{rows}</div><div class="sec"><div class="sec-h">Views</div><div class="view-chips">{views}</div></div></div>"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

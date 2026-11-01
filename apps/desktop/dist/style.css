@@ -201,6 +201,18 @@ body[data-tab="workspace"] .tab-page { display: none; }
 .lane-body { flex: 1; display: flex; flex-direction: column; }
 .tree-pane { flex: 1.2; }
 .details-pane { flex: 1; border-top: 1px solid var(--hairline); }
+/* The right rail belongs to the active render plugin (ADR 0017): the ACF rail (Concept Tree
+   over Block Details), or the view's own (the text viewer's file facts). */
+.file-rail { flex: 1; display: none; }
+body[data-rail="file"] .file-rail { display: block; }
+body[data-rail="file"] :is(#tree-head, .tree-pane, .details-pane) { display: none; }
+.view-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px 8px; }
+.view-chip {
+  height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-white) 22%, transparent); background: transparent; color: var(--text-dim);
+}
+.view-chip:hover { color: var(--color-cream); background: var(--surface-raised); }
+.view-chip.active { border-color: var(--color-cream); color: var(--color-cream); cursor: default; display: inline-flex; align-items: center; }
 .search {
   width: 100%; height: 30px; padding: 0 10px; border-radius: 4px; color: var(--color-cream);
   background: var(--surface-dark); border: 1px solid color-mix(in srgb, var(--color-white) 14%, transparent);

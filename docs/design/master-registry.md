@@ -1,7 +1,8 @@
 # Design (accepted direction): the master registry
 
-- **Status:** accepted direction ([ADR 0017](../decisions/0017-master-registry.md)); **phase 1
-  built** (`crates/pw-host`, `patchwork functions` / `patchwork call`); later phases below.
+- **Status:** accepted direction ([ADR 0017](../decisions/0017-master-registry.md)); **phases 1
+  and 2 built** (`crates/pw-host`, `patchwork functions` / `patchwork call`; views by file type,
+  the render plugin core, the rail owned by the active view); later phases below.
 - **Date:** 2026-11-01
 - **Models:** NVSE (`J:\MSVC repos\NVSE`, `nvse/nvse/PluginAPI.h`: `NVSEPlugin_Query` /
   `NVSEPlugin_Load`, `NVSEInterface`, `RegisterTypedCommandVersion`, `QueryInterface`;
@@ -169,10 +170,18 @@ exception to the safe-Rust rule).
    `HOST_API = 1`); the built-in `core` and `patchwork-architecture` plugins register
    block-graph, knowledge-graph and eight read-only functions through it; render profiles are
    checked against registered render plugins; `patchwork functions` and `patchwork call`.
-2. **Render plugins by file type, with the render plugin core.** Render plugins register for
-   file types; the core pushes open/changed/input/selection and takes draw and rail calls; the
-   right rail becomes the active render plugin's; the text viewer is registered for every file
-   at the lowest priority; ACF views supply Concept Tree + Block Details.
+2. ✅ **Render plugins by file type, with the render plugin core.** `Host::views_for(path)`
+   returns the views registered for a file's type, best first; the text viewer (`text@1`, `*`,
+   lowest priority) is a real render plugin. `pw_render::RenderPlugin` gained `push` (the core
+   pushes `Open`, `Changed`, `Selection`, `Resize`, lane `Input`; a plugin may take a push) and
+   `rail` (`Rail::Acf` — Concept Tree + Block Details — `Rail::File`, or `Empty`); it calls the
+   core through `pw_render::RenderCore` (`select`, `open`, `request_redraw`, `set_status`,
+   `report`, `file_facts`), whose calls the desktop buffers and applies after the plugin returns
+   (no re-entry). The active view (the text viewer for a code tab, else the ACF's render plugin)
+   owns the right rail; opening a file goes through its views; the rail's **Views** chips open
+   it in another (`open_with`). Still in the core for now: drawing (the graph views' primitives
+   come from `pw_render::view`) and the default lane input handling, which runs when a view does
+   not take the input.
 3. **Native loading with admission.** The C-ABI loader, the whitelist and consent; block-graph
    and knowledge-graph move into their plugin folders in the plugins repository as libraries.
 4. **Script runtime.** PatchScript (Nif Script port) resolves calls through the registry;

@@ -295,6 +295,13 @@ Escape, Home/F, R while the lane has focus), which hit-tests and decides everyth
 the selection live in Block Details, not over the graph. The WASM build works the same way
 (canvas under a transparent DOM).
 
+**Views own the rail** (ADR 0017 phase 2): every file opens in the best view registered for its
+type — an ACF in its render plugin (through the profiles that admit it), anything else in the
+text viewer — and the right rail belongs to the active view. The ACF views show Concept Tree over
+Block Details; the text viewer shows the file's facts (path, Work Space group and root, the System
+whose code it is, size) and **Views**: chips for every view registered for the file's type, the
+active one marked, another opening the file in it.
+
 Its toolbar sits on top of it: **Back**, **Fit view**, and the render profile. Back (also
 Backspace) returns to the place before the last jump — the level and the selection — as a
 browser goes back: each selection that changes what is selected, each level change (Enter, a

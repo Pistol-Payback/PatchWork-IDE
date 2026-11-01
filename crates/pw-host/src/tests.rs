@@ -135,6 +135,7 @@ fn built_in_plugins_register_render_plugins_by_file_type_and_profiles_need_one()
     assert_eq!(
         renderers,
         [
+            ("text@1", "core".to_owned(), vec!["*"]),
             ("block-graph@1", "core".to_owned(), vec!["*.acf"]),
             (
                 "knowledge-graph@1",
@@ -146,6 +147,23 @@ fn built_in_plugins_register_render_plugins_by_file_type_and_profiles_need_one()
     assert_eq!(
         host.render_plugin("knowledge-graph@1").map(|p| p.id()),
         Some("knowledge-graph@1")
+    );
+    // Views by file type, best first; text for every file, last.
+    let views = |p: &str| -> Vec<&str> {
+        host.views_for(Path::new(p))
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    };
+    assert_eq!(
+        views("architecture/patchwork.acf"),
+        ["knowledge-graph@1", "block-graph@1", "text@1"]
+    );
+    assert_eq!(views("x/README.md"), ["text@1"]);
+    assert_eq!(
+        views("X.ACF")[0],
+        "knowledge-graph@1",
+        "file types ignore case"
     );
     // A host without the architecture plugin leaves its profile out.
     let mut bare = Host::default();

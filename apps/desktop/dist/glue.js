@@ -13,6 +13,8 @@ function apply(patch) {
   for (const [id, html] of Object.entries(patch || {})) {
     if (id === '@tab') { document.body.dataset.tab = html; continue; }
     if (id === '@center') { document.body.dataset.center = html; continue; }
+    // The active render plugin's rail (ADR 0017): the ACF rail, or its own.
+    if (id === '@rail') { document.body.dataset.rail = html; continue; }
     if (id === '@editor' || id === '@reveal') continue;
     // A context menu Rust built for a right-click (empty: close it).
     if (id === '@menu') { const m = JSON.parse(html); if (m.html) showMenu(m); else { closeMenu(); closeWarnings(); } continue; }

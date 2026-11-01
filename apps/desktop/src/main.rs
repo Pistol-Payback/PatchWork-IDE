@@ -458,7 +458,15 @@ fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64, dpr: Option<f64>) {
     with(&app, |s| {
         s.region = [0.0, 0.0, pw.max(0) as f32, ph.max(0) as f32];
         s.region_at = [px.max(0) as f32, py.max(0) as f32];
+        let lane = [s.region_at[0], s.region_at[1], s.region[2], s.region[3]];
+        s.push_view(session::ViewSlot::Graph, pw_render::Push::Resize { lane });
     });
+}
+
+/// Open a file in one of the views registered for its type (the rail's "Open with").
+#[tauri::command]
+fn open_with(app: Cmd, path: PathBuf, view: String) -> Out {
+    Ok(with(&app, |s| s.open_with(&path, &view)))
 }
 
 /// The nearest folder at or above `dir` holding a Work Space definition, else `dir`.
@@ -570,6 +578,7 @@ fn main() {
             details_tab,
             set_focus,
             go_back,
+            open_with,
             fit_view,
             set_profile,
             search_files,

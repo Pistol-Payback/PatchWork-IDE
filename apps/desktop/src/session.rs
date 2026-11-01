@@ -236,6 +236,14 @@ pub struct Session {
     pub plugin_dirs: Vec<PathBuf>,
     /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
     pub host: pw_host::Host,
+    /// The render plugin drawing the open ACF, and the text viewer for code tabs: the views
+    /// the render plugin core talks to (ADR 0017 §3). The active one owns the right rail.
+    pub graph_view: Option<Box<dyn pw_render::RenderPlugin>>,
+    pub text_view: Option<Box<dyn pw_render::RenderPlugin>>,
+    /// Problems render plugins reported (`RenderCore::report`), newest last, bounded.
+    pub view_problems: Vec<Diagnostic>,
+    /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
+    pushing: bool,
     pub loaded: Loaded,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
@@ -326,6 +334,54 @@ pub struct Session {
     pub last_reported: std::cell::RefCell<Option<String>>,
 }
 
+/// Which view the render plugin core is talking to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewSlot {
+    /// The render plugin drawing the open ACF.
+    Graph,
+    /// The text viewer showing the active code tab.
+    Text,
+}
+
+/// Problems render plugins may report and the session keeps.
+const MAX_VIEW_PROBLEMS: usize = 100;
+
+/// The render plugin core's side of a render plugin's calls (ADR 0017 §3): reads answer from
+/// the session; actions are buffered and applied after the plugin returns.
+struct ViewCore<'a> {
+    s: &'a Session,
+    calls: ViewCalls,
+}
+
+#[derive(Default)]
+struct ViewCalls {
+    select: Vec<String>,
+    open: Vec<PathBuf>,
+    status: Option<String>,
+    problems: Vec<Diagnostic>,
+}
+
+impl pw_render::RenderCore for ViewCore<'_> {
+    fn select(&mut self, id: &str) {
+        self.calls.select.push(id.to_owned());
+    }
+    fn open(&mut self, path: &Path) {
+        self.calls.open.push(path.to_path_buf());
+    }
+    fn request_redraw(&mut self) {
+        // The render thread draws every frame while the graph is shown.
+    }
+    fn set_status(&mut self, text: &str) {
+        self.calls.status = Some(text.to_owned());
+    }
+    fn report(&mut self, problem: Diagnostic) {
+        self.calls.problems.push(problem);
+    }
+    fn file_facts(&self, path: &Path) -> Option<pw_render::FileFacts> {
+        self.s.file_facts(path)
+    }
+}
+
 /// Problems that mean data in the ACF is not found in the Work Space: code a System names, a
 /// type no loaded plugin defines, a block a link names, a function an Endpoint names.
 const MISSING_RULES: &[&str] = &[
@@ -397,6 +453,10 @@ impl Session {
             ws,
             roots: roots.clone(),
             plugin_dirs,
+            text_view: host.render_plugin("text@1"),
+            graph_view: None,
+            view_problems: Vec::new(),
+            pushing: false,
             host,
             loaded,
             files,
@@ -943,11 +1003,18 @@ impl Session {
         self.active_code = None;
         let run = self.run.take();
         self.set_run(run);
+        self.graph_view = self
+            .profile()
+            .and_then(|p| self.host.render_plugin(&p.profile.plugin));
         self.reproject();
         self.replan();
         self.last_error = None;
         self.notice = None;
-        Ok(self.patch_all())
+        let mut p = self
+            .push_view(ViewSlot::Graph, pw_render::Push::Open { path })
+            .1;
+        p.extend(self.patch_all());
+        Ok(p)
     }
 
     /// Map the ACF's Systems onto the primary roots' files (the same check as `patchwork check`).
@@ -1008,6 +1075,7 @@ impl Session {
             .path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let path = d.path.clone();
         match serde_json::from_str::<ConceptFile>(&text) {
             Ok(acf) => {
                 self.adopt(acf);
@@ -1020,7 +1088,11 @@ impl Session {
                 ));
             }
         }
-        Some(self.patch_all())
+        let mut p = self
+            .push_view(ViewSlot::Graph, pw_render::Push::Changed { path: &path })
+            .1;
+        p.extend(self.patch_all());
+        Some(p)
     }
 
     /// Replace the open ACF in place: problems and code mapping are recomputed; selection, focus
@@ -1444,7 +1516,8 @@ impl Session {
                 d.selection.retain(|s| s != id);
                 d.selected = d.selection.last().cloned();
                 self.replan();
-                return self.patch_selection();
+                let p = self.patch_selection();
+                return self.push_selection(p);
             }
         }
         let Some(profile) = self.profile().cloned() else {
@@ -1487,7 +1560,8 @@ impl Session {
         }
         self.reproject();
         self.replan();
-        self.patch_selection()
+        let p = self.patch_selection();
+        self.push_selection(p)
     }
 
     /// Re-plan the isolation island(s) for the current selection.
@@ -1862,7 +1936,199 @@ impl Session {
         }
         self.reproject();
         self.replan();
-        self.patch_selection()
+        let p = self.patch_selection();
+        self.push_selection(p)
+    }
+
+    /// The view the user is looking at: the text viewer while a code tab is active, else the
+    /// open ACF's render plugin.
+    pub fn active_slot(&self) -> Option<ViewSlot> {
+        if self.active_code.is_some() {
+            Some(ViewSlot::Text)
+        } else if self.doc.is_some() {
+            Some(ViewSlot::Graph)
+        } else {
+            None
+        }
+    }
+
+    /// Push to a view (ADR 0017 §3). Returns whether it took the push (the core then does not
+    /// handle it itself) and the patch from applying what it asked the core to do.
+    pub fn push_view(&mut self, slot: ViewSlot, push: pw_render::Push) -> (bool, Patch) {
+        if self.pushing {
+            return (false, Patch::new());
+        }
+        let mut view = match slot {
+            ViewSlot::Graph => self.graph_view.take(),
+            ViewSlot::Text => self.text_view.take(),
+        };
+        let (taken, calls) = match view.as_mut() {
+            Some(v) => {
+                let mut core = ViewCore {
+                    s: self,
+                    calls: ViewCalls::default(),
+                };
+                let taken = v.push(&push, &mut core);
+                (taken, core.calls)
+            }
+            None => (false, ViewCalls::default()),
+        };
+        match slot {
+            ViewSlot::Graph => self.graph_view = view,
+            ViewSlot::Text => self.text_view = view,
+        }
+        (taken, self.apply_view_calls(calls))
+    }
+
+    fn apply_view_calls(&mut self, c: ViewCalls) -> Patch {
+        self.pushing = true;
+        let mut p = Patch::new();
+        for id in c.select {
+            p.extend(self.select_with(&id, false));
+        }
+        for path in c.open {
+            p.extend(self.open_path(&path));
+        }
+        if let Some(s) = c.status {
+            self.notice = Some(s);
+            p.insert("status", self.status_html());
+        }
+        if !c.problems.is_empty() {
+            self.view_problems.extend(c.problems);
+            let extra = self.view_problems.len().saturating_sub(MAX_VIEW_PROBLEMS);
+            self.view_problems.drain(..extra);
+            p.insert("problems", self.problems_html());
+            p.insert("problem-count", self.problem_count());
+        }
+        self.pushing = false;
+        p
+    }
+
+    /// Tell the open ACF's view about the selection.
+    fn push_selection(&mut self, mut p: Patch) -> Patch {
+        let ids = self
+            .doc
+            .as_ref()
+            .map(|d| d.selection.clone())
+            .unwrap_or_default();
+        p.extend(
+            self.push_view(ViewSlot::Graph, pw_render::Push::Selection { ids: &ids })
+                .1,
+        );
+        p
+    }
+
+    /// Facts about a file for a view's rail: where it lives, the System whose code it is, its
+    /// size, and the views registered for its type.
+    pub fn file_facts(&self, path: &Path) -> Option<pw_render::FileFacts> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let lines = (meta.len() <= 4 * 1024 * 1024)
+            .then(|| std::fs::read_to_string(path).ok())
+            .flatten()
+            .map(|t| t.lines().count());
+        let root = self.ws.owner_of(path);
+        let rel = root.and_then(|r| {
+            path.strip_prefix(&r.path)
+                .ok()
+                .map(|x| x.to_string_lossy().replace('\\', "/"))
+        });
+        let primary_rel = self
+            .roots
+            .first()
+            .and_then(|r| path.strip_prefix(r).ok())
+            .map(|x| x.to_string_lossy().replace('\\', "/"));
+        let owner = primary_rel.as_deref().and_then(|rel| {
+            let m = self.membership.as_ref()?;
+            let (id, _) = m.files.iter().find(|(_, fs)| fs.iter().any(|f| f == rel))?;
+            let name = self
+                .doc
+                .as_ref()
+                .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                .map_or_else(|| id.clone(), |b| pw_ui::label(b).to_owned());
+            Some((id.clone(), name))
+        });
+        let active_view = if self.active_code.as_deref() == Some(path) {
+            "text@1".to_owned()
+        } else {
+            self.profile()
+                .filter(|_| self.doc.as_ref().is_some_and(|d| d.path == path))
+                .map(|p| p.profile.plugin.clone())
+                .unwrap_or_else(|| "text@1".to_owned())
+        };
+        Some(pw_render::FileFacts {
+            path: path.to_path_buf(),
+            group: root.map(|r| r.group.clone()),
+            root: root.map(|r| r.name.clone()),
+            rel,
+            read_only: root.is_some_and(|r| r.read_only),
+            owner,
+            bytes: meta.len(),
+            lines,
+            views: self
+                .host
+                .views_for(path)
+                .into_iter()
+                .map(|v| (v.id.to_owned(), v.label.to_owned()))
+                .collect(),
+            active_view,
+        })
+    }
+
+    /// The right rail as the active view says (ADR 0017: it owns the slot): `@rail` names the
+    /// mode for the page (`acf`: Concept Tree over Block Details; `file`: the view's own rail).
+    fn rail_patch(&self) -> Patch {
+        let core = ViewCore {
+            s: self,
+            calls: ViewCalls::default(),
+        };
+        let view = match self.active_slot() {
+            Some(ViewSlot::Graph) => self.graph_view.as_deref(),
+            Some(ViewSlot::Text) => self.text_view.as_deref(),
+            None => None,
+        };
+        let rail = view.map_or(pw_render::Rail::Acf, |v| v.rail(&core));
+        let mut p = Patch::new();
+        match rail {
+            pw_render::Rail::Acf => {
+                p.insert("@rail", "acf".into());
+            }
+            pw_render::Rail::File(f) => {
+                p.insert("@rail", "file".into());
+                p.insert("rail-file", pw_ui::panels::file_rail(&f));
+            }
+            pw_render::Rail::Empty => {
+                p.insert("@rail", "file".into());
+                p.insert(
+                    "rail-file",
+                    r#"<div class="panel-empty">Nothing to show for this view.</div>"#.into(),
+                );
+            }
+        }
+        p
+    }
+
+    /// Open a file in one of the views registered for its type (the rail's "Open with").
+    pub fn open_with(&mut self, path: &Path, view: &str) -> Patch {
+        let accepts = self
+            .host
+            .views_for(path)
+            .into_iter()
+            .find(|v| v.id == view)
+            .map(|v| v.accepts);
+        match accepts {
+            Some(pw_host::Accepts::Profiles) => match self.open(path) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.last_error = Some(e);
+                    self.patch_selection()
+                }
+            },
+            Some(pw_host::Accepts::Any) => self.open_code(path),
+            None => Patch::new(),
+        }
     }
 
     #[cfg(test)]
@@ -2402,8 +2668,20 @@ impl Session {
             d.exploded.clear();
             d.view = ViewState::default();
         }
+        self.graph_view = self
+            .profile()
+            .and_then(|p| self.host.render_plugin(&p.profile.plugin));
         self.reproject();
-        self.patch_all()
+        let path = self.doc.as_ref().map(|d| d.path.clone());
+        let mut p = match path {
+            Some(path) => {
+                self.push_view(ViewSlot::Graph, pw_render::Push::Open { path: &path })
+                    .1
+            }
+            None => Patch::new(),
+        };
+        p.extend(self.patch_all());
+        p
     }
 
     pub fn search(&mut self, query: &str) -> Patch {
@@ -2432,7 +2710,15 @@ impl Session {
     /// Open a file from the Explorer or Concepts: ACF files render; anything else opens in a
     /// code tab (Nif Kit's shared text editor).
     pub fn open_path(&mut self, path: &Path) -> Patch {
-        if pw_ui::explorer::is_acf(path) {
+        // The best view registered for the file's type: one drawing through render profiles
+        // (ACFs) opens in the render window — as plain text when no profile admits it — and
+        // anything else in the text viewer (ADR 0017).
+        let through_profiles = self
+            .host
+            .views_for(path)
+            .first()
+            .is_some_and(|v| v.accepts == pw_host::Accepts::Profiles);
+        if through_profiles {
             self.explorer_selected = None;
             self.notice = None;
             return match self.open(path) {
@@ -2489,7 +2775,10 @@ impl Session {
         self.active_code = Some(path.to_path_buf());
         self.last_error = None;
         self.notice = None;
-        let mut p = self.patch_center(vec![open, json!({ "action": "show", "id": path })]);
+        let mut p = self
+            .push_view(ViewSlot::Text, pw_render::Push::Open { path })
+            .1;
+        p.extend(self.patch_center(vec![open, json!({ "action": "show", "id": path })]));
         p.insert("left", self.left_body());
         p
     }
@@ -2721,7 +3010,14 @@ impl Session {
             Some(p) => json!({ "action": "show", "id": p }),
             None => json!({ "action": "hide" }),
         };
-        let mut p = self.patch_center(vec![msg]);
+        let mut p = match path {
+            Some(file) => {
+                self.push_view(ViewSlot::Text, pw_render::Push::Open { path: file })
+                    .1
+            }
+            None => Patch::new(),
+        };
+        p.extend(self.patch_center(vec![msg]));
         p.insert("left", self.left_body());
         p
     }
@@ -2791,7 +3087,11 @@ impl Session {
                 if self.close_pending.as_deref() == Some(path) {
                     self.close_pending = None;
                 }
-                self.patch_center(vec![json!({ "action": "saved", "id": path })])
+                let mut p = self
+                    .push_view(ViewSlot::Text, pw_render::Push::Changed { path })
+                    .1;
+                p.extend(self.patch_center(vec![json!({ "action": "saved", "id": path })]));
+                p
             }
             Err(e) => {
                 self.last_error = Some(e);
@@ -2826,6 +3126,7 @@ impl Session {
             "@center",
             if active.is_some() { "code" } else { "render" }.into(),
         );
+        p.extend(self.rail_patch());
         if !editor.is_empty() {
             p.insert("@editor", serde_json::Value::Array(editor).to_string());
         }
@@ -2887,7 +3188,8 @@ impl Session {
                 d.selection.clear();
                 self.reproject();
                 self.replan();
-                self.patch_selection()
+                let p = self.patch_selection();
+                self.push_selection(p)
             }
         }
     }
@@ -4571,6 +4873,104 @@ mod tests {
             html.contains("In this Work Space · 1")
                 && html.contains("its code is not in the Work Space")
         );
+    }
+
+    #[test]
+    fn the_active_view_owns_the_rail_and_files_open_by_type() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/patchwork.acf");
+        let p = s.open_path(&acf);
+        assert_eq!(
+            p["@rail"], "acf",
+            "an ACF view shows Concept Tree and Block Details"
+        );
+        assert_eq!(
+            s.graph_view.as_ref().map(|v| v.id()),
+            Some("knowledge-graph@1")
+        );
+        // A source file opens in the text viewer; its rail is the file's facts.
+        let lib = s.roots[0].join("crates/pw-host/src/lib.rs");
+        let p = s.open_path(&lib);
+        assert_eq!(p["@center"], "code");
+        assert_eq!(p["@rail"], "file");
+        let rail = &p["rail-file"];
+        assert!(
+            rail.contains("crates/pw-host/src/lib.rs") && rail.contains("Patchwork · PatchWork")
+        );
+        assert!(
+            rail.contains(">Plugin Host<"),
+            "the System whose code it is: {rail}"
+        );
+        assert!(rail.contains(r#"view-chip active" title="text@1""#));
+        // An ACF in a code tab offers its graph views; choosing one opens the render window.
+        let p = s.open_code(&acf);
+        assert!(p["rail-file"].contains("Open in Knowledge graph"));
+        let p = s.open_with(&acf, "knowledge-graph@1");
+        assert_eq!(p["@center"], "render");
+        assert_eq!(p["@rail"], "acf");
+    }
+
+    /// A render plugin that records what the core pushes, takes lane input, and asks the core
+    /// to select a block when its file opens.
+    struct Probe(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl pw_render::RenderPlugin for Probe {
+        fn id(&self) -> &'static str {
+            "probe@1"
+        }
+        fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
+            vec![pw_render::scene::Point { x: 0.0, y: 0.0 }; scene.nodes.len()]
+        }
+        fn push(&mut self, push: &pw_render::Push, core: &mut dyn pw_render::RenderCore) -> bool {
+            let mut log = self.0.lock().unwrap();
+            match push {
+                pw_render::Push::Open { .. } => {
+                    log.push("open".into());
+                    core.select("sys.patchwork");
+                    core.set_status("probe opened");
+                    false
+                }
+                pw_render::Push::Selection { ids } => {
+                    log.push(format!("selection {}", ids.join(",")));
+                    false
+                }
+                pw_render::Push::Input(_) => {
+                    log.push("input".into());
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    #[test]
+    fn the_core_pushes_to_the_view_and_applies_its_calls_after_it_returns() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&acf).unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        s.graph_view = Some(Box::new(Probe(log.clone())));
+        let (taken, p) = s.push_view(ViewSlot::Graph, pw_render::Push::Open { path: &acf });
+        assert!(!taken);
+        // Its select ran after it returned, and the new selection was not pushed back into it
+        // while its calls were applied (no re-entry).
+        assert_eq!(
+            s.doc.as_ref().unwrap().selected.as_deref(),
+            Some("sys.patchwork")
+        );
+        assert!(p["status"].contains("probe opened"));
+        assert_eq!(*log.lock().unwrap(), ["open"]);
+        s.select("sys.external");
+        assert_eq!(
+            log.lock().unwrap().last().unwrap(),
+            "selection sys.external"
+        );
+        // Input it takes is not handled by the core.
+        let (taken, _) = s.push_view(
+            ViewSlot::Graph,
+            pw_render::Push::Input(pw_render::LaneInput::Leave),
+        );
+        assert!(taken);
     }
 
     #[test]

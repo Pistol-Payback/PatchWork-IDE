@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use pw_render::gpu::Gpu;
 use pw_render::view::{self, palette, Highlight};
 use pw_ui::Patch;
-use serde::Deserialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::session::{MainTab, Session};
@@ -26,50 +25,9 @@ const DRAG_THRESHOLD: f32 = 4.0;
 /// Input waiting for the render thread; a burst past this is dropped (the page coalesces moves).
 const MAX_QUEUED: usize = 1024;
 
-/// Input over the render lane, in lane pixels (physical), as the page forwards it.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Input {
-    /// Primary button pressed; `ctrl`: Ctrl/Cmd held (additive selection).
-    Down {
-        x: f32,
-        y: f32,
-        ctrl: bool,
-    },
-    Up {
-        x: f32,
-        y: f32,
-        ctrl: bool,
-    },
-    Move {
-        x: f32,
-        y: f32,
-    },
-    DoubleClick {
-        x: f32,
-        y: f32,
-    },
-    /// `notches`: positive = away from the user (zoom in).
-    Wheel {
-        x: f32,
-        y: f32,
-        notches: f32,
-    },
-    /// Right-click: the context menu.
-    Context {
-        x: f32,
-        y: f32,
-    },
-    /// The pointer left the lane: nothing is hovered.
-    Leave,
-    /// The press ended without a release (the pointer was cancelled or lost its capture): any
-    /// drag stops where it is, and nothing is clicked.
-    Cancel,
-    /// A key while the lane has focus, as a Windows virtual-key code.
-    Key {
-        code: u32,
-    },
-}
+/// Input over the render lane (`pw_render::LaneInput`): pushed to the active render plugin
+/// first, then handled here if it did not take it.
+pub use pw_render::LaneInput as Input;
 
 /// Input queued by the page (and the self-test), drained by the render thread.
 pub static INPUT: Mutex<Vec<Input>> = Mutex::new(Vec::new());
@@ -91,6 +49,20 @@ struct Pointer {
 }
 
 fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
+    // The active render plugin hears input first; what it takes, the core leaves alone.
+    let (taken, mut first) = s.push_view(
+        crate::session::ViewSlot::Graph,
+        pw_render::Push::Input(input),
+    );
+    if taken {
+        return first;
+    }
+    first.extend(handle(s, input, ptr));
+    first
+}
+
+/// The core's own handling of lane input (selection, drag, pan, zoom, keys).
+fn handle(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
     match input {
         Input::Down { x, y, .. } => {
             let node = match s.hit([x, y]) {

@@ -63,6 +63,15 @@ impl Plugin for Core {
     }
 
     fn load(&self, r: &mut Registrar) -> Result<(), String> {
+        // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
+        r.render_plugin(RenderPluginDecl {
+            id: "text@1",
+            label: "Text",
+            files: vec!["*"],
+            accepts: Accepts::Any,
+            priority: i32::MIN,
+            make: || Box::new(pw_render::TextView::default()),
+        })?;
         r.render_plugin(RenderPluginDecl {
             id: "block-graph@1",
             label: "Block graph",
