@@ -8,7 +8,10 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 - **Blob** — exact file bytes. Stored once per distinct content, keyed by BLAKE3 hash (an internal detail: it dedupes unchanged files across revisions and gives the indexer a stable cache key).
 - **Tree** — `path → blob hash` map for one revision.
 - **Revision** — monotonically increasing integer; `{ id, parent, tree, author, message, time }`.
-  `author` is `user`, `agent:<session>` or `import`.
+  `author` is `user`, `agent:<session>` or `import`. These are **session** revisions (live
+  edits, optimistic concurrency), not durable history: history belongs to the VCS (Jujutsu now,
+  Modfolio's Source system later), and provenance uses `(sha256, byteLength)`, never the BLAKE3
+  key ([ADR 0018](../decisions/0018-clone-merge-build-launch.md)).
 - **Workspace** — a Nif Kit Work Space: a named set of folder roots from anywhere on disk,
   worked on as one (see *Work Space definition*). One SQLite database (`.patchwork/workspace.pwdb`, WAL mode) per workspace;
   paths are stored as `(root, relative path)`.

@@ -81,6 +81,13 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
+- [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
+  the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
+  provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,
+  stale evidence), never rebase; multi-root builds and launch as Runs. History is Jujutsu now and
+  Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1, V1,
+  C1–C2, M1–M2, B1–B2, L1, R1.
+
 - [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
   behind one plugin protocol wrapping tree-sitter, SCIP indexers, Charon, Clang, Joern. Phases L1–L6.
 - [Isolated verification](design/isolated-verification.md) (accepted, ADR 0005; V1 ✅ selection & boundary, V2 ✅ sessions as ACF, V3 ✅ session runs and proofs (ADR 0010), V4 PatchScript next): select Systems, set

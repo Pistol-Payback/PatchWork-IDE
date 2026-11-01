@@ -13,6 +13,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
 | Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md), [blast-radius-precision](docs/design/blast-radius-precision.md) | `blast-radius` |
 | Work Space roots (primary / reference), cross-root search, workspace store | [workspace-store](docs/contracts/workspace-store.md), ADR 0007 | `reference-library` |
+| Clone / merge Systems, version control, multi-root builds, launch, Modfolio as remote | [clone-merge-build](docs/design/clone-merge-build.md), ADR 0018 | `reference-library`, `blast-radius` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
 | PatchScript, plugins, the master registry | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, [master-registry](docs/design/master-registry.md) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
