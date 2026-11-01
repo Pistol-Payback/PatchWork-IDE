@@ -160,7 +160,9 @@ Per-file cuts with cached module contexts are not built.
 
 1. Pulse and heat: a 1.5 s pulse, then a glow fading over 120 s.
 2. "Changed since": the session start.
-3. Only the edit; blast radius is a later option.
+3. The edit, plus the blast radius since ADR 0012: Systems the changed items' callers reach get
+   a faint outer ring, the Stitches crossed a faint glow, and the status bar says "could
+   affect …".
 4. Unowned code: the status bar, Problems (`system.code-owned`) and the Changes list.
 5. Stitch boundary changes (signature, move, removal) have their own colour (orange).
 

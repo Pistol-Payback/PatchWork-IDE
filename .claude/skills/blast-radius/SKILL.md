@@ -7,7 +7,7 @@ description: Use before modifying a function, Stitch or System that other code d
 
 Rules: `docs/contracts/evidence.md` (impact reports), `docs/verification.md`.
 
-## Today (before `patchwork impact` exists)
+## By hand (when the language pack has no facts)
 
 1. `patchwork links <system>` for the System you are changing. Every **owned** Stitch whose
    symbol you touch reaches its `caller` System.
@@ -30,10 +30,12 @@ statistics (pass rate with Wilson interval, fuzz crashes and hangs, ZAP alerts, 
 survived). After changing it, re-run the same suites on it and its callers. Suites that could not
 run are listed as `skipped`/`failed` with the reason — report them, don't read them as passes.
 
-## Once `patchwork impact` exists
+## `patchwork impact` (ADR 0012)
 
 ```bash
-patchwork impact <symbol|path:line|--diff HEAD>
+patchwork impact pw_isolate::plan                 # a function, type (with its methods) or module
+patchwork impact crates/pw-isolate/src/lib.rs:180 # the item spanning a line
+patchwork impact --diff HEAD                      # what your uncommitted changes could affect
 ```
 
 Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential` with

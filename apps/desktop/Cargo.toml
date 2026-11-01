@@ -20,6 +20,7 @@ pw-render = { workspace = true, features = ["gpu"] }
 pw-ui.workspace = true
 pw-isolate.workspace = true
 pw-index.workspace = true
+pw-impact.workspace = true
 pw-store.workspace = true
 pw-run.workspace = true
 serde.workspace = true

@@ -1791,7 +1791,7 @@ mod tests {
             .iter()
             .filter(|u| u.block.starts_with("stitch.ext."))
             .collect();
-        assert_eq!(ext.len(), 12, "one per System that uses anything external");
+        assert_eq!(ext.len(), 13, "one per System that uses anything external");
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
         assert!(matches!(

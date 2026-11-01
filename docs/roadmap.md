@@ -33,9 +33,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Phase 3 — Impact engine (`pw-impact`)
 
-- Potential reach, `patchwork impact <symbol|diff>` (first milestone from the design notes).
-- Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling.
-- Lean lemma `liftStitch` for level-lifted Stitch visibility.
+- ✅ Potential reach, `patchwork impact <symbol | file:line | --diff>` (ADR 0012), with unknowns
+  always listed; blast radius in the desktop's live activity.
+- ✅ Lean `Lift.lean` (`liftStitch_hidden`, `liftStitch_drawn`).
+- Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling;
+  criticality in contracts.
 
 ## Phase 4 — PatchScript and plugins
 

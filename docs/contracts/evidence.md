@@ -63,7 +63,18 @@ producedAt, tool, details }`. Rules:
 
 ## Impact reports
 
+`patchwork impact <symbol | file:line | --diff [rev]>` (ADR 0012, `pw-impact`) builds one.
 Schema: `schemas/impact-report.schema.json`. Keeps **potential reach** (static),
 **observed reach** (per named workload, with sample counts), **criticality** (from
 contracts), **confidence**, **proof obligations**, **recommended tests** and **unknowns** as
 separate fields. Frequency never stands in for criticality.
+
+- **Potential reach** walks resolved references backwards from the target's items (bounded:
+  depth 8, 5000 items; `truncated` when cut). Reached items carry their owning System and the
+  `via` path; a step that calls a Stitch's own symbol names that Stitch; the Systems reached
+  are listed too.
+- **Unknowns** (`impact.unknowns-surfaced`, Rust check `crates/pw-impact/tests/unknowns.rs`):
+  method calls and trait dispatch, macro output, other-language files in touched Systems, no
+  runtime evidence, and a cut walk — whenever they apply.
+- `observed` is empty and `criticality` unset until coverage ingest and contract criticality
+  exist; frequency never fills either.

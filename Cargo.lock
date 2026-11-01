@@ -2635,6 +2635,7 @@ dependencies = [
  "clap",
  "pw-core",
  "pw-fault",
+ "pw-impact",
  "pw-index",
  "pw-isolate",
  "pw-plugins",
@@ -2652,6 +2653,7 @@ name = "patchwork-desktop"
 version = "0.1.0"
 dependencies = [
  "pw-core",
+ "pw-impact",
  "pw-index",
  "pw-isolate",
  "pw-plugins",
@@ -2906,6 +2908,19 @@ dependencies = [
  "pw-plugins",
  "pw-serve",
  "pw-store",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-impact"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
+ "pw-index",
+ "pw-isolate",
+ "pw-plugins",
+ "schemars 0.8.22",
+ "serde",
  "serde_json",
 ]
 

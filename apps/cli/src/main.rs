@@ -46,6 +46,23 @@ fn code_membership(
     ws_arg: &Option<PathBuf>,
     save: bool,
 ) -> Result<pw_isolate::code::Membership, String> {
+    code_facts(acf, reg, ws_arg, save).map(|(m, _, _)| m)
+}
+
+/// Code membership plus the language pack's facts and the primary root they were read from.
+fn code_facts(
+    acf: &ConceptFile,
+    reg: &pw_core::registry::Registry,
+    ws_arg: &Option<PathBuf>,
+    save: bool,
+) -> Result<
+    (
+        pw_isolate::code::Membership,
+        Option<pw_index::Facts>,
+        PathBuf,
+    ),
+    String,
+> {
     let ws = workspace(ws_arg)?;
     let root = ws
         .primary()
@@ -76,7 +93,51 @@ fn code_membership(
         let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
         pw_index::save_bindings(&root, &m.bindings, &lost)?;
     }
-    Ok(m)
+    Ok((m, facts.ok(), root))
+}
+
+/// What `patchwork impact` is about: a qualified path, `file:line`, or the lines changed
+/// against a git revision. Returns the report's target label and the items it names.
+fn impact_start(
+    facts: &pw_index::Facts,
+    root: &Path,
+    target: Option<&str>,
+    diff: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    if let Some(rev) = diff {
+        let o = std::process::Command::new("git")
+            .args(["diff", "-U0", rev, "--"])
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !o.status.success() {
+            return Err(format!(
+                "git diff {rev}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+        let lines = pw_impact::parse_diff(&String::from_utf8_lossy(&o.stdout));
+        return Ok((
+            format!("diff {rev}"),
+            pw_impact::items_for_lines(facts, &lines),
+        ));
+    }
+    let t = target.ok_or("give a symbol, a file:line or --diff [rev]")?;
+    if let Some((file, line)) = t.rsplit_once(':').filter(|(f, l)| {
+        !f.is_empty() && !f.ends_with(':') && l.chars().all(|c| c.is_ascii_digit()) && !l.is_empty()
+    }) {
+        let line: u32 = line.parse().map_err(|_| format!("bad line in `{t}`"))?;
+        let abs = Path::new(file);
+        let rel = abs
+            .strip_prefix(root)
+            .unwrap_or(abs)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let item = pw_impact::item_at(facts, &rel, line)
+            .ok_or_else(|| format!("no item spans {rel}:{line}"))?;
+        return Ok((t.to_owned(), vec![item]));
+    }
+    Ok((t.to_owned(), pw_impact::items_for_symbol(facts, t)))
 }
 
 fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, String> {
@@ -136,6 +197,21 @@ enum Command {
     Session {
         #[command(subcommand)]
         action: SessionCommand,
+    },
+    /// Potential reach of a symbol, `file:line` or diff through calls and Stitches: an impact
+    /// report (`schemas/impact-report.schema.json`) that always lists its unknowns.
+    Impact {
+        /// A qualified path (`pw_isolate::plan`) or `file:line`; omit with `--diff`.
+        target: Option<String>,
+        /// The lines changed against this git revision (`git diff -U0 <rev>`; default HEAD).
+        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD")]
+        diff: Option<String>,
+        #[arg(long, default_value_t = pw_impact::MAX_DEPTH)]
+        depth: u32,
+        #[arg(long, default_value_t = pw_impact::MAX_ITEMS)]
+        max: usize,
+        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        file: PathBuf,
     },
     /// Edit the ACF one block per line (line-preserving; refuses edits that make it invalid).
     /// For agents: change Systems, Stitches and groups this way, then `patchwork check`.
@@ -804,6 +880,31 @@ fn run(
                 ));
             }
             Ok((true, json!(pw_store::search::search(&ws, &q))))
+        }
+        Command::Impact {
+            target,
+            diff,
+            depth,
+            max,
+            file,
+        } => {
+            let acf: ConceptFile = load(&file)?;
+            let reg = pw_plugins::load(plugin_dirs).registry;
+            let (m, facts, root) = code_facts(&acf, &reg, ws_arg, false)?;
+            let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
+            let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
+            if start.is_empty() && diff.is_none() {
+                return Err(format!("`{label}` names no item in the code"));
+            }
+            let contracts = file.parent().unwrap_or(Path::new(".")).join("contracts");
+            let input = pw_impact::Input {
+                acf: &acf,
+                membership: &m,
+                facts: &facts,
+                contracts_dir: Some(&contracts),
+            };
+            let r = pw_impact::report(&input, &label, &start, depth, max);
+            Ok((true, json!(r)))
         }
         Command::Acf {
             action: AcfCommand::Set { blocks, root, file },

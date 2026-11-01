@@ -2589,7 +2589,7 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("28 inbound"));
+        assert!(p["info"].contains("1 island") && p["info"].contains("29 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.contains("sys.index") && view.inbound.contains("stitch.index.query.cli")

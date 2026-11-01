@@ -1,0 +1,18 @@
+[package]
+name = "pw-impact"
+description = "PatchWork impact engine (sys.impact): the potential reach of a symbol, location or diff through calls and Stitches, as an impact report that always lists its unknowns."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+pw-core.workspace = true
+pw-index.workspace = true
+pw-isolate.workspace = true
+
+[dev-dependencies]
+pw-plugins.workspace = true

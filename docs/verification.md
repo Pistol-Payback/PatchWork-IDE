@@ -34,7 +34,8 @@ Rules:
   `SystemGraph.check_iff`, `addStitch_wellFormed`, `addSystem_wellFormed`,
   `removeSystem_wellFormed`. (`PatchWorkProofs/Isolation.lean`): `side_*_iff`,
   `side_exhaustive`, `crosses_iff`, `side_complement`, `selected_in_island`,
-  `island_mono_fuel`, `child_in_island`, `island_mono_sel`.
+  `island_mono_fuel`, `child_in_island`, `island_mono_sel`. (`PatchWorkProofs/Lift.lean`):
+  `lift_visible`, `lift_in_island`, `liftStitch_hidden`, `liftStitch_drawn`.
 
 ## Statistical control-flow analysis — `analysis/`
 
