@@ -233,3 +233,29 @@ pub fn capture(window: isize, path: &std::path::Path) -> Result<(i32, i32), Stri
         Ok((w, h))
     }
 }
+
+/// The pointer in physical screen pixels and the top-level window under it (0: none).
+pub fn cursor_root() -> ((i32, i32), isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT,
+    };
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return ((0, 0), 0);
+        }
+        let under = WindowFromPoint(pt);
+        let root = if under.0.is_null() {
+            HWND::default()
+        } else {
+            GetAncestor(under, GA_ROOT)
+        };
+        ((pt.x, pt.y), root.0 as isize)
+    }
+}
+
+/// Whether `hwnd` is still a window (a published PatchWork window may have closed).
+pub fn alive(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    hwnd != 0 && unsafe { IsWindow(Some(HWND(hwnd as *mut core::ffi::c_void))).as_bool() }
+}

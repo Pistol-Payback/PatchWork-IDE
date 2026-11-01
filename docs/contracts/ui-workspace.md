@@ -88,10 +88,17 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   new window adopts it once its page is ready and writes an acknowledgement; only then does the
   source close the tab. A window that does not acknowledge within 60 s leaves the tab where it
   was. At most 16 tabs move at once.
+- **Drop on another window:** every window publishes its tab strip's screen rectangle
+  (`.patchwork/transfers/windows/<pid>.json`). On a drop, the OS reports the top-level window
+  under the pointer: another PatchWork window's tab strip (within 12 px) receives the tab — the
+  ticket is addressed to it, it adopts the tab from its inbox, comes to the front and
+  acknowledges, and the source closes its tab. A drop on the source window, or elsewhere on
+  another PatchWork window, does nothing; anywhere else opens a new window. An ACF dropped on a
+  window replaces the ACF it shows (a window shows one ACF). Windows only: elsewhere every drop
+  outside opens a new window.
 - **New Window** (⧉ in the header) opens another window on the same Work Space.
 - Windows stay consistent through the files: each one hot-reloads the ACF and watches the code.
-- Not yet: dropping a tab onto another PatchWork window to move it there, and restoring
-  windows at restart.
+- Not yet: restoring windows at restart.
 
 ## Live activity
 

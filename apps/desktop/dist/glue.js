@@ -112,7 +112,18 @@ document.addEventListener('input', (e) => {
 
 const host = document.getElementById('render');
 let lastRegion = '';
+let lastRail = '';
+function reportRail() {
+  const rail = document.getElementById('doc-tabs');
+  if (!rail) return;
+  const r = rail.getBoundingClientRect();
+  const key = [r.x, r.y, r.width, r.height].join(',');
+  if (key === lastRail) return;
+  lastRail = key;
+  invoke('rail_region', { x: r.x, y: r.y, w: r.width, h: r.height });
+}
 function reportRegion() {
+  reportRail();
   const r = host.getBoundingClientRect();
   const key = [r.x, r.y, r.width, r.height].join(',');
   if (key === lastRegion) return;

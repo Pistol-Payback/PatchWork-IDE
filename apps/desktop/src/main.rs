@@ -32,6 +32,10 @@ struct App {
     session: Arc<Mutex<Session>>,
     child: Mutex<isize>,
     scale: Mutex<f64>,
+    /// This window's top-level handle and its tab strip in CSS px (published so other windows
+    /// can drop tabs on it).
+    main_hwnd: Mutex<isize>,
+    rail: Arc<Mutex<[f64; 4]>>,
 }
 
 type Cmd<'a> = State<'a, App>;
@@ -64,11 +68,45 @@ fn ui_init(app: Cmd) -> Out {
 /// `draft`: the tab's unsaved text.
 #[tauri::command]
 fn tear_out(app: Cmd, path: Option<PathBuf>, draft: Option<String>, x: i32, y: i32) -> Out {
+    // Where it was dropped: another PatchWork window's tab strip, that window or this one
+    // (nothing happens), or anywhere else (a new window there).
+    #[cfg(windows)]
+    let (at, route) = {
+        let (cursor, under) = win::cursor_root();
+        let own = *app.main_hwnd.lock().unwrap();
+        let root = with(&app, |s| s.roots.first().map(|r| pw_run::plain(r)));
+        let live: Vec<transfer::WindowRecord> = root
+            .map(|r| transfer::records(&r))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.pid != std::process::id() && win::alive(w.hwnd as isize))
+            .collect();
+        (
+            cursor,
+            transfer::route_at(cursor, under as i64, own as i64, &live),
+        )
+    };
+    #[cfg(not(windows))]
+    let (at, route) = ((x, y), transfer::Route::NewWindow);
+    let _ = (x, y);
+    let to = match route {
+        transfer::Route::Cancel => return Ok(Patch::new()),
+        transfer::Route::Window(pid) => Some(pid),
+        transfer::Route::NewWindow => None,
+    };
     let (ticket, ws) = with(&app, |s| {
-        s.tear_out(path.as_deref(), draft)
+        s.tear_out(path.as_deref(), draft, to)
             .map(|t| (t, s.ws.clone()))
     })?;
-    match transfer::spawn(&ws, Some(&ticket), Some((x, y))) {
+    if to.is_some() {
+        // The other window adopts it from its inbox; this one closes the tab on acknowledgement.
+        return Ok(with(&app, |s| {
+            let mut p = Patch::new();
+            p.insert("status", s.status_html());
+            p
+        }));
+    }
+    match transfer::spawn(&ws, Some(&ticket), Some(at)) {
         Ok(()) => Ok(with(&app, |s| {
             let mut p = Patch::new();
             p.insert("status", s.status_html());
@@ -76,6 +114,12 @@ fn tear_out(app: Cmd, path: Option<PathBuf>, draft: Option<String>, x: i32, y: i
         })),
         Err(e) => Ok(with(&app, |s| s.cancel_transfer(&ticket, e))),
     }
+}
+
+/// The tab strip's rectangle in CSS px (published for drops from other windows).
+#[tauri::command]
+fn rail_region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
+    *app.rail.lock().unwrap() = [x, y, w, h];
 }
 
 #[tauri::command]
@@ -421,12 +465,15 @@ fn main() {
         }
     }
     let session = Arc::new(Mutex::new(session));
+    let rail = Arc::new(Mutex::new([0.0f64; 4]));
 
     tauri::Builder::default()
         .manage(App {
             session: session.clone(),
             child: Mutex::new(0),
             scale: Mutex::new(1.0),
+            main_hwnd: Mutex::new(0),
+            rail: rail.clone(),
         })
         .invoke_handler(tauri::generate_handler![
             ui_init,
@@ -434,6 +481,7 @@ fn main() {
             select_block,
             iso_mode,
             tear_out,
+            rail_region,
             reorder_tab,
             new_window,
             iso_policy,
@@ -469,6 +517,15 @@ fn main() {
             }
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
                 render::STOP.store(true, Ordering::Relaxed);
+                let root = window
+                    .state::<App>()
+                    .session
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.roots.first().map(|r| pw_run::plain(r)));
+                if let Some(root) = root {
+                    transfer::retire(&root, std::process::id());
+                }
             }
             _ => {}
         })
@@ -484,15 +541,52 @@ fn main() {
             {
                 let handle = app.handle().clone();
                 let s = session.clone();
+                let rail = rail.clone();
                 std::thread::spawn(move || {
+                    let mut published: Option<transfer::WindowRecord> = None;
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        let (acf, moved) = {
+                        let (acf, moved, arrived, root) = {
                             let mut s = s.lock().unwrap();
-                            (s.poll_acf(), s.finish_transfers())
+                            (
+                                s.poll_acf(),
+                                s.finish_transfers(),
+                                s.poll_inbox(),
+                                s.roots.first().map(|r| pw_run::plain(r)),
+                            )
                         };
-                        for p in [acf, moved].into_iter().flatten() {
+                        let came = arrived.is_some();
+                        for p in [acf, moved, arrived].into_iter().flatten() {
                             let _ = handle.emit("patch", p);
+                        }
+                        let Some(window) = handle.get_webview_window("main") else {
+                            continue;
+                        };
+                        if came {
+                            let _ = window.set_focus();
+                        }
+                        // Keep this window's tab strip published for drops from other windows.
+                        let (Some(root), Ok(pos), Ok(scale)) =
+                            (root, window.inner_position(), window.scale_factor())
+                        else {
+                            continue;
+                        };
+                        let [x, y, w, h] = *rail.lock().unwrap();
+                        let hwnd = handle.state::<App>().main_hwnd.lock().map_or(0, |h| *h);
+                        let record = transfer::WindowRecord {
+                            pid: std::process::id(),
+                            hwnd: hwnd as i64,
+                            rail: [
+                                pos.x + (x * scale).round() as i32,
+                                pos.y + (y * scale).round() as i32,
+                                (w * scale).round() as i32,
+                                (h * scale).round() as i32,
+                            ],
+                        };
+                        if published.as_ref() != Some(&record)
+                            && transfer::publish(&root, &record).is_ok()
+                        {
+                            published = Some(record);
                         }
                     }
                 });
@@ -508,6 +602,7 @@ fn main() {
             #[cfg(windows)]
             {
                 let parent = window.hwnd()?.0 as isize;
+                *app.state::<App>().main_hwnd.lock().unwrap() = parent;
                 let child = win::create_child(parent)?;
                 *app.state::<App>().child.lock().unwrap() = child;
                 let instance =

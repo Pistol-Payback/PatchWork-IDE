@@ -6,6 +6,12 @@
 //!
 //! PatchWork's documents are files, so a ticket carries a path plus what is not on disk: the
 //! ACF view's level and selection, or a code tab's unsaved text.
+//!
+//! Dropping a tab on **another PatchWork window's tab strip** moves it there instead: every
+//! window publishes its strip's screen rectangle (`windows/<pid>.json`); the drop asks the OS
+//! which top-level window is under the pointer ([`route_at`]) and addresses the ticket to that
+//! window (`to`), which adopts it from its inbox. A drop on the source window, or elsewhere on
+//! another PatchWork window, cancels; anywhere else opens a new window.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +39,102 @@ pub struct Ticket {
     /// A code tab's unsaved text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    /// The window (process id) the tab was dropped on; `None`: a new window adopts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<u32>,
+}
+
+/// What a window publishes so other windows can drop tabs on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowRecord {
+    pub pid: u32,
+    /// The top-level window handle (0 where the OS has none).
+    pub hwnd: i64,
+    /// The tab strip in physical screen pixels: x, y, width, height.
+    pub rail: [i32; 4],
+}
+
+/// Where a dropped tab goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// Over the source window, or over another PatchWork window but not its tab strip.
+    Cancel,
+    /// Onto another PatchWork window's tab strip (its process id).
+    Window(u32),
+    /// Anywhere else: a new window at the drop point.
+    NewWindow,
+}
+
+/// Pixels around a tab strip that still count as dropping on it.
+const RAIL_MARGIN: i32 = 12;
+
+/// Route a drop at `cursor` (physical screen px). `under`: the top-level window under the
+/// cursor (0: none); `own`: the source window's; `records`: live PatchWork windows.
+pub fn route_at(cursor: (i32, i32), under: i64, own: i64, records: &[WindowRecord]) -> Route {
+    if under != 0 && under == own {
+        return Route::Cancel;
+    }
+    match records.iter().find(|r| r.hwnd != 0 && r.hwnd == under) {
+        Some(r) => {
+            let [x, y, w, h] = r.rail;
+            let on_rail = cursor.0 >= x - RAIL_MARGIN
+                && cursor.0 < x + w + RAIL_MARGIN
+                && cursor.1 >= y - RAIL_MARGIN
+                && cursor.1 < y + h + RAIL_MARGIN;
+            if on_rail && w > 0 && h > 0 {
+                Route::Window(r.pid)
+            } else {
+                Route::Cancel
+            }
+        }
+        None => Route::NewWindow,
+    }
+}
+
+fn windows_dir(root: &Path) -> PathBuf {
+    dir(root).join("windows")
+}
+
+/// Publish (or update) this window's record.
+pub fn publish(root: &Path, r: &WindowRecord) -> Result<(), String> {
+    let d = windows_dir(root);
+    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    let path = d.join(format!("{}.json", r.pid));
+    let tmp = d.join(format!("{}.tmp", r.pid));
+    let text = serde_json::to_string(r).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Withdraw this window's record (it is closing).
+pub fn retire(root: &Path, pid: u32) {
+    let _ = std::fs::remove_file(windows_dir(root).join(format!("{pid}.json")));
+}
+
+/// Every published window record (live or not: the caller checks liveness).
+pub fn records(root: &Path) -> Vec<WindowRecord> {
+    std::fs::read_dir(windows_dir(root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
+        .collect()
+}
+
+/// Tickets addressed to window `pid` that it has not acknowledged yet.
+pub fn inbox(root: &Path, pid: u32) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir(root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".ticket.json"))
+        .filter(|p| !ack_path(p).exists())
+        .filter(|p| read(p).is_ok_and(|t| t.to == Some(pid)))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Where tickets live: `.patchwork/transfers` in the primary root.
@@ -133,6 +235,7 @@ mod tests {
             focus: None,
             selection: vec![],
             draft: Some("fn main() {}\n".into()),
+            to: Some(7),
         };
         let p = write(&root, &t).unwrap();
         assert_eq!(read(&p).unwrap(), t);
@@ -143,6 +246,56 @@ mod tests {
         assert!(!p.exists() && !ack_path(&p).exists());
         assert_ne!(new_id(), new_id());
         assert_eq!(parse_at("12,-40"), Some((12, -40)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn drops_route_to_a_window_tab_strip_a_new_window_or_nowhere() {
+        let other = WindowRecord {
+            pid: 42,
+            hwnd: 900,
+            rail: [100, 50, 400, 30],
+        };
+        let records = [other];
+        // On the other window's tab strip (or just beside it): move there.
+        assert_eq!(route_at((150, 60), 900, 500, &records), Route::Window(42));
+        assert_eq!(route_at((95, 45), 900, 500, &records), Route::Window(42));
+        // On that window but far from its strip: nothing happens.
+        assert_eq!(route_at((150, 400), 900, 500, &records), Route::Cancel);
+        // On the source window itself: nothing happens.
+        assert_eq!(route_at((150, 60), 500, 500, &records), Route::Cancel);
+        // On the desktop or another program: a new window.
+        assert_eq!(route_at((150, 60), 0, 500, &records), Route::NewWindow);
+        assert_eq!(route_at((150, 60), 777, 500, &records), Route::NewWindow);
+    }
+
+    #[test]
+    fn a_window_finds_the_tickets_addressed_to_it() {
+        let root = std::env::temp_dir().join(format!("pw-inbox-{}", std::process::id()));
+        let ticket = |to: Option<u32>| Ticket {
+            id: new_id(),
+            kind: "code".into(),
+            path: "a.rs".into(),
+            focus: None,
+            selection: vec![],
+            draft: None,
+            to,
+        };
+        let mine = write(&root, &ticket(Some(9))).unwrap();
+        write(&root, &ticket(Some(10))).unwrap();
+        write(&root, &ticket(None)).unwrap();
+        assert_eq!(inbox(&root, 9), std::slice::from_ref(&mine));
+        acknowledge(&mine).unwrap();
+        assert!(inbox(&root, 9).is_empty(), "acknowledged tickets are done");
+        let r = WindowRecord {
+            pid: 9,
+            hwnd: 1,
+            rail: [0, 0, 10, 10],
+        };
+        publish(&root, &r).unwrap();
+        assert_eq!(records(&root), [r]);
+        retire(&root, 9);
+        assert!(records(&root).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

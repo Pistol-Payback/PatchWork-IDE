@@ -1501,6 +1501,7 @@ impl Session {
         &mut self,
         path: Option<&Path>,
         draft: Option<String>,
+        to: Option<u32>,
     ) -> Result<PathBuf, String> {
         use crate::transfer::{self, Ticket};
         if self.outgoing.len() >= transfer::MAX_PENDING {
@@ -1524,6 +1525,7 @@ impl Session {
                     focus: d.focus.clone(),
                     selection: d.selection.clone(),
                     draft: None,
+                    to,
                 }
             }
             Some(p) => {
@@ -1539,6 +1541,7 @@ impl Session {
                     focus: None,
                     selection: vec![],
                     draft: draft.filter(|_| tab.dirty),
+                    to,
                 }
             }
         };
@@ -1547,7 +1550,10 @@ impl Session {
             .path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        self.notice = Some(format!("Opening {name} in a new window…"));
+        self.notice = Some(match to {
+            Some(_) => format!("Moving {name} to the other window…"),
+            None => format!("Opening {name} in a new window…"),
+        });
         self.outgoing
             .push((file.clone(), ticket, std::time::Instant::now()));
         Ok(file)
@@ -1659,6 +1665,37 @@ impl Session {
         }
         p.insert("status", self.status_html());
         p
+    }
+
+    /// Adopt the tabs other windows dropped on this one. `None`: nothing arrived.
+    pub fn poll_inbox(&mut self) -> Option<Patch> {
+        let root = pw_run::plain(self.roots.first()?);
+        let tickets = crate::transfer::inbox(&root, std::process::id());
+        if tickets.is_empty() {
+            return None;
+        }
+        let mut p = Patch::new();
+        for t in &tickets {
+            let q = self.adopt_transfer(t);
+            // Editor messages accumulate; fragments take the newest.
+            match (p.remove("@editor"), q.get("@editor")) {
+                (Some(a), Some(b)) => {
+                    let mut all: Vec<serde_json::Value> =
+                        serde_json::from_str(&a).unwrap_or_default();
+                    all.extend(
+                        serde_json::from_str::<Vec<serde_json::Value>>(b).unwrap_or_default(),
+                    );
+                    p.extend(q);
+                    p.insert("@editor", serde_json::Value::Array(all).to_string());
+                }
+                (Some(a), None) => {
+                    p.extend(q);
+                    p.insert("@editor", a);
+                }
+                _ => p.extend(q),
+            }
+        }
+        Some(p)
     }
 
     /// Move code tab `from` before `to` (`None`: to the front). The render tab stays first.
@@ -2772,9 +2809,9 @@ mod tests {
         src.select("grp.model");
 
         // The render window's ACF, at its level with its selection.
-        let ticket = src.tear_out(None, None).unwrap();
+        let ticket = src.tear_out(None, None, None).unwrap();
         assert!(ticket.exists());
-        assert!(src.tear_out(None, None).is_err(), "already moving");
+        assert!(src.tear_out(None, None, None).is_err(), "already moving");
         assert!(
             src.finish_transfers().is_none(),
             "nothing moves before the acknowledgement"
@@ -2800,7 +2837,7 @@ mod tests {
         let p = src.reorder_tab(&b, Some(&a));
         assert!(p["doc-tabs"].find("README.md") < p["doc-tabs"].find("Cargo.toml"));
         let ticket = src
-            .tear_out(Some(&a), Some("[workspace] # draft\n".into()))
+            .tear_out(Some(&a), Some("[workspace] # draft\n".into()), None)
             .unwrap();
         let mut dst = session();
         let p = dst.adopt_transfer(&ticket);
@@ -2808,6 +2845,31 @@ mod tests {
         let p = src.finish_transfers().unwrap();
         assert_eq!(src.code_tabs.len(), 1);
         assert!(p["@editor"].contains(r#""action":"close""#));
+    }
+
+    #[test]
+    fn a_tab_dropped_on_another_window_arrives_through_its_inbox() {
+        let mut src = session();
+        let a = src.roots[0].join("Cargo.toml");
+        src.open_code(&a);
+        src.editor_dirty(&a, true);
+        // Addressed to a window by process id (here the test's own, standing in for it).
+        let me = std::process::id();
+        let ticket = src
+            .tear_out(Some(&a), Some("[workspace] # moved\n".into()), Some(me))
+            .unwrap();
+        assert!(src
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("to the other window"));
+        let mut dst = session();
+        let p = dst.poll_inbox().expect("the ticket arrived");
+        assert!(p["@editor"].contains("# moved"));
+        assert_eq!(dst.code_tabs.len(), 1);
+        assert!(dst.poll_inbox().is_none(), "adopted once");
+        src.finish_transfers().expect("acknowledged");
+        assert!(src.code_tabs.is_empty() && !ticket.exists());
     }
 
     #[test]
