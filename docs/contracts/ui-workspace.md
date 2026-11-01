@@ -67,6 +67,17 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   output folders are not searched). ACF files carry an `ACF` badge and open in the render window;
   every other file opens in a **code tab**.
 
+## Hot reload
+
+- The open ACF is polled (250 ms). An edit made elsewhere — an editor, an agent, git — is
+  adopted once the file has not changed for one poll: problems and code mapping are recomputed
+  (with the code facts already read), and selection, level, expansion, pins and the positions
+  of nodes still on screen are kept while the layout settles around new ones.
+- Text that does not parse keeps the last valid version and says so in the status bar.
+- The desktop's own writes (Save session) are recorded and not read back.
+- Code edits do not refresh the code mapping yet; see
+  [live activity](../design/live-activity.md).
+
 ## Groups (ADR 0011)
 
 - Groups are pills in the knowledge graph. At their owner's level they replace the Systems they

@@ -406,6 +406,21 @@ fn main() {
             _ => {}
         })
         .setup(move |app| {
+            // Hot reload: poll the open ACF; an edit made elsewhere (an editor, an agent, git)
+            // is adopted in place once the file settles.
+            {
+                let handle = app.handle().clone();
+                let s = session.clone();
+                std::thread::spawn(move || {
+                    while !render::STOP.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let p = s.lock().unwrap().poll_acf();
+                        if let Some(p) = p {
+                            let _ = handle.emit("patch", p);
+                        }
+                    }
+                });
+            }
             let window = app
                 .get_webview_window("main")
                 .ok_or("main window missing")?;

@@ -60,6 +60,33 @@ pub struct Doc {
     pub frame: Vec<Point>,
     /// Nodes pinned by dragging, per graph level (focus) and block id.
     pub pins: std::collections::HashMap<(Option<String>, String), Point>,
+    /// The file as last read, to notice edits made elsewhere (hot reload).
+    pub stamp: Stamp,
+}
+
+/// Modification time and length of a file, as last handled.
+pub type FileMeta = (Option<std::time::SystemTime>, u64);
+
+/// What the desktop last read from the open ACF. An edit is reloaded once the file has stopped
+/// changing for one poll, and only when its text differs from what was read (so the desktop's
+/// own writes do not reload).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stamp {
+    pub seen: Option<FileMeta>,
+    pub pending: Option<FileMeta>,
+    pub hash: u64,
+}
+
+fn file_meta(path: &Path) -> Option<FileMeta> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok(), m.len()))
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// A file open in a code tab (the shared text editor). The text lives in the editor; Rust keeps
@@ -507,7 +534,13 @@ impl Session {
             problems.extend(pw_isolate::code::diagnostics(m));
         }
         let profile = self.loaded.admissions(&acf).1;
+        let stamp = Stamp {
+            seen: file_meta(path),
+            pending: None,
+            hash: text_hash(&text),
+        };
         let mut doc = Doc {
+            stamp,
             path: path.to_path_buf(),
             acf,
             problems,
@@ -540,6 +573,16 @@ impl Session {
 
     /// Map the ACF's Systems onto the primary roots' files (the same check as `patchwork check`).
     fn code_membership(&self, acf: &ConceptFile) -> Option<pw_isolate::code::Membership> {
+        self.code_membership_with(acf, false)
+    }
+
+    /// `reuse_facts`: map with the Rust pack's facts from the last read instead of re-reading
+    /// the code (an ACF edit does not change the code).
+    fn code_membership_with(
+        &self,
+        acf: &ConceptFile,
+        reuse_facts: bool,
+    ) -> Option<pw_isolate::code::Membership> {
         if !acf.blocks.iter().any(|b| b.fields.contains_key("paths")) {
             return None;
         }
@@ -557,7 +600,12 @@ impl Session {
             .collect();
         let root = self.roots.first()?;
         let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-        let facts = pw_index::rust_facts(root, &rels).ok();
+        let cached = if reuse_facts {
+            self.facts.borrow_mut().take()
+        } else {
+            None
+        };
+        let facts = cached.or_else(|| pw_index::rust_facts(root, &rels).ok());
         let previous = pw_index::load_bindings(root);
         let m = pw_isolate::code::membership(
             acf,
@@ -582,6 +630,95 @@ impl Session {
 
     /// Rebuild scene and layout for the current focus.
     pub fn reproject(&mut self) {
+        self.reproject_from(None);
+    }
+
+    /// Hot reload (`docs/contracts/ui-workspace.md`): when the open ACF changed on disk and has
+    /// settled, adopt it in place. Text that does not parse keeps the last valid version and says
+    /// so. Returns the patch to apply, or `None` when nothing changed.
+    pub fn poll_acf(&mut self) -> Option<Patch> {
+        let d = self.doc.as_mut()?;
+        let meta = file_meta(&d.path)?;
+        if d.stamp.seen == Some(meta) {
+            d.stamp.pending = None;
+            return None;
+        }
+        if d.stamp.pending != Some(meta) {
+            d.stamp.pending = Some(meta);
+            return None;
+        }
+        d.stamp.pending = None;
+        d.stamp.seen = Some(meta);
+        let text = std::fs::read_to_string(&d.path).ok()?;
+        let hash = text_hash(&text);
+        if hash == d.stamp.hash {
+            return None;
+        }
+        d.stamp.hash = hash;
+        let name = d
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match serde_json::from_str::<ConceptFile>(&text) {
+            Ok(acf) => {
+                self.adopt(acf);
+                self.last_error = None;
+                self.notice = Some(format!("Reloaded {name}"));
+            }
+            Err(e) => {
+                self.last_error = Some(format!(
+                    "{name} does not parse ({e}); showing the last valid version"
+                ));
+            }
+        }
+        Some(self.patch_all())
+    }
+
+    /// Replace the open ACF in place: problems and code mapping are recomputed; selection, focus
+    /// and expansion keep every block that still exists; nodes that stay on screen keep their
+    /// place and the layout settles from there.
+    fn adopt(&mut self, acf: ConceptFile) {
+        let membership = self.code_membership_with(&acf, true);
+        let mut problems = acf.validate(&self.loaded.registry);
+        if let Some(m) = &membership {
+            problems.extend(pw_isolate::code::diagnostics(m));
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        let before: std::collections::HashMap<String, Point> = d
+            .scene
+            .nodes
+            .iter()
+            .zip(&d.positions)
+            .map(|(n, p)| (n.id.clone(), *p))
+            .collect();
+        let focus = d.focus.clone();
+        let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id);
+        d.selection.retain(|id| exists(id));
+        d.selected = d.selected.take().filter(|id| exists(id));
+        d.focus = d.focus.take().filter(|id| exists(id));
+        d.expanded.retain(|id| exists(id));
+        d.problems = problems;
+        d.acf = acf;
+        let same_level = d.focus == focus;
+        self.membership = membership;
+        if self.active_session.as_deref().is_some_and(|s| {
+            !self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.acf.blocks.iter().any(|b| b.id == s))
+        }) {
+            self.active_session = None;
+        }
+        let run = self.run.take();
+        self.set_run(run);
+        self.reproject_from(same_level.then_some(before));
+        self.replan();
+    }
+
+    /// Project the scene. `previous`: positions of the nodes on screen before an in-place
+    /// reload; nodes still shown start there (new ones near them) and the layout reheats
+    /// gently instead of starting over.
+    fn reproject_from(&mut self, previous: Option<std::collections::HashMap<String, Point>>) {
         let Some(profile) = self.profile().cloned() else {
             return;
         };
@@ -615,7 +752,41 @@ impl Session {
                     .map(|p| (i, *p))
             })
             .collect();
+        let previous = previous.filter(|p| scene.nodes.iter().any(|n| p.contains_key(&n.id)));
         let (sim, frame) = match plugin.live() {
+            // A reload: keep what was on screen, place new nodes around it, reheat like d3's
+            // `alpha(0.3).restart()` on data change.
+            Some(params) if previous.is_some() => {
+                let previous = previous.unwrap_or_default();
+                let kept: Vec<Point> = scene
+                    .nodes
+                    .iter()
+                    .filter_map(|n| previous.get(&n.id).copied())
+                    .collect();
+                let c = Point {
+                    x: kept.iter().map(|p| p.x).sum::<f32>() / kept.len() as f32,
+                    y: kept.iter().map(|p| p.y).sum::<f32>() / kept.len() as f32,
+                };
+                let start = scene
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        previous.get(&n.id).copied().unwrap_or_else(|| {
+                            let a = i as f32 * 2.399_963; // golden angle: no two new nodes coincide
+                            Point {
+                                x: c.x + params.link_distance * a.cos(),
+                                y: c.y + params.link_distance * a.sin(),
+                            }
+                        })
+                    })
+                    .collect();
+                let mut sim = pw_render::sim::Simulation::new(&scene, Some(start), &pins, params);
+                sim.alpha = 0.3;
+                let mut settled = sim.clone();
+                settled.precompute(params.alpha_min, 400);
+                (sim, settled.pos)
+            }
             // Neo4j: precompute most of the cooling so the first frame is readable, animate the
             // rest; the camera fits the fully settled layout.
             Some(params) => {
@@ -920,19 +1091,19 @@ impl Session {
                 p.message
             ));
         }
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Reload in place: the selection, focus and layout stay.
-        let membership = self.code_membership(&acf);
-        let d = self.doc.as_mut().expect("checked above");
-        d.problems = problems;
-        if let Some(m) = &membership {
-            d.problems.extend(pw_isolate::code::diagnostics(m));
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Our own write: recorded so hot reload does not read it back.
+        if let Some(d) = self.doc.as_mut() {
+            d.stamp = Stamp {
+                seen: file_meta(&path),
+                pending: None,
+                hash: text_hash(&text),
+            };
         }
-        d.acf = acf;
-        self.membership = membership;
+        // Reload in place: the selection, focus and layout stay.
+        drop(problems);
+        self.adopt(acf);
         self.active_session = Some(id.clone());
-        self.reproject();
-        self.replan();
         Ok(id)
     }
 
@@ -2020,6 +2191,94 @@ mod tests {
         assert!(p["left"].contains(r#"seg active" title="stub""#));
         // Saving again updates the same session; a new id is only for a new session.
         assert_eq!(s.save_session().unwrap(), "session.workspace");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_open_acf_hot_reloads_in_place_and_survives_a_broken_edit() {
+        let mut s = session();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("patchwork.acf");
+        let text = std::fs::read_to_string(s.roots[0].join("architecture/patchwork.acf")).unwrap();
+        std::fs::write(&path, &text).unwrap();
+        s.open(&path).unwrap();
+        s.enter("sys.patchwork");
+        s.select("grp.model");
+        assert!(
+            s.poll_acf().is_none() && s.poll_acf().is_none(),
+            "nothing changed"
+        );
+        let at = |s: &Session, id: &str| {
+            let d = s.doc.as_ref().unwrap();
+            d.scene
+                .nodes
+                .iter()
+                .position(|n| n.id == id)
+                .map(|i| d.positions[i])
+        };
+
+        // An edit made elsewhere: a new group at this level, and a renamed one.
+        let edited = pw_core::edit::upsert(
+            &text,
+            &[serde_json::from_value(serde_json::json!({ "id": "grp.tools", "type": "architecture.group", "name": "Tools", "links": { "includes": ["sys.tooling", "sys.spikes"] } })).unwrap()],
+            &[],
+        )
+        .unwrap()
+        .replace(r#""name": "Code Understanding""#, r#""name": "Code Insight""#);
+        let edited = edited.replace(
+            r#""sys.external", "grp.model""#,
+            r#""sys.external", "grp.tools", "grp.model""#,
+        );
+        std::fs::write(&path, &edited).unwrap();
+        assert!(
+            s.poll_acf().is_none(),
+            "waits one poll for the file to settle"
+        );
+        let p = s.poll_acf().expect("reloaded");
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(d.focus.as_deref(), Some("sys.patchwork"), "level kept");
+        assert_eq!(d.selection, ["grp.model"], "selection kept");
+        assert!(d.scene.nodes.iter().any(|n| n.id == "grp.tools"));
+        assert!(
+            at(&s, "sys.tooling").is_none(),
+            "the new group stands in for Tooling"
+        );
+        assert!(p["tree"].contains("Code Insight"));
+        assert!(s.notice.as_deref().is_some_and(|n| n.contains("Reloaded")));
+
+        // A half-written file keeps the last valid version and says so.
+        std::fs::write(&path, &edited[..edited.len() / 2]).unwrap();
+        s.poll_acf();
+        s.poll_acf();
+        assert!(s
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("does not parse")));
+        assert!(s
+            .doc
+            .as_ref()
+            .unwrap()
+            .acf
+            .blocks
+            .iter()
+            .any(|b| b.id == "grp.tools"));
+
+        // Fixed again: reloads; nodes that stay keep their place.
+        std::fs::write(&path, &edited).unwrap();
+        s.poll_acf();
+        assert!(s.poll_acf().is_some());
+        assert!(s.last_error.is_none());
+        let model = at(&s, "grp.model").unwrap();
+        std::fs::write(&path, edited.replace("Code Insight", "Code Insights")).unwrap();
+        s.poll_acf();
+        s.poll_acf().expect("reloaded");
+        assert_eq!(at(&s, "grp.model"), Some(model), "unchanged nodes stay put");
+
+        // The desktop's own write (Save session) is not read back.
+        s.select("sys.workspace");
+        s.save_session().unwrap();
+        assert!(s.poll_acf().is_none() && s.poll_acf().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

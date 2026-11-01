@@ -83,6 +83,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   (Reflexion Models, Sonargraph, Bazel/Pants, Glean/Salsa, Frama-C slicing); keep ownership,
   build requirements and execution boundary distinct; persistent identity apart from symbol
   bindings; per-plugin capability qualification with adversarial fixtures.
+- [Live activity](design/live-activity.md) (proposed; A1 ACF hot reload ✅): code edits pulse the
+  Systems and Stitches that own them, at every level; incremental re-cut and item diff;
+  unowned code flagged; `patchwork acf set/remove` for agents; changed code marks evidence stale.
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
