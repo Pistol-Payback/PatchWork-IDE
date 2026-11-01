@@ -76,6 +76,23 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - Text that does not parse keeps the last valid version and says so in the status bar.
 - The desktop's own writes (Save session) are recorded and not read back.
 
+## Windows (Nif Kit's tab tear-out)
+
+- **Document tabs** (the render window's ACF and code tabs) can be dragged: past 6 px a ghost
+  follows the pointer; dropping on another tab reorders (the render tab stays first); Escape,
+  a cancelled pointer or a drop elsewhere inside the window cancels.
+- **Tear-out:** dropping a tab outside the window opens it in a **new PatchWork window** — a
+  new process on the same Work Space, as in Nif Kit (one session per window) — under the drop
+  point. The ACF keeps its level and selection; a code tab keeps its unsaved text (it opens
+  dirty over the file's text). The tab is captured into a ticket (`.patchwork/transfers`); the
+  new window adopts it once its page is ready and writes an acknowledgement; only then does the
+  source close the tab. A window that does not acknowledge within 60 s leaves the tab where it
+  was. At most 16 tabs move at once.
+- **New Window** (⧉ in the header) opens another window on the same Work Space.
+- Windows stay consistent through the files: each one hot-reloads the ACF and watches the code.
+- Not yet: dropping a tab onto another PatchWork window to move it there, and restoring
+  windows at restart.
+
 ## Live activity
 
 - The desktop watches the primary root's code ([live activity](../design/live-activity.md)).

@@ -38,7 +38,7 @@ pub struct TabView {
 /// one tab per open file. `active`: the active code tab, `None` = the render window.
 pub fn tabs(render_label: Option<&str>, tabs: &[TabView], active: Option<&Path>) -> String {
     let mut html = format!(
-        r#"<button class="doc-tab render{}" title="Render window" {}><span class="doc-ic">◇</span><span class="doc-name">{}</span></button>"#,
+        r#"<button class="doc-tab render{}" title="Render window — drag out for its own window" data-tab-path="" {}><span class="doc-ic">◇</span><span class="doc-name">{}</span></button>"#,
         if active.is_none() { " active" } else { "" },
         cmd("activate_tab", json!({ "path": null })),
         esc(render_label.unwrap_or("Render")),
@@ -46,10 +46,11 @@ pub fn tabs(render_label: Option<&str>, tabs: &[TabView], active: Option<&Path>)
     for t in tabs {
         let on = active == Some(t.path.as_path());
         html.push_str(&format!(
-            r#"<div class="doc-tab{}{}" title="{}"><button class="doc-open" {}><span class="doc-name">{}</span>{}{}</button><button class="doc-close" title="Close" {}>×</button></div>"#,
+            r#"<div class="doc-tab{}{}" title="{}" data-tab-path="{}"><button class="doc-open" {}><span class="doc-name">{}</span>{}{}</button><button class="doc-close" title="Close" {}>×</button></div>"#,
             if on { " active" } else { "" },
             if t.dirty { " dirty" } else { "" },
             esc(&t.title),
+            esc(&t.path.to_string_lossy()),
             cmd("activate_tab", json!({ "path": t.path })),
             esc(&t.name),
             if t.read_only { r#"<span class="ex-ro" title="Read-only reference">REF</span>"# } else { "" },

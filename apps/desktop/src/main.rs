@@ -13,6 +13,7 @@
 
 mod render;
 mod session;
+mod transfer;
 mod watch;
 #[cfg(windows)]
 mod win;
@@ -42,12 +43,52 @@ fn with<R>(app: &App, f: impl FnOnce(&mut Session) -> R) -> R {
 
 #[tauri::command]
 fn ui_init(app: Cmd) -> Out {
-    // A (re)loaded page has no editors: code tabs start closed.
+    // A (re)loaded page has no editors: code tabs start closed. A window started by a tab
+    // tear-out adopts its ticket now that the page can show it.
     Ok(with(&app, |s| {
         s.code_tabs.clear();
         s.active_code = None;
-        s.patch_all()
+        match s.incoming.take() {
+            Some(t) => {
+                let mut p = s.patch_all();
+                p.extend(s.adopt_transfer(&t));
+                p
+            }
+            None => s.patch_all(),
+        }
     }))
+}
+
+/// A document tab was dropped outside the window: open it in a new PatchWork window at the
+/// drop point (`x`, `y`: screen px). `path`: a code tab, or `None` for the render window's ACF;
+/// `draft`: the tab's unsaved text.
+#[tauri::command]
+fn tear_out(app: Cmd, path: Option<PathBuf>, draft: Option<String>, x: i32, y: i32) -> Out {
+    let (ticket, ws) = with(&app, |s| {
+        s.tear_out(path.as_deref(), draft)
+            .map(|t| (t, s.ws.clone()))
+    })?;
+    match transfer::spawn(&ws, Some(&ticket), Some((x, y))) {
+        Ok(()) => Ok(with(&app, |s| {
+            let mut p = Patch::new();
+            p.insert("status", s.status_html());
+            p
+        })),
+        Err(e) => Ok(with(&app, |s| s.cancel_transfer(&ticket, e))),
+    }
+}
+
+#[tauri::command]
+fn reorder_tab(app: Cmd, from: PathBuf, to: Option<PathBuf>) -> Out {
+    Ok(with(&app, |s| s.reorder_tab(&from, to.as_deref())))
+}
+
+/// Another PatchWork window on the same Work Space (Nif Kit's File > New Window).
+#[tauri::command]
+fn new_window(app: Cmd) -> Out {
+    let ws = with(&app, |s| s.ws.clone());
+    transfer::spawn(&ws, None, None)?;
+    Ok(Patch::new())
 }
 
 #[tauri::command]
@@ -316,10 +357,31 @@ fn workspace_dir(dir: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn parse_args() -> (Workspace, Option<PathBuf>) {
+/// Window arguments besides the Work Space and file: `--transfer <ticket>` (adopt a torn-out
+/// tab) and `--at x,y` (open at a screen position).
+#[derive(Default)]
+struct WindowArgs {
+    transfer: Option<PathBuf>,
+    at: Option<(i32, i32)>,
+}
+
+fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
     let mut ws = None;
     let mut open = None;
-    for a in std::env::args().skip(1) {
+    let mut win = WindowArgs::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--transfer" => {
+                win.transfer = args.next().map(PathBuf::from);
+                continue;
+            }
+            "--at" => {
+                win.at = args.next().as_deref().and_then(transfer::parse_at);
+                continue;
+            }
+            _ => {}
+        }
         let p = PathBuf::from(&a);
         let p = p.canonicalize().unwrap_or(p);
         if p.is_dir() {
@@ -346,12 +408,13 @@ fn parse_args() -> (Workspace, Option<PathBuf>) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Workspace::discover(&workspace_dir(&cwd))
     });
-    (ws, open)
+    (ws, open, win)
 }
 
 fn main() {
-    let (ws, open) = parse_args();
+    let (ws, open, win) = parse_args();
     let mut session = Session::new(ws);
+    session.incoming = win.transfer;
     if let Some(p) = &open {
         if let Err(e) = session.open(p) {
             session.last_error = Some(e);
@@ -370,6 +433,9 @@ fn main() {
             refresh,
             select_block,
             iso_mode,
+            tear_out,
+            reorder_tab,
+            new_window,
             iso_policy,
             load_session,
             save_session,
@@ -421,8 +487,11 @@ fn main() {
                 std::thread::spawn(move || {
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        let p = s.lock().unwrap().poll_acf();
-                        if let Some(p) = p {
+                        let (acf, moved) = {
+                            let mut s = s.lock().unwrap();
+                            (s.poll_acf(), s.finish_transfers())
+                        };
+                        for p in [acf, moved].into_iter().flatten() {
                             let _ = handle.emit("patch", p);
                         }
                     }
@@ -431,6 +500,10 @@ fn main() {
             let window = app
                 .get_webview_window("main")
                 .ok_or("main window missing")?;
+            // A torn-out tab's window opens under the pointer where the tab was dropped.
+            if let Some((x, y)) = win.at {
+                let _ = window.set_position(tauri::PhysicalPosition::new(x - 80, y - 16));
+            }
             *app.state::<App>().scale.lock().unwrap() = window.scale_factor()?;
             #[cfg(windows)]
             {

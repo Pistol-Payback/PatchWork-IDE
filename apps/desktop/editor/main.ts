@@ -14,7 +14,7 @@ import {
 
 /** Messages Rust sends in a patch's `@editor` entry (a JSON array). */
 type Message =
-  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean }
+  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean; draft?: string }
   | { action: 'show'; id: string }
   | { action: 'hide' }
   | { action: 'close'; id: string }
@@ -67,10 +67,12 @@ function open(m: Extract<Message, { action: 'open' }>): void {
   pane.hidden = true;
   root.append(pane);
   const doc: Doc = { pane, saved: m.source, saving: null, dirty: false, editor: null as unknown as SourceEditor };
+  // A draft carried from another window (tab tear-out) opens unsaved over the file's text.
+  const source = m.draft ?? m.source;
   doc.editor = mountSourceEditor({
     host: pane,
     documentId: m.id,
-    source: m.source,
+    source,
     language: m.language,
     readOnly: m.readOnly,
     onChange: (source) => setDirty(m.id, doc, source !== doc.saved),
@@ -78,6 +80,7 @@ function open(m: Extract<Message, { action: 'open' }>): void {
     onStatus: (s) => { if (active === m.id) position(s.line, s.column); },
   });
   docs.set(m.id, doc);
+  if (source !== m.source) setDirty(m.id, doc, true);
 }
 
 function show(id: string | null): void {
@@ -148,6 +151,12 @@ export function init(editorRoot: HTMLElement, editorBar: HTMLElement, h: Host): 
       save(active);
     }
   });
+}
+
+/** The unsaved text of a tab, or null when it has none (carried by a tab tear-out). */
+export function draftOf(id: string): string | null {
+  const doc = docs.get(id);
+  return doc && doc.dirty ? doc.editor.getSource() : null;
 }
 
 /** For tests and the self-test: the active editor's text. */

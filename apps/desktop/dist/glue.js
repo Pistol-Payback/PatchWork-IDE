@@ -34,7 +34,61 @@ function run(cmd, args) {
   });
 }
 
+// Document tabs, as in Nif Kit's rail: past 6 px a drag shows a ghost; dropping on another tab
+// reorders, dropping outside the window opens the tab in a new PatchWork window at the drop
+// point (with its unsaved text). Escape, a cancelled pointer or a drop elsewhere inside cancels.
+let tabDrag = null;
+let suppressClick = false;
+function endTabDrag() {
+  if (tabDrag && tabDrag.ghost) tabDrag.ghost.remove();
+  tabDrag = null;
+}
+document.addEventListener('pointerdown', (e) => {
+  const tab = e.target.closest('#doc-tabs [data-tab-path]');
+  if (!tab || e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+  if (e.target.closest('.doc-close')) return;
+  tabDrag = { tab, path: tab.dataset.tabPath || null, x: e.clientX, y: e.clientY, id: e.pointerId, ghost: null };
+});
+document.addEventListener('pointermove', (e) => {
+  if (!tabDrag) return;
+  if (!tabDrag.ghost) {
+    if (Math.hypot(e.clientX - tabDrag.x, e.clientY - tabDrag.y) < 6) return;
+    try { tabDrag.tab.setPointerCapture(tabDrag.id); } catch (_) { /* released already */ }
+    const g = document.createElement('div');
+    g.className = 'tab-ghost';
+    g.textContent = (tabDrag.tab.querySelector('.doc-name') || tabDrag.tab).textContent;
+    document.body.append(g);
+    tabDrag.ghost = g;
+  }
+  tabDrag.ghost.style.left = `${e.clientX + 10}px`;
+  tabDrag.ghost.style.top = `${e.clientY + 10}px`;
+});
+document.addEventListener('pointerup', (e) => {
+  const d = tabDrag;
+  if (!d) return;
+  endTabDrag();
+  if (!d.ghost) return;
+  suppressClick = true;
+  const inside = e.clientX >= 0 && e.clientY >= 0 && e.clientX < window.innerWidth && e.clientY < window.innerHeight;
+  if (!inside) {
+    const draft = d.path && window.PatchWorkEditor ? PatchWorkEditor.draftOf(d.path) : null;
+    run('tear_out', {
+      path: d.path,
+      draft,
+      x: Math.round(e.screenX * window.devicePixelRatio),
+      y: Math.round(e.screenY * window.devicePixelRatio),
+    });
+    return;
+  }
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  const target = over && over.closest('#doc-tabs [data-tab-path]');
+  if (d.path && target && target !== d.tab) run('reorder_tab', { from: d.path, to: target.dataset.tabPath || null });
+});
+document.addEventListener('pointercancel', endTabDrag);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && tabDrag) { suppressClick = !!tabDrag.ghost; endTabDrag(); } });
+
 document.addEventListener('click', (e) => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
   const t = e.target.closest('[data-cmd]');
   if (t && !t.disabled) {
     e.preventDefault();

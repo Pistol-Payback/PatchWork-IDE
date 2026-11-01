@@ -230,6 +230,10 @@ pub struct Session {
     /// node of the current scene, every block it contains (to light the node it lifts to).
     pub activity: Vec<ActivityEvent>,
     pub node_reach: Vec<(String, HashSet<String>)>,
+    /// Tab tear-out (Nif Kit's windows): tickets this window wrote and waits on, and a ticket
+    /// to adopt once the page is ready (this window was started by a tear-out).
+    pub outgoing: Vec<(PathBuf, crate::transfer::Ticket, std::time::Instant)>,
+    pub incoming: Option<PathBuf>,
     /// Code tabs in the center lane, and the active one (`None`: the render window).
     pub code_tabs: Vec<CodeTab>,
     pub active_code: Option<PathBuf>,
@@ -302,6 +306,8 @@ impl Session {
             draft_policies: BTreeMap::new(),
             activity: vec![],
             node_reach: vec![],
+            outgoing: vec![],
+            incoming: None,
             island_plan: None,
             island_view: None,
             membership: None,
@@ -1412,6 +1418,12 @@ impl Session {
 
     /// Open (or switch to) a code tab for a non-ACF file.
     pub fn open_code(&mut self, path: &Path) -> Patch {
+        self.open_code_with(path, None)
+    }
+
+    /// Open a code tab; `draft`: unsaved text carried from another window, shown over the
+    /// file's text (the tab opens dirty).
+    pub fn open_code_with(&mut self, path: &Path, draft: Option<String>) -> Patch {
         self.explorer_selected = Some(path.to_path_buf());
         if self.code_tabs.iter().any(|t| t.path == path) {
             return self.activate_tab(Some(path));
@@ -1426,13 +1438,16 @@ impl Session {
                 return p;
             }
         };
-        let open = json!({
+        let mut open = json!({
             "action": "open",
             "id": path,
             "source": file.text,
             "language": pw_ui::editor::language(path),
             "readOnly": file.read_only,
         });
+        if let Some(d) = draft.filter(|_| !file.read_only) {
+            open["draft"] = json!(d);
+        }
         self.code_tabs.push(CodeTab {
             path: path.to_path_buf(),
             root: file.root,
@@ -1447,6 +1462,184 @@ impl Session {
         let mut p = self.patch_center(vec![open, json!({ "action": "show", "id": path })]);
         p.insert("left", self.left_body());
         p
+    }
+
+    /// Tear a tab out (`None`: the render window's ACF): write its ticket and wait for the new
+    /// window to acknowledge it. The caller starts the window. The tab stays until then.
+    pub fn tear_out(
+        &mut self,
+        path: Option<&Path>,
+        draft: Option<String>,
+    ) -> Result<PathBuf, String> {
+        use crate::transfer::{self, Ticket};
+        if self.outgoing.len() >= transfer::MAX_PENDING {
+            return Err("too many tabs are moving to new windows; try again shortly".into());
+        }
+        if self
+            .outgoing
+            .iter()
+            .any(|(_, t, _)| (t.kind == "acf" && path.is_none()) || Some(t.path.as_path()) == path)
+        {
+            return Err("this tab is already moving to a new window".into());
+        }
+        let root = self.roots.first().ok_or("no primary root")?.clone();
+        let ticket = match path {
+            None => {
+                let d = self.doc.as_ref().ok_or("no ACF is open")?;
+                Ticket {
+                    id: transfer::new_id(),
+                    kind: "acf".into(),
+                    path: d.path.clone(),
+                    focus: d.focus.clone(),
+                    selection: d.selection.clone(),
+                    draft: None,
+                }
+            }
+            Some(p) => {
+                let tab = self
+                    .code_tabs
+                    .iter()
+                    .find(|t| t.path == p)
+                    .ok_or("no such tab")?;
+                Ticket {
+                    id: transfer::new_id(),
+                    kind: "code".into(),
+                    path: p.to_path_buf(),
+                    focus: None,
+                    selection: vec![],
+                    draft: draft.filter(|_| tab.dirty),
+                }
+            }
+        };
+        let file = transfer::write(&pw_run::plain(&root), &ticket)?;
+        let name = ticket
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.notice = Some(format!("Opening {name} in a new window…"));
+        self.outgoing
+            .push((file.clone(), ticket, std::time::Instant::now()));
+        Ok(file)
+    }
+
+    /// The new window could not be started: forget the ticket; the tab stays.
+    pub fn cancel_transfer(&mut self, ticket: &Path, why: String) -> Patch {
+        crate::transfer::discard(ticket);
+        self.outgoing.retain(|(t, _, _)| t != ticket);
+        self.last_error = Some(why);
+        let mut p = Patch::new();
+        p.insert("status", self.status_html());
+        p
+    }
+
+    /// Settle outgoing tickets: an acknowledged one closes its tab here (the document now lives
+    /// in the other window); an expired one is withdrawn and the tab stays. `None`: no change.
+    pub fn finish_transfers(&mut self) -> Option<Patch> {
+        use crate::transfer;
+        let mut done = vec![];
+        let mut expired = vec![];
+        for (file, t, at) in &self.outgoing {
+            if transfer::ack_path(file).exists() {
+                done.push((file.clone(), t.clone()));
+            } else if at.elapsed() > transfer::EXPIRES {
+                expired.push(file.clone());
+            }
+        }
+        if done.is_empty() && expired.is_empty() {
+            return None;
+        }
+        let mut editor = vec![];
+        for (file, t) in &done {
+            transfer::discard(file);
+            if t.kind == "acf" {
+                if self.doc.as_ref().is_some_and(|d| d.path == t.path) {
+                    self.doc = None;
+                    self.island_plan = None;
+                    self.island_view = None;
+                    self.island_code.clear();
+                    self.membership = None;
+                    self.node_reach.clear();
+                }
+            } else if let Some(i) = self.code_tabs.iter().position(|c| c.path == t.path) {
+                self.code_tabs.remove(i);
+                editor.push(json!({ "action": "close", "id": t.path }));
+                if self.active_code.as_deref() == Some(t.path.as_path()) {
+                    self.active_code = None;
+                }
+            }
+        }
+        for file in &expired {
+            transfer::discard(file);
+            self.last_error =
+                Some("The new window did not start in time; the tab stays here.".into());
+        }
+        self.outgoing
+            .retain(|(f, _, _)| !done.iter().any(|(d, _)| d == f) && !expired.contains(f));
+        if !done.is_empty() {
+            self.notice = Some(format!(
+                "Moved {} tab{} to a new window",
+                done.len(),
+                if done.len() == 1 { "" } else { "s" }
+            ));
+        }
+        let mut p = self.patch_all();
+        if !editor.is_empty() {
+            p.insert("@editor", serde_json::Value::Array(editor).to_string());
+            if self.active_code.is_none() {
+                p.insert("@center", "render".into());
+            }
+        }
+        Some(p)
+    }
+
+    /// This window was started by a tear-out: show what the ticket carries (an ACF at its level
+    /// with its selection, or a code tab with its unsaved text), then acknowledge it so the
+    /// source closes its tab.
+    pub fn adopt_transfer(&mut self, ticket: &Path) -> Patch {
+        let t = match crate::transfer::read(ticket) {
+            Ok(t) => t,
+            Err(e) => {
+                self.last_error = Some(format!("could not adopt the moved tab: {e}"));
+                return self.patch_all();
+            }
+        };
+        let mut p = if t.kind == "acf" {
+            match self.open(&t.path) {
+                Ok(_) => {
+                    if let Some(f) = t.focus.as_deref() {
+                        self.set_focus(Some(f.to_owned()));
+                    }
+                    for (i, id) in t.selection.iter().enumerate() {
+                        self.select_with(id, i > 0);
+                    }
+                    self.patch_all()
+                }
+                Err(e) => {
+                    self.last_error = Some(e);
+                    return self.patch_all();
+                }
+            }
+        } else {
+            self.open_code_with(&t.path, t.draft.clone())
+        };
+        match crate::transfer::acknowledge(ticket) {
+            Ok(()) => self.notice = Some("Moved here from another window".into()),
+            Err(e) => self.last_error = Some(format!("could not acknowledge the move: {e}")),
+        }
+        p.insert("status", self.status_html());
+        p
+    }
+
+    /// Move code tab `from` before `to` (`None`: to the front). The render tab stays first.
+    pub fn reorder_tab(&mut self, from: &Path, to: Option<&Path>) -> Patch {
+        if let Some(i) = self.code_tabs.iter().position(|t| t.path == from) {
+            let tab = self.code_tabs.remove(i);
+            let at = to
+                .and_then(|to| self.code_tabs.iter().position(|t| t.path == to))
+                .unwrap_or(0);
+            self.code_tabs.insert(at, tab);
+        }
+        self.patch_center(vec![])
     }
 
     /// Switch the center lane to a code tab, or to the render window (`None`).
@@ -1976,7 +2169,7 @@ impl Session {
         )
     }
 
-    fn status_html(&self) -> String {
+    pub fn status_html(&self) -> String {
         if self.running {
             return format!(
                 r#"<span class="run-live">▶ {}</span>"#,
@@ -2511,6 +2704,53 @@ mod tests {
         let p = s.select("sys.isolate");
         assert!(p["details"].contains("Changes") && p["details"].contains("pw_isolate::plan"));
         assert!(p["details"].contains("crates/pw-isolate/src/lib.rs:1"));
+    }
+
+    #[test]
+    fn a_torn_out_tab_moves_to_the_new_window_only_once_it_acknowledges() {
+        let mut src = session();
+        let path = src.roots[0].join("architecture/patchwork.acf");
+        src.open(&path).unwrap();
+        src.enter("sys.patchwork");
+        src.select("grp.model");
+
+        // The render window's ACF, at its level with its selection.
+        let ticket = src.tear_out(None, None).unwrap();
+        assert!(ticket.exists());
+        assert!(src.tear_out(None, None).is_err(), "already moving");
+        assert!(
+            src.finish_transfers().is_none(),
+            "nothing moves before the acknowledgement"
+        );
+        assert!(src.doc.is_some());
+        let mut dst = session();
+        let p = dst.adopt_transfer(&ticket);
+        let d = dst.doc.as_ref().unwrap();
+        assert_eq!(d.path, path);
+        assert_eq!(d.focus.as_deref(), Some("sys.patchwork"));
+        assert_eq!(d.selection, ["grp.model"]);
+        assert!(p["status"].contains("Moved here"));
+        let p = src.finish_transfers().expect("acknowledged");
+        assert!(src.doc.is_none() && p["status"].contains("Moved 1 tab"));
+        assert!(!ticket.exists() && src.outgoing.is_empty());
+
+        // A code tab with unsaved text: the draft travels, the tab closes here after.
+        let a = src.roots[0].join("Cargo.toml");
+        let b = src.roots[0].join("README.md");
+        src.open_code(&a);
+        src.open_code(&b);
+        src.editor_dirty(&a, true);
+        let p = src.reorder_tab(&b, Some(&a));
+        assert!(p["doc-tabs"].find("README.md") < p["doc-tabs"].find("Cargo.toml"));
+        let ticket = src
+            .tear_out(Some(&a), Some("[workspace] # draft\n".into()))
+            .unwrap();
+        let mut dst = session();
+        let p = dst.adopt_transfer(&ticket);
+        assert!(p["@editor"].contains(r#""draft":"[workspace] # draft\n""#));
+        let p = src.finish_transfers().unwrap();
+        assert_eq!(src.code_tabs.len(), 1);
+        assert!(p["@editor"].contains(r#""action":"close""#));
     }
 
     #[test]
