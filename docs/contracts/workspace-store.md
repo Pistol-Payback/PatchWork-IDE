@@ -18,20 +18,36 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 
 ## Work Space definition (built)
 
-`patchwork.workspace.json` at the Work Space folder (ADR 0007):
+`patchwork.workspace.acf` at the Work Space folder (ADR 0018; ADR 0007's
+`patchwork.workspace.json` still loads when there is no `.acf`). It is an ACF of the built-in
+types, so it loads before any plugin is found
+([design §3](../design/clone-merge-build.md)):
 
 ```json
-{ "workspaceVersion": 1, "name": "PatchWork",
-  "groups": [
-    { "name": "Patchwork", "roots": [ { "id": "patchwork", "path": ".", "role": "primary",
-                                        "exclude": ["references", "target"] } ] },
-    { "name": "Plugins", "roots": [ { "id": "plugins", "path": "../PatchWork-Plugins",
-                                      "role": "primary" } ] },
-    { "name": "References",
-      "referenceManifest": { "path": "references/manifest.json", "clones": "references" } } ] }
+{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
+  {"id": "ws", "type": "core.workspace", "name": "PatchWork",
+   "links": {"roots": ["patchwork", "plugins"], "groups": ["grp.patchwork", "grp.plugins", "grp.references"]}},
+  {"id": "grp.patchwork", "type": "core.group", "name": "Patchwork", "links": {"includes": ["patchwork"]}},
+  {"id": "patchwork", "type": "core.repo", "name": "PatchWork",
+   "fields": {"path": ".", "role": "primary", "vcs": "git", "exclude": ["references", "target"]},
+   "links": {"architecture": ["patchwork.architecture"]}},
+  {"id": "patchwork.architecture", "type": "core.acf", "fields": {"path": "architecture/patchwork.acf"}},
+  {"id": "refs", "type": "core.acf",
+   "fields": {"path": "references/manifest.json", "format": "reference-manifest", "clones": "references"}}, ...] }
 ```
 
-- **Groups** (ADR 0016): roots are arranged in named groups — any string (`Patchwork`,
+- **Blocks.** `core.workspace` owns its roots (`roots`) and lists its groups (`groups`, in the
+  Explorer's order). A `core.root` (or a `core.repo`, which *is a* root with `vcs` and
+  `remote`) has `path` (relative to the definition, or absolute), `role`, `exclude`, `summary`
+  and its own ACFs (`architecture` → `core.acf`). A root's block id is its root id. A
+  `core.group` places any block (`includes`), groups inside groups flatten into the outermost
+  one, and a root in several groups is listed under the first. A `core.acf` in the
+  `reference-manifest` format is the reference library. Roots the Work Space owns but no group
+  places get a group of their own. What the loader cannot place (a missing block, a wrong
+  type, an ACF the Explorer does not list yet) is a problem, and `patchwork check` reports it
+  (`workspace.definition`) along with the block-model rules on the file.
+
+- **Groups** (ADR 0016; in the ACF, `core.group` blocks): roots are arranged in named groups — any string (`Patchwork`,
   `Plugins`, `References`, `External Dependencies`) — which are the Explorer's top-level
   dropdowns, in definition order. A group of one root lists that root's contents directly; a
   group of several lists its roots. Groups holding a primary root start open. A group is
@@ -66,6 +82,7 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 | `workspace.optimistic-concurrency` | A write names the revision it was based on; if the file changed since, the write is rejected with `conflict` (never silently merged). |
 | `workspace.snapshot-isolation` | Readers see one consistent revision for the whole query, even while a writer commits. |
 | `workspace.single-authority` | During a session the workspace store is the source of truth. External on-disk edits are *imported* as a revision by `patchwork sync`, never read implicitly. |
+| `workspace.definition` | The Work Space definition places every block it lists: each group is a `core.group`, each placed block exists, each root has a `path` and a known `role`. Problems are reported, never fatal (the Work Space still opens). |
 | `workspace.references-read-only` | Nothing writes to, builds in, or discovers plugins/ACFs from a `reference` root. |
 | `workspace.publish-explicit` | Projecting the workspace store back to the working tree (`patchwork publish`) is an explicit command. |
 

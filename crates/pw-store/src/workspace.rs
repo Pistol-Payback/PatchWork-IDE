@@ -1,6 +1,7 @@
-//! Work Space definitions (ADR 0007).
+//! Work Space definitions (ADR 0007, ADR 0018).
 //!
-//! A `patchwork.workspace.json` names the roots worked on together. **Primary** roots are the
+//! A `patchwork.workspace.acf` (or, in the older form, `patchwork.workspace.json`) names the
+//! roots worked on together. **Primary** roots are the
 //! code under development: plugins and ACF files are discovered there, and edits go there.
 //! **Reference** roots are read-only material — the reference library (`references/manifest.json`
 //! expands to one root per repository, carrying its purpose and area), a sibling project, docs.
@@ -15,8 +16,26 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const FILE_NAME: &str = "patchwork.workspace.json";
+/// The Work Space definition: an ACF of the built-in `core.*` types (ADR 0018).
+pub const FILE_NAME: &str = "patchwork.workspace.acf";
+/// The older JSON form, read when a folder has no `patchwork.workspace.acf`.
+pub const JSON_FILE_NAME: &str = "patchwork.workspace.json";
 pub const WORKSPACE_VERSION: u32 = 1;
+
+/// The Work Space definition in `dir`: the ACF, else the older JSON form.
+pub fn definition_in(dir: &Path) -> Option<PathBuf> {
+    [FILE_NAME, JSON_FILE_NAME]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|f| f.is_file())
+}
+
+/// Whether `path` names a Work Space definition (either form).
+pub fn is_definition(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.eq_ignore_ascii_case(FILE_NAME) || n.eq_ignore_ascii_case(JSON_FILE_NAME)
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +62,14 @@ pub struct RootDecl {
     /// are mounted as their own reference roots, or build output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// A repository's version control (`jj`, `git`, `none`); `None` for a plain folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// The root's own ACFs, relative to the root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architecture: Vec<String>,
 }
 
 /// Expand a reference-library manifest into reference roots.
@@ -106,6 +133,14 @@ pub struct Root {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
     pub exclude: Vec<String>,
+    /// A repository's version control (`jj`, `git`, `none`); `None` for a plain folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// The root's own ACFs (`core.acf` blocks it links as `architecture`), resolved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub architecture: Vec<PathBuf>,
     /// The folder exists (a reference may not be cloned yet).
     pub exists: bool,
 }
@@ -154,12 +189,12 @@ fn holds_plugins(dir: &Path) -> bool {
 }
 
 /// The plugin folders of the Work Space at or above `dir` (the nearest folder holding a
-/// `patchwork.workspace.json`; without one, `dir` as one primary root). How tests and tools
+/// Work Space definition; without one, `dir` as one primary root). How tests and tools
 /// find PatchWork's plugins: through the Work Space, never a fixed path.
 pub fn plugin_dirs_near(dir: &Path) -> Vec<PathBuf> {
     let at = dir
         .ancestors()
-        .find(|d| d.join(FILE_NAME).is_file())
+        .find(|d| definition_in(d).is_some())
         .unwrap_or(dir);
     Workspace::discover(at).plugin_dirs()
 }
@@ -199,38 +234,48 @@ impl Workspace {
                 description: String::new(),
                 area: None,
                 exclude: vec![],
+                vcs: None,
+                remote: None,
+                architecture: vec![],
             }],
             problems: vec![],
         }
     }
 
-    /// `dir/patchwork.workspace.json` if present, else an implicit Work Space of `dir`.
+    /// The definition in `dir` (`patchwork.workspace.acf`, else `patchwork.workspace.json`),
+    /// else an implicit Work Space of `dir`.
     pub fn discover(dir: &Path) -> Workspace {
-        let file = dir.join(FILE_NAME);
-        if file.is_file() {
-            Workspace::load(&file).unwrap_or_else(|e| {
+        match definition_in(dir) {
+            Some(file) => Workspace::load(&file).unwrap_or_else(|e| {
                 let mut ws = Workspace::implicit(dir);
                 ws.problems.push(e);
                 ws
-            })
-        } else {
-            Workspace::implicit(dir)
+            }),
+            None => Workspace::implicit(dir),
         }
     }
 
+    /// Load a definition: an ACF (`.acf`) or the older JSON form.
     pub fn load(file: &Path) -> Result<Workspace, String> {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let def: Definition =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        if def.workspace_version != WORKSPACE_VERSION {
-            return Err(format!(
-                "{}: workspaceVersion {} is not {WORKSPACE_VERSION}",
-                file.display(),
-                def.workspace_version
-            ));
-        }
+        let is_acf = file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("acf"));
+        let (def, mut problems) = if is_acf {
+            definition_from_acf(&text).map_err(|e| format!("{}: {e}", file.display()))?
+        } else {
+            let def: Definition =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+            if def.workspace_version != WORKSPACE_VERSION {
+                return Err(format!(
+                    "{}: workspaceVersion {} is not {WORKSPACE_VERSION}",
+                    file.display(),
+                    def.workspace_version
+                ));
+            }
+            (def, Vec::new())
+        };
         let base = file.parent().unwrap_or(Path::new("."));
-        let mut problems = Vec::new();
         // The older, ungrouped form becomes groups: each primary root its own, references in
         // `References`.
         let mut groups = def.groups.clone();
@@ -275,11 +320,14 @@ impl Workspace {
                     group: g.name.clone(),
                     exists: path.is_dir(),
                     read_only: r.role == Role::Reference,
+                    architecture: r.architecture.iter().map(|a| path.join(a)).collect(),
                     path,
                     role: r.role,
                     description: r.description.clone(),
                     area: None,
                     exclude: r.exclude.clone(),
+                    vcs: r.vcs.clone(),
+                    remote: r.remote.clone(),
                 });
             }
             if let Some(m) = &g.reference_manifest {
@@ -431,9 +479,192 @@ fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> 
                             .collect()
                     })
                     .unwrap_or_default(),
+                vcs: None,
+                remote: None,
+                architecture: vec![],
             })
         })
         .collect())
+}
+
+/// The built-in types a Work Space ACF is written in (`crates/pw-core/src/core-blocks.json`).
+const WORKSPACE: &str = "core.workspace";
+const GROUP: &str = "core.group";
+const ROOT: &str = "core.root";
+const REPO: &str = "core.repo";
+const ACF: &str = "core.acf";
+/// How deep groups may nest inside groups.
+const MAX_GROUP_DEPTH: usize = 8;
+
+/// A Work Space ACF (ADR 0018) as the definition the JSON form gives: its `core.workspace`
+/// block, the `core.group`s it lists (in order) with the `core.root` / `core.repo` blocks they
+/// include, and `core.acf` blocks in the `reference-manifest` format as reference manifests.
+/// Read structurally, since these types are built in; `patchwork check` validates the file
+/// against the block model. Roots the Work Space owns but no group places get a group of their
+/// own, as in the older form. Nested groups place their roots in the outermost group.
+fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> {
+    use serde_json::Value;
+    let doc: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let blocks: Vec<&Value> = doc["blocks"]
+        .as_array()
+        .ok_or("no `blocks` array")?
+        .iter()
+        .collect();
+    let by_id = |id: &str| blocks.iter().copied().find(|b| b["id"] == id);
+    let ty = |b: &Value| b["type"].as_str().unwrap_or_default().to_owned();
+    let ids = |b: &Value, label: &str| -> Vec<String> {
+        b["links"][label]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let text_field = |b: &Value, name: &str| b["fields"][name].as_str().map(str::to_owned);
+    let strings = |b: &Value, name: &str| -> Vec<String> {
+        b["fields"][name]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let roots_listed: Vec<String> = doc["roots"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ws = roots_listed
+        .iter()
+        .filter_map(|id| by_id(id))
+        .chain(blocks.iter().copied())
+        .find(|b| ty(b) == WORKSPACE)
+        .ok_or(format!("no `{WORKSPACE}` block"))?;
+    let mut problems = Vec::new();
+    let root_decl = |b: &Value| -> Result<RootDecl, String> {
+        let id = b["id"].as_str().unwrap_or_default().to_owned();
+        let path = text_field(b, "path").ok_or(format!("root `{id}` has no `path`"))?;
+        let role = match text_field(b, "role").as_deref() {
+            None | Some("primary") => Role::Primary,
+            Some("reference") => Role::Reference,
+            Some(other) => {
+                return Err(format!(
+                    "root `{id}`: role `{other}` is not primary or reference"
+                ))
+            }
+        };
+        let architecture = ids(b, "architecture")
+            .iter()
+            .filter_map(|a| by_id(a))
+            .filter(|a| ty(a) == ACF)
+            .filter_map(|a| text_field(a, "path"))
+            .collect();
+        Ok(RootDecl {
+            name: b["name"].as_str().map(str::to_owned),
+            description: text_field(b, "summary").unwrap_or_default(),
+            exclude: strings(b, "exclude"),
+            vcs: text_field(b, "vcs"),
+            remote: text_field(b, "remote"),
+            architecture,
+            id,
+            path,
+            role,
+        })
+    };
+    let owned = ids(ws, "roots");
+    let mut placed = std::collections::HashSet::new();
+    let mut groups = Vec::new();
+    for gid in ids(ws, "groups") {
+        let Some(g) = by_id(&gid).filter(|g| ty(g) == GROUP) else {
+            problems.push(format!("group `{gid}` is not a `{GROUP}` block"));
+            continue;
+        };
+        let mut decl = GroupDecl {
+            name: g["name"].as_str().unwrap_or(&gid).to_owned(),
+            description: text_field(g, "summary").unwrap_or_default(),
+            roots: vec![],
+            reference_manifest: None,
+        };
+        // Depth-bounded walk of what the group places (groups inside groups flatten into it).
+        let mut stack: Vec<(String, usize)> = ids(g, "includes")
+            .into_iter()
+            .rev()
+            .map(|i| (i, 1))
+            .collect();
+        while let Some((id, depth)) = stack.pop() {
+            let Some(b) = by_id(&id) else {
+                problems.push(format!(
+                    "group `{gid}` includes `{id}`, which is not in the file"
+                ));
+                continue;
+            };
+            match ty(b).as_str() {
+                ROOT | REPO => {
+                    if !placed.insert(id.clone()) {
+                        continue; // already listed under an earlier group
+                    }
+                    if !owned.contains(&id) {
+                        problems.push(format!("root `{id}` is placed in `{gid}` but not one of the Work Space's `roots`"));
+                    }
+                    match root_decl(b) {
+                        Ok(r) => decl.roots.push(r),
+                        Err(e) => problems.push(e),
+                    }
+                }
+                ACF if text_field(b, "format").as_deref() == Some("reference-manifest") => {
+                    let manifest = ReferenceManifest {
+                        path: text_field(b, "path").unwrap_or_default(),
+                        clones: text_field(b, "clones").unwrap_or_else(|| "references".into()),
+                    };
+                    if decl.reference_manifest.replace(manifest).is_some() {
+                        problems.push(format!("group `{gid}` has two reference manifests"));
+                    }
+                }
+                ACF => problems.push(format!(
+                    "group `{gid}` places the ACF `{id}`; mounted ACFs are not shown in the Explorer yet"
+                )),
+                GROUP if depth < MAX_GROUP_DEPTH => {
+                    stack.extend(ids(b, "includes").into_iter().rev().map(|i| (i, depth + 1)));
+                }
+                GROUP => problems.push(format!("group `{id}` is nested deeper than {MAX_GROUP_DEPTH}")),
+                other => problems.push(format!("group `{gid}` places `{id}` of type `{other}`, which the Explorer does not list")),
+            }
+        }
+        groups.push(decl);
+    }
+    // Owned roots no group places: a group of their own (the older form's rule).
+    let mut loose = Vec::new();
+    for id in &owned {
+        if placed.contains(id) {
+            continue;
+        }
+        match by_id(id).filter(|b| matches!(ty(b).as_str(), ROOT | REPO)) {
+            Some(b) => match root_decl(b) {
+                Ok(r) => loose.push(r),
+                Err(e) => problems.push(e),
+            },
+            None => problems.push(format!(
+                "the Work Space's root `{id}` is not a `{ROOT}` or `{REPO}` block"
+            )),
+        }
+    }
+    Ok((
+        Definition {
+            workspace_version: WORKSPACE_VERSION,
+            name: ws["name"].as_str().unwrap_or("Work Space").to_owned(),
+            groups,
+            roots: loose,
+            reference_manifest: None,
+        },
+        problems,
+    ))
 }
 
 #[cfg(test)]
@@ -452,10 +683,19 @@ mod tests {
         let ws = Workspace::discover(&repo());
         assert_eq!(ws.name, "PatchWork");
         assert!(ws.problems.is_empty(), "{:?}", ws.problems);
+        // Defined by the Work Space ACF (ADR 0018), not the older JSON form.
+        assert!(ws.file.as_deref().is_some_and(|f| f.ends_with(FILE_NAME)));
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
         assert_eq!(primary, ["patchwork", "plugins"]);
+        let me = ws.root("patchwork").unwrap();
+        assert_eq!(me.vcs.as_deref(), Some("git"));
+        assert_eq!(
+            me.architecture,
+            [me.path.join("architecture/patchwork.acf")]
+        );
+        assert!(me.architecture[0].is_file());
         // The plugins repository is itself a folder of plugin folders.
         let plugins = ws.root("plugins").unwrap();
         assert!(ws.plugin_dirs().contains(&plugins.path));
@@ -466,6 +706,73 @@ mod tests {
             .root("nifkit")
             .is_some_and(|r| r.path.ends_with("NifKit")));
         assert!(ws.references().count() >= 37);
+    }
+
+    #[test]
+    fn a_workspace_acf_places_repos_in_groups_and_reports_what_it_cannot_place() {
+        let dir = std::env::temp_dir().join(format!("pw-store-ws-acf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["app", "lib", "loose", "notes"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
+                { "id": "ws", "type": "core.workspace", "name": "T",
+                  "links": { "roots": ["app", "lib", "loose", "notes"], "groups": ["g.code", "g.docs", "g.bad"] } },
+                { "id": "g.code", "type": "core.group", "name": "Code", "links": { "includes": ["app", "g.inner"] } },
+                { "id": "g.inner", "type": "core.group", "name": "Inner", "links": { "includes": ["lib", "app"] } },
+                { "id": "g.docs", "type": "core.group", "name": "Docs", "links": { "includes": ["notes", "mounted", "missing"] } },
+                { "id": "g.bad", "type": "core.repo", "name": "Not a group", "fields": { "path": "app" } },
+                { "id": "app", "type": "core.repo", "name": "App", "fields": { "path": "app", "vcs": "jj", "remote": "modfolio:app" },
+                  "links": { "architecture": ["app.acf"] } },
+                { "id": "app.acf", "type": "core.acf", "fields": { "path": "architecture/app.acf" } },
+                { "id": "lib", "type": "core.root", "fields": { "path": "lib" } },
+                { "id": "loose", "type": "core.root", "name": "Loose", "fields": { "path": "loose" } },
+                { "id": "notes", "type": "core.root", "fields": { "path": "notes", "role": "reference" } },
+                { "id": "mounted", "type": "core.acf", "fields": { "path": "other.acf" } }
+            ] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::discover(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
+        // A nested group places its roots in the outer one; a root no group places gets its own.
+        assert_eq!(groups, ["Code", "Docs", "Loose"]);
+        let placed: Vec<_> = ws
+            .roots
+            .iter()
+            .map(|r| (r.id.as_str(), r.group.as_str()))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("app", "Code"),
+                ("lib", "Code"),
+                ("notes", "Docs"),
+                ("loose", "Loose")
+            ]
+        );
+        let app = ws.root("app").unwrap();
+        assert_eq!(
+            (app.vcs.as_deref(), app.remote.as_deref()),
+            (Some("jj"), Some("modfolio:app"))
+        );
+        assert!(app.architecture[0].ends_with("architecture/app.acf"));
+        assert!(ws.root("notes").unwrap().read_only);
+        assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("`g.bad` is not a `core.group`")));
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("places the ACF `mounted`")));
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("`missing`, which is not in the file")));
     }
 
     #[test]
@@ -497,8 +804,9 @@ mod tests {
         for d in ["main", "plugs", "dep"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        // The older JSON form still loads.
         std::fs::write(
-            dir.join(FILE_NAME),
+            dir.join(JSON_FILE_NAME),
             r#"{ "workspaceVersion": 1, "name": "W", "groups": [
                 { "name": "External Dependencies", "roots": [{ "id": "dep", "path": "dep", "role": "reference" }] },
                 { "name": "Patchwork", "roots": [{ "id": "main", "path": "main", "role": "primary" }] },

@@ -120,7 +120,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ref")).unwrap();
         std::fs::write(
-            dir.join(crate::workspace::FILE_NAME),
+            dir.join(crate::workspace::JSON_FILE_NAME),
             r#"{ "workspaceVersion": 1, "name": "T", "roots": [
                 { "id": "main", "path": ".", "role": "primary", "exclude": ["ref"] },
                 { "id": "ref", "path": "ref", "role": "reference" } ] }"#,

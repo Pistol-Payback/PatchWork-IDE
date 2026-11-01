@@ -1,7 +1,8 @@
 # Design (accepted direction): clone, merge, build and launch
 
-- **Status:** accepted direction ([ADR 0018](../decisions/0018-clone-merge-build-launch.md)); not
-  built. Phases in §9.
+- **Status:** accepted direction ([ADR 0018](../decisions/0018-clone-merge-build-launch.md));
+  **W1a built** (`patchwork.workspace.acf`, `core.repo` / `core.group` / `core.acf`); later
+  phases in §9.
 - **Date:** 2026-11-01
 - **Read first:** Jujutsu (`E:\Modfolio Backend References\jj\docs`: `conflicts.md`,
   `working-copy.md` § Workspaces, `glossary.md` § Change ID, `operation-log.md`,
@@ -57,41 +58,64 @@ v1 shells out to the `jj` CLI with bounded output and timeouts; a `jj-lib` bindi
 optimisation, not a dependency. A root without JJ is offered `jj git init --colocate` (the user
 confirms; Git keeps working beside it).
 
-## 3. The Work Space as an ACF
+## 3. The Work Space as an ACF (agreed 2026-11-01)
 
-`patchwork.workspace.acf`, types from the built-in `patchwork` plugin (so it loads before any
-plugin folder is discovered):
+`patchwork.workspace.acf` next to the Work Space. Its types are **built in** (`core.*`, in
+`pw-core`), because the Work Space loads before any plugin folder is found. Everything in it is
+a block, and any block can be placed in a group.
+
+| Type | What it is | Fields | Links |
+|---|---|---|---|
+| `core.workspace` | The Work Space | `summary` | `roots` → `core.root` (owns them); `groups` → `core.group` |
+| `core.root` | A folder in the Work Space | `path` (relative to the Work Space file, or absolute), `role` (`primary` / `reference`), `exclude`, `summary` | `architecture` → `core.acf` (its own ACFs) |
+| `core.repo` | A repository: *is a* root (`extends: core.root`) with history | + `vcs` (`jj` / `git` / `none`), `remote` | as a root; later its build targets and settings (§6) |
+| `core.group` | Placement only, for any block type | `summary` | `includes` → any block (repos, roots, `core.acf`, other groups) |
+| `core.acf` | A reference to another ACF, **loaded lazily** | `path`, `format` (`acf`, or `reference-manifest` for `references/manifest.json`), `summary` | — |
 
 ```json
 {
   "schemaVersion": 1,
-  "roots": ["ws.patchwork"],
+  "roots": ["ws"],
   "blocks": [
-    {"id": "ws.patchwork", "type": "workspace.workspace", "name": "PatchWork",
-     "links": {"groups": ["grp.ws.patchwork", "grp.ws.plugins", "grp.ws.references"]}},
-    {"id": "grp.ws.patchwork", "type": "workspace.group", "name": "Patchwork",
-     "links": {"includes": ["root.patchwork"]}},
-    {"id": "root.patchwork", "type": "workspace.root", "name": "PatchWork",
-     "fields": {"path": ".", "role": "primary", "vcs": "jj", "exclude": ["references", "target"],
-                "architecture": ["architecture/patchwork.acf"]}},
-    {"id": "root.plugins", "type": "workspace.root", "name": "PatchWork Plugins",
-     "fields": {"path": "../PatchWork-Plugins", "role": "primary", "vcs": "jj"},
-     "links": {"stitches": ["stitch.ws.plugins.patchwork"]}},
-    {"id": "stitch.ws.plugins.patchwork", "type": "workspace.stitch",
-     "fields": {"kind": "builds-against", "detail": "path dependencies on ../PatchWork/crates/*"},
-     "links": {"roots": ["root.plugins", "root.patchwork"]}}
+    {"id": "ws", "type": "core.workspace", "name": "PatchWork",
+     "links": {"roots": ["patchwork", "plugins"], "groups": ["grp.patchwork", "grp.plugins", "grp.references"]}},
+    {"id": "grp.patchwork", "type": "core.group", "name": "Patchwork", "links": {"includes": ["patchwork"]}},
+    {"id": "grp.plugins", "type": "core.group", "name": "Plugins", "links": {"includes": ["plugins"]}},
+    {"id": "grp.references", "type": "core.group", "name": "References", "links": {"includes": ["refs"]}},
+    {"id": "patchwork", "type": "core.repo", "name": "PatchWork",
+     "fields": {"path": ".", "role": "primary", "vcs": "git", "exclude": ["references", "target", "node_modules", "tests/fixtures"]},
+     "links": {"architecture": ["patchwork.arch"]}},
+    {"id": "patchwork.arch", "type": "core.acf", "name": "PatchWork architecture", "fields": {"path": "architecture/patchwork.acf"}},
+    {"id": "plugins", "type": "core.repo", "name": "PatchWork Plugins",
+     "fields": {"path": "../PatchWork-Plugins", "role": "primary", "vcs": "git"}},
+    {"id": "refs", "type": "core.acf", "name": "Reference library",
+     "fields": {"path": "references/manifest.json", "format": "reference-manifest"}}
   ]
 }
 ```
 
-- Roots **own** what their architecture ACFs declare (owner slot, ADR 0014); groups only place
-  roots (placement is for humans, ownership is what tools read).
-- A cross-root Stitch is how build order (§6) and clone references (§4) are known. `patchwork
-  check` on the Work Space verifies it against the manifests (a Cargo path dependency into
-  another root without a Stitch is `workspace.crossing-declared`).
-- A clone (§4) is added as a root with `"clonedFrom"` provenance; Modfolio later appears as a
-  root's `remote`.
-- `patchwork.workspace.json` keeps loading; `patchwork workspace --write-acf` converts it.
+- **Ids.** A root's block id is its root id (`patchwork`, `plugins`), so search hits, code
+  membership and the CLI keep the ids they use today. Blocks of a mounted ACF are named with the
+  mount's repo: `patchwork/sys.host` (W1c).
+- **Ownership and placement.** The Work Space owns its roots; groups only place (ADR 0014:
+  placement is for humans, ownership is what tools read). A repo may be in several groups.
+- **Lazy loading.** A `core.acf` is read only when it is entered, or when a check needs it, and
+  every load is bounded and reports truncation. The reference library stays
+  `references/manifest.json` (clone scripts and `lock.json` keep working): a `core.acf` with
+  `format: "reference-manifest"` expands to one reference root per entry when opened.
+- **External.** In `architecture/patchwork.acf`, `sys.external` is a System (kind `external`)
+  that claims crates. In the Work Space it can later become an **External** group of repo blocks,
+  one per outside source; that waits until after W1d because it touches the external-crossing
+  rules.
+- **Cross-repo Stitches** (W1c) are declared in `patchwork.workspace.acf` between qualified ids;
+  `workspace.crossing-declared` flags a Cargo path dependency between repos without one.
+- **Build from the selection** (B1/B2): the generic render plugin draws the Work Space; select
+  repos, right-click, **Build** or **Build and Run** (when a target is runnable). Functions
+  declare the block types they apply to (`appliesTo: ["core.repo"]`), and any render plugin's
+  context menu lists the functions that apply to the selection, so nothing is hard-coded and
+  plugins can add their own actions. Per-repo build settings (scripts before or after a build,
+  environment, which target to run) are fields on the repo block, run only when the user builds.
+- `patchwork.workspace.json` keeps loading when no `.acf` is present (an older form).
 
 ## 4. Clone
 
@@ -257,13 +281,16 @@ never allows (`patchwork plugins allow` stays a user command).
 
 | Phase | Delivers | Exit criteria |
 |---|---|---|
-| **W1 Work Space ACF** | `workspace.*` types in the built-in plugin; `patchwork.workspace.acf` loads; JSON still loads; `--write-acf`; cross-root Stitches checked | PatchWork's own Work Space as ACF; `workspace.crossing-declared` catches the plugins repo's path deps when its Stitch is removed |
+| **W1a Types and loader** ✅ | `core.repo`, `core.group`, `core.acf`; `core.file` hash → `sha256` + `byteLength`; `pw-store` loads `patchwork.workspace.acf` (the JSON still loads) | The Explorer, plugin discovery and reference roots behave exactly as before, from the ACF |
+| **W1b Plugins repo architecture** | `PatchWork-Plugins/architecture/plugins.acf`: one System per plugin, the native crates as their code | `patchwork check` passes on each repo against its own files |
+| **W1c Lazy mounts, cross-repo Stitches** | qualified cross-ACF references (block-model rule: contract, Rust, Lean); bounded lazy loading; `workspace.crossing-declared` | Removing the plugins → PatchWork Stitch makes `check` fail |
+| **W1d The Work Space in the render window** | Work Space profile; repos clickable at the top level; enter a repo → its Systems; enter References → loads lazily | Click from the Work Space into PatchWork's Systems and back |
 | **V1 VCS adapter** | `sys.vcs` over the `jj` CLI: status, log, read_at, find_bytes, commit; colocated init offer | Bounded log and byte lookup on PatchWork's own repo; clear report when `jj` is missing |
 | **C1 Clone plan** | `patchwork clone --plan`: island, reach, copy/reference, cut, unknowns; render preview | A plan for `sys.workspace` lists its files, references to `sys.core`, and no hidden unknowns |
 | **C2 Clone apply** | materialise, `clone.json` with `snapshot-json-v1` digest, Work Space root, first change, prove Run | A clone of one PatchWork System builds and passes its tests in its own root |
 | **M1 Merge preview** | three-way per item (Rust merge plugin) and per file; architecture and evidence layers | A preview of an edited clone shows item conflicts, a new crossing and the stale runs |
 | **M2 Merge apply** | land as a new change; stale evidence; base advance; merge-into-clone | Round trip: clone, edit, merge back, re-run passes; no recorded change rewritten |
-| **B1 Make** | pack `targets` / `build_plan`; ordered multi-root build as a Run; owned outputs | `make --select` builds PatchWork's CLI and both native plugins in order, into owned folders |
+| **B1 Make** | pack `targets` / `build_plan`; ordered multi-root build as a Run; owned outputs; `appliesTo` on functions; per-repo build settings | `make --select` builds PatchWork's CLI and both native plugins in order, into owned folders |
 | **B2 Make in the UI** | multi-select build from the tree and render window; streamed Run; Allow-this-build offer | Building `block-graph` from the IDE ends with the plugin pending and the offer shown |
 | **L1 Launch** | owned processes; self-build restart; plugin reload | Launch the built desktop app from the IDE and stop it |
 | **R1 Modfolio remote** | after Modfolio's Source design gate: remote config, push/pull via JJ backend, clone as fork | Decided with Modfolio's gate; nothing before it |

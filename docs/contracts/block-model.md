@@ -30,8 +30,12 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 | Type | Purpose |
 |---|---|
 | `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
-| `core.workspace` | A Work Space: a set of folder roots from anywhere on disk (Nif Kit Work Spaces). |
-| `core.root`, `core.folder`, `core.file` | Physical structure under a workspace. |
+| `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`. Written in `patchwork.workspace.acf` (ADR 0018). |
+| `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
+| `core.repo` | A repository: extends `core.root` with `vcs` and `remote`. |
+| `core.group` | Placement only, for any block (`includes`); owns nothing. |
+| `core.acf` | A reference to another ACF, loaded lazily (`path`, `format`: `acf` or `reference-manifest`). |
+| `core.folder`, `core.file` | Physical structure under a root; a file's identity is `sha256` + `byteLength`. |
 
 Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 

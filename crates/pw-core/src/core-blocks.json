@@ -14,19 +14,60 @@
     {
       "id": "workspace",
       "title": "Workspace",
-      "description": "A collection of folder roots from anywhere on disk worked on as one (Nif Kit Work Space).",
+      "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots; its groups only place blocks. Written in patchwork.workspace.acf.",
+      "fields": [
+        { "name": "summary", "type": "string" }
+      ],
       "links": [
-        { "label": "roots", "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned" }
+        { "label": "roots", "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
+        { "label": "groups", "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" }
       ]
     },
     {
       "id": "root",
       "title": "Root folder",
+      "description": "A folder in the Work Space: the code being built (`primary`) or read-only material (`reference`).",
       "fields": [
-        { "name": "path", "type": "string", "required": true, "description": "Absolute path on disk." }
+        { "name": "path", "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
+        { "name": "role", "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
+        { "name": "exclude", "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." },
+        { "name": "summary", "type": "string" }
       ],
       "links": [
+        { "label": "architecture", "kind": "child", "targets": ["core.acf"], "role": "forward", "delete": "owned", "incoming": "Architecture of" },
         { "label": "entries", "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
+      ]
+    },
+    {
+      "id": "repo",
+      "title": "Repository",
+      "description": "A root with history: a version-controlled repository (ADR 0018).",
+      "extends": "core.root",
+      "fields": [
+        { "name": "vcs", "type": "string", "description": "jj | git | none." },
+        { "name": "remote", "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." }
+      ]
+    },
+    {
+      "id": "group",
+      "title": "Group",
+      "description": "Placement only, for any block: where blocks show for people (the Explorer's root groups, the render window). It owns nothing; a block may be in several groups.",
+      "fields": [
+        { "name": "summary", "type": "string" }
+      ],
+      "links": [
+        { "label": "includes", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back", "incoming": "In groups" }
+      ]
+    },
+    {
+      "id": "acf",
+      "title": "ACF reference",
+      "description": "Another ACF file, loaded lazily: read only when entered or when a check needs it. With format reference-manifest it is a reference library manifest (references/manifest.json), one reference root per entry.",
+      "fields": [
+        { "name": "path", "type": "string", "required": true, "description": "Relative to the root that owns it, or to the Work Space file." },
+        { "name": "format", "type": "string", "description": "acf (default) | reference-manifest." },
+        { "name": "clones", "type": "string", "description": "With format reference-manifest: where the clones live, relative to the Work Space file (PW_REFERENCES_DIR overrides)." },
+        { "name": "summary", "type": "string" }
       ]
     },
     {
@@ -42,7 +83,8 @@
       "title": "File",
       "fields": [
         { "name": "path", "type": "string", "required": true, "description": "Path relative to its root." },
-        { "name": "hash", "type": "string", "description": "BLAKE3 of the stored bytes." }
+        { "name": "sha256", "type": "string", "description": "Lowercase SHA-256 of the exact bytes (ADR 0018: the exact-byte identity, with byteLength)." },
+        { "name": "byteLength", "type": "int", "description": "Length of the exact bytes." }
       ]
     }
   ]

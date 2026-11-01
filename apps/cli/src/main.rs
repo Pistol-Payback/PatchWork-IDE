@@ -30,7 +30,7 @@ struct Cli {
     /// plugin folders, e.g. the Plugins group). Repeatable.
     #[arg(long = "plugins", global = true)]
     plugin_dirs: Vec<PathBuf>,
-    /// Work Space definition file, or a folder holding `patchwork.workspace.json`
+    /// Work Space definition file, or a folder holding `patchwork.workspace.acf` (or `.json`)
     /// (default: the current folder; without a definition it is one primary root).
     #[arg(long, global = true)]
     workspace: Option<PathBuf>,
@@ -631,6 +631,27 @@ fn run(
                     }
                 }
             }
+            // The Work Space definition (ADR 0018): an ACF of built-in types, checked against
+            // the block model like any ACF; what its loader could not place is reported too.
+            let ws = workspace(ws_arg)?;
+            let ws_file = ws.file.clone();
+            if let Some(def) = ws_file
+                .as_deref()
+                .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")))
+            {
+                let acf: ConceptFile = load(def)?;
+                violations.extend(acf.validate(&Registry::with_core()));
+            }
+            violations.extend(ws.problems.iter().map(|p| {
+                Diagnostic {
+                    rule: "workspace.definition",
+                    subject: ws_file
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned()),
+                    message: p.clone(),
+                }
+            }));
             let mut types: BTreeMap<&str, usize> = BTreeMap::new();
             for b in &file.blocks {
                 *types.entry(b.ty.as_str()).or_default() += 1;
@@ -668,7 +689,9 @@ fn run(
             } else {
                 None
             };
-            let data = json!({ "blocks": types, "contracts": known.len(), "code": code, "violations": violations });
+            let data = json!({ "blocks": types, "contracts": known.len(), "code": code,
+                               "workspace": { "file": ws_file, "roots": ws.roots.len() },
+                               "violations": violations });
             Ok((violations.is_empty(), data))
         }
         Command::Schema { name } => match name.as_str() {

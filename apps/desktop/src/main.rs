@@ -5,7 +5,7 @@
 //! the transparent page (overlay mode, ADR 0015: `render.rs`). `dist/glue.js` only swaps
 //! fragments and forwards clicks and render-lane input.
 //!
-//! Usage: `patchwork-desktop [folder | patchwork.workspace.json | file.acf]` — opens the Work
+//! Usage: `patchwork-desktop [folder | patchwork.workspace.acf | file.acf]` — opens the Work
 //! Space (ADR 0007) defined at or above the folder (default: the current directory; without a
 //! definition the folder is one primary root); an `.acf` argument also opens that file. `PW_DESKTOP_SELFTEST=<dir>` runs a scripted
 //! walkthrough with screenshots and a `report.json`, then exits.
@@ -478,7 +478,7 @@ fn open_with(app: Cmd, path: PathBuf, view: String) -> Out {
 /// The nearest folder at or above `dir` holding a Work Space definition, else `dir`.
 fn workspace_dir(dir: &Path) -> PathBuf {
     dir.ancestors()
-        .find(|d| d.join(pw_store::workspace::FILE_NAME).is_file())
+        .find(|d| pw_store::workspace::definition_in(d).is_some())
         .unwrap_or(dir)
         .to_path_buf()
 }
@@ -512,10 +512,7 @@ fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
         let p = p.canonicalize().unwrap_or(p);
         if p.is_dir() {
             ws.get_or_insert_with(|| Workspace::discover(&workspace_dir(&p)));
-        } else if p
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-        {
+        } else if pw_store::workspace::is_definition(&p) {
             ws.get_or_insert_with(|| {
                 Workspace::load(&p).unwrap_or_else(|e| {
                     let mut w = Workspace::implicit(p.parent().unwrap_or(Path::new(".")));

@@ -85,7 +85,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
   provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,
   stale evidence), never rebase; multi-root builds and launch as Runs. History is Jujutsu now and
-  Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1, V1,
+  Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1a–W1d
+  (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts), V1,
   C1–C2, M1–M2, B1–B2, L1, R1.
 
 - [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
@@ -116,6 +117,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
 ## Known gaps
+
+- `workspace.definition` (ADR 0018, W1a) has no Lean model: the Work Space ACF loader is
+  checked by Rust tests and `patchwork check` only.
 
 - Rust pack (ADR 0009): syntax tier only — method calls, glob imports, trait dispatch and macro
   output unresolved; no feature unification; E1 cannot substitute methods or isolate binaries;
