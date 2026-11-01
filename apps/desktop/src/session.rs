@@ -367,56 +367,6 @@ impl Session {
         s
     }
 
-    /// The Code section for a block naming a `symbol` (an Endpoint): its definition in its
-    /// owner's code and its mentions in `caller`'s code (View Definition).
-    fn code_html(&self, acf: &ConceptFile, id: &str, caller: Option<&str>) -> Option<String> {
-        use pw_isolate::code::SymbolStatus;
-        let b = acf.blocks.iter().find(|b| b.id == id)?;
-        let symbol = b.fields.get("symbol")?.as_str()?;
-        let m = self.membership.as_ref()?;
-        let root = self.roots.first()?;
-        let (status, definition) = match m.symbols.iter().find(|s| s.block == id).map(|s| &s.status)
-        {
-            Some(SymbolStatus::Resolved { file, line }) => {
-                ("resolved", Some((file.as_str(), *line as u32)))
-            }
-            Some(SymbolStatus::Elsewhere { file, line }) => {
-                ("elsewhere", Some((file.as_str(), *line as u32)))
-            }
-            Some(SymbolStatus::Planned) => ("planned", None),
-            Some(SymbolStatus::Missing) => ("missing", None),
-            _ => ("unknown", None),
-        };
-        let owner = self.owner_of(acf, id);
-        let caller = caller.map(str::to_owned);
-        let name = |x: &Option<String>| {
-            x.as_deref().map(|i| {
-                acf.blocks
-                    .iter()
-                    .find(|b| b.id == i)
-                    .map_or(i, pw_ui::label)
-                    .to_owned()
-            })
-        };
-        let (references, truncated) = match &caller {
-            Some(c) if status != "planned" => self.call_sites(acf, symbol, c),
-            _ => (vec![], false),
-        };
-        let (owner, caller) = (name(&owner), name(&caller));
-        Some(pw_ui::code_nav::section(
-            &pw_ui::code_nav::CodeLinks {
-                symbol,
-                status,
-                definition,
-                owner: owner.as_deref().unwrap_or("the owner"),
-                caller: caller.as_deref(),
-                references: &references,
-                truncated,
-            },
-            root,
-        ))
-    }
-
     /// Where code `caller` (or a sub-System) owns uses `symbol`: exact resolved references with
     /// the language pack, else lines naming it. At most 30, and whether more were cut.
     fn call_sites(
@@ -480,23 +430,6 @@ impl Session {
         )
     }
 
-    /// The System that owns item `id` (an Endpoint): a crossing side holding it through a
-    /// forward link.
-    fn owner_of(&self, acf: &ConceptFile, id: &str) -> Option<String> {
-        let reg = &self.loaded.registry;
-        acf.blocks
-            .iter()
-            .find(|b| {
-                reg.is_crossing_side(&b.ty)
-                    && b.links.iter().any(|(label, ts)| {
-                        reg.link(&b.ty, label)
-                            .is_some_and(|l| l.role == pw_core::registry::Role::Forward)
-                            && ts.iter().any(|t| t == id)
-                    })
-            })
-            .map(|b| b.id.clone())
-    }
-
     /// The Calls tab (ADR 0013). For a Stitch: each direction between its two Systems with the
     /// Endpoints it uses. For an Endpoint: each Stitch direction that reaches it.
     fn calls_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
@@ -509,27 +442,38 @@ impl Session {
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
-        let entry = |e: &str, caller: &str| pw_ui::code_nav::CallEntry {
-            id: e.to_owned(),
-            name: name(e),
-            code: self.code_html(acf, e, Some(caller)).unwrap_or_default(),
-        };
         let dirs = pw_isolate::crossings(acf, reg);
-        let directions: Vec<pw_ui::code_nav::Direction> = if reg.crossing(&b.ty).is_some() {
-            let sides = pw_isolate::sides(reg, b)?;
-            [(&sides[0], &sides[1]), (&sides[1], &sides[0])]
-                .into_iter()
-                .map(|(from, to)| pw_ui::code_nav::Direction {
-                    from: name(from),
-                    to: name(to),
-                    entries: dirs
+        if reg.crossing(&b.ty).is_some() {
+            // A Stitch: per direction, each function as the shared row with its call sites.
+            let root = pw_run::plain(self.roots.first()?);
+            let directions: Vec<(String, Vec<pw_ui::code_nav::FunctionCalls>)> = dirs
+                .iter()
+                .filter(|(s, _, _, _)| s == id)
+                .map(|(_, p, c, via)| {
+                    let fns = via
                         .iter()
-                        .filter(|(s, p, c, _)| s == id && p == to && c == from)
-                        .flat_map(|(_, _, _, via)| via.iter().map(|e| entry(e, from)))
-                        .collect(),
+                        .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
+                        .map(|e| {
+                            let planned =
+                                e.fields.get("status").and_then(|v| v.as_str()) == Some("planned");
+                            let (sites, truncated) =
+                                match e.fields.get("symbol").and_then(|v| v.as_str()) {
+                                    Some(sym) if !planned => self.call_sites(acf, sym, c),
+                                    _ => (vec![], false),
+                                };
+                            pw_ui::code_nav::FunctionCalls {
+                                row: self.endpoint_row(e, String::new()),
+                                sites,
+                                truncated,
+                            }
+                        })
+                        .collect();
+                    (format!("{} → {}", name(c), name(p)), fns)
                 })
-                .collect()
-        } else if let Some(symbol) = b.fields.get("symbol").and_then(|v| v.as_str()) {
+                .collect();
+            return Some(pw_ui::code_nav::stitch_calls(&root, &directions));
+        }
+        if let Some(symbol) = b.fields.get("symbol").and_then(|v| v.as_str()) {
             // An Endpoint: every place it is called (its Stitches are in Connections).
             let root = pw_run::plain(self.roots.first()?);
             let used: Vec<(&String, &String, &String)> = dirs
@@ -547,13 +491,8 @@ impl Session {
                 })
                 .collect();
             return Some(pw_ui::code_nav::endpoint_calls(&root, &callers));
-        } else {
-            return None;
-        };
-        if directions.is_empty() {
-            return self.code_html(acf, id, None);
         }
-        Some(pw_ui::code_nav::calls_tab(&directions))
+        None
     }
 
     /// View Definition: open `path` (a code tab, or the render window for an ACF), jump to
@@ -2941,12 +2880,16 @@ mod tests {
         let root = s.roots[0].clone();
         s.open(&root.join("architecture/patchwork.acf")).unwrap();
         s.enter("sys.patchwork");
-        // A Stitch opens on its Calls: the Endpoints the CLI uses of Isolation's.
+        // A Stitch opens on its Calls: each function the CLI uses of Isolation's as the shared
+        // row (its name opens the definition), its call sites under it.
         let p = s.select("stitch.cli.isolate");
         let details = &p["details"];
-        assert!(details.contains("View Definition"), "{details}");
-        assert!(details.contains("crates/pw-isolate/src/lib.rs:"));
-        assert!(details.contains("Used in CLI") && details.contains("apps/cli/src/main.rs:"));
+        assert!(details.contains(">CLI → Isolation<"), "{details}");
+        assert!(
+            details.contains("fn-name fn-def") && details.contains("crates/pw-isolate/src/lib.rs:")
+        );
+        assert!(details.contains("apps/cli/src/main.rs:"));
+        assert!(!details.contains("View Definition"));
 
         // Follow the definition: a code tab at the line, revealed in the Explorer.
         let def = root.join("crates/pw-isolate/src/lib.rs");
@@ -3079,16 +3022,17 @@ mod tests {
         let mut s = session();
         let root = s.roots[0].clone();
         s.open(&root.join("architecture/patchwork.acf")).unwrap();
-        // Selecting a Stitch opens its Calls: each direction with the Endpoints it uses.
+        // Selecting a Stitch opens its Calls: each direction with the functions it uses; a
+        // direction with none is left out.
         let p = s.select("stitch.cli.workspace");
         assert_eq!(s.details_tab, Tab::Calls);
         let d = &p["details"];
         assert!(d.contains(r#"details-tab active" data-cmd="details_tab" data-args="{&quot;tab&quot;:&quot;calls&quot;}"#), "{d}");
-        assert!(d.contains("CLI → Workspace Store") && d.contains(" Endpoints<"));
         assert!(
-            d.contains("LoadWorkspace")
-                && d.contains("Workspace Store uses no Endpoint of CLI through this Stitch.")
+            d.contains(">CLI → Workspace Store<") && d.contains(">discover</button>"),
+            "{d}"
         );
+        assert!(!d.contains("Workspace Store → CLI"));
         // A System has no Calls tab; the panel falls back to Details.
         let p = s.select("sys.cli");
         assert!(!p["details"].contains(">Calls<"));
@@ -3118,12 +3062,9 @@ mod tests {
         let p = s.select("stitch.cli.workspace");
         let d = &p["details"];
         assert!(
-            d.contains("Workspace Store → CLI") && d.contains("Callback"),
+            d.contains(">Workspace Store → CLI<") && d.contains("Callback"),
             "{d}"
         );
-        assert!(!d.contains("uses no Endpoint of"));
-        // The way back links to the CLI's `main` definition.
-        assert!(d.contains("apps/cli/src/main.rs:"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3932,13 +3873,13 @@ mod tests {
         assert!(full["tree"].contains("CLI ↔ Render Core"));
         s.set_tree_full(false);
         let p = s.select("stitch.cli.render");
-        assert!(p["details"].contains("ProjectScene"));
+        assert!(p["details"].contains("pw_render::scene::project"));
         assert!(
             !p["details"].contains("&quot;related&quot;"),
             "Stitches have no related tab"
         );
         assert!(
-            p["details"].contains("View Definition"),
+            p["details"].contains("fn-name fn-def"),
             "a Stitch opens on its Calls"
         );
         // Its two Systems and its Endpoints are in Connections.

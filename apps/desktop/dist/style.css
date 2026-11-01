@@ -392,6 +392,10 @@ body[data-center="render"] .editor-root { display: none; }
 .call-site { padding: 4px 12px; }
 .call-site:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .call-site-h { display: flex; align-items: center; gap: 8px; }
+/* A Stitch's Calls: each function row, its call sites indented under it. */
+.call-fn { padding: 2px 0 6px; }
+.call-fn > .fn-row { padding: 3px 12px; }
+.call-sites { padding-left: 14px; }
 .fn-row:hover { background: color-mix(in srgb, var(--color-charcoal), var(--color-white) 8%); }
 .fn-name { flex: none; border: 0; padding: 0; background: transparent; font: inherit; font-weight: 600; color: inherit; }
 .fn-count { font-weight: 400; color: color-mix(in srgb, var(--color-cream) 65%, transparent); }

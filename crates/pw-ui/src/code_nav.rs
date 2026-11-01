@@ -212,130 +212,69 @@ pub fn endpoint_calls(root: &Path, callers: &[(String, Vec<Reference>, bool)]) -
     html
 }
 
+/// One function a Stitch direction uses, with where it is called from.
+pub struct FunctionCalls {
+    pub row: EndpointRow,
+    pub sites: Vec<Reference>,
+    /// More sites were found than listed.
+    pub truncated: bool,
+}
+
+/// The Calls tab of a Stitch: per direction (`CLI → Isolation`), each function it uses as the
+/// shared function row (its name opens the definition), with its call sites under it — each a
+/// `file:line` link and the line. Directions with no functions are left out.
+pub fn stitch_calls(root: &Path, directions: &[(String, Vec<FunctionCalls>)]) -> String {
+    let mut html = String::new();
+    for (title, fns) in directions.iter().filter(|(_, f)| !f.is_empty()) {
+        let body: String = fns
+            .iter()
+            .map(|f| {
+                let sites: String = f
+                    .sites
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            r#"<div class="call-site">{}<div class="code-line mono">{}</div></div>"#,
+                            location(root, &r.file, Some(r.line), &format!("{}:{}", r.file, r.line)),
+                            esc(&r.text)
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"<div class="call-fn">{}<div class="call-sites">{}{}</div></div>"#,
+                    function_row(root, &f.row),
+                    if sites.is_empty() {
+                        r#"<div class="call-site"><span class="none">No calls found.</span></div>"#
+                            .to_owned()
+                    } else {
+                        sites
+                    },
+                    if f.truncated {
+                        r#"<div class="call-site dim">More calls not listed.</div>"#
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect();
+        html.push_str(&format!(
+            r#"<div class="sec"><div class="sec-h">{}<span class="sec-n">{}</span></div>{body}</div>"#,
+            esc(title),
+            fns.len()
+        ));
+    }
+    if html.is_empty() {
+        html.push_str(r#"<div class="panel-empty">No functions referenced yet.</div>"#);
+    }
+    html
+}
+
 /// The function's own name from its declaration (`load`), else its Endpoint name.
 fn display_name(r: &EndpointRow) -> String {
     r.signature
         .as_deref()
         .and_then(split_signature)
         .map_or_else(|| r.name.clone(), |(_, name, _)| name)
-}
-
-/// What the Code section shows for a block that names a symbol.
-pub struct CodeLinks<'a> {
-    pub symbol: &'a str,
-    /// `resolved`, `planned`, `elsewhere`, `missing` or `unknown` (code membership).
-    pub status: &'a str,
-    /// Where the symbol is defined, when known (root-relative file, line).
-    pub definition: Option<(&'a str, u32)>,
-    /// Display names of the owning and calling ends.
-    pub owner: &'a str,
-    pub caller: Option<&'a str>,
-    pub references: &'a [Reference],
-    pub truncated: bool,
-}
-
-pub fn section(c: &CodeLinks, root: &Path) -> String {
-    let def = match (c.definition, c.status) {
-        (Some((file, line)), _) => format!(
-            r#"<div class="code-def"><span class="dim">Defined in {}</span> {} <button class="btn small-btn" {}>View Definition</button></div>"#,
-            esc(c.owner),
-            location(root, file, Some(line), &format!("{file}:{line}")),
-            cmd("open_location", json!({ "path": root.join(file), "line": line })),
-        ),
-        (None, "planned") => r#"<div class="code-def dim">Planned: not built yet.</div>"#.to_owned(),
-        (None, "missing") => format!(r#"<div class="code-def warn">Not defined in {}'s code.</div>"#, esc(c.owner)),
-        (None, _) => r#"<div class="code-def dim">Definition not located (no readable code for the owner).</div>"#.to_owned(),
-    };
-    let mut refs = String::new();
-    if let Some(caller) = c.caller {
-        let rows: String = c
-            .references
-            .iter()
-            .map(|r| {
-                format!(
-                    r#"<div class="code-ref">{}<div class="code-line mono">{}</div></div>"#,
-                    location(
-                        root,
-                        &r.file,
-                        Some(r.line),
-                        &format!("{}:{}", r.file, r.line)
-                    ),
-                    esc(&r.text)
-                )
-            })
-            .collect();
-        refs = format!(
-            r#"<div class="sec-h">Used in {}<span class="sec-n">{}{}</span></div>{}"#,
-            esc(caller),
-            c.references.len(),
-            if c.truncated { "+" } else { "" },
-            if rows.is_empty() {
-                r#"<div class="rel-row"><span class="none">No mentions found in the caller's code.</span></div>"#.to_owned()
-            } else {
-                format!(
-                    r#"{rows}<div class="panel-footer">Syntax tier: lines naming the symbol, not resolved calls.</div>"#
-                )
-            }
-        );
-    }
-    format!(
-        r#"<div class="sec code-nav"><div class="sec-h">Code<span class="sec-n mono">{}</span></div>{def}{refs}</div>"#,
-        esc(c.symbol)
-    )
-}
-
-/// One Endpoint in the Calls tab: its id, name and Code section.
-pub struct CallEntry {
-    pub id: String,
-    pub name: String,
-    pub code: String,
-}
-
-/// One direction of a Stitch in the Calls tab: who calls, whose Endpoints, and those
-/// Endpoints.
-pub struct Direction {
-    pub from: String,
-    pub to: String,
-    pub entries: Vec<CallEntry>,
-}
-
-/// The Calls tab (ADR 0013): per direction between the Stitch's two Systems, the Endpoints one
-/// System uses of the other's, each with its definition and call sites. A direction with no
-/// Endpoints says so: the Stitch is one-way.
-pub fn calls_tab(directions: &[Direction]) -> String {
-    let entries = |es: &[CallEntry]| -> String {
-        es.iter()
-            .map(|e| {
-                format!(
-                    r#"<div class="call-entry"><button class="link call-name" {}><span class="link-ic">{}</span><span class="link-name">{}</span></button>{}</div>"#,
-                    cmd("select_block", json!({ "id": e.id })),
-                    crate::icons::icon(crate::icons::Icon::Call, 14),
-                    esc(&e.name),
-                    e.code
-                )
-            })
-            .collect()
-    };
-    let mut html = String::new();
-    for d in directions {
-        let n = d.entries.len();
-        html.push_str(&format!(
-            r#"<div class="calls-dir">{} → {}<span class="dim"> · {n} Endpoint{}</span></div>"#,
-            esc(&d.from),
-            esc(&d.to),
-            if n == 1 { "" } else { "s" }
-        ));
-        if d.entries.is_empty() {
-            html.push_str(&format!(
-                r#"<div class="rel-row"><span class="none">{} uses no Endpoint of {} through this Stitch.</span></div>"#,
-                esc(&d.from),
-                esc(&d.to)
-            ));
-        } else {
-            html.push_str(&entries(&d.entries));
-        }
-    }
-    html
 }
 
 #[cfg(test)]
@@ -362,56 +301,45 @@ mod tests {
     }
 
     #[test]
-    fn section_links_definition_and_references_to_lines() {
-        let refs = [Reference {
+    fn stitch_and_endpoint_calls_list_functions_and_their_call_sites() {
+        let site = |line: u32| Reference {
             file: "apps/cli/src/main.rs".into(),
-            line: 42,
+            line,
             text: "let p = pw_isolate::plan(&acf, ...);".into(),
-        }];
-        let c = CodeLinks {
-            symbol: "pw_isolate::plan",
+        };
+        let row = EndpointRow {
+            id: "ep.plan".into(),
+            name: "PlanIsland".into(),
+            symbol: "pw_isolate::plan".into(),
+            definition: Some(("crates/pw-isolate/src/lib.rs".into(), 171)),
             status: "resolved",
-            definition: Some(("crates/pw-isolate/src/lib.rs", 171)),
-            owner: "Isolation",
-            caller: Some("CLI"),
-            references: &refs,
-            truncated: false,
+            toggle: String::new(),
+            signature: Some("pub fn plan(acf: &ConceptFile) -> Plan".into()),
         };
-        let html = section(&c, Path::new("/w"));
-        assert!(
-            html.contains("View Definition") && html.contains("crates/pw-isolate/src/lib.rs:171")
+        let html = stitch_calls(
+            Path::new("/w"),
+            &[
+                (
+                    "CLI → Isolation".into(),
+                    vec![FunctionCalls {
+                        row,
+                        sites: vec![site(42)],
+                        truncated: false,
+                    }],
+                ),
+                ("Isolation → CLI".into(), vec![]),
+            ],
         );
+        assert!(html.contains(">CLI → Isolation<") && !html.contains("Isolation → CLI"));
+        assert!(html.contains(r#"<span class="fn-ret">Plan</span>"#) && html.contains("fn-def"));
         assert!(
-            html.contains(r#"&quot;line&quot;:171"#) && html.contains(r#"&quot;line&quot;:42"#)
+            html.contains(r#"&quot;line&quot;:42"#) && html.contains("apps/cli/src/main.rs:42")
         );
-        assert!(html.contains("Used in CLI") && html.contains("pw_isolate::plan(&amp;acf"));
-        let entry = |id: &str| CallEntry {
-            id: id.into(),
-            name: id.into(),
-            code: "<i>code</i>".into(),
-        };
-        let dir = |from: &str, to: &str, entries: Vec<CallEntry>| Direction {
-            from: from.into(),
-            to: to.into(),
-            entries,
-        };
-        let tab = calls_tab(&[
-            dir(
-                "CLI",
-                "Isolation",
-                vec![entry("ep.plan"), entry("ep.island")],
-            ),
-            dir("Isolation", "CLI", vec![]),
-        ]);
-        assert!(tab.contains("CLI → Isolation") && tab.contains("2 Endpoints"));
-        assert!(tab.contains(r#"&quot;id&quot;:&quot;ep.plan&quot;"#));
-        assert!(tab.contains("Isolation uses no Endpoint of CLI through this Stitch."));
-        let planned = CodeLinks {
-            status: "planned",
-            definition: None,
-            caller: None,
-            ..c
-        };
-        assert!(section(&planned, Path::new("/w")).contains("Planned"));
+        assert!(!html.contains("View Definition"));
+        let calls = endpoint_calls(Path::new("/w"), &[("CLI".into(), vec![site(7)], true)]);
+        assert!(
+            calls.contains(">Callers<") && calls.contains(r#"<span class="rel-tag">CLI</span>"#)
+        );
+        assert!(calls.contains("1+"), "a cut list says so");
     }
 }

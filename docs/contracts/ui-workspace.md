@@ -298,8 +298,9 @@ Nif Kit's shared inspector. Its tab row is the panel's header and stays pinned a
 while the body scrolls (no title bar; the Concept Tree's
 search row is likewise its header):
 
-- **Calls** — a selected Stitch or Endpoint opens on it. A Stitch: its functions per direction
-  with their definitions and call sites. An Endpoint: one **Callers** list of every place it is
+- **Calls** — a selected Stitch or Endpoint opens on it. A Stitch: per direction (`CLI → Isolation`;
+  a direction with no functions is left out), each function as the shared function row — its
+  name opens the definition — with its call sites indented under it (`file:line` and the line). An Endpoint: one **Callers** list of every place it is
   called (the Stitches that reference it are in Connections), each line linking to the file at
   that line and tagged with the calling System. An Endpoint's definition is in its **Details**
   (the function row, and `file:line`).
