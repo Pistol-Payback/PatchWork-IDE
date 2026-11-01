@@ -36,7 +36,8 @@
     <nav class="doc-tabs" id="doc-tabs"></nav>
     <div class="editor-bar" id="editor-bar"></div>
     <div class="editor-root" id="editor-root"></div>
-    <div class="render-host" id="render"></div>
+    <!-- Transparent: the graph is drawn by wgpu under the page here (overlay mode, ADR 0015). -->
+    <div class="render-host" id="render" tabindex="0" aria-label="Render window"></div>
     <div class="render-toolbar" id="toolbar"></div>
     <div class="info" id="info"></div>
   </section>

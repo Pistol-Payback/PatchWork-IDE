@@ -247,6 +247,10 @@ pub struct Session {
     pub link_filters: BTreeMap<String, String>,
     /// Render surface rectangle in its own pixels (`[0, 0, w, h]`).
     pub region: Rect,
+    /// The render lane's top-left on the window surface (physical px) and the surface's size:
+    /// overlay mode (ADR 0015) draws the graph there, under the transparent page.
+    pub region_at: [f32; 2],
+    pub surface: (u32, u32),
     pub hovered: Option<Hit>,
     /// Isolation: how a multi-selection becomes islands, the plan for the current selection,
     /// and its render view (members, inbound, outbound).
@@ -356,6 +360,8 @@ impl Session {
             tree_query: String::new(),
             tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
+            region_at: [0.0, 0.0],
+            surface: (1, 1),
             hovered: None,
             iso_mode: pw_isolate::Mode::Together,
             active_session: None,

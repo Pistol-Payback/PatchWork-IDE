@@ -1,6 +1,6 @@
 # ADR 0004 — Native Rust first; TypeScript only as DOM glue
 
-- **Status:** accepted
+- **Status:** accepted; the render window's composition amended by ADR 0015 (overlay mode)
 - **Date:** 2026-10-31
 - **Amends:** ADR 0001 decision 1, ADR 0003 (render plugins move from TypeScript to Rust).
 
@@ -45,7 +45,8 @@ and a Rust-owned child window work, at a steady vsync frame time (p95 ≈ 10.1 m
 display), with resize and click → Rust selection → Block Details round trips. **Decision:**
 the desktop render window is a **Rust-owned child window** (native input, no JS hop); overlays
 on the canvas (tooltips, menus) are drawn by wgpu; lists about the selection live in Block Details. The transparent-overlay model is kept
-for the WASM build. Linux and macOS remain untested.
+for the WASM build. Linux and macOS remain untested. *Superseded by ADR 0015:* the desktop
+moved to the overlay model so HTML menus and panels can draw over the graph.
 
 Run on Windows 10 Pro 19045, NVIDIA GTX 1070 Ti, WebView2 156, Tauri 2.11, wgpu 30.0.1, 100 Hz
 display, scale factor 1.0, drawing the real `pw-render` knowledge-graph scene (40 Systems,

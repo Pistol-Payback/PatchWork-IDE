@@ -8,8 +8,8 @@ behaviour takes VS Code as the reference.
 ## Status
 
 Implemented as an MVP in `apps/desktop` (state and fragments in Rust: `apps/desktop/src/session.rs`,
-`crates/pw-ui`; render window: `crates/pw-render` `view` + `gpu`, child window in
-`apps/desktop/src/win.rs`; DOM glue: `apps/desktop/dist/glue.js`). Built: header (Work Space,
+`crates/pw-ui`; render window: `crates/pw-render` `view` + `gpu`, drawn under the transparent
+page by `apps/desktop/src/render.rs` (ADR 0015); DOM glue: `apps/desktop/dist/glue.js`). Built: header (Work Space,
 tabs (Workspace, Scripts, Plugins, Settings), FPS, problems), tool rail (Explorer over the whole Work
 Space with lazy folders and search, Concepts list of ACF files, block types, render profiles,
 Isolation), Ctrl-click multi-selection with island boundary in the graph,
@@ -114,10 +114,9 @@ page only places and dismisses it.
   exploded one), and *Block / Unblock all callers of …* — every direction into it, so no other
   System reaches it in their isolated builds.
 
-Directions into an External System never offer blocking. The render window is a native
-window over the page, so while a page overlay overlaps it — a menu, the Warnings panel — a hole
-is cut in that window where the overlay sits (`render_holes`, one per overlay, kept matched to
-the overlay's size), and any press in the render window closes them.
+Directions into an External System never offer blocking. The graph is drawn under the
+transparent page (ADR 0015), so menus and the Warnings panel simply draw over it; a press in the
+render lane closes them like a press anywhere else.
 
 ## Hot reload
 
@@ -275,10 +274,13 @@ Filtering the Explorer by the selected concept is an open design:
 
 ## Render window
 
-On desktop the render window is a **Rust-owned child window** with a wgpu surface over the
-center lane (ADR 0004); its input goes straight to Rust, and anything drawn
-over the canvas (tooltips, context menus) is drawn by wgpu, since HTML cannot overlap it.
-Lists about the selection live in Block Details, not over the graph. The WASM build instead draws a canvas under a transparent DOM.
+On desktop the render window is drawn by wgpu on the main window's surface, under a
+transparent web view (**overlay mode**, ADR 0015): the page is opaque except over the centre
+lane, so HTML menus, dropdowns and tooltips draw over the graph. The page forwards input over
+the lane to Rust (`render_input`: pointer, double-click, right-click, wheel, and Backspace,
+Escape, Home/F, R while the lane has focus), which hit-tests and decides everything. Lists about
+the selection live in Block Details, not over the graph. The WASM build works the same way
+(canvas under a transparent DOM).
 
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the

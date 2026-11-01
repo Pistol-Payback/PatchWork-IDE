@@ -1,6 +1,6 @@
-//! `PW_DESKTOP_SELFTEST=<dir>`: a scripted walkthrough of the real app. Input is posted to the
-//! render surface's window procedure (the same path a mouse uses); each step records the session
-//! state and a screenshot of the composited window, then the app exits.
+//! `PW_DESKTOP_SELFTEST=<dir>`: a scripted walkthrough of the real app. Input goes into the
+//! render thread's queue as the page's `render_input` delivers it (overlay mode, ADR 0015); each
+//! step records the session state and a screenshot of the composited window, then the app exits.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::render::{self, Input};
 use crate::session::Session;
 use crate::win;
 
@@ -42,7 +43,7 @@ fn state(s: &Session) -> Value {
     })
 }
 
-pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: PathBuf) {
+pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     let window = app.get_webview_window("main").expect("main window");
     let hwnd = window.hwnd().expect("hwnd").0 as isize;
     let _ = std::fs::create_dir_all(&out);
@@ -55,8 +56,9 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
         );
     };
     let click = |x: i32, y: i32| {
-        win::post(child, win::MSG_DOWN, 1, x, y);
-        win::post(child, win::MSG_UP, 0, x, y);
+        let (x, y) = (x as f32, y as f32);
+        render::push(Input::Down { x, y, ctrl: false });
+        render::push(Input::Up { x, y, ctrl: false });
     };
 
     wait(2500);
@@ -113,14 +115,18 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     // 2. Double-click the top System to enter it.
     if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.patchwork") {
         click(x, y);
-        win::post(child, win::MSG_DBLCLK, 1, x, y);
-        win::post(child, win::MSG_UP, 0, x, y);
+        click(x, y);
+        render::push(Input::DoubleClick {
+            x: x as f32,
+            y: y as f32,
+        });
     }
     wait(1000);
     step("02-entered", &mut steps);
 
-    // 3. Click the CLI System; show its Connections (its Stitches) in Block Details.
-    if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.cli") {
+    // 3. Click the Desktop & Agents group (PatchWork's level shows its Groups in place of the
+    //    Systems they include, ADR 0014); show its Connections in Block Details.
+    if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.surfaces") {
         click(x, y);
     }
     wait(600);
@@ -132,11 +138,12 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     wait(600);
     step("03-connections-tab", &mut steps);
 
-    // 3b. Ctrl-click a second System (real window messages with MK_CONTROL): one island with
+    // 3b. Ctrl-click a second node (as the page forwards it, Ctrl held): one island with
     //     its boundary drawn in the graph; show the Isolation panel.
-    if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.index") {
-        win::post(child, win::MSG_DOWN, win::WP_CTRL_DOWN, x, y);
-        win::post(child, win::MSG_UP, win::WP_CTRL_UP, x, y);
+    if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.code") {
+        let (x, y) = (x as f32, y as f32);
+        render::push(Input::Down { x, y, ctrl: true });
+        render::push(Input::Up { x, y, ctrl: true });
     }
     wait(700);
     {
@@ -148,6 +155,19 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     }
     wait(700);
     step("03b-island", &mut steps);
+
+    // 3c. Page overlays over the graph (overlay mode, ADR 0015): a node's context menu from a
+    //     right-click and the Warnings dropdown, both drawn by the page above the render lane.
+    if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.model") {
+        render::push(Input::Context {
+            x: x as f32,
+            y: y as f32,
+        });
+    }
+    let _ = window.eval("document.querySelector('.nt-trigger').click()");
+    wait(700);
+    step("03c-overlays", &mut steps);
+    let _ = window.eval("closeMenu(); closeWarnings();");
     {
         let p = session
             .lock()
@@ -156,7 +176,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
         let _ = app.emit("patch", p);
     }
 
-    // 4. Click on an edge leaving CLI (a point the hit test resolves to the edge, not a node
+    // 4. Click on an edge of Desktop & Agents (a point the hit test resolves to the edge, not a node
     //    lying on it): selects a Stitch on that edge.
     let on_edge = {
         let s = session.lock().unwrap();
@@ -166,7 +186,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
                 .edges
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.from == "sys.cli")
+                .filter(|(_, e)| e.from == "grp.surfaces" || e.to == "grp.surfaces")
                 .find_map(|(k, e)| {
                     let (a, b) = (
                         cam.to_screen(d.positions[at(&e.from)?]),
@@ -203,7 +223,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     }
 
     // 6. Backspace: up to the top level.
-    win::post(child, win::MSG_KEY, 0x08, 0, 0);
+    render::push(Input::Key { code: 0x08 });
     wait(900);
     step("06-up", &mut steps);
 

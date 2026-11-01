@@ -23,8 +23,11 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
+/* Overlay mode (ADR 0015): the window is transparent and wgpu draws under the page, clearing to
+   the graph background; every pane is opaque except the render lane. */
+html { background: transparent; }
 body {
-  background: var(--surface-dark);
+  background: transparent;
   color: var(--color-cream);
   font: 13px/1.4 var(--font-ui);
   display: grid;
@@ -177,7 +180,7 @@ body[data-busy] .activity-pending { display: block; }
 }
 body[data-tab="page"] .workspace { display: none; }
 body[data-tab="workspace"] .tab-page { display: none; }
-.tab-page { overflow: auto; min-height: 0; }
+.tab-page { overflow: auto; min-height: 0; background: var(--surface-dark); }
 
 .tool-rail { display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--hairline); }
 .rail-btn {
@@ -204,7 +207,7 @@ body[data-tab="workspace"] .tab-page { display: none; }
   font: inherit; user-select: text;
 }
 
-.center-lane { display: grid; grid-template-rows: 32px 1fr 40px 64px; min-width: 0; min-height: 0; background: var(--color-black); }
+.center-lane { display: grid; grid-template-rows: 32px 1fr 40px 64px; min-width: 0; min-height: 0; background: transparent; }
 body[data-center="code"] .center-lane { grid-template-rows: 32px 34px 1fr; }
 body[data-center="code"] .render-host,
 body[data-center="code"] .render-toolbar,
@@ -245,7 +248,7 @@ body[data-center="render"] .editor-root { display: none; }
   --editor-comment: color-mix(in srgb, var(--color-cream) 45%, transparent); --editor-tag: var(--color-blue);
   --editor-attribute: var(--color-yellow); --editor-meta: var(--text-dim);
 }
-.render-host { background: var(--color-black); min-height: 0; }
+.render-host { background: transparent; min-height: 0; outline: none; touch-action: none; }
 .render-toolbar {
   display: flex; align-items: center; gap: 4px; padding: 0 8px;
   background: var(--surface); border-top: 1px solid var(--hairline);

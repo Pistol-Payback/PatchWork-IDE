@@ -112,9 +112,16 @@ pub struct Gpu {
     instances: wgpu::Buffer,
     capacity: usize,
     text: Option<TextBrush>,
+    /// The size the text brush projects onto (the last viewport drawn).
+    text_view: (u32, u32),
     /// `adapter | backend | format | present mode`.
     pub info: String,
 }
+
+/// Where a frame goes on the surface: `[x, y, width, height]` in surface pixels. The render
+/// window draws the graph into the render lane of a window-sized surface (overlay mode, ADR
+/// 0015); everything outside it is only cleared, for the page above to cover.
+pub type Viewport = [u32; 4];
 
 impl Gpu {
     pub fn new(
@@ -225,6 +232,7 @@ impl Gpu {
         });
         let capacity = 1024;
         let instances = Self::instance_buffer(&device, capacity);
+        let text_view = (config.width, config.height);
         Ok(Gpu {
             surface,
             device,
@@ -236,6 +244,7 @@ impl Gpu {
             instances,
             capacity,
             text,
+            text_view,
             info,
         })
     }
@@ -262,19 +271,23 @@ impl Gpu {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
-            if let Some(t) = &mut self.text {
-                t.resize_view(width as f32, height as f32, &self.queue);
-            }
         }
     }
 
+    /// Clear the whole surface to `clear` and draw `prims` and `labels` (viewport pixels) into
+    /// `viewport`, clipped to the surface; `None` draws over the whole surface.
     pub fn draw(
         &mut self,
         prims: &[Prim],
         labels: &[Label],
         cam: Camera,
         clear: [f64; 3],
+        viewport: Option<Viewport>,
     ) -> Result<(), String> {
+        let (sw, sh) = self.size();
+        let [vx, vy, vw, vh] = viewport.unwrap_or([0, 0, sw, sh]);
+        let (vx, vy) = (vx.min(sw), vy.min(sh));
+        let (vw, vh) = (vw.min(sw - vx), vh.min(sh - vy));
         if prims.len() > self.capacity {
             self.capacity = prims.len().next_power_of_two();
             self.instances = Self::instance_buffer(&self.device, self.capacity);
@@ -284,7 +297,7 @@ impl Gpu {
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(prims));
         }
         let u = Uniforms {
-            viewport: [self.config.width as f32, self.config.height as f32],
+            viewport: [vw.max(1) as f32, vh.max(1) as f32],
             offset: cam.offset,
             scale: cam.scale,
             _pad: [0.0; 3],
@@ -292,6 +305,10 @@ impl Gpu {
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         if let Some(brush) = &mut self.text {
+            if self.text_view != (vw, vh) && vw > 0 && vh > 0 {
+                brush.resize_view(vw as f32, vh as f32, &self.queue);
+                self.text_view = (vw, vh);
+            }
             let sections: Vec<Section> = labels
                 .iter()
                 .map(|l| {
@@ -350,6 +367,15 @@ impl Gpu {
                 })],
                 ..Default::default()
             });
+            if vw == 0 || vh == 0 {
+                // Nothing to draw into: the clear is the whole frame.
+                drop(pass);
+                self.queue.submit([enc.finish()]);
+                self.queue.present(frame);
+                return Ok(());
+            }
+            pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            pass.set_scissor_rect(vx, vy, vw, vh);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));

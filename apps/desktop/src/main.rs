@@ -1,8 +1,9 @@
 //! PatchWork desktop: Nif Kit's Block Tree workspace with an ACF where Nif Kit has a NIF.
 //!
 //! Native Rust first (ADR 0004): the session (`session.rs`) owns all state and produces every
-//! HTML fragment through `pw-ui`; the render window is a Rust-owned child window drawn with
-//! wgpu (`render.rs`, `win.rs`). `dist/glue.js` only swaps fragments and forwards clicks.
+//! HTML fragment through `pw-ui`; the render window is drawn with wgpu on the main window under
+//! the transparent page (overlay mode, ADR 0015: `render.rs`). `dist/glue.js` only swaps
+//! fragments and forwards clicks and render-lane input.
 //!
 //! Usage: `patchwork-desktop [folder | patchwork.workspace.json | file.acf]` — opens the Work
 //! Space (ADR 0007) defined at or above the folder (default: the current directory; without a
@@ -30,7 +31,6 @@ use tauri::{Emitter, Manager, State};
 
 struct App {
     session: Arc<Mutex<Session>>,
-    child: Mutex<isize>,
     scale: Mutex<f64>,
     /// This window's top-level handle and its tab strip in CSS px (published so other windows
     /// can drop tabs on it).
@@ -223,30 +223,11 @@ fn block_callers(app: Cmd, id: String, block: bool) -> Out {
     Ok(with(&app, |s| s.block_callers(&id, block)))
 }
 
-/// Page overlays (a context menu, the Warnings panel) that may cover the render window at once.
-const MAX_HOLES: usize = 8;
-
-/// While page overlays overlap the render window, cut their rectangles (page CSS px, relative
-/// to the render host) out of the native window so they show through; an empty list restores
-/// it. At most [`MAX_HOLES`] are cut.
+/// Input over the render lane, forwarded by the page (overlay mode, ADR 0015): queued for the
+/// render thread, which applies it and draws.
 #[tauri::command]
-fn render_holes(app: Cmd, rects: Vec<[f64; 4]>) {
-    let f = *app.scale.lock().unwrap();
-    let px: Vec<[i32; 4]> = rects
-        .iter()
-        .take(MAX_HOLES)
-        .map(|[x, y, w, h]| {
-            [
-                (x * f).floor() as i32,
-                (y * f).floor() as i32,
-                (w * f).ceil() as i32,
-                (h * f).ceil() as i32,
-            ]
-        })
-        .collect();
-    #[cfg(windows)]
-    win::holes(*app.child.lock().unwrap(), &px);
-    let _ = px;
+fn render_input(input: render::Input) {
+    render::push(input);
 }
 
 #[tauri::command]
@@ -337,7 +318,6 @@ fn main_tab(app: Cmd, tab: String) -> Out {
     Ok(with(&app, |s| s.set_tab(t)))
 }
 
-/// The render lane's rectangle in CSS px; the child window follows it (hidden at zero size).
 #[tauri::command]
 fn run_toggle_suite(app: Cmd, suite: String) -> Out {
     let s = pw_run::Suite::parse(&suite).ok_or("unknown suite")?;
@@ -461,6 +441,8 @@ fn save_file(app: Cmd, path: PathBuf, source: String) -> Out {
     Ok(with(&app, |s| s.save_file(&path, &source)))
 }
 
+/// The render lane's rectangle in CSS px (zero size when it is not shown): the graph is drawn
+/// there on the window surface, under the transparent page.
 #[tauri::command]
 fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
     let f = *app.scale.lock().unwrap();
@@ -470,11 +452,9 @@ fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64) {
         (w * f).round() as i32,
         (h * f).round() as i32,
     );
-    #[cfg(windows)]
-    win::place(*app.child.lock().unwrap(), px, py, pw, ph);
-    let _ = (px, py);
     with(&app, |s| {
-        s.region = [0.0, 0.0, pw.max(0) as f32, ph.max(0) as f32]
+        s.region = [0.0, 0.0, pw.max(0) as f32, ph.max(0) as f32];
+        s.region_at = [px.max(0) as f32, py.max(0) as f32];
     });
 }
 
@@ -555,7 +535,6 @@ fn main() {
     tauri::Builder::default()
         .manage(App {
             session: session.clone(),
-            child: Mutex::new(0),
             scale: Mutex::new(1.0),
             main_hwnd: Mutex::new(0),
             rail: rail.clone(),
@@ -583,7 +562,7 @@ fn main() {
             dismiss_warnings,
             show_block,
             block_callers,
-            render_holes,
+            render_input,
             tree_mode,
             details_tab,
             set_focus,
@@ -608,6 +587,11 @@ fn main() {
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 *window.state::<App>().scale.lock().unwrap() = *scale_factor;
+            }
+            // The wgpu surface covers the whole window (overlay mode).
+            tauri::WindowEvent::Resized(size) => {
+                window.state::<App>().session.lock().unwrap().surface =
+                    (size.width.max(1), size.height.max(1));
             }
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
                 render::STOP.store(true, Ordering::Relaxed);
@@ -695,18 +679,25 @@ fn main() {
             *app.state::<App>().scale.lock().unwrap() = window.scale_factor()?;
             #[cfg(windows)]
             {
-                let parent = window.hwnd()?.0 as isize;
-                *app.state::<App>().main_hwnd.lock().unwrap() = parent;
-                let child = win::create_child(parent)?;
-                *app.state::<App>().child.lock().unwrap() = child;
+                *app.state::<App>().main_hwnd.lock().unwrap() = window.hwnd()?.0 as isize;
+            }
+            // Overlay mode (ADR 0015): wgpu draws on the main window itself; the web view above
+            // it is transparent over the render lane, so the page's menus and panels draw over
+            // the graph, and the page forwards input over the lane (`render_input`).
+            {
+                let size = window.inner_size()?;
+                let size = (size.width.max(1), size.height.max(1));
+                app.state::<App>().session.lock().unwrap().surface = size;
                 let instance =
                     wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-                let surface = child_surface(&instance, child)?;
+                let surface = instance
+                    .create_surface(window.clone())
+                    .map_err(|e| format!("render surface: {e}"))?;
                 let gpu = pw_render::gpu::Gpu::new(
                     &instance,
                     surface,
-                    1,
-                    1,
+                    size.0,
+                    size.1,
                     pw_render::gpu::system_font(),
                 )?;
                 eprintln!(
@@ -717,36 +708,17 @@ fn main() {
                 let handle = app.handle().clone();
                 let s = session.clone();
                 std::thread::spawn(move || render::run(s, gpu, handle));
+                #[cfg(windows)]
                 if let Ok(dir) = std::env::var("PW_DESKTOP_SELFTEST") {
                     let handle = app.handle().clone();
                     let s = session.clone();
-                    std::thread::spawn(move || selftest::run(handle, s, child, PathBuf::from(dir)));
+                    std::thread::spawn(move || selftest::run(handle, s, PathBuf::from(dir)));
                 }
             }
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("PatchWork desktop failed to start");
-}
-
-#[cfg(windows)]
-fn child_surface(
-    instance: &wgpu::Instance,
-    child: isize,
-) -> Result<wgpu::Surface<'static>, String> {
-    use raw_window_handle::{
-        RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
-    };
-    let handle =
-        Win32WindowHandle::new(std::num::NonZeroIsize::new(child).ok_or("null child HWND")?);
-    // SAFETY: the child HWND lives until the process exits, outliving the surface.
-    unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
-            raw_window_handle: RawWindowHandle::Win32(handle),
-        })
-    }
-    .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]

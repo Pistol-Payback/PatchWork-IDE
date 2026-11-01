@@ -40,7 +40,6 @@ function apply(patch) {
   if (sel && selId !== shownSel) sel.scrollIntoView({ block: 'nearest' });
   shownSel = selId;
   reportRegion();
-  syncWarningsHole();
 }
 
 // A command still running after 150 ms shows the header's activity line (Nif Kit: work in
@@ -112,24 +111,6 @@ document.addEventListener('pointerup', (e) => {
 document.addEventListener('pointercancel', endTabDrag);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && tabDrag) { suppressClick = !!tabDrag.ghost; endTabDrag(); } });
 
-// The native render window sits above the page, so a page overlay that covers it (the context
-// menu, the Warnings panel) gets a hole cut in that window where it sits: one per overlay key,
-// sent together whenever one changes.
-const holes = new Map();
-function setHole(key, el) {
-  const before = JSON.stringify([...holes.values()]);
-  holes.delete(key);
-  if (el && document.body.dataset.center === 'render') {
-    const r = host.getBoundingClientRect();
-    const b = el.getBoundingClientRect();
-    const x0 = Math.max(b.left, r.left), y0 = Math.max(b.top, r.top);
-    const x1 = Math.min(b.right, r.right), y1 = Math.min(b.bottom, r.bottom);
-    if (x1 > x0 && y1 > y0) holes.set(key, [x0 - r.left, y0 - r.top, x1 - x0, y1 - y0]);
-  }
-  const rects = [...holes.values()];
-  if (JSON.stringify(rects) !== before) invoke('render_holes', { rects });
-}
-
 // Context menu (Nif Kit contextMenu.ts): Rust decides what it offers; this places it at the
 // pointer, moves focus with the arrow keys, and closes it on a choice, Escape, Tab, a press
 // elsewhere, scrolling, resizing or blur.
@@ -138,7 +119,6 @@ function closeMenu() {
   if (!menu) return;
   menu.remove();
   menu = null;
-  setHole('menu', null);
 }
 function showMenu(m) {
   closeMenu();
@@ -155,7 +135,6 @@ function showMenu(m) {
   y = Math.max(4, Math.min(y, innerHeight - b.height - 4));
   wrap.style.left = `${x}px`;
   wrap.style.top = `${y}px`;
-  setHole('menu', wrap);
   const first = wrap.querySelector('.menu-item');
   if (first) first.focus({ preventScroll: true });
 }
@@ -201,26 +180,17 @@ document.addEventListener('click', (e) => {
   if (toggle) {
     const open = document.getElementById(toggle.dataset.toggle).classList.toggle('hidden') === false;
     toggle.setAttribute('aria-expanded', String(open));
-    syncWarningsHole();
   }
 });
 
-// The Warnings dropdown (Nif Kit notifications.ts) closes on a press outside it or Escape. While
-// open it keeps its hole in the render window matched to its size.
-function warningsPanel() {
-  const panel = document.getElementById('problems');
-  return panel && !panel.classList.contains('hidden') ? panel : null;
-}
-function syncWarningsHole() { setHole('warnings', warningsPanel()); }
+// The Warnings dropdown (Nif Kit notifications.ts) closes on a press outside it or Escape.
 function closeWarnings() {
-  const panel = warningsPanel();
-  if (!panel) return false;
+  const panel = document.getElementById('problems');
+  if (!panel || panel.classList.contains('hidden')) return false;
   panel.classList.add('hidden');
   document.querySelector('.nt-trigger')?.setAttribute('aria-expanded', 'false');
-  syncWarningsHole();
   return true;
 }
-window.addEventListener('resize', syncWarningsHole);
 document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.nt')) closeWarnings();
 }, true);
@@ -262,6 +232,56 @@ function reportRegion() {
 }
 new ResizeObserver(reportRegion).observe(host);
 window.addEventListener('resize', reportRegion);
+
+// Overlay mode (ADR 0015): the graph is drawn by wgpu under this page, which is transparent
+// over the render lane. Input over the lane goes to the render thread in lane pixels (physical);
+// moves are coalesced to one per frame. Rust hit-tests and decides everything.
+function lanePoint(e) {
+  const r = host.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * devicePixelRatio, y: (e.clientY - r.top) * devicePixelRatio };
+}
+function renderInput(input) { invoke('render_input', { input }).catch(() => {}); }
+let pendingMove = null;
+function flushMove() {
+  if (pendingMove) renderInput(pendingMove);
+  pendingMove = null;
+}
+host.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  host.setPointerCapture(e.pointerId);
+  host.focus({ preventScroll: true });
+  flushMove();
+  renderInput({ kind: 'down', ...lanePoint(e), ctrl: e.ctrlKey || e.metaKey });
+});
+host.addEventListener('pointermove', (e) => {
+  if (!pendingMove) requestAnimationFrame(flushMove);
+  pendingMove = { kind: 'move', ...lanePoint(e) };
+});
+host.addEventListener('pointerup', (e) => {
+  if (e.button !== 0) return;
+  flushMove();
+  renderInput({ kind: 'up', ...lanePoint(e), ctrl: e.ctrlKey || e.metaKey });
+});
+host.addEventListener('pointerleave', () => { pendingMove = null; renderInput({ kind: 'leave' }); });
+host.addEventListener('dblclick', (e) => renderInput({ kind: 'doubleClick', ...lanePoint(e) }));
+host.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  renderInput({ kind: 'context', ...lanePoint(e) });
+});
+host.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  // Notches: one per 100 px (or 3 lines) of scroll, positive away from the user.
+  const notches = -e.deltaY / (e.deltaMode === 1 ? 3 : 100);
+  renderInput({ kind: 'wheel', ...lanePoint(e), notches });
+}, { passive: false });
+// Keys the graph answers while the lane has focus, as Windows virtual-key codes.
+const LANE_KEYS = { Backspace: 0x08, Escape: 0x1b, Home: 0x24, f: 0x46, F: 0x46, r: 0x52, R: 0x52 };
+host.addEventListener('keydown', (e) => {
+  const code = LANE_KEYS[e.key];
+  if (code === undefined || e.ctrlKey || e.altKey || e.metaKey) return;
+  e.preventDefault();
+  renderInput({ kind: 'key', code });
+});
 
 PatchWorkEditor.init(document.getElementById('editor-root'), document.getElementById('editor-bar'), { run });
 
