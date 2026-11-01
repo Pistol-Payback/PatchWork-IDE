@@ -68,6 +68,14 @@ pub struct Doc {
     pub stamp: Stamp,
 }
 
+/// What inline rows of a block's Connections show, by target id: bodies (a Stitch's
+/// functions), hover actions, and titles (`CLI → Isolation`).
+type InlineViews = (
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+);
+
 /// One change's blast radius: when, and the Systems and Stitches reached with their call
 /// distances.
 pub type Blast = (
@@ -1691,16 +1699,12 @@ impl Session {
     /// per direction, each with View Definition (ADR 0013) — and the hover block actions: on the
     /// Stitch row (block `id` calling the other side, else the other side calling `id`), on each
     /// direction and on each function. Directions into an External System get none.
-    fn inline_bodies(
-        &self,
-        acf: &ConceptFile,
-        id: &str,
-    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> InlineViews {
         use pw_isolate::code::SymbolStatus;
         let reg = &self.loaded.registry;
         let (Some(b), Some(root)) = (acf.blocks.iter().find(|b| b.id == id), self.roots.first())
         else {
-            return (BTreeMap::new(), BTreeMap::new());
+            return Default::default();
         };
         let toggle = |key: &str, what: &str| {
             if pw_isolate::session::external_direction(acf, reg, key) {
@@ -1724,9 +1728,30 @@ impl Session {
             .flat_map(|l| b.links.get(&l.label).into_iter().flatten())
             .collect();
         let dirs = pw_isolate::crossings(acf, reg);
+        let facts = self.facts.borrow();
         let mut out = BTreeMap::new();
         let mut actions = BTreeMap::new();
+        let mut titles = BTreeMap::new();
         for t in targets {
+            // Seen from the selected System: `CLI → Isolation` (CLI calls Isolation), `←` (the
+            // other way), `↔` (both), `–` (no functions yet).
+            let other = acf
+                .blocks
+                .iter()
+                .find(|x| &x.id == t)
+                .and_then(|x| pw_isolate::sides(reg, x))
+                .and_then(|s| s.into_iter().find(|x| x != id));
+            if let Some(other) = &other {
+                let out_dir = dirs.iter().any(|(s, _, c, _)| s == t && c == id);
+                let in_dir = dirs.iter().any(|(s, _, c, _)| s == t && c == other);
+                let arrow = match (out_dir, in_dir) {
+                    (true, true) => "↔",
+                    (true, false) => "→",
+                    (false, true) => "←",
+                    (false, false) => "–",
+                };
+                titles.insert(t.clone(), format!("{} {arrow} {}", name(id), name(other)));
+            }
             let row_dir = dirs
                 .iter()
                 .find(|(s, _, c, _)| s == t && c == id)
@@ -1738,10 +1763,23 @@ impl Session {
                     toggle(&key, &format!("{} → {}", name(c), name(p))),
                 );
             }
-            let directions: Vec<pw_ui::code_nav::FunctionsDirection> = dirs
+            // One list per owning System, the selected System's own first; a side that owns
+            // none of the Stitch's functions still shows, empty.
+            let owners: Vec<(String, String)> = match &other {
+                Some(o) => vec![(id.to_owned(), o.clone()), (o.clone(), id.to_owned())],
+                None => vec![],
+            };
+            let empty: Vec<String> = Vec::new();
+            let directions: Vec<pw_ui::code_nav::FunctionsDirection> = owners
                 .iter()
-                .filter(|(s, _, _, _)| s == t)
-                .map(|(_, p, c, via)| {
+                .map(|(p, c)| {
+                    let via = dirs
+                        .iter()
+                        .find(|(s, dp, dc, _)| s == t && dp == p && dc == c)
+                        .map_or(&empty, |(_, _, _, v)| v);
+                    (p, c, via)
+                })
+                .map(|(p, c, via)| {
                     let rows = via
                         .iter()
                         .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
@@ -1774,6 +1812,12 @@ impl Session {
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("")
                                     .to_owned(),
+                                signature: e
+                                    .fields
+                                    .get("symbol")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|s| facts.as_ref()?.entity(s))
+                                    .and_then(|x| x.signature.clone()),
                                 definition,
                                 status,
                             }
@@ -1782,10 +1826,14 @@ impl Session {
                     pw_ui::code_nav::FunctionsDirection {
                         from: name(c),
                         to: name(p),
-                        toggle: toggle(
-                            &pw_isolate::direction_key(t, c),
-                            &format!("{} → {}", name(c), name(p)),
-                        ),
+                        toggle: if via.is_empty() {
+                            String::new()
+                        } else {
+                            toggle(
+                                &pw_isolate::direction_key(t, c),
+                                &format!("{} → {}", name(c), name(p)),
+                            )
+                        },
                         rows,
                     }
                 })
@@ -1795,7 +1843,7 @@ impl Session {
                 pw_ui::code_nav::stitch_functions(&pw_run::plain(root), &directions),
             );
         }
-        (out, actions)
+        (out, actions, titles)
     }
 
     /// Open or close a Connections group or an inline row.
@@ -1823,12 +1871,13 @@ impl Session {
             return p;
         };
         let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
-        let (bodies, row_actions) = self.inline_bodies(&d.acf, id);
+        let (bodies, row_actions, titles) = self.inline_bodies(&d.acf, id);
         let links = pw_ui::details::LinkState {
             toggled: Some(&self.link_toggled),
             filters: Some(&self.link_filters),
             bodies: Some(&bodies),
             actions: Some(&row_actions),
+            titles: Some(&titles),
         };
         if let Some((dom, html)) = pw_ui::details::group_body(
             &d.acf,
@@ -2698,7 +2747,7 @@ impl Session {
                     .map(|id| self.context_html(id))
                     .unwrap_or_default();
                 let actions = context + &testing;
-                let (bodies, row_actions) = d
+                let (bodies, row_actions, titles) = d
                     .selected
                     .as_deref()
                     .map(|id| self.inline_bodies(&d.acf, id))
@@ -2719,6 +2768,7 @@ impl Session {
                             filters: Some(&self.link_filters),
                             bodies: Some(&bodies),
                             actions: Some(&row_actions),
+                            titles: Some(&titles),
                         },
                     },
                 )
@@ -3458,15 +3508,28 @@ mod tests {
         s.set_details_tab(Tab::Connections);
         let p = s.toggle_link("out:stitches#stitch.cli.isolate");
         let d = &p["details"];
-        // One-way: no direction header repeating the Stitch's name.
-        assert!(!d.contains("fn-dir"));
         assert!(d.contains("inline-body"), "{d}");
+        // Titled from CLI's side with the call direction; one list per owning System, CLI's
+        // own (none here) first; each function as return type, name, arguments.
+        assert!(d.contains(">CLI → Isolation<"), "{d}");
+        assert!(!d.contains("inline-leading"), "no icon next to the Stitch");
+        let cli = d
+            .find(r#"<div class="fn-dir" title="Isolation uses these"><span>CLI<"#)
+            .unwrap();
+        let iso = d
+            .find(r#"<div class="fn-dir" title="CLI uses these"><span>Isolation<"#)
+            .unwrap();
+        assert!(cli < iso);
+        assert!(
+            d.contains(r#"<span class="fn-ret">Plan</span>"#)
+                && d.contains(r#"<span class="fn-args">(acf: &amp;ConceptFile"#)
+        );
         // The function's name is the link to its definition; its symbol is only the tooltip.
         assert!(
             d.contains(r#"class="fn-name fn-def" title="pw_isolate::plan"#),
             "{d}"
         );
-        assert!(!d.contains(">View Definition<") && !d.contains("inline-id"));
+        assert!(!d.contains(">View Definition<") && !d.contains("inline-id-input"));
         assert!(
             !d.contains("inline-conn-h") && !d.contains(">Systems<"),
             "no nested Connections"

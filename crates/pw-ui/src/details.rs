@@ -117,6 +117,9 @@ fn link_value(acf: &ConceptFile, reg: &Registry, id: &str) -> String {
     }
 }
 
+/// Lucide `chevron-down`, rotated when collapsed (Nif Kit's inline disclosure).
+const CHEVRON: &str = r#"<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>"#;
+
 const NONE: &str = r#"<span class="none">None</span>"#;
 
 fn row(key: &str, hint: &str, value: &str) -> String {
@@ -322,6 +325,9 @@ pub struct LinkState<'a> {
     pub bodies: Option<&'a BTreeMap<String, String>>,
     /// Hover actions on an inline row, by target id (e.g. block this Stitch).
     pub actions: Option<&'a BTreeMap<String, String>>,
+    /// An inline row's title, by target id, when the host can say more than its name (a
+    /// Stitch's direction: `CLI → Isolation`).
+    pub titles: Option<&'a BTreeMap<String, String>>,
 }
 
 impl LinkState<'_> {
@@ -435,12 +441,26 @@ fn inline_row(
 ) -> String {
     let key = format!("{group}#{id}");
     let open = links.open(&key, false);
+    // Nif Kit's Extra Data header: the whole row toggles; a chevron, then the identity
+    // `Title · Type` (the title selects the block), hover actions on the right.
+    let _ = here;
+    let identity = match find(acf, id) {
+        Some(o) => format!(
+            r#"<button class="inline-name" title="{}" {}>{}</button><span class="inline-type"> · {}</span>"#,
+            esc(&o.id),
+            cmd("select_block", json!({ "id": o.id })),
+            esc(links
+                .titles
+                .and_then(|t| t.get(id))
+                .map_or(label(o), String::as_str)),
+            esc(type_title(reg, &o.ty))
+        ),
+        None => format!(r#"<span class="inline-name missing">{}</span>"#, esc(id)),
+    };
     let head = format!(
-        r#"<div class="inline-head"><button class="inline-toggle" {} aria-expanded="{open}" aria-label="{}">{}</button>{}{}</div>"#,
+        r#"<div class="inline-head" role="button" aria-expanded="{open}" {}><span class="inline-chevron">{}</span><span class="inline-identity">{identity}</span><span class="inline-actions">{}</span></div>"#,
         cmd("details_toggle", json!({ "key": key })),
-        if open { "Collapse" } else { "Expand" },
-        if open { "▾" } else { "▸" },
-        link_row(acf, reg, id, here),
+        CHEVRON,
         links
             .actions
             .and_then(|a| a.get(id))
@@ -658,7 +678,10 @@ mod tests {
         // An inline group is open; its rows expand in place.
         let html = render(&acf, &reg, Some("x"), Tab::Connections, &Extras::default());
         assert!(
-            html.contains(">Stitches<") && html.contains("X ↔ Y") && html.contains("inline-toggle")
+            html.contains(">Stitches<")
+                && html.contains("X ↔ Y")
+                && html.contains("inline-head")
+                && html.contains("inline-chevron")
         );
         assert!(!html.contains("inline-body"));
         let open: std::collections::HashSet<String> = ["out:stitches#s1".to_owned()].into();

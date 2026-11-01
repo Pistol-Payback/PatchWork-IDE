@@ -32,32 +32,87 @@ pub struct EndpointRow {
     pub status: &'static str,
     /// Hover action on the row (e.g. block just this function); may be empty.
     pub toggle: String,
+    /// The function's declaration as the language pack read it (`pub fn load(dirs: &[PathBuf])
+    /// -> Loaded`), when known.
+    pub signature: Option<String>,
 }
 
-/// One direction of a Stitch: who calls, whose functions, its hover action, its functions.
+/// The functions of a Stitch that one of its Systems owns: who owns them, who uses them, the
+/// hover action blocking that use, and the functions.
 pub struct FunctionsDirection {
+    /// The System that uses these functions.
     pub from: String,
+    /// The System that owns them.
     pub to: String,
     pub toggle: String,
     pub rows: Vec<EndpointRow>,
 }
 
-/// A Stitch's functions: what an inline Stitch shows in a System's Connections. Each function's
-/// name is a link to its definition (its qualified symbol in the tooltip); a function with no
-/// definition to open is plain text with why. The row above already names the Stitch, so a
-/// one-way Stitch lists its functions directly; a two-way one heads each direction (`A → B`: the
-/// functions of B that A uses).
+/// A Rust declaration split for display: `(return type, name, arguments)`. `pub fn load(dirs:
+/// &[PathBuf]) -> Loaded` → `("Loaded", "load", "dirs: &[PathBuf]")`; no `->` returns `()`.
+/// Generic parameters stay with the name; a `where` clause is dropped. `None` when it is not a
+/// function declaration.
+pub fn split_signature(sig: &str) -> Option<(String, String, String)> {
+    let at = sig.find("fn ")? + 3;
+    let rest = &sig[at..];
+    // The name runs to the opening parenthesis of the arguments, past generic brackets.
+    let mut depth = 0i32;
+    let open = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '(' if depth == 0 => return Some(i),
+            _ => {}
+        }
+        None
+    })?;
+    let name = rest[..open].trim().to_owned();
+    let mut depth = 0i32;
+    let close = rest[open..].char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => {
+                depth -= 1;
+                if depth == 0 && c == ')' {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    let args = rest[open + 1..close]
+        .trim()
+        .trim_end_matches(',')
+        .to_owned();
+    let tail = rest[close + 1..].trim();
+    let tail = tail.split(" where ").next().unwrap_or(tail).trim();
+    let ret = tail
+        .strip_prefix("->")
+        .map_or("()", str::trim)
+        .trim_end_matches('{')
+        .trim()
+        .to_owned();
+    Some((ret, name, args))
+}
+
+/// A Stitch's functions, as an inline Stitch shows them in a System's Connections: one list per
+/// owning System (`Plugin Host`), so ownership reads at a glance. Each row is the function's
+/// declaration — return type, name, arguments — with the name a link to its definition (its
+/// qualified symbol and location in the tooltip); a function with no definition to open is plain
+/// text with why.
 pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> String {
     let mut html = String::new();
-    let two_way = directions.len() > 1;
     for d in directions {
-        if two_way {
-            html.push_str(&format!(
-                r#"<div class="fn-dir"><span>{} → {}</span>{}</div>"#,
-                esc(&d.from),
-                esc(&d.to),
-                d.toggle
-            ));
+        html.push_str(&format!(
+            r#"<div class="fn-dir" title="{} uses these"><span>{}</span><span class="fn-count">{}</span>{}</div>"#,
+            esc(&d.from),
+            esc(&d.to),
+            d.rows.len(),
+            d.toggle
+        ));
+        if d.rows.is_empty() {
+            html.push_str(r#"<div class="fn-row"><span class="none">None</span></div>"#);
         }
         for r in &d.rows {
             let (name, note) = match (&r.definition, r.status) {
@@ -71,7 +126,7 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
                             "open_location",
                             json!({ "path": root.join(file), "line": line })
                         ),
-                        esc(&r.name)
+                        esc(&display_name(r))
                     ),
                     "",
                 ),
@@ -79,7 +134,7 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
                     format!(
                         r#"<span class="fn-name" title="{}">{}</span>"#,
                         esc(&r.symbol),
-                        esc(&r.name)
+                        esc(&display_name(r))
                     ),
                     match status {
                         "planned" => r#"<span class="fn-note dim">Planned</span>"#,
@@ -89,8 +144,19 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
                     },
                 ),
             };
+            let (ret, args) = match r.signature.as_deref().and_then(split_signature) {
+                Some((ret, _, args)) => (
+                    format!(r#"<span class="fn-ret">{}</span>"#, esc(&ret)),
+                    format!(r#"<span class="fn-args">({})</span>"#, esc(&args)),
+                ),
+                None => (String::new(), String::new()),
+            };
             html.push_str(&format!(
-                r#"<div class="fn-row">{name}{note}{}</div>"#,
+                r#"<div class="fn-row"{}>{ret}{name}{args}{note}{}</div>"#,
+                r.signature
+                    .as_deref()
+                    .map(|s| format!(r#" title="{}""#, esc(s)))
+                    .unwrap_or_default(),
                 r.toggle
             ));
         }
@@ -101,6 +167,14 @@ pub fn stitch_functions(root: &Path, directions: &[FunctionsDirection]) -> Strin
         );
     }
     html
+}
+
+/// The function's own name from its declaration (`load`), else its Endpoint name.
+fn display_name(r: &EndpointRow) -> String {
+    r.signature
+        .as_deref()
+        .and_then(split_signature)
+        .map_or_else(|| r.name.clone(), |(_, name, _)| name)
 }
 
 /// What the Code section shows for a block that names a symbol.
@@ -224,6 +298,25 @@ pub fn calls_tab(directions: &[Direction]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signatures_split_into_return_name_and_arguments() {
+        let s = |x: &str| split_signature(x).unwrap();
+        assert_eq!(
+            s("pub fn load(dirs: &[PathBuf]) -> Loaded"),
+            ("Loaded".into(), "load".into(), "dirs: &[PathBuf]".into())
+        );
+        assert_eq!(s("fn run()"), ("()".into(), "run".into(), String::new()));
+        assert_eq!(
+            s("pub fn get<'a, T: Into<String>>(&'a self, k: (u8, u8)) -> Option<&'a T> where T: Clone"),
+            (
+                "Option<&'a T>".into(),
+                "get<'a, T: Into<String>>".into(),
+                "&'a self, k: (u8, u8)".into()
+            )
+        );
+        assert!(split_signature("pub struct S").is_none());
+    }
 
     #[test]
     fn section_links_definition_and_references_to_lines() {
