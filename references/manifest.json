@@ -8,6 +8,13 @@
       "purpose": "PatchWork's base (ADR 0002): block graph, Work Spaces, Nif Script, plugins, renderer, shared text editor, UI lanes. Local, not cloned."
     },
     {
+      "id": "modfolio",
+      "local": "F:/Mods in Exile/Plugins Plus Page",
+      "area": "version-control",
+      "purpose": "Modfolio, the future host PatchWork pushes to: its planned native Source history (Scion-style, JJ-first clients, Git legacy) in docs/future-systems/modfolio-git-hosting.md, Page history provider, CAS/FileBlob exact-byte identity, push/draft review. Local, not cloned; read only.",
+      "exclude": [".next", ".vercel", ".vercel-static", ".vs", ".local-observability", ".verify", "dist", "dist-ssr", "logs", "tmp", "test-results", "docs/security/attack-runs", "modfolio-old-reference", "supabase/dump"]
+    },
+    {
       "id": "vscode",
       "url": "https://github.com/microsoft/vscode",
       "area": "ide",

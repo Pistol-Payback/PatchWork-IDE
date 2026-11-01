@@ -42,14 +42,17 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
   plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
   `reference` — read-only material; shown and searched, never discovered, built or written.
 - `referenceManifest` adds one reference root per manifest entry (clones folder overridable with
-  `PW_REFERENCES_DIR`; a `local` path in the manifest is used as is).
+  `PW_REFERENCES_DIR`; a `local` path in the manifest is used as is; an entry's `exclude` works
+  as on a root).
 - `exclude` hides root-relative folders from listing, discovery and search.
 - Without a definition, a folder is a Work Space with one implicit primary root. Problems
   (duplicate ids, unreadable manifest) are reported, never fatal.
 - **Search** (`pw_store::search`): paths (every term) and contents (whole query per line), smart
   case, filters by role and root id; bounded (default 200 hits, 1 MiB per file, 200k files per
   root, 20 hits per file; binary, `.git`, `target`, `node_modules`, `.lake` skipped); reports
-  `truncated` and `rootsMissing`. CLI and desktop call the same function.
+  `truncated` and `rootsMissing`. CLI and desktop call the same function. Credential files
+  (`.env*`, `.npmrc`, `.netrc`, private keys and certificates: `pw_store::search::is_secret`)
+  match by path only; their contents are never read, so no secret reaches a result or an agent.
 
 ## Rules
 

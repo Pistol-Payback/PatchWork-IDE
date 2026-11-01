@@ -11,6 +11,8 @@ The source of every researched project is cloned locally so you can read real co
 - **Where:** `references/<id>/` in the repo (git-ignored), or `$PW_REFERENCES_DIR/<id>/` if set.
   The exact commit of each clone is in `references/lock.json`; the list and purpose of each is in
   `references/manifest.json`. Nif Kit, the base, is local at `J:\NifKit\NifKit`.
+  Modfolio, the future host PatchWork pushes to, is local at `F:\Mods in Exile\Plugins Plus Page`
+  (reference root `modfolio`; read only, its credential files are never searched).
 - **Missing or stale?** `powershell -ExecutionPolicy Bypass -File scripts/references.ps1`
   (add `-Update` to refresh, `-Only id1,id2` for a subset, `-Root E:\…` to keep clones elsewhere).
 - **Never build or execute anything inside `references/`.** Read only.
@@ -38,6 +40,7 @@ The source of every researched project is cloned locally so you can read real co
 | Render window graph feel: live force layout, dragging, pinning (Neo4j) | [index/language.md](index/language.md) (d3-force, neo4j-browser) | `d3-force/src/simulation.js`, `neo4j-browser/src/neo4j-arc/graph-visualization/constants.ts` |
 | IDE behaviour (explorer, tree views, virtual FS) | [index/language.md](index/language.md) (vscode) | `vscode/src/vscode-dts/vscode.d.ts` |
 | Anything Nif Kit already does (blocks, scripts, plugins, renderer, UI) | `J:\NifKit\NifKit\AGENTS.md` | its `docs/contracts/` and `docs/specs/` |
+| Version control, clone / merge / push, hosting (Modfolio is the remote) | `F:\Mods in Exile\Plugins Plus Page\docs\agent-guidance\product-model.md` | `docs/future-systems/modfolio-git-hosting.md`, `docs/VERSIONING_HISTORY_PROVIDER_DESIGN_2026-09-30.md`, `docs/BACKEND_JUJUTSU_REFERENCE_AUDIT_2026-10-03.md`, `docs/MODFOLIO_REPOSITORY_WORKSPACE_CONTRACT.md` |
 
 ## Rules
 

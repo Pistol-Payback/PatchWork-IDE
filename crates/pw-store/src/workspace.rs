@@ -395,7 +395,8 @@ impl Workspace {
     }
 }
 
-/// One reference root per manifest entry: clones under `clones/<id>`, `local` entries in place.
+/// One reference root per manifest entry: clones under `clones/<id>`, `local` entries in place;
+/// an entry's `exclude` hides root-relative folders, as on a Work Space root.
 fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> {
     let text =
         std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
@@ -422,7 +423,14 @@ fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> 
                 read_only: true,
                 description: r["purpose"].as_str().unwrap_or_default().to_owned(),
                 area: r["area"].as_str().map(str::to_owned),
-                exclude: vec![],
+                exclude: r["exclude"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|e| e.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect())

@@ -1,7 +1,8 @@
 //! Bounded search across a Work Space's roots: one query over a project and its reference
 //! material. Paths match when every whitespace-separated term appears in the root-relative path;
 //! content matches the whole query per line. Smart case: case-insensitive unless the query has
-//! an uppercase letter. Binary and large files, VCS folders and build output are skipped; every
+//! an uppercase letter. Binary and large files, VCS folders and build output are skipped; files
+//! that hold credentials (`is_secret`) are never read, so their lines never reach a result; every
 //! limit that cuts results is reported (`truncated`), never silent.
 
 use std::path::{Path, PathBuf};
@@ -19,6 +20,20 @@ pub const MAX_FILES_PER_ROOT: usize = 200_000;
 pub const MAX_HITS_PER_FILE: usize = 20;
 const MAX_LINE_CHARS: usize = 240;
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".lake", ".patchwork"];
+
+/// A file that conventionally holds credentials: `.env` and its variants (`.env.local`,
+/// `.env copy.local`, `.envrc`), `.npmrc`, `.netrc`, private keys and certificate bundles.
+/// Search matches its path but never reads its contents.
+pub fn is_secret(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(".env")
+        || matches!(lower.as_str(), ".npmrc" | ".netrc" | ".pgpass")
+        || lower.starts_with("id_rsa")
+        || lower.starts_with("id_ed25519")
+        || [".pem", ".key", ".pfx", ".p12", ".crt"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
 
 #[derive(Debug, Clone)]
 pub struct Query {
@@ -175,7 +190,7 @@ fn search_root(
                     text: None,
                 });
             }
-            if q.content {
+            if q.content && !is_secret(&name) {
                 content_hits(&p, m, |line, text| {
                     push(Hit {
                         root: root.id.clone(),
@@ -400,6 +415,32 @@ mod tests {
         let (few, truncated) = list_files(&ws, Some(Role::Primary), 3);
         assert_eq!(few.len(), 3);
         assert!(truncated);
+    }
+
+    #[test]
+    fn credential_files_are_never_read() {
+        let dir = std::env::temp_dir().join(format!("pw-secret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env.local"), "TOKEN=needle-secret\n").unwrap();
+        std::fs::write(dir.join("notes.md"), "needle-secret appears here\n").unwrap();
+        let ws = Workspace::discover(&dir);
+        let r = search(&ws, &Query::new("needle-secret"));
+        std::fs::remove_dir_all(&dir).ok();
+        let paths: Vec<&str> = r.hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["notes.md"], "{:?}", r.hits);
+        for name in [
+            ".env",
+            ".env copy.local",
+            ".npmrc",
+            "server.KEY",
+            "ca.pem",
+            "id_rsa",
+        ] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in ["environment.rs", "README.md", "keys.rs"] {
+            assert!(!is_secret(name), "{name}");
+        }
     }
 
     #[test]
