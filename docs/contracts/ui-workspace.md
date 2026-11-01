@@ -316,9 +316,9 @@ search row is likewise its header):
   plugin marks `inline` (a System's `stitches`) render like Nif Kit's Extra Data: each row
   expands in place to what matters about it. A link to crossings (a System's `stitches`) is
   split by direction into **Calling** (the Stitches this System calls through) and **Callers**
-  (the Stitches others call it through); a two-way Stitch is in both. Rows have no icon and are
-  titled from this System's side: `CLI → Isolation` under Calling, `Isolation ← CLI` under
-  Callers. Opened, a row lists the functions used in that direction — under Calling the other
+  (the Stitches others call it through); a two-way Stitch is in both. Rows have no icon and name
+  only the other System (*Isolation* under the CLI's Calling, *CLI* under Isolation's Callers):
+  the group already gives the direction. Opened, a row lists the functions used in that direction — under Calling the other
   System's, under Callers this System's own — each as its declaration from the language pack
   (return type, name, arguments) with the name in blue linking to its definition (opens the file
   at the line and reveals it; symbol, location and full declaration in tooltips), or plain text

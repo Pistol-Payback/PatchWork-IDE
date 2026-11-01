@@ -1760,7 +1760,7 @@ impl Session {
     }
 
     /// What each inline Stitch of block `id` shows in Connections, per direction as Calling and
-    /// Callers list it (ADR 0013): its title (`CLI → Isolation`, `CLI ← Desktop UI`), the
+    /// Callers list it (ADR 0013): its title (the other System: the group gives the direction), the
     /// functions used that way, and hover block actions for the direction and each function.
     /// Directions into an External System get none.
     fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> InlineViews {
@@ -1803,16 +1803,13 @@ impl Session {
                 .and_then(|s| s.into_iter().find(|x| x != id));
             let mut directed = false;
             // One view per direction, keyed `<stitch>@<calling System>` as Connections lists
-            // it: under Calling `CLI → Isolation` (the functions of Isolation the CLI uses),
-            // under Callers `CLI ← Desktop UI` (the CLI's functions Desktop UI uses).
+            // it: under Calling `Isolation` (the functions of Isolation the CLI uses), under
+            // Callers `Desktop UI` (the CLI's functions Desktop UI uses).
             for (_, p, c, via) in dirs.iter().filter(|(s, _, _, _)| s == t) {
                 directed = true;
                 let key = pw_isolate::direction_key(t, c);
-                let title = if c == id {
-                    format!("{} → {}", name(id), name(p))
-                } else {
-                    format!("{} ← {}", name(id), name(c))
-                };
+                // Calling and Callers already say which way: the row names the other System.
+                let title = if c == id { name(p) } else { name(c) };
                 let rows = via
                     .iter()
                     .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
@@ -1843,7 +1840,7 @@ impl Session {
                 titles.insert(key, title);
             }
             if let (false, Some(other)) = (directed, &other) {
-                titles.insert(t.clone(), format!("{} – {}", name(id), name(other)));
+                titles.insert(t.clone(), name(other));
             }
         }
         (out, actions, titles)
@@ -3519,7 +3516,15 @@ mod tests {
         let d = &p["details"];
         assert!(d.contains(">Calling<") && d.contains(">Callers<"), "{d}");
         assert!(d.contains("inline-body"), "{d}");
-        assert!(d.contains(">CLI → Isolation<"), "{d}");
+        assert!(
+            d.contains(r#"<button class="inline-name" title="stitch.cli.isolate""#)
+                && d.contains(">Isolation</button>"),
+            "{d}"
+        );
+        assert!(
+            !d.contains(">CLI → Isolation<"),
+            "the group says the direction"
+        );
         assert!(!d.contains("inline-leading"), "no icon next to the Stitch");
         assert!(!d.contains("fn-dir"), "one direction: no owner headings");
         assert!(
@@ -3555,7 +3560,7 @@ mod tests {
         let p = s.toggle_link("out:stitches:callers#stitch.cli.isolate");
         let d = &p["details"];
         assert!(
-            d.contains(">Isolation ← CLI<") && d.contains("pw_isolate::plan"),
+            d.contains(">CLI</button>") && d.contains("pw_isolate::plan"),
             "{d}"
         );
         // The System's own Endpoints group lists them with the same function component.
@@ -3820,7 +3825,7 @@ mod tests {
             p["details"].contains(">Referenced By<")
                 && p["details"].contains(">Parent</span>")
                 && p["details"].contains(">In groups</span>")
-                && p["details"].contains("CLI → Render Core"),
+                && p["details"].contains(">Render Core</button>"),
             "{}",
             p["details"]
         );
