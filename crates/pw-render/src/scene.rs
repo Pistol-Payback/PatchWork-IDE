@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::{DeletePolicy, Registry, Role};
-use pw_plugins::render::{EdgeRule, NodeRule, NodeShape, RenderProfile};
+use pw_plugins::render::{EdgeRule, NodeIcon, NodeRule, NodeShape, RenderProfile};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -59,6 +59,9 @@ pub struct SceneNode {
     pub ty: String,
     pub label: String,
     pub shape: NodeShape,
+    /// Type icon from the profile's node rule (drawn inside the node).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<NodeIcon>,
     /// Double-click enters it (it has an `enter` link with at least one target).
     pub enterable: bool,
     /// Not part of this level: the other end of an edge crossing the level's edge (drawn
@@ -278,6 +281,7 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
             ty: b.ty.clone(),
             label: b.name.clone().unwrap_or_else(|| b.id.clone()),
             shape: rule.map_or(NodeShape::Box, |r| r.shape),
+            icon: rule.and_then(|r| r.icon),
             enterable: rule
                 .and_then(|r| r.enter.as_deref())
                 .is_some_and(|l| !targets(b, l).is_empty()),

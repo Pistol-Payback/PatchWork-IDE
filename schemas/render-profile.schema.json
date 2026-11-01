@@ -52,6 +52,17 @@
             "null"
           ]
         },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a group's layers). None draws no type icon."
+        },
         "related": {
           "description": "Links whose targets are listed in the node's related tab in Block Details.",
           "items": {
@@ -85,6 +96,21 @@
         "type"
       ],
       "type": "object"
+    },
+    "NodeIcon": {
+      "description": "The type icons a render plugin can draw inside a node: Lucide shapes (ISC, `docs/references/lucide-license.txt`), the same set as the app's HTML icons.",
+      "oneOf": [
+        {
+          "const": "box",
+          "description": "Lucide `box`: a unit with code of its own (a System).",
+          "type": "string"
+        },
+        {
+          "const": "layers",
+          "description": "Lucide `layers`: a gathering of other nodes (a group).",
+          "type": "string"
+        }
+      ]
     },
     "NodeShape": {
       "enum": [

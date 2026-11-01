@@ -61,6 +61,21 @@ pub struct NodeRule {
     /// Title of the related tab, e.g. `Stitches`. Defaults to `Related`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_title: Option<String>,
+    /// Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a
+    /// group's layers). None draws no type icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<NodeIcon>,
+}
+
+/// The type icons a render plugin can draw inside a node: Lucide shapes (ISC,
+/// `docs/references/lucide-license.txt`), the same set as the app's HTML icons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeIcon {
+    /// Lucide `box`: a unit with code of its own (a System).
+    Box,
+    /// Lucide `layers`: a gathering of other nodes (a group).
+    Layers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

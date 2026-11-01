@@ -133,6 +133,14 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
 - In a session run's isolated build, a blocked Stitch's real code is not compiled into the
   island: a stand-in fails at once, the rest of the package builds, and tests that reach it are
   set aside (reported as "Blocked Stitch reached"), not counted as failures.
+- Blocking is per caller: a Stitch has one caller, and an isolated build is made for one System
+  at a time from its own outbound Stitches, so blocking A → B leaves C → B (even to the same
+  function) untouched. A System in two groups draws its Stitches on both lifted edges; both
+  turn red because they are the same Stitch.
+- **Stitches to an External System** take no policy but `pass`: isolated builds keep external
+  packages real (E1), so Block Details shows a note instead of **Block**, the Isolation panel
+  shows "External: stays real" instead of the policy control, and setting another policy is
+  refused (`pw_isolate::session::external_stitch`, also enforced by `session policy`).
 
 ## Groups (ADR 0011)
 
@@ -150,11 +158,12 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   status bar), and the latest run: suites with status and time, findings by severity. A
   session run also lists its islands (each crate's E1 build: passed, failed, at a stub,
   blocked), non-pass boundary policies with their tier, and its proofs with status.
-- The render window draws the latest run on Systems as an **icon in the bubble** (a status
-  badge, like a "moodle"): a warning triangle in the app's **red** token for errors and its
+- The render window draws the latest run on Systems as a **badge on the bubble's rim** (a
+  status badge, like a "moodle"): a warning triangle in the app's **red** token for errors and its
   **yellow** token for warnings, a cream tick for evidence without problems; the count ("n
   errors", "n warnings") is in the icon's colour. Icons carry a soft drop shadow so they read on
-  any node colour, including a selected one. A parent
+  any node colour, including a selected one. Inside the bubble are the type icon (a box for a
+  System, layers for a group) and the name under it. A parent
   shows its subtree's totals, so a problem is visible from the top level down. Leaf Systems
   (nothing inside) are drawn smaller than Systems and groups that contain others.
 - **Errors** tab in Block Details (Systems with evidence, and Stitches with findings): status

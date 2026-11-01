@@ -12,6 +12,7 @@ fn graph(n: usize, m: usize) -> Scene {
             ty: "t".into(),
             label: String::new(),
             shape: NodeShape::Circle,
+            icon: None,
             enterable: false,
             outside: false,
         })
@@ -71,6 +72,7 @@ fn disconnected_nodes_stay_near_the_rest() {
         ty: "t".into(),
         label: String::new(),
         shape: NodeShape::Circle,
+        icon: None,
         enterable: false,
         outside: false,
     });

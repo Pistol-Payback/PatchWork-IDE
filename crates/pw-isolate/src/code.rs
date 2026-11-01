@@ -285,6 +285,14 @@ fn specificity(pattern: &str) -> usize {
     pattern.chars().filter(|c| !matches!(c, '*' | '?')).count()
 }
 
+/// Whether `id` is an External System: one that claims `packages` from outside the Work
+/// Space. Isolated builds never substitute those packages (E1): Stitches to it stay real.
+pub fn is_external_system(acf: &ConceptFile, id: &str) -> bool {
+    acf.blocks
+        .iter()
+        .any(|b| b.id == id && !strings(b.fields.get("packages")).is_empty())
+}
+
 fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .into_iter()
@@ -466,6 +474,7 @@ pub fn membership(
     }
     let mut claims: BTreeMap<String, String> = BTreeMap::new();
     for b in &acf.blocks {
+        // The same rule as `is_external_system`.
         for p in strings(b.fields.get("packages")) {
             claims.entry(p).or_insert_with(|| b.id.clone());
             m.external_systems.insert(b.id.clone());

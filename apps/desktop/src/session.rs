@@ -542,9 +542,14 @@ impl Session {
     /// Stitches blocked for isolated testing (their edges are red; session runs compile a
     /// failing stand-in in their place and set aside the tests that reach it).
     pub fn blocked_stitches(&self) -> HashSet<String> {
+        let ext = |s: &str| {
+            self.doc.as_ref().is_some_and(|d| {
+                pw_isolate::session::external_stitch(&d.acf, &self.loaded.registry, s)
+            })
+        };
         self.draft_policies
             .iter()
-            .filter(|(_, p)| p.as_str() == "block")
+            .filter(|(s, p)| p.as_str() == "block" && !ext(s))
             .map(|(s, _)| s.clone())
             .collect()
     }
@@ -558,6 +563,9 @@ impl Session {
             .any(|b| b.id == id && self.loaded.registry.endpoints(&b.ty).is_some());
         if !is_stitch {
             return String::new();
+        }
+        if pw_isolate::session::external_stitch(acf, &self.loaded.registry, id) {
+            return r#"<div class="sec stitch-testing"><div class="sec-h">Isolated testing</div><div class="rel-row"><span class="end">External: isolated builds keep external packages real, so this Stitch always calls the real code and cannot be blocked or stubbed.</span></div></div>"#.to_owned();
         }
         let blocked = self.draft_policies.get(id).is_some_and(|p| p == "block");
         format!(
@@ -1248,6 +1256,13 @@ impl Session {
     pub fn set_policy(&mut self, stitch: &str, policy: &str) -> Result<Patch, String> {
         if !pw_isolate::session::POLICIES.contains(&policy) {
             return Err(format!("unknown policy `{policy}`"));
+        }
+        if policy != "pass"
+            && self.doc.as_ref().is_some_and(|d| {
+                pw_isolate::session::external_stitch(&d.acf, &self.loaded.registry, stitch)
+            })
+        {
+            return Err(pw_isolate::session::EXTERNAL_STAYS_REAL.replace("{stitch}", stitch));
         }
         self.draft_policies
             .insert(stitch.to_owned(), policy.to_owned());
@@ -3037,6 +3052,32 @@ mod tests {
         assert!(s.blocked_stitches().is_empty());
         // Systems have no such control.
         assert!(!s.select("sys.core")["details"].contains("Isolated testing"));
+        // A Stitch to an External System stays real: a note, no button, and no block.
+        let ext = s
+            .doc
+            .as_ref()
+            .unwrap()
+            .acf
+            .blocks
+            .iter()
+            .find(|b| {
+                pw_isolate::session::external_stitch(
+                    &s.doc.as_ref().unwrap().acf,
+                    &s.loaded.registry,
+                    &b.id,
+                )
+            })
+            .expect("an External Stitch")
+            .id
+            .clone();
+        let p = s.select(&ext);
+        assert!(
+            p["details"].contains("External: isolated builds keep")
+                && !p["details"].contains(">Block<")
+        );
+        assert!(s.set_policy(&ext, "block").is_err());
+        assert!(s.set_policy(&ext, "pass").is_ok());
+        assert!(s.blocked_stitches().is_empty());
     }
 
     #[test]

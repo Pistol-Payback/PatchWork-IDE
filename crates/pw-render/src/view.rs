@@ -2,6 +2,7 @@
 //! per-frame draw list. Pure and deterministic; the GPU module only uploads what this builds.
 
 use crate::scene::{Point, Scene};
+use pw_plugins::render::NodeIcon;
 
 /// Screen rectangle in surface pixels: `[x, y, w, h]`.
 pub type Rect = [f32; 4];
@@ -108,13 +109,14 @@ pub fn camera(region: Rect, positions: &[Point], view: ViewState) -> Camera {
     }
 }
 
-/// Node radius in px: 28 world units, clamped so nodes stay clickable and never swamp the view.
+/// Node radius in px: 28 world units, clamped so nodes stay clickable and never swamp the view
+/// (large enough at the top to hold their name, see [`inside_label`]).
 pub fn node_radius(cam: Camera) -> f32 {
-    (28.0 * cam.scale).clamp(6.0, 26.0)
+    (28.0 * cam.scale).clamp(6.0, 34.0)
 }
 
 /// Leaf nodes (nothing to enter) are drawn this much smaller than containers.
-pub const LEAF_SCALE: f32 = 0.68;
+pub const LEAF_SCALE: f32 = 0.8;
 
 /// The radius of node `n` at `cam`: containers full size, leaves smaller.
 pub fn radius_of(n: &crate::scene::SceneNode, cam: Camera) -> f32 {
@@ -465,6 +467,73 @@ fn arrow_shade(c: [f32; 4], alpha: f32) -> [f32; 4] {
     [l(c[0]), l(c[1]), l(c[2]), alpha]
 }
 
+/// Font size (px) of a node's name: fixed so it stays readable; it may run past the bubble.
+const NAME_SIZE: f32 = 12.0;
+/// Below this radius (px, zoomed far out) a name is drawn under its bubble instead.
+const INSIDE_R_MIN: f32 = 14.0;
+/// Advance of an average glyph of the UI font, as a fraction of its size.
+const GLYPH_W: f32 = 0.56;
+/// Line height as a fraction of the font size.
+const LINE_H: f32 = 1.25;
+
+/// Lay a node's name out inside its bubble of radius `r` at [`NAME_SIZE`]: on one line when it
+/// fits the bubble's width, else broken at the space that makes the longest line shortest (it
+/// may still run past the rim: readable beats contained). Returns the text (one line per
+/// line) and its top relative to the centre — under the type icon when there is one, else
+/// centred; `None` when the bubble is too small to hold a name.
+fn inside_label(name: &str, r: f32, has_icon: bool) -> Option<(String, f32)> {
+    if r < INSIDE_R_MIN {
+        return None;
+    }
+    let width = |l: &str| l.chars().count() as f32 * GLYPH_W * NAME_SIZE;
+    let mut lines = vec![name];
+    if width(name) > r * 1.6 {
+        let longest = |a: &str, b: &str| width(a).max(width(b));
+        if let Some(i) = name
+            .char_indices()
+            .filter(|(_, c)| *c == ' ')
+            .map(|(i, _)| i)
+            .min_by(|&a, &b| {
+                longest(&name[..a], &name[a + 1..]).total_cmp(&longest(&name[..b], &name[b + 1..]))
+            })
+        {
+            lines = vec![&name[..i], &name[i + 1..]];
+        }
+    }
+    let block = lines.len() as f32 * NAME_SIZE * LINE_H;
+    let top = if has_icon { -r * 0.1 } else { -block / 2.0 };
+    Some((lines.join("\n"), top))
+}
+
+/// Lucide `box` on its 24-unit grid, its rounded corners squared: the outline, the top edges
+/// and the front edge.
+const BOX: [&[(f32, f32)]; 3] = [
+    &[
+        (12.0, 2.0),
+        (21.0, 7.0),
+        (21.0, 17.0),
+        (12.0, 22.0),
+        (3.0, 17.0),
+        (3.0, 7.0),
+        (12.0, 2.0),
+    ],
+    &[(3.3, 7.0), (12.0, 12.0), (20.7, 7.0)],
+    &[(12.0, 12.0), (12.0, 22.0)],
+];
+
+/// Lucide `layers` on its 24-unit grid: three stacked sheets.
+const LAYERS: [&[(f32, f32)]; 3] = [
+    &[
+        (12.0, 2.0),
+        (2.0, 7.0),
+        (12.0, 12.0),
+        (22.0, 7.0),
+        (12.0, 2.0),
+    ],
+    &[(2.0, 12.0), (12.0, 17.0), (22.0, 12.0)],
+    &[(2.0, 17.0), (12.0, 22.0), (22.0, 17.0)],
+];
+
 /// Build the frame: edges, direction markers, nodes, labels.
 pub fn frame(
     scene: &Scene,
@@ -630,19 +699,6 @@ pub fn frame(
             4.5,
             arrow_shade(color, (color[3] * 1.6).min(1.0)),
         ));
-        if e.blocks.len() > 1 {
-            let mid = cam.to_screen(Point {
-                x: (p.x + q.x) / 2.0,
-                y: (p.y + q.y) / 2.0,
-            });
-            labels.push(Label {
-                text: format!("×{}", e.blocks.len()),
-                pos: [mid[0], mid[1] - 16.0],
-                size: 12.0,
-                color: CREAM,
-                centered: true,
-            });
-        }
     }
     for (i, n) in scene.nodes.iter().enumerate() {
         let p = positions[i];
@@ -768,12 +824,32 @@ pub fn frame(
             }
         }
         let s = cam.to_screen(p);
-        // Run status as an icon in the bubble — the same icons as the rest of the app
-        // (`pw_ui::icons`): Lucide's `triangle-alert` in the red (errors) or yellow (warnings)
-        // token, or its `check` (evidence, no problems); greyed when stale.
+        // The type icon (plugin data: the profile's node rule) heads the bubble, the name sits
+        // under it; a bubble too small for a name keeps the icon centred and the name below.
+        let inside = inside_label(&n.label, r, n.icon.is_some());
+        if let Some(ic) = n.icon {
+            let paths: &[&[(f32, f32)]] = match ic {
+                NodeIcon::Box => &BOX,
+                NodeIcon::Layers => &LAYERS,
+            };
+            let (at, size) = if inside.is_some() {
+                ([s[0], s[1] - r * 0.45], (r * 0.42).min(16.0))
+            } else {
+                (s, r)
+            };
+            for path in paths {
+                glyph(&mut prims, at, size, path, &[], fade(DIM), cam);
+            }
+        }
+        // Run status as a badge on the bubble's upper-right rim (a "moodle") — the same icons
+        // as the rest of the app (`pw_ui::icons`): Lucide's `triangle-alert` in the red
+        // (errors) or yellow (warnings) token, or its `check` (evidence, no problems); greyed
+        // when stale.
+        let badge_at = [s[0] + r * 0.72, s[1] - r * 0.72];
+        let badge = (r * 0.6).clamp(10.0, 18.0);
         let icon =
             |path: &[(f32, f32)], dots: &[(f32, f32)], c: [f32; 4], prims: &mut Vec<Prim>| {
-                glyph(prims, s, r * 0.9, path, dots, fade(c), cam);
+                glyph(prims, badge_at, badge, path, dots, fade(c), cam);
             };
         match status {
             Some(Status::Error(_)) | Some(Status::Warning(_)) => {
@@ -791,17 +867,35 @@ pub fn frame(
             }
             None => {}
         }
-        labels.push(Label {
-            text: n.label.clone(),
-            pos: [s[0], s[1] + r + 6.0],
-            size: 13.0,
-            color: if dimmed {
-                [CREAM[0], CREAM[1], CREAM[2], 0.4]
-            } else {
-                CREAM
-            },
-            centered: true,
-        });
+        let name_color = if dimmed {
+            [CREAM[0], CREAM[1], CREAM[2], 0.4]
+        } else {
+            CREAM
+        };
+        let below = match inside {
+            Some((text, top)) => {
+                let lines = text.lines().count() as f32;
+                labels.push(Label {
+                    text,
+                    pos: [s[0], s[1] + top],
+                    size: NAME_SIZE,
+                    color: name_color,
+                    centered: true,
+                });
+                // A long name may run past the rim: counts go under whichever is lower.
+                (s[1] + r + 5.0).max(s[1] + top + lines * NAME_SIZE * LINE_H + 3.0)
+            }
+            None => {
+                labels.push(Label {
+                    text: n.label.clone(),
+                    pos: [s[0], s[1] + r + 6.0],
+                    size: 13.0,
+                    color: name_color,
+                    centered: true,
+                });
+                s[1] + r + 22.0
+            }
+        };
         let count = match status {
             Some(Status::Error(n)) => {
                 Some((format!("{n} error{}", if n == 1 { "" } else { "s" }), RED))
@@ -820,7 +914,7 @@ pub fn frame(
             };
             labels.push(Label {
                 text,
-                pos: [s[0], s[1] + r + 22.0],
+                pos: [s[0], below],
                 size: 11.0,
                 color: fade(color),
                 centered: true,
@@ -842,6 +936,7 @@ mod tests {
             ty: "t".into(),
             label: id.into(),
             shape: NodeShape::Circle,
+            icon: Some(pw_plugins::render::NodeIcon::Box),
             enterable: false,
             outside: false,
         };
@@ -993,14 +1088,16 @@ mod tests {
                 .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
             (lo + hi) / 2.0
         };
+        // A badge on the upper-right rim of its node.
         let world = 1.0 / cam.scale;
+        let rim = |i: usize| pos[i].x + radius_of(&s.nodes[i], cam) * 0.72 * world;
         assert!(
-            (centre(palette::RED) - pos[0].x).abs() < world,
-            "red on a, centred"
+            (centre(palette::RED) - rim(0)).abs() < world,
+            "red on a's rim"
         );
         assert!(
-            (centre(palette::YELLOW) - pos[1].x).abs() < world,
-            "yellow on b, centred"
+            (centre(palette::YELLOW) - rim(1)).abs() < world,
+            "yellow on b's rim"
         );
         assert!(
             !prims
@@ -1026,6 +1123,36 @@ mod tests {
             hit_test(&s, &pos, cam, [b[0] + r * 0.5, b[1]]),
             Some(Hit::Node(1))
         );
+    }
+
+    #[test]
+    fn names_sit_inside_their_bubble_under_the_icon() {
+        // Long names break at the space that balances the lines, at the fixed readable size.
+        let (text, top) = inside_label("Verification & Evidence", 27.0, true).unwrap();
+        assert_eq!(text, "Verification\n& Evidence");
+        // Under the type icon.
+        assert!(top > -27.0 * 0.2 && top < 0.0);
+        // A short name stays on one line; without an icon it is centred.
+        let (text, top) = inside_label("CLI", 27.0, false).unwrap();
+        assert_eq!(text, "CLI");
+        assert!((top + NAME_SIZE * LINE_H / 2.0).abs() < 0.01);
+        // Too small a bubble keeps the name underneath.
+        assert_eq!(inside_label("Statistical control flow", 8.0, true), None);
+
+        let (s, pos) = scene();
+        let cam = camera(REGION, &pos, ViewState::default());
+        let (_, labels) = frame(&s, &pos, cam, &Highlight::default());
+        let a = cam.to_screen(pos[0]);
+        let r = radius_of(&s.nodes[0], cam);
+        let l = labels.iter().find(|l| l.text == "a").unwrap();
+        assert!((l.pos[1] - a[1]).abs() < r, "inside the bubble");
+        // The node rule's type icon (a box) is stroked above the name.
+        let (prims, _) = frame(&s, &pos, cam, &Highlight::default());
+        let world = 1.0 / cam.scale;
+        assert!(prims.iter().any(|p| p.kind == 1
+            && p.color == palette::DIM
+            && (p.a[0] - pos[0].x).abs() < r * world
+            && p.a[1] < pos[0].y));
     }
 
     #[test]
@@ -1294,7 +1421,8 @@ mod tests {
             palette::CREAM,
             "the selected Stitch's edge is cream"
         );
-        assert!(labels.iter().any(|l| l.text == "×2"));
+        // Merged Stitches carry no ×count label (clutter).
+        assert!(!labels.iter().any(|l| l.text.starts_with('×')));
     }
 
     #[test]

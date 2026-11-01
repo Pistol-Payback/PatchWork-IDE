@@ -177,6 +177,24 @@ pub fn session_block(
     .map_err(|e| e.to_string())
 }
 
+/// Why a Stitch to an External System takes no policy but `pass`.
+pub const EXTERNAL_STAYS_REAL: &str = "`{stitch}` calls an External System: external packages stay real in isolated builds (E1), so it can only pass";
+
+/// Whether `stitch` is a Stitch whose provider is an External System
+/// ([`crate::code::is_external_system`]): isolated builds keep it real whatever its policy, so
+/// only `pass` may be set on it.
+pub fn external_stitch(acf: &ConceptFile, reg: &Registry, stitch: &str) -> bool {
+    acf.blocks.iter().any(|b| {
+        b.id == stitch
+            && reg.endpoints(&b.ty).is_some_and(|(p, _)| {
+                b.links
+                    .get(&p.label)
+                    .and_then(|t| t.first())
+                    .is_some_and(|o| crate::code::is_external_system(acf, o))
+            })
+    })
+}
+
 /// The blocks that set `stitch`'s policy in `session`: the policy block and the session with it
 /// linked. `pass` keeps an explicit block (a recorded decision), like any other policy.
 pub fn policy_blocks(
@@ -206,6 +224,9 @@ pub fn policy_blocks(
         .ok_or_else(|| format!("no block `{stitch}`"))?;
     if reg.endpoints(&st.ty).is_none() {
         return Err(format!("`{stitch}` is not a Stitch"));
+    }
+    if policy != "pass" && external_stitch(acf, reg, stitch) {
+        return Err(EXTERNAL_STAYS_REAL.replace("{stitch}", stitch));
     }
     let id = format!("{session_id}.policy.{stitch}");
     let mut fields = json!({ "policy": policy });
@@ -277,6 +298,18 @@ mod tests {
         );
         assert_eq!(s.policy_of("stitch.workspace.search.cli"), "stub");
         assert_eq!(s.policy_of("stitch.workspace.load.cli"), "pass");
+        // A Stitch to an External System stays real: only `pass` may be set on it.
+        let ext = acf
+            .blocks
+            .iter()
+            .find(|b| external_stitch(&acf, &reg, &b.id))
+            .expect("an External Stitch")
+            .id
+            .clone();
+        assert!(!external_stitch(&acf, &reg, "stitch.workspace.search.cli"));
+        let err = policy_blocks(&acf, &reg, "session.store", &ext, "block", None).unwrap_err();
+        assert!(err.contains("stay real"), "{err}");
+        assert!(policy_blocks(&acf, &reg, "session.store", &ext, "pass", None).is_ok());
         // Re-saving the session keeps its policies.
         let again = session_block(
             &acf,

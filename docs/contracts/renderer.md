@@ -41,6 +41,8 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   is the forward link whose targets become the nodes on double-click; `related` /
   `relatedIncoming` are the outgoing / incoming link labels whose blocks Block Details lists in a
   tab titled `relatedTitle` (e.g. a System's Stitches). Nothing is drawn over the graph for them.
+  `icon` (`box | layers`, Lucide shapes the render plugins draw) marks the node's type inside
+  it: the default architecture profile gives Systems `box` and groups `layers`.
 - `edges[]`: either a **block edge** (`type`, `from`, `to`: one arrow per block of that type,
   between the targets of two single-target links — a Stitch from `caller` to `owner`) or a
   **link edge** (`source`, `link`: one arrow per target of that link).
@@ -84,7 +86,15 @@ and draws it. Rules:
   node), **blocked Stitches red** wherever they are drawn, live activity (violet; orange when a
   Stitch's own symbol changed shape) and run-status icons (the red and yellow tokens).
 - **Node size:** nodes with something to enter are full size; leaves are drawn at
-  `LEAF_SCALE` (0.68) — hit-testing and edge rims follow each node's radius.
+  `LEAF_SCALE` (0.8) — hit-testing and edge rims follow each node's radius.
+- **Inside a node:** the node rule's type `icon` (stroked in the outline token) heads the
+  bubble, and the name sits under it — or centred when the rule has no icon — at a fixed 12 px.
+  A name wider than the bubble breaks at the space that balances its two lines, and may still
+  run past the rim: readable beats contained. Below a 14 px radius (zoomed far out) the icon
+  fills the bubble and the name goes underneath. The run status is a badge on the bubble's
+  upper-right rim; run counts sit under the bubble (or under a name that overflows it).
+- **No edge counts:** an edge that merges several Stitches carries no "×n" label; the merged
+  Stitches are listed in Block Details.
 - **Arrowheads:** every edge ends in a filled arrowhead at its `to` end (for Stitches, the
   owner), as strong as its edge and a shade lighter than it (40% toward white) — as are the
   flowing arrowheads — so arrows read apart from the line they sit on; the GPU draws them as a primitive of their own (kind 3, anti-aliased).

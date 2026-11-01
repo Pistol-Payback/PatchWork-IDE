@@ -98,12 +98,16 @@ fn crossing_rows(
                 esc(name(acf, &c.block)),
                 esc(name(acf, &c.consumer)),
                 esc(name(acf, &c.provider)),
-                policies
-                    .map(|p| policy_control(
+                match policies {
+                    // External packages are never substituted (E1): no policy to choose.
+                    Some(_) if pw_isolate::code::is_external_system(acf, &c.provider) =>
+                        r#"<span class="end iso-real">External: stays real</span>"#.to_owned(),
+                    Some(p) => policy_control(
                         &c.block,
                         p.get(&c.block).map_or("pass", String::as_str)
-                    ))
-                    .unwrap_or_default(),
+                    ),
+                    None => String::new(),
+                },
             )
         })
         .collect()

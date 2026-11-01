@@ -322,6 +322,7 @@ mod tests {
             ty: "t".into(),
             label: format!("n{i}"),
             shape: NodeShape::Circle,
+            icon: None,
             enterable: false,
             outside: false,
         };
