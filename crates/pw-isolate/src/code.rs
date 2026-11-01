@@ -1635,15 +1635,15 @@ mod tests {
         ];
         let after = pw_index::rust_facts_update(&fx.dir, &rels, &before, &changed).unwrap();
         let mut changes = pw_index::diff(&before, &after, &changed);
-        let m = membership(
-            &acf,
-            &reg,
-            &fx.files(),
-            false,
-            Some(&after),
-            &BTreeMap::new(),
-        );
+        // A non-Rust file A owns (no language pack: attributed at file level).
+        let mut files = fx.files();
+        files.push(SourceFile {
+            rel: "crates/a/web/app.js".into(),
+            abs: fx.dir.join("crates/a/web/app.js"),
+        });
+        let m = membership(&acf, &reg, &files, false, Some(&after), &BTreeMap::new());
         changes.text_only.push("tools/new.py".into());
+        changes.text_only.push("crates/a/web/app.js".into());
         let t = attribute(&acf, &reg, &m, &changes);
         let has = |block: &str, kind: &str, change: &str| {
             t.iter()
@@ -1654,6 +1654,10 @@ mod tests {
         assert!(has("sys.a", "call", "call removed"), "{t:#?}");
         assert!(has("stitch.b.write.a", "stitch", "call removed"), "{t:#?}");
         assert!(has("", "unowned", "text"), "a new file no System owns");
+        assert!(
+            has("sys.a", "text", "text"),
+            "other languages pulse their System by file"
+        );
     }
 
     #[test]

@@ -88,7 +88,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   onto another window's tabs, and New Window ✅; restoring windows at restart is not built.
 - [Live activity](design/live-activity.md) (accepted; A1 hot reload, A2 `acf set/remove`, A3
   watch + incremental re-cut + diff + attribution, A4 pulses and Changes, A5 stale evidence ✅):
-  next A6 (per-file cut, other languages). The watcher polls; OS
+  A6 in part (other languages at file level, cached build units); per-file cuts not built. The watcher polls; OS
   notifications and an overflow path for huge batches are not built.
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.

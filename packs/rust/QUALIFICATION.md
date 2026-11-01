@@ -11,7 +11,7 @@ Capabilities are reported separately; passing one does not imply another:
 |---|---|---|
 | **Mapping** — items, module paths, ownership by file and by item selector | Qualified for the fixtures below | syntax |
 | **Semantic coverage** — references resolved to items | Partial: `use` paths (including `use` inside a function body), aliases, `crate`/`self`/`super`, re-exports, dependency names, bare type names that resolve, and calls written inside macro arguments (`json!(a::b(x))`, read off the token tree). Method calls, glob imports, trait dispatch and macro-generated items are reported unresolved | syntax |
-| **Incremental cut** — `cut` with `changed` | Re-cuts only the units owning the changed files and names them in `cutUnits`; the host's merge equals a full cut on the fixture (`pw-index` test) | syntax |
+| **Incremental cut** — `cut` with `changed` (and the host's `units`, skipping `cargo metadata`) | Re-cuts only the units owning the changed files and names them in `cutUnits`; the host's merge equals a full cut on the fixture (`pw-index` test) | syntax |
 | **Buildability** — compiling a selection | A whole library package with its unit tests (E1). Function-level extraction: not supported | E1 |
 | **Runtime enforcement** — outbound Stitches substituted, bypasses refused | Free functions: pass, stub, block; undeclared functions withheld and refused at build time. Methods of re-exported types stay reachable | E1 |
 | **Proof applicability** | Not supported (Charon/Aeneas track, ADR 0006) | — |

@@ -1,6 +1,6 @@
 # Design (proposed): live activity — code edits light up their Systems and Stitches
 
-- **Status:** accepted; phases A1–A5 are built (A3 by polling, see §6). A6 is next.
+- **Status:** accepted; phases A1–A5 are built (A3 by polling, see §6); A6 in part (other languages at file level, cached units; per-file cut not built).
 - **Date:** 2026-10-31
 - **Depends on:** code membership and `stitch.symbol-called`
   ([systems-and-stitches](../contracts/systems-and-stitches.md#code-membership)), the Rust pack
@@ -130,7 +130,7 @@ result itself.
 | **A3 Watch, re-cut, diff** ✅ | Watcher, settle, crate-level incremental cut, item and call diff, attribution | Saving a function in `pw-isolate` reports that item on `sys.isolate` within 250 ms |
 | **A4 Show** ✅ | Pulses on nodes and Stitch arrows (lifted to groups), Changes list, unowned and live crossing warnings | Editing code pulses its System at every level; an unowned new file is flagged |
 | **A5 Stale evidence** ✅ | Runs marked stale per System by changed code | Halos of changed Systems desaturate until re-run |
-| **A6 Finer and wider** | Per-file incremental cut; file-level activity for other languages | JS, Lean and Bend edits pulse their System |
+| **A6 Finer and wider** (part) | Per-file incremental cut; file-level activity for other languages | JS, Lean and Bend edits pulse their System |
 
 What is built (2026-10-31):
 
@@ -149,6 +149,12 @@ What is built (2026-10-31):
   changes under the selected block (newest first, each opening its code). The status bar says
   what changed, including changes no System owns. Not built yet: the overflow path for huge
   batches and live `stitch.crossing-declared` warnings beyond the refreshed Problems.
+
+A6 so far: the incremental cut reuses the facts' build units (`cut` takes `units`, so no
+`cargo metadata` runs) and re-cuts only for `.rs` changes; edits to other files (desktop JS,
+Lean, Bend, scripts) are attributed to their owning System at file level (`text`) without a
+re-cut (≈ 5 ms). A one-file Rust edit re-cuts its crate (≈ 80 ms for `pw-isolate`, release).
+Per-file cuts with cached module contexts are not built.
 
 ## 7. Decisions on the review questions
 

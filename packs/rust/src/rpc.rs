@@ -52,10 +52,17 @@ pub fn cut(params: &Value) -> Result<Value, String> {
     let root = params["root"].as_str().ok_or("cut: missing `root`")?;
     let root = Path::new(root);
     let files = files_param(params);
-    let (units, problems) = crate::cargo::units(
-        root,
-        &crate::cargo::manifests(files.iter().map(String::as_str)),
-    );
+    // `units` (incremental): build units the host already has, so no `cargo metadata` runs.
+    let (units, problems) = match params.get("units").filter(|u| u.is_array()) {
+        Some(u) => (
+            serde_json::from_value(u.clone()).map_err(|e| format!("cut: `units`: {e}"))?,
+            vec![],
+        ),
+        None => crate::cargo::units(
+            root,
+            &crate::cargo::manifests(files.iter().map(String::as_str)),
+        ),
+    };
     // `changed` (incremental): cut only the units that own one of these files; the answer
     // names them in `cutUnits` so the host replaces exactly their facts.
     let changed: Option<Vec<String>> = params["changed"].as_array().map(|a| {

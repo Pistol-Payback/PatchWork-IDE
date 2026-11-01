@@ -279,8 +279,9 @@ impl Facts {
     }
 }
 
-/// Facts after `changed` files changed: only the units owning them are re-cut and merged
-/// into `old` (live activity). A changed manifest re-cuts everything.
+/// Facts after `changed` files changed: only the units owning changed Rust files are re-cut,
+/// with `old`'s build units (no `cargo metadata`), and merged into `old` (live activity). A
+/// changed manifest re-cuts everything; changes to other files leave the facts as they are.
 pub fn rust_facts_update(
     root: &Path,
     files: &[String],
@@ -293,7 +294,11 @@ pub fn rust_facts_update(
     {
         return rust_facts(root, files);
     }
-    let params = json!({ "root": root, "files": files, "changed": changed });
+    let rust: Vec<&String> = changed.iter().filter(|f| f.ends_with(".rs")).collect();
+    if rust.is_empty() {
+        return Ok(old.clone());
+    }
+    let params = json!({ "root": root, "files": files, "changed": rust, "units": old.units });
     let r = match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
         Some(exe) => ProcessPack::spawn(&exe)?.call("cut", params),
         None => InProcess(pw_pack_rust::rpc::handle).call("cut", params),
