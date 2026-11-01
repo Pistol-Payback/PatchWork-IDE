@@ -98,7 +98,7 @@ Per changed file, old facts against new:
   warnings use their own colours; reduced-motion settings replace animation with a static mark.
 - **Heat** (proposal): after the pulse, a faint glow that fades over minutes, so a burst of
   agent edits leaves a readable trail; cleared on demand.
-- **Changes list:** a Changes section in Block Details (and a rail panel for everything):
+- **Changes list:** a Changes tab in Block Details (and a rail panel for everything):
   changed items per System with file:line, kind of change and time; click opens the code.
 - **ACF edits** flash too: on hot reload, blocks added or changed in the ACF pulse.
 - Pulses never alter run halos: activity is not evidence.

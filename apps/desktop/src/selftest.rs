@@ -119,7 +119,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     wait(1000);
     step("02-entered", &mut steps);
 
-    // 3. Click the CLI System; show its Stitches tab in Block Details.
+    // 3. Click the CLI System; show its Connections (its Stitches) in Block Details.
     if let Some((x, y)) = node_px(&session.lock().unwrap(), "sys.cli") {
         click(x, y);
     }
@@ -127,10 +127,10 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, child: isize, out: Path
     let p = session
         .lock()
         .unwrap()
-        .set_details_tab(pw_ui::details::Tab::Related);
+        .set_details_tab(pw_ui::details::Tab::Connections);
     let _ = app.emit("patch", p);
     wait(600);
-    step("03-stitches-tab", &mut steps);
+    step("03-connections-tab", &mut steps);
 
     // 3b. Ctrl-click a second System (real window messages with MK_CONTROL): one island with
     //     its boundary drawn in the graph; show the Isolation panel.

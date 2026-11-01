@@ -105,6 +105,9 @@ pub struct SceneInput<'a> {
     pub profile_id: &'a str,
     pub profile: &'a RenderProfile,
     pub focus: Option<&'a str>,
+    /// Outside neighbours the user exploded one level down (not persisted): an outside end
+    /// does not lift into these, so their sub-Systems are drawn instead.
+    pub exploded: &'a [String],
 }
 
 /// Containment through a profile's `enter` links. A block may have several parents: owning
@@ -321,7 +324,7 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                     .inside(p)
                     .iter()
                     .any(|x| shown.contains(x) || input.focus == Some(*x));
-            if holds_level || !drawable(p) {
+            if holds_level || !drawable(p) || input.exploded.iter().any(|x| x == p) {
                 break;
             }
             cur = p;
@@ -440,11 +443,11 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     })
 }
 
-/// Blocks related to a node under a render profile, for its tab in Block Details.
+/// Blocks related to a node under a render profile: listed first in Block Details'
+/// Connections.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Related {
-    pub title: String,
     /// `(link label, target ids)` for the node rule's `related` links.
     pub outgoing: Vec<(String, Vec<String>)>,
     /// `(link label, source ids)` for the node rule's `relatedIncoming` links.
@@ -481,14 +484,21 @@ pub fn related(
             (l.clone(), from)
         })
         .collect();
-    Some(Related {
-        title: rule
-            .related_title
-            .clone()
-            .unwrap_or_else(|| "Related".into()),
-        outgoing,
-        incoming,
-    })
+    Some(Related { outgoing, incoming })
+}
+
+/// The owning parent of `id` under `profile` (its place in the tree, not a group), if any:
+/// what an exploded outside neighbour collapses back into.
+pub fn owner_of(
+    acf: &ConceptFile,
+    reg: &Registry,
+    profile: &RenderProfile,
+    id: &str,
+) -> Option<String> {
+    Containment::new(acf, reg, profile)
+        .owner
+        .get(id)
+        .map(|s| (*s).to_owned())
 }
 
 /// The block whose `enter` link contains `id` under `profile`: the level at which `id` is
@@ -526,6 +536,7 @@ mod tests {
             profile_id: &kg.id,
             profile: &kg.profile,
             focus,
+            exploded: &[],
         })
         .unwrap()
     }
@@ -564,6 +575,7 @@ mod tests {
                 profile_id: &kg.id,
                 profile: &kg.profile,
                 focus,
+                exploded: &[],
             })
             .unwrap()
         };
@@ -647,6 +659,7 @@ mod tests {
             profile_id: &kg.id,
             profile: &kg.profile,
             focus: Some("grp.ab"),
+            exploded: &[],
         })
         .unwrap();
         // R and F lift to V (V holds nothing of this level); Top holds A and B, so it stops
@@ -660,6 +673,28 @@ mod tests {
         assert_eq!(outside, ["sys.c", "sys.v"]);
         let e = s.edges.iter().find(|e| e.from == "sys.v").unwrap();
         assert_eq!((e.to.as_str(), e.blocks.len()), ("sys.a", 2));
+        // Exploded one level down, V gives way to R and F, each with its own edge.
+        let exploded = ["sys.v".to_owned()];
+        let s = project(&SceneInput {
+            acf: &acf,
+            registry: &loaded.registry,
+            profile_id: &kg.id,
+            profile: &kg.profile,
+            focus: Some("grp.ab"),
+            exploded: &exploded,
+        })
+        .unwrap();
+        let outside: Vec<&str> = s
+            .nodes
+            .iter()
+            .filter(|n| n.outside)
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(outside, ["sys.c", "sys.v.r", "sys.v.f"]);
+        assert_eq!(
+            owner_of(&acf, &loaded.registry, &kg.profile, "sys.v.r").as_deref(),
+            Some("sys.v")
+        );
     }
 
     #[test]
@@ -693,7 +728,6 @@ mod tests {
             "sys.fulfilment",
         )
         .unwrap();
-        assert_eq!(r.title, "Stitches");
         assert_eq!(
             r.incoming,
             [("caller".to_owned(), vec!["st.enqueue-order".to_owned()])]

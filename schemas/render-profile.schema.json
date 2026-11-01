@@ -64,25 +64,18 @@
           "description": "Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a group's layers). None draws no type icon."
         },
         "related": {
-          "description": "Links whose targets are listed in the node's related tab in Block Details.",
+          "description": "Links listed first in Block Details' Connections (e.g. a System's owned Stitches).",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "relatedIncoming": {
-          "description": "Link labels on *other* blocks that point at this node; their sources are listed in the related tab too (e.g. `caller`: the Stitches this System calls).",
+          "description": "Link labels on *other* blocks that point at this node, listed first among Connections' incoming links (e.g. `caller`: the Stitches this System calls).",
           "items": {
             "type": "string"
           },
           "type": "array"
-        },
-        "relatedTitle": {
-          "description": "Title of the related tab, e.g. `Stitches`. Defaults to `Related`.",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "shape": {
           "$ref": "#/definitions/NodeShape"

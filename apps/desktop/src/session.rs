@@ -50,6 +50,9 @@ pub struct Doc {
     /// Every selected block (Nif Kit multi-selection); `selected` is the primary (last clicked).
     pub selection: Vec<String>,
     pub expanded: HashSet<String>,
+    /// Outside neighbours exploded one level down on this level (not persisted; forgotten on
+    /// changing level or profile).
+    pub exploded: Vec<String>,
     pub scene: Scene,
     pub positions: Vec<Point>,
     pub view: ViewState,
@@ -711,6 +714,7 @@ impl Session {
             selected: None,
             selection: vec![],
             expanded: HashSet::new(),
+            exploded: vec![],
             scene: empty_scene(),
             positions: vec![],
             view: ViewState::default(),
@@ -861,6 +865,7 @@ impl Session {
             profile_id: &profile.id,
             profile: &profile.profile,
             focus: d.focus.as_deref(),
+            exploded: &d.exploded,
         };
         let mut reset_focus = false;
         let scene = scene::project(&input).unwrap_or_else(|_| {
@@ -871,6 +876,7 @@ impl Session {
         });
         if reset_focus {
             d.focus = None;
+            d.exploded.clear();
         }
         let plugin = pw_render::builtin(&profile.profile.plugin)
             .unwrap_or_else(|| Box::new(pw_render::BlockGraph));
@@ -1215,6 +1221,7 @@ impl Session {
         if is_node && !visible {
             // Navigate the graph to the level where this block is a node.
             d.focus = scene::enter_parent(&d.acf, reg, &profile.profile, id);
+            d.exploded.clear();
             d.view = ViewState::default();
         }
         for k in pw_ui::tree::reveal(&d.acf, reg, id) {
@@ -1440,9 +1447,100 @@ impl Session {
             return Patch::new();
         };
         d.focus = id;
+        d.exploded.clear();
         d.view = ViewState::default();
         self.reproject();
         self.patch_selection()
+    }
+
+    /// Show the sub-Systems of outside neighbour `id` in its place, one level down (until the
+    /// level changes).
+    pub fn explode(&mut self, id: &str) -> Patch {
+        let Some(d) = self.doc.as_mut() else {
+            return Patch::new();
+        };
+        if !d
+            .scene
+            .nodes
+            .iter()
+            .any(|n| n.id == id && n.outside && n.enterable)
+        {
+            return Patch::new();
+        }
+        d.exploded.push(id.to_owned());
+        self.reproject();
+        self.patch_selection()
+    }
+
+    /// Fold an exploded neighbour back into its owner `id` (and anything exploded inside it).
+    pub fn collapse(&mut self, id: &str) -> Patch {
+        let Some(profile) = self.profile().cloned() else {
+            return Patch::new();
+        };
+        let reg = &self.loaded.registry;
+        let Some(d) = self.doc.as_mut() else {
+            return Patch::new();
+        };
+        let within = |x: &str| {
+            let mut cur = Some(x.to_owned());
+            for _ in 0..d.acf.blocks.len() {
+                match cur {
+                    Some(c) if c == id => return true,
+                    Some(c) => cur = scene::owner_of(&d.acf, reg, &profile.profile, &c),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let keep: Vec<String> = d.exploded.iter().filter(|x| !within(x)).cloned().collect();
+        d.exploded = keep;
+        if d.selected.as_deref().is_some_and(|s| s != id && within(s)) {
+            d.selected = Some(id.to_owned());
+            d.selection = vec![id.to_owned()];
+        }
+        self.reproject();
+        self.patch_selection()
+    }
+
+    /// Block Details for a selected outside neighbour: explode it one level down, or fold it
+    /// back into the abstraction it was exploded from.
+    fn context_html(&self, id: &str) -> String {
+        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+            return String::new();
+        };
+        let Some(n) = d.scene.nodes.iter().find(|n| n.id == id && n.outside) else {
+            return String::new();
+        };
+        let owner = scene::owner_of(&d.acf, &self.loaded.registry, &profile.profile, id)
+            .filter(|o| d.exploded.contains(o));
+        let name = |i: &str| {
+            d.acf
+                .blocks
+                .iter()
+                .find(|b| b.id == i)
+                .map_or(i, pw_ui::label)
+                .to_owned()
+        };
+        let mut rows = String::new();
+        if n.enterable {
+            rows.push_str(&format!(
+                r#"<button class="btn" {}>Expand one level</button>"#,
+                pw_ui::cmd("scene_explode", serde_json::json!({ "id": id }))
+            ));
+        }
+        if let Some(o) = owner {
+            rows.push_str(&format!(
+                r#"<button class="btn" {}>Collapse to {}</button>"#,
+                pw_ui::cmd("scene_collapse", serde_json::json!({ "id": o })),
+                pw_ui::esc(&name(&o))
+            ));
+        }
+        if rows.is_empty() {
+            return String::new();
+        }
+        format!(
+            r#"<div class="sec stitch-testing"><div class="sec-h">Outside this level</div><div class="rel-row"><span class="end">Drawn at its highest abstraction; expanding shows its sub-Systems here until you change level.</span></div><div class="rel-row">{rows}</div></div>"#
+        )
     }
 
     pub fn up(&mut self) -> Patch {
@@ -1510,6 +1608,7 @@ impl Session {
         if let Some(d) = self.doc.as_mut() {
             d.profile = id.to_owned();
             d.focus = None;
+            d.exploded.clear();
             d.view = ViewState::default();
         }
         self.reproject();
@@ -2341,20 +2440,29 @@ impl Session {
                             .first()
                             .map(|r| pw_run::plain(r))
                             .unwrap_or_default();
-                        pw_ui::activity::changes(&d.acf, &events, &root, 30)
+                        let html = pw_ui::activity::changes(&d.acf, &events, &root, 30);
+                        (events.len().min(30), html)
                     })
+                    .filter(|(n, _)| *n > 0);
+                let context = d
+                    .selected
+                    .as_deref()
+                    .map(|id| self.context_html(id))
                     .unwrap_or_default();
-                testing
-                    + &changes
-                    + &pw_ui::details::render(
-                        &d.acf,
-                        &self.loaded.registry,
-                        d.selected.as_deref(),
-                        self.details_tab,
-                        related.as_ref(),
-                        errors.as_ref(),
-                        calls.as_deref(),
-                    )
+                let actions = context + &testing;
+                pw_ui::details::render(
+                    &d.acf,
+                    &self.loaded.registry,
+                    d.selected.as_deref(),
+                    self.details_tab,
+                    &pw_ui::details::Extras {
+                        related: related.as_ref(),
+                        actions: &actions,
+                        calls: calls.as_deref(),
+                        changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
+                        errors: errors.as_ref().map(|(n, h)| (*n, h.as_str())),
+                    },
+                )
             }
         }
     }
@@ -2955,9 +3063,12 @@ mod tests {
         // Long after, nothing glows.
         let later = std::time::Instant::now() + std::time::Duration::from_secs(600);
         assert!(s.activity_view(later).nodes.is_empty());
-        // Block Details lists the change under the System, with its code location.
+        // Block Details lists the change under the System in its Changes tab, with its code
+        // location.
         let p = s.select("sys.isolate");
-        assert!(p["details"].contains("Changes") && p["details"].contains("pw_isolate::plan"));
+        assert!(p["details"].contains(">Changes · "));
+        let p = s.set_details_tab(Tab::Changes);
+        assert!(p["details"].contains("pw_isolate::plan"));
         assert!(p["details"].contains("crates/pw-isolate/src/lib.rs:1"));
     }
 
@@ -3034,11 +3145,47 @@ mod tests {
     }
 
     #[test]
+    fn outside_abstractions_explode_one_level_down_until_the_level_changes() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/patchwork.acf");
+        s.open(&path).unwrap();
+        s.set_focus(Some("grp.plugins".into()));
+        let outside = |s: &Session| -> Vec<String> {
+            let d = s.doc.as_ref().unwrap();
+            d.scene
+                .nodes
+                .iter()
+                .filter(|n| n.outside)
+                .map(|n| n.id.clone())
+                .collect()
+        };
+        // Runs and Structured Fuzzing are drawn as Verification by default.
+        assert!(outside(&s).contains(&"sys.verify".to_owned()));
+        assert!(!outside(&s).contains(&"sys.run".to_owned()));
+        let p = s.select("sys.verify");
+        assert!(p["details"].contains("Expand one level"));
+        s.explode("sys.verify");
+        assert!(outside(&s).contains(&"sys.run".to_owned()));
+        assert!(!outside(&s).contains(&"sys.verify".to_owned()));
+        let p = s.select("sys.run");
+        assert!(p["details"].contains("Collapse to Verification"));
+        s.collapse("sys.verify");
+        assert!(outside(&s).contains(&"sys.verify".to_owned()));
+        // Not persistent: changing level forgets it.
+        s.explode("sys.verify");
+        s.set_focus(None);
+        s.set_focus(Some("grp.plugins".into()));
+        assert!(!outside(&s).contains(&"sys.run".to_owned()));
+    }
+
+    #[test]
     fn a_stitch_can_be_blocked_for_isolated_testing_from_its_details() {
         let mut s = session();
         let path = s.roots[0].join("architecture/patchwork.acf");
         s.open(&path).unwrap();
-        let p = s.select("stitch.index.rust-facts.isolate");
+        // A Stitch opens on its Calls; its actions are in Details.
+        s.select("stitch.index.rust-facts.isolate");
+        let p = s.set_details_tab(Tab::Details);
         assert!(p["details"].contains("Isolated testing") && p["details"].contains(">Block<"));
         let p = s
             .set_policy("stitch.index.rust-facts.isolate", "block")
@@ -3070,7 +3217,8 @@ mod tests {
             .expect("an External Stitch")
             .id
             .clone();
-        let p = s.select(&ext);
+        s.select(&ext);
+        let p = s.set_details_tab(Tab::Details);
         assert!(
             p["details"].contains("External: isolated builds keep")
                 && !p["details"].contains(">Block<")
@@ -3261,11 +3409,17 @@ mod tests {
             "Desktop UI uses External (Tauri among it)"
         );
 
-        // A System's Stitches are a Block Details tab, not a render-window card.
+        // A System's Stitches are in Block Details' Connections (the Stitches it calls listed
+        // first, by the profile's related links), not a render-window card.
         s.select("sys.cli");
-        let p = s.set_details_tab(Tab::Related);
-        assert!(p["details"].contains(">Stitches<") && p["details"].contains("As caller"));
-        assert!(p["details"].contains("Stitch_ProjectScene"));
+        let p = s.set_details_tab(Tab::Connections);
+        assert!(
+            p["details"].contains(">Caller of<") && p["details"].contains("Stitch_ProjectScene")
+        );
+        assert!(
+            !p["details"].contains(">Stitches<"),
+            "no separate related tab"
+        );
 
         // Selecting a Stitch reveals it in the tree and shows it in Details.
         let p = s.select("stitch.render.scene.cli");
@@ -3279,8 +3433,9 @@ mod tests {
             p["details"].contains("View Definition"),
             "a Stitch opens on its Calls"
         );
+        // Its ends are single slots in Details.
         let p = s.set_details_tab(Tab::Details);
-        assert!(p["details"].contains(">Endpoints<"));
+        assert!(p["details"].contains(">Slots<") && p["details"].contains(">Owner<"));
 
         // Tree search narrows to matching blocks.
         let p = s.tree_search("type:stitch name:projectscene");

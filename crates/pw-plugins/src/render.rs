@@ -51,16 +51,13 @@ pub struct NodeRule {
     /// Forward link whose targets become the nodes when this node is entered (double-click).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<String>,
-    /// Links whose targets are listed in the node's related tab in Block Details.
+    /// Links listed first in Block Details' Connections (e.g. a System's owned Stitches).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<String>,
-    /// Link labels on *other* blocks that point at this node; their sources are listed in the
-    /// related tab too (e.g. `caller`: the Stitches this System calls).
+    /// Link labels on *other* blocks that point at this node, listed first among Connections'
+    /// incoming links (e.g. `caller`: the Stitches this System calls).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_incoming: Vec<String>,
-    /// Title of the related tab, e.g. `Stitches`. Defaults to `Related`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub related_title: Option<String>,
     /// Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a
     /// group's layers). None draws no type icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -158,6 +158,16 @@ fn iso_policy(app: Cmd, stitch: String, policy: String) -> Out {
 }
 
 #[tauri::command]
+fn scene_explode(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.explode(&id)))
+}
+
+#[tauri::command]
+fn scene_collapse(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.collapse(&id)))
+}
+
+#[tauri::command]
 fn load_session(app: Cmd, id: Option<String>) -> Out {
     Ok(with(&app, |s| s.load_session(id.as_deref())))
 }
@@ -485,6 +495,8 @@ fn main() {
             reorder_tab,
             new_window,
             iso_policy,
+            scene_explode,
+            scene_collapse,
             load_session,
             save_session,
             run_session,

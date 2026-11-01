@@ -69,7 +69,7 @@ resolves a run's scope from them once. PatchWork mirrors that:
 - **Boundary view:** with a selection, inbound Stitches draw as solid arrows into the island,
   outbound as arrows leaving it, each with its policy glyph (⊘ block, ◇ stub, ⚡ fault,
   ◉ observe, → pass). Internal Stitches draw normally (`together`) or are cut (`separately`).
-- **Stitch policy from anywhere a Stitch is shown:** click a Stitch (edge, Stitches tab row,
+- **Stitch policy from anywhere a Stitch is shown:** click a Stitch (edge, Connections row,
   tree row) → Block Details gains an **Isolation** tab with the policy picker and parameters;
   a keyboard shortcut cycles the common ones. Policies belong to the current session.
 - **Session panel** (left rail, "Sessions"): the active session's selection, mode, boundary

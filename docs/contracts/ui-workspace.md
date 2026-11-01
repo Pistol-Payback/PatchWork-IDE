@@ -15,7 +15,7 @@ Space with lazy folders and search, Concepts list of ACF files, block types, ren
 Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
-Block Details (Connections, Details, the profile's related tab such as Stitches, Scripts),
+Block Details (Details, Connections, Changes, Errors, Calls, Scripts),
 Plugins and Settings pages, status bar, code tabs (shared text editor: open, edit, save with
 conflict detection; references read-only). Windows only. Not yet: ACF editing, lane divider,
 custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlighting. Self-test:
@@ -121,7 +121,7 @@ Two lanes with a draggable divider (Nif Kit `laneDivider.ts`); closed panel regi
   glow. The status bar adds "could affect …".
 - Run results for a System whose code changed after the run are **stale**: its status icon greys
   (`n errors · stale`), and the Errors tab and Runs panel say which Systems changed since.
-- Block Details lists the session's changes under the selected block (newest first: change,
+- Block Details' **Changes** tab lists the session's changes under the selected block (newest first: change,
   item, System, location that opens the code). The status bar names the Systems that changed
   and counts changes no System owns.
 
@@ -248,10 +248,14 @@ With the default `patchwork-architecture:knowledge-graph` profile:
 - Click a System → it is selected; Block Details gains a **Stitches** tab listing the Stitches
   it owns and the ones it calls, each with its far end. Stitches are ordinary blocks: the tab
   comes from the render profile's `related` links, not from special UI.
-- **Click a Stitch** (an edge, or a row in the Stitches tab) → the Stitch block is selected. The Concept
+- **Click a Stitch** (an edge, or a row in Connections) → the Stitch block is selected. The Concept
   Tree in the right rail reveals and highlights it, and **Block Details shows the Stitch block
   in the same place Nif Kit shows a selected NIF block** (fields, links, scripts, connections).
 - Double-click a System → enter it; its sub-Systems become the nodes. Breadcrumb to go up.
+- Faded **outside neighbours** of an entered level are drawn at their highest abstraction
+  (renderer contract). Selecting one shows **Outside this level** in Block Details:
+  **Expand one level** draws its sub-Systems in its place, and on one of those **Collapse to**
+  folds them back. Expansions are not persisted: changing level or profile forgets them.
 
 **Selection (Nif Kit model).** Click selects one block; **Ctrl-click** adds or removes a block
 (graph and Concept Tree). The multi-selection plans an isolation island (ADR 0005): nodes outside
@@ -276,14 +280,23 @@ cli` (same key ORed, different keys and free text ANDed) — results are a flat 
 Nif Kit's shared inspector. Its tab row is the panel's header (no title bar; the Concept Tree's
 search row is likewise its header):
 
-- **Connections** — derived incoming links ("Linked from"), grouped by link label.
-- **Details** (default) — *Fields* (declared fields, `None` when unset, open fields after), then
-  one section per link kind (*Children*, *Stitches*, *Endpoints*, *References*, …) with a count
-  and one row per link: icon, target name, target type title. Empty links inherited from the
-  built-in `core.*` types are hidden.
-- **Related tab** (e.g. **Stitches**) — only when the render profile declares `related` links for
-  the block's type; each related block with its far ends (`owner Workspace Store`).
+- **Calls** — a Stitch's calls in code (View Definition); a selected Stitch opens on it.
+- **Details** (default) — the block itself: *Identity* (name, type, id); the actions the app
+  offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this level* Expand /
+  Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —
+  single-target links (a Stitch's owner and caller), `None` when unset. Multi-target links are
+  not listed here.
+- **Connections** — every link, both ways: one section per outgoing link (*Includes*,
+  *Subsystems*, *Owned stitches*, …), then one per link pointing here (*Caller of*, *Includes
+  of*, …), each with a count and one row per block — icon, name, type title, and its far ends
+  (`owner Workspace Store`). The render profile's `related` / `relatedIncoming` links come
+  first; empty links inherited from the built-in `core.*` types are hidden. There is no
+  separate related tab.
+- **Changes · n** — only when live activity attributes changes to the block (newest first).
+- **Errors · n** — only when a run has evidence for it.
 - **Scripts** — PatchScript actions for the block's type (not yet).
+
+Nothing is stacked above the tab row: actions live in Details, changes in their tab.
 
 ## Bottom panes
 

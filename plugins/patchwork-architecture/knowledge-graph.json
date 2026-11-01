@@ -6,9 +6,9 @@
   "admits": ["architecture.system"],
   "nodes": [
     { "type": "architecture.system", "shape": "circle", "icon": "box", "enter": "subsystems",
-      "related": ["ownedStitches"], "relatedIncoming": ["caller"], "relatedTitle": "Stitches" },
+      "related": ["ownedStitches"], "relatedIncoming": ["caller"] },
     { "type": "architecture.group", "shape": "pill", "icon": "layers", "enter": "includes",
-      "related": ["includes"], "relatedTitle": "Includes" }
+      "related": ["includes"] }
   ],
   "edges": [
     { "type": "architecture.stitch", "from": "caller", "to": "owner" }

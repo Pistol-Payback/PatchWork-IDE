@@ -32,15 +32,16 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   "plugin": "knowledge-graph@1",
   "admits": ["architecture.system"],
   "nodes": [{ "type": "architecture.system", "shape": "circle", "enter": "subsystems",
-              "related": ["ownedStitches"], "relatedIncoming": ["caller"], "relatedTitle": "Stitches" }],
+              "related": ["ownedStitches"], "relatedIncoming": ["caller"] }],
   "edges": [{ "type": "architecture.stitch", "from": "caller", "to": "owner" }]
 }
 ```
 
 - `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden`; `enter`
   is the forward link whose targets become the nodes on double-click; `related` /
-  `relatedIncoming` are the outgoing / incoming link labels whose blocks Block Details lists in a
-  tab titled `relatedTitle` (e.g. a System's Stitches). Nothing is drawn over the graph for them.
+  `relatedIncoming` are the outgoing / incoming link labels Block Details' Connections lists
+  first (e.g. a System's owned Stitches and the Stitches it calls); there is no separate related
+  tab. Nothing is drawn over the graph for them.
   `icon` (`box | layers`, Lucide shapes the render plugins draw) marks the node's type inside
   it: the default architecture profile gives Systems `box` and groups `layers`.
 - `edges[]`: either a **block edge** (`type`, `from`, `to`: one arrow per block of that type,
@@ -74,7 +75,9 @@ and draws it. Rules:
   at its highest abstraction: the edge's own end (for a Stitch, its System) lifted through its
   owning parents while they hold nothing of the level (entering Plugins, a call from Runs shows
   as Verification), so the context reads at the level's altitude; the exact ends stay in the
-  Stitch's Block Details. At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
+  Stitch's Block Details. `SceneInput.exploded` lists outside neighbours the user exploded one
+  level down: an end does not lift into them, so their sub-Systems are drawn instead
+  (`owner_of` names what a sub-System collapses back into). At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
   edges omitted. Edges with both ends outside the focus are omitted. The top level has no
   outside.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every

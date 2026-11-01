@@ -683,6 +683,7 @@ fn run(
                 profile_id: &reg.id,
                 profile: &reg.profile,
                 focus: focus.as_deref(),
+                exploded: &[],
             })
             .map_err(|e| e.to_string())?;
             let plugin = pw_render::builtin(&reg.profile.plugin)
