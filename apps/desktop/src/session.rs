@@ -313,6 +313,10 @@ pub struct Session {
     overlays_sent: Option<canvas::Overlays>,
     /// The selection the graph's renderer last got.
     selection_pushed: Vec<String>,
+    /// Overlay layers other plugins and agents wrote for the open file (`.patchwork/overlays`
+    /// beside it), and the layer folder's files as last seen.
+    layers: Vec<canvas::Layer>,
+    layers_seen: Vec<(PathBuf, Option<FileMeta>)>,
     /// Isolation: how a multi-selection becomes islands, the plan for the current selection,
     /// and its render view (members, inbound, outbound).
     pub iso_mode: pw_isolate::Mode,
@@ -548,6 +552,8 @@ impl Session {
             clock: std::time::Instant::now(),
             overlays_sent: None,
             selection_pushed: vec![],
+            layers: vec![],
+            layers_seen: vec![],
             iso_mode: pw_isolate::Mode::Together,
             active_session: None,
             draft_policies: BTreeMap::new(),
@@ -1276,6 +1282,40 @@ impl Session {
         }
     }
 
+    /// Re-read the open file's overlay layers when their folder changed (the renderer gets them
+    /// with the next overlays). What cannot be read is reported in Warnings.
+    pub fn refresh_layers(&mut self) {
+        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else {
+            self.layers.clear();
+            self.layers_seen.clear();
+            return;
+        };
+        let dir = path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(canvas::LAYER_DIR);
+        let mut seen: Vec<(PathBuf, Option<FileMeta>)> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .take(canvas::MAX_LAYERS + 1)
+            .map(|p| {
+                let m = file_meta(&p);
+                (p, m)
+            })
+            .collect();
+        seen.sort();
+        if seen == self.layers_seen {
+            return;
+        }
+        self.layers_seen = seen;
+        let (layers, problems) = canvas::read_layers(&path);
+        self.layers = layers;
+        for message in problems {
+            self.view_problem("canvas.layer", "overlays", message);
+        }
+    }
+
     /// A problem a renderer caused: it appears in the Warnings dropdown under the view.
     fn view_problem(&mut self, rule: &'static str, subject: &str, message: String) {
         self.view_problems.push(Diagnostic {
@@ -1336,6 +1376,7 @@ impl Session {
             stale: self.stale.iter().cloned().collect(),
             blocked: self.blocked_keys().into_iter().collect(),
             island: self.island_view.clone(),
+            layers: self.layers.clone(),
             ..Default::default()
         };
         o.blocked.sort();
@@ -1428,6 +1469,7 @@ impl Session {
     /// settled, adopt it in place. Text that does not parse keeps the last valid version and says
     /// so. Returns the patch to apply, or `None` when nothing changed.
     pub fn poll_acf(&mut self) -> Option<Patch> {
+        self.refresh_layers();
         let d = self.doc.as_mut()?;
         // A Work Space view follows its definition: rewritten when it changes, then reloaded
         // like any ACF that changed on disk.
@@ -6115,6 +6157,33 @@ mod tests {
             message: "namespace".into(),
         });
         assert!(s.problems_html().contains("<b>worse</b>"));
+    }
+
+    #[test]
+    fn overlay_layers_beside_the_open_file_reach_its_view() {
+        let mut s = session();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-layers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("patchwork.acf");
+        std::fs::copy(s.roots[0].join("architecture/patchwork.acf"), &path).unwrap();
+        s.open(&path).unwrap();
+        assert!(s.overlays(std::time::Instant::now()).layers.is_empty());
+        // Another plugin (or an agent, through `acf:mark`) writes a layer beside the file.
+        let mark = canvas::Mark {
+            id: "sys.isolate".into(),
+            badge: Some("2 alerts".into()),
+            tone: canvas::Tone::Bad,
+            halo: true,
+        };
+        canvas::write_layer(&path, "zap", vec![mark.clone()]).unwrap();
+        s.poll_acf();
+        let o = s.overlays(std::time::Instant::now());
+        assert_eq!(o.layers.len(), 1);
+        assert_eq!(o.layers[0].marks, [mark]);
+        canvas::write_layer(&path, "zap", vec![]).unwrap();
+        s.poll_acf();
+        assert!(s.overlays(std::time::Instant::now()).layers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

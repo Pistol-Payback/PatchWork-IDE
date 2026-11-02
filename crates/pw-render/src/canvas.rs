@@ -720,6 +720,171 @@ pub struct Overlays {
     pub island: Option<Island>,
     #[serde(default)]
     pub activity: Activity,
+    /// Visual layers other plugins and agents put over the file (see [`Layer`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Overlay layers: marks other plugins (and agents) put over a file's view (phase C5)
+// ---------------------------------------------------------------------------------------------
+
+/// Where a file's overlay layers live: `<its folder>/.patchwork/overlays/<layer>.json`.
+pub const LAYER_DIR: &str = ".patchwork/overlays";
+/// Most layers read for one file, marks per layer, and bytes per layer file.
+pub const MAX_LAYERS: usize = 64;
+pub const MAX_MARKS: usize = 10_000;
+pub const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024;
+
+/// A mark's tone: the renderer maps it to its palette.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tone {
+    #[default]
+    Info,
+    Good,
+    Warn,
+    Bad,
+    Note,
+}
+
+/// One mark on an id: a halo, a short badge, a tone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub tone: Tone,
+    #[serde(default)]
+    pub halo: bool,
+}
+
+/// A named layer of marks (a scan's alerts, a review's highlights). Layers are data: the renderer
+/// merges them into what it draws; no plugin code runs in the canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    pub name: String,
+    pub marks: Vec<Mark>,
+}
+
+/// A layer file as written beside a file: the file (its name in that folder) it is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerFile {
+    pub file: String,
+    pub layer: String,
+    pub marks: Vec<Mark>,
+}
+
+fn layer_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// Where layer `layer` of `file` is written.
+pub fn layer_path(file: &std::path::Path, layer: &str) -> Result<std::path::PathBuf, String> {
+    if !layer_name_ok(layer) {
+        return Err(format!(
+            "`{layer}`: a layer name is 1-64 letters, digits, `-`, `_` or `.`"
+        ));
+    }
+    let dir = file.parent().unwrap_or(std::path::Path::new("."));
+    Ok(dir.join(LAYER_DIR).join(format!("{layer}.json")))
+}
+
+/// Write (replace) layer `layer` of `file`; no marks removes it. Bounded.
+pub fn write_layer(file: &std::path::Path, layer: &str, marks: Vec<Mark>) -> Result<(), String> {
+    let path = layer_path(file, layer)?;
+    if marks.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    }
+    if marks.len() > MAX_MARKS {
+        return Err(format!(
+            "{} marks are over the {MAX_MARKS}-mark bound",
+            marks.len()
+        ));
+    }
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("no file name")?;
+    let lf = LayerFile {
+        file: name,
+        layer: layer.to_owned(),
+        marks,
+    };
+    let text = serde_json::to_string_pretty(&lf).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_LAYER_BYTES {
+        return Err(format!("the layer is over {MAX_LAYER_BYTES} bytes"));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The layers written for `file`, by file name (bounded; what could not be read is reported).
+pub fn read_layers(file: &std::path::Path) -> (Vec<Layer>, Vec<String>) {
+    let (mut layers, mut problems) = (Vec::new(), Vec::new());
+    let dir = file
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join(LAYER_DIR);
+    let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return (layers, problems);
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return (layers, problems);
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    paths.sort();
+    for p in paths {
+        if layers.len() >= MAX_LAYERS {
+            problems.push(format!(
+                "{}: more than {MAX_LAYERS} layers; the rest are left out",
+                dir.display()
+            ));
+            break;
+        }
+        let read = std::fs::metadata(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|m| {
+                if m.len() > MAX_LAYER_BYTES {
+                    Err(format!("over {MAX_LAYER_BYTES} bytes"))
+                } else {
+                    std::fs::read(&p).map_err(|e| e.to_string())
+                }
+            })
+            .and_then(|b| serde_json::from_slice::<LayerFile>(&b).map_err(|e| e.to_string()));
+        match read {
+            Ok(lf) if lf.file == name => {
+                let mut marks = lf.marks;
+                if marks.len() > MAX_MARKS {
+                    problems.push(format!("{}: marks past {MAX_MARKS} left out", p.display()));
+                    marks.truncate(MAX_MARKS);
+                }
+                layers.push(Layer {
+                    name: lf.layer,
+                    marks,
+                });
+            }
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{}: {e}", p.display())),
+        }
+    }
+    (layers, problems)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1551,6 +1716,40 @@ mod tests {
         assert!(!c.realize(REGION, 3.5).prims.iter().any(|p| p.size == 9.0));
         c.zoom_at(REGION, [400.0, 300.0], 0.05);
         assert_eq!(c.realize(REGION, 0.0).labels[0].text, "0");
+    }
+
+    #[test]
+    fn layers_are_written_beside_their_file_read_back_and_bounded() {
+        let dir = std::env::temp_dir().join(format!("pw-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.acf");
+        let mark = |id: &str| Mark {
+            id: id.into(),
+            badge: Some("2 alerts".into()),
+            tone: Tone::Bad,
+            halo: true,
+        };
+        write_layer(&file, "zap", vec![mark("sys.a")]).unwrap();
+        // Another file's layer in the same folder is not this file's.
+        write_layer(&dir.join("b.acf"), "other", vec![mark("x")]).unwrap();
+        let (layers, problems) = read_layers(&file);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].name, "zap");
+        assert_eq!(layers[0].marks[0].tone, Tone::Bad);
+        assert!(
+            write_layer(&file, "../x", vec![mark("a")]).is_err(),
+            "names are plain"
+        );
+        let many = vec![mark("a"); MAX_MARKS + 1];
+        assert!(write_layer(&file, "big", many).is_err(), "bounded");
+        write_layer(&file, "zap", vec![]).unwrap();
+        assert!(
+            read_layers(&file).0.is_empty(),
+            "no marks removes the layer"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
