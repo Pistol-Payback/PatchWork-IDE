@@ -143,7 +143,7 @@ opaque future extension pins the whole index space it could use (Nif Kit's rule)
   verification); serves `info`, `get`, `find`, `walk`. A query stopped by a budget returns
   `truncated`, the limiting budget and a revision-bound continuation. A truncated validation never
   authorizes a save or a merge.
-- **Editable mount (`AcfSession`, Nif Kit's `DocumentSession`):** fidelity re-encode and graph
+- **Editable mount (`AcfSession`, Nif Kit's `DocumentSession`):** *(amended, owner 2026-11-02: fidelity is a semantic round-trip with byte-exact frozen records and an encoder revision in the header: [patchscript-acf-runtime §10](patchscript-acf-runtime.md))* fidelity re-encode and graph
   checks on promotion; mutations staged, validated (block model, mounts) and admitted atomically
   with revisions; stale revisions refused. *(Amended, proposed: delete keeps stable slots and drops its per-delete link scan;
   [patchscript-acf-runtime §5](patchscript-acf-runtime.md), S4a.)* Deleting a block renumbers wire indices and rewrites

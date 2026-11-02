@@ -3,7 +3,8 @@
 - **Status:** proposed, for the owner's review. Nothing here is built unless marked ✅.
   Reviewed twice by Astra (2026-11-02: at `aa4ad8b`, mostly against the built code; at `2f914d3`,
   as a future design) and twice by Fable (at `c6509d9`, and at `bf2de79`); the changes adopted
-  are folded in and listed in §12. Open owner decisions are in §10.
+  are folded in and listed in §12. Owner decisions are recorded in §10 and §12; what stays open (§10
+  questions 1–4) is naming and syntax that can wait for implementation.
 - **Date:** 2026-11-02
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
   (PatchScript over ACF), [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md) §6 (the code
@@ -466,7 +467,7 @@ requires one), islanding is one more step before the run:
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
 | **S4a Model costs on today's format** | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; delete without a scan of every link; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
 | **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
-| **S5 Islands** | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone |
+| **S5 Islands** | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone (owner confirmed) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
 | **S7 Resources, regions and capabilities** | packs consume versioned resources and regions (files by default); capabilities negotiated per operation and input; claim binding policies; the IDE routes through the registry (§11) | — |
 
@@ -497,14 +498,14 @@ requires one), islanding is one more step before the run:
    to `architecture.system`, its own claim); the architecture plugin's whitelist accepts it, or
    the pairing is a conflict the user sees and resolves. Ownership closure then brings the schema
    into the System's islands.
-7. **Fidelity.** acf-binary-encoding requires a byte-exact re-encode on mount
+7. ~~Fidelity~~ (decided by the owner, 2026-11-02: **semantic**). acf-binary-encoding requires a byte-exact re-encode on mount
    (`pw-store/src/mount.rs`, `Mount::open`). Both Fable passes and this design recommend
    **semantic**: a semantic round-trip for interpretable records, byte-exact splicing of frozen
    records, an encoder revision in the header, and the cutover gate's "exact no-op save" kept as
    the determinism check. Byte equality is already incompatible with §5's "save is not
    compaction": a logically saved file keeps dead string slots that a fresh re-encode drops, so no
    logically saved file would mount again. What fidelity protects is information the reader cannot
-   interpret, and that is exactly the frozen records. *Awaiting the owner's confirmation.*
+   interpret, and that is exactly the frozen records.
 8. ~~Why binary~~ (resolved by the owner, 2026-11-02): **for speed and size.** A dense code
    mapping format that is small and opens quickly even when Work Spaces become massive. The
    order stays: S4a (model costs), the fixed-width indexes, the S4 prototype measured against
@@ -752,9 +753,15 @@ Ratings as designed: code tracing and isolation **6/10**, block extension and fl
 | S0 write set still a question; qualified keys | §2 S0 decision 1 |
 | C0 lacks decisions: endpoint-missing, by-name, owner rule, envelope, Runs write bindings, unclaimed Systems | §8 C0 row |
 | One claim field per type; role resolvers; cross-language symbols | §11 typed claims, role resolvers, symbols across languages |
-| Fidelity | §10 question 7 recommendation (semantic), awaiting the owner |
+| Fidelity | §10 question 7: semantic (owner confirmed) |
 | Groups spanning files | §14 lowest authored composition; Stitches ACF across repositories |
 | Host laws vs pack laws; self-contained clone; gate circularity; ADR 0018 conflicts | ADR 0020, language-packs §9 |
+
+### Owner confirmations, 2026-11-02 (after Fable's second pass)
+
+Confirmed: **semantic fidelity** (§10 question 7); AI groups in the **lowest authored composition**
+that references all their members, the Stitches ACF across repositories (§14); the **virtual Work
+Space ACF** (§14); **advisory clones** for packs not qualified by ADR 0020's gates.
 
 ### Research: Astra, 2026-11-02 (boundaries of islands)
 
@@ -870,7 +877,7 @@ decision 7: separate histories, ownership, clones, forks and read-only reference
 Work Space definition stays a config file (ADR 0018 amendment 1). The **Work Space ACF** is one
 binary file that composes them (owner, 2026-11-02: composed; see "ACFs composed of ACFs" below):
 
-- **A virtual composition** (Fable's second pass, adopted): the Work Space ACF is a small
+- **A virtual composition** (Fable's second pass; owner confirmed, 2026-11-02): the Work Space ACF is a small
   generated file holding only a directory of its members (each root's authored ACFs, the derived
   code ACFs at the depth asked for, collapsed externals) plus the Stitches ACF. Member sessions
   open lazily when a view, a walk or a script reaches them. It is **materialized** into one file
@@ -899,7 +906,7 @@ group lives in the **lowest authored composition that references all its members
 groups in that file; groups spanning files in the authored ACF that composes them); for groups
 spanning repositories that is the Work Space's Stitches ACF, whose `core.workspace` root is
 widened to link groups as well as Stitches. Never in the generated Work Space ACF (Fable's second
-pass; this design's recommendation, awaiting the owner).
+pass; owner confirmed, 2026-11-02).
 
 **Render plugins choose their traversal.** A render plugin already owns the canvas and rail for
 the files it opens (ADR 0017); it also chooses how it walks the graph, through the IDE's one

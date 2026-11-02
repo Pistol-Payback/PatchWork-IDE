@@ -72,7 +72,7 @@ checker the pack chooses, plus qualification against the real toolchain.
       `include!`, which no language model contains. Qualification runs the clone machinery
       itself, unreleased, so the gate is not circular.
    A pack that passes all three offers a **qualified Clone**: enforcement and exclusions are
-   claimed. Any other pack is a **mapping pack** and offers an **advisory clone**, as ADR 0018
+   claimed. Any other pack is a **mapping pack** and offers an **advisory clone** (owner confirmed, 2026-11-02), as ADR 0018
    decision 4 already allows: unknowns listed at E0, no enforcement claimed, labeled as such.
 5. **The proof is about the model; the gaps are named.** A Law proves the pack's model and
    functions in the checker's semantics. Model fidelity (does the model match the real toolchain:
