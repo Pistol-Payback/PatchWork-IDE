@@ -212,32 +212,133 @@ impl Plugin for Patchwork {
         r.function(
             write(
                 "patchwork:preferences",
-                "This PatchWork's preferences (its data folder, `pw_store::prefs`), changed when arguments are given: the Work Space it opens and the plugin folders it loads instead of discovering them (an empty list: discovery).",
+                "This PatchWork's preferences (its data folder, `pw_store::prefs`; the desktop's Settings tab), changed when arguments are given and checked before saving: the Work Space it opens, the plugin folders it loads instead of discovering them (an empty list: discovery), the load order, default views, and the General settings.",
                 vec![
                     Param::optional("workspace", ParamType::Text, "A Work Space definition or folder to open next time."),
+                    Param::optional("forget", ParamType::Text, "A Work Space to remove from the recent ones."),
                     Param::optional("pluginDirs", ParamType::List, "Plugin folders to load."),
+                    Param::optional("pluginOrder", ParamType::List, "The plugin load order, by id (later wins)."),
+                    Param::optional("defaultViews", ParamType::List, "`*.ext=view` entries to set; `*.ext=` clears one."),
+                    Param::optional("density", ParamType::Text, "`compact` or `comfortable`."),
+                    Param::optional("showDiagnostics", ParamType::Bool, "Show the header's Warnings summary."),
+                    Param::optional("autosaveMinutes", ParamType::Int, "Back up unsaved code tabs every 1 to 1440 minutes; 0 turns it off."),
                 ],
-                "{ file, workspace, recent, pluginDirs }",
+                "{ file, version, workspace, recent, pluginDirs, pluginOrder, defaultViews, density, showDiagnostics, autosaveMinutes }",
             ),
-            Box::new(|_: &Context, a: &Args| {
-                let mut prefs = pw_store::prefs::load();
-                if let Some(w) = text(a, "workspace") {
-                    prefs.opened(std::path::Path::new(w));
-                }
-                if a.contains_key("pluginDirs") {
-                    prefs.plugin_dirs = crate::list(a, "pluginDirs").into_iter().map(Into::into).collect();
-                }
-                if a.contains_key("workspace") || a.contains_key("pluginDirs") {
-                    pw_store::prefs::save(&prefs)?;
-                }
-                Ok(json!({
-                    "file": pw_store::prefs::data_dir().join(pw_store::prefs::FILE),
-                    "workspace": prefs.workspace,
-                    "recent": prefs.recent,
-                    "pluginDirs": prefs.plugin_dirs,
-                }))
-            }),
+            Box::new(|_: &Context, a: &Args| preferences(a)),
+        )?;
+        r.function(
+            write(
+                "patchwork:script_categories",
+                "The user's script categories (the Scripts tab's organization, `pw_store::script_categories`): presentation only, never what a script does. With `create`, adds a category holding `scripts`; with `delete`, removes one by id.",
+                vec![
+                    Param::optional("create", ParamType::Text, "The title of a new category."),
+                    Param::optional("scripts", ParamType::List, "Function names for the new category."),
+                    Param::optional("delete", ParamType::Text, "The id of a category to delete."),
+                ],
+                "{ file, revision, categories: List<{ id, title, scripts }> }",
+            ),
+            Box::new(|_: &Context, a: &Args| script_categories(a)),
         )?;
         Ok(())
+    }
+}
+
+/// `patchwork:preferences`: read, or change and save (all checked first; nothing is written
+/// when any change is refused).
+fn preferences(a: &Args) -> Result<Value, String> {
+    use pw_store::prefs;
+    let changes = [
+        "workspace",
+        "forget",
+        "pluginDirs",
+        "pluginOrder",
+        "defaultViews",
+        "density",
+        "showDiagnostics",
+        "autosaveMinutes",
+    ];
+    let p = if changes.iter().any(|k| a.contains_key(*k)) {
+        prefs::update(|p| {
+            if let Some(w) = text(a, "workspace") {
+                p.opened(std::path::Path::new(w));
+            }
+            if let Some(w) = text(a, "forget") {
+                p.forget(std::path::Path::new(w));
+            }
+            if a.contains_key("pluginDirs") {
+                p.plugin_dirs = crate::list(a, "pluginDirs")
+                    .into_iter()
+                    .map(Into::into)
+                    .collect();
+            }
+            if a.contains_key("pluginOrder") {
+                p.plugin_order = crate::list(a, "pluginOrder");
+            }
+            for entry in crate::list(a, "defaultViews") {
+                let (pattern, view) = entry
+                    .split_once('=')
+                    .ok_or_else(|| format!("`{entry}` is not `*.ext=view`"))?;
+                p.set_default_view(pattern.trim(), Some(view.trim()).filter(|v| !v.is_empty()))?;
+            }
+            if let Some(d) = text(a, "density") {
+                p.density =
+                    prefs::Density::parse(d).ok_or("density is `compact` or `comfortable`")?;
+            }
+            if let Some(b) = a.get("showDiagnostics").and_then(Value::as_bool) {
+                p.show_diagnostics = b;
+            }
+            if let Some(m) = a.get("autosaveMinutes").and_then(Value::as_i64) {
+                p.autosave_minutes =
+                    u32::try_from(m).map_err(|_| "autosaveMinutes is 0 to 1440")?;
+            }
+            Ok(())
+        })?
+    } else {
+        prefs::load()
+    };
+    let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+    v["file"] = json!(prefs::data_dir().join(prefs::FILE));
+    Ok(v)
+}
+
+/// `patchwork:script_categories`: read, create or delete (revision-checked commits).
+fn script_categories(a: &Args) -> Result<Value, String> {
+    use pw_store::script_categories as cats;
+    let mut c = cats::load()?;
+    if let Some(title) = text(a, "create") {
+        let (next, id) = c.create(title)?;
+        let scripts = crate::list(a, "scripts");
+        let refs: Vec<&str> = scripts.iter().map(String::as_str).collect();
+        let next = if refs.is_empty() {
+            next
+        } else {
+            next.transfer(&refs, None, &id, false)?
+        };
+        c = cats::commit(&next)?;
+    }
+    if let Some(id) = text(a, "delete") {
+        if !c.categories.iter().any(|x| x.id == id) {
+            return Err(format!("no category `{id}`"));
+        }
+        c = cats::commit(&c.delete(&[id]))?;
+    }
+    Ok(json!({
+        "file": pw_store::prefs::data_dir().join(cats::FILE),
+        "revision": c.revision,
+        "categories": c.categories,
+    }))
+}
+
+#[cfg(test)]
+mod settings_tests {
+    // The preference functions refuse a bad change before writing anything: no data folder is
+    // touched by these (both fail in `update`'s change step, before `save`).
+    #[test]
+    fn preferences_refuse_bad_changes_before_saving() {
+        let args = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        assert!(super::preferences(&args(serde_json::json!({ "density": "huge" }))).is_err());
+        assert!(super::preferences(&args(serde_json::json!({ "defaultViews": ["acf"] }))).is_err());
+        assert!(super::preferences(&args(serde_json::json!({ "autosaveMinutes": -1 }))).is_err());
     }
 }

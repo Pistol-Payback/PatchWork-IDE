@@ -14,6 +14,7 @@
 
 mod render;
 mod session;
+mod settings;
 mod transfer;
 mod watch;
 #[cfg(windows)]
@@ -570,10 +571,131 @@ fn region(app: Cmd, x: f64, y: f64, w: f64, h: f64, dpr: Option<f64>) {
     });
 }
 
-/// The user's Allow / Deny on a plugin's native code, from the Warnings dropdown (ADR 0017).
+/// The user's Allow / Deny on a plugin's native code, from the Warnings dropdown or Settings →
+/// Plugins (ADR 0017).
 #[tauri::command]
 fn admit_plugin(app: Cmd, plugin: String, allow: bool) -> Out {
-    Ok(with(&app, |s| s.admit_plugin(&plugin, allow)))
+    Ok(with(&app, |s| s.decide_plugin(&plugin, allow)))
+}
+
+// Settings, Plugins and Scripts pages (`settings.rs`). Inputs arrive as `query` (the glue's
+// `data-input-cmd`).
+
+#[tauri::command]
+fn settings_section(app: Cmd, section: String) -> Out {
+    Ok(with(&app, |s| s.set_settings_section(&section)))
+}
+
+#[tauri::command]
+fn pref_set(app: Cmd, key: String, value: serde_json::Value) -> Out {
+    Ok(with(&app, |s| s.pref_set(&key, &value)))
+}
+
+#[tauri::command]
+fn pref_input(app: Cmd, key: String, query: String) -> Out {
+    Ok(with(&app, |s| {
+        s.pref_set(&key, &serde_json::Value::String(query))
+    }))
+}
+
+#[tauri::command]
+fn recent_forget(app: Cmd, path: PathBuf) -> Out {
+    Ok(with(&app, |s| s.forget_recent(&path)))
+}
+
+#[tauri::command]
+fn plugin_place(app: Cmd, id: String, to: usize) -> Out {
+    Ok(with(&app, |s| s.place_plugin(&id, to)))
+}
+
+#[tauri::command]
+fn default_view_choose(app: Cmd, pattern: String, query: String) -> Out {
+    Ok(with(&app, |s| {
+        s.set_default_view(&pattern, Some(query.as_str()).filter(|v| !v.is_empty()))
+    }))
+}
+
+#[tauri::command]
+fn consent_review(app: Cmd, plugin: Option<String>) -> Out {
+    Ok(with(&app, |s| s.consent_review(plugin.as_deref())))
+}
+
+#[tauri::command]
+fn script_select(app: Cmd, reference: String) -> Out {
+    Ok(with(&app, |s| s.script_select(&reference)))
+}
+
+#[tauri::command]
+fn script_query(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.script_query(&query)))
+}
+
+#[tauri::command]
+fn script_filter(app: Cmd, plugin: String) -> Out {
+    Ok(with(&app, |s| s.script_filter(&plugin)))
+}
+
+#[tauri::command]
+fn script_draft(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.script_draft(&query)))
+}
+
+#[tauri::command]
+fn script_arg(app: Cmd, name: String, query: String) -> Out {
+    Ok(with(&app, |s| s.script_arg(&name, &query)))
+}
+
+#[tauri::command]
+fn script_category_new(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_category_new()))
+}
+
+#[tauri::command]
+fn script_category_rename(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.script_category_rename(&id)))
+}
+
+#[tauri::command]
+fn script_category_delete(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.script_category_delete(&id)))
+}
+
+#[tauri::command]
+fn script_category_move(app: Cmd, id: String, delta: i64) -> Out {
+    Ok(with(&app, |s| s.script_category_move(&id, delta)))
+}
+
+#[tauri::command]
+fn script_category_toggle(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.script_category_toggle(&id)))
+}
+
+#[tauri::command]
+fn script_membership(app: Cmd, reference: String, category: String, member: bool) -> Out {
+    Ok(with(&app, |s| {
+        s.script_membership(&reference, &category, member)
+    }))
+}
+
+#[tauri::command]
+fn script_seed(app: Cmd, plugin: Option<String>) -> Out {
+    Ok(with(&app, |s| s.script_seed(plugin.as_deref())))
+}
+
+#[tauri::command]
+fn script_run(app: Cmd, reference: String) -> Out {
+    Ok(with(&app, |s| s.script_run(&reference)))
+}
+
+/// The autosave interval passed: the dirty code tabs, whose drafts the glue sends back.
+#[tauri::command]
+fn autosave_due(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.autosave_due()))
+}
+
+#[tauri::command]
+fn autosave_write(app: Cmd, path: PathBuf, source: String) -> Out {
+    Ok(with(&app, |s| s.autosave_write(&path, &source)))
 }
 
 /// Open a file in one of the views registered for its type (the rail's "Open with").
@@ -724,6 +846,28 @@ fn main() {
             go_back,
             open_with,
             admit_plugin,
+            settings_section,
+            pref_set,
+            pref_input,
+            recent_forget,
+            plugin_place,
+            default_view_choose,
+            consent_review,
+            script_select,
+            script_query,
+            script_filter,
+            script_draft,
+            script_arg,
+            script_category_new,
+            script_category_rename,
+            script_category_delete,
+            script_category_move,
+            script_category_toggle,
+            script_membership,
+            script_seed,
+            script_run,
+            autosave_due,
+            autosave_write,
             fit_view,
             set_profile,
             search_files,

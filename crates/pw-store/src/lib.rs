@@ -8,10 +8,15 @@
 //! - [`files`]: read and save text files for the editor, with a content base so a save never
 //!   overwrites a change made elsewhere; reference roots are read-only.
 //!
+//! - [`prefs`], [`script_categories`], [`backups`]: this copy's data folder — preferences, the
+//!   user's script categories and autosave backups.
+//!
 //! The revisioned, content-addressed source store (Phase 1) builds on these.
 
+pub mod backups;
 pub mod files;
 pub mod mount;
 pub mod prefs;
+pub mod script_categories;
 pub mod search;
 pub mod workspace;
