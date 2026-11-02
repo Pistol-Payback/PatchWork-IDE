@@ -71,6 +71,12 @@ checker the pack chooses, plus qualification against the real toolchain.
       law: whether a build reads outside depends on build scripts, the environment and
       `include!`, which no language model contains. Qualification runs the clone machinery
       itself, unreleased, so the gate is not circular.
+   Each law is stated non-vacuously (over an input inventory independent of the mapper, least
+   closure, behavioural exclusions with witnesses, a declared execution base; gate 3 split into
+   admitted positive cases and required refusals on negative fixtures), as language-packs §9
+   specifies. Qualification is **per pack and per published profile** (target, features, test
+   mode); a mixed-pack selection is qualified only when every pack on it is, for that profile, and
+   the seams between them are covered.
    A pack that passes all three offers a **qualified Clone**: enforcement and exclusions are
    claimed. Any other pack is a **mapping pack** and offers an **advisory clone** (owner confirmed, 2026-11-02), as ADR 0018
    decision 4 already allows: unknowns listed at E0, no enforcement claimed, labeled as such.

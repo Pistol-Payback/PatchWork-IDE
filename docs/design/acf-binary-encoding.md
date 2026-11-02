@@ -244,7 +244,9 @@ becomes traits-style storage.
 Port Nif Script (scopes `Block`, `File`, `Run`, `Configure`, `Function`; `walk`; typed get/set;
 private-candidate writes). An invocation captures its selection, file, revision, mounted read
 revisions and allowed effects. Field paths resolve through the recorded descriptor. `walk` follows
-link kinds and, when asked, one hop into a mount, under a shared visit, edge and byte budget;
+link kinds and, when asked, one hop into a mount *(amended, proposed: a cross-file hop budget,
+default 1 and at most 8, counted against the walk's budgets; a stop at the budget is incomplete
+coverage: [patchscript-acf-runtime §14](patchscript-acf-runtime.md))*, under a shared visit, edge and byte budget;
 reading a mounted block grants no write. One writable ACF per invocation in v1; admission rechecks
 the write revision and every read the mutation relied on. Functions registered once serve
 `patchwork call` and PatchScript.

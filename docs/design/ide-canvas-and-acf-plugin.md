@@ -19,7 +19,7 @@ registered functions, see §6), and two viewers every file can fall back on:
 | Owner | Owns | Others build on it through |
 |---|---|---|
 | **IDE** | Window layout; the **canvas slot** (the render lane: surface, frames, input, camera); the **text viewer** (`text@1`, a built-in renderer of the same shape as any other) | The canvas protocol (§2); the panel API (§3); the text viewer API (§4) |
-| **`acf` plugin** | The ACF system: the **graph engine** (scene building from an ACF and a render profile, layered and force-directed layout, the live simulation, drawing nodes, edges, labels, halos, focus and explode), the generic profiles (`block-graph`, `workspace`), the block tree's and Block Details' content, the `acf:*` functions | Its **graph API** (§5): profiles of other plugins name its render plugins; functions and overlays let other plugins add visuals |
+| **`acf` plugin** | The ACF system: the **graph engine** (scene building from an ACF and a render profile, layered and force-directed layout, the live simulation, drawing nodes, edges, labels, halos, focus and explode), the generic profiles (`block-graph`, `workspace`), the block tree's and Block Details' content, the view functions (`acf:highlight`, `mark`, `unmark`, `layers`); *the foundation `acf:*` functions are the IDE's (status note)* | Its **graph API** (§5): profiles of other plugins name its render plugins; functions and overlays let other plugins add visuals |
 | **Other plugins** (`patchwork-architecture`, a ZAP plugin, …) | Their block types, profiles and functions; optionally their own renderer in the canvas | The IDE's and `acf`'s APIs; the registry (functions call functions) |
 
 The view a file opens in is chosen per file type (a default the user sets, else the load order,

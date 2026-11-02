@@ -305,6 +305,37 @@ listed at E0, no enforcement claimed, labeled as such).
 **Rust first:** Lean, at crate granularity. Gate 2 needs an independent oracle, the semantic tier,
 so it is scheduled with that tier; until then Rust offers advisory clones.
 
+**Making the laws non-vacuous** (Astra, third review). Each law is stated so that it cannot pass
+by saying nothing:
+
+| Law or gate | Precise form |
+|---|---|
+| Total classification, reference completeness | over an **input inventory independent of the mapper's outputs** (every file, region and candidate reference the pack's parser sees): each candidate reference gets a resolved edge, a bounded target set, or an attributed unknown. An extractor that never emits method calls otherwise has "nothing missing" by its own model. |
+| Unique ownership (host) | stated for a unit, a configuration and an ownership relation: overlapping *observations* by two packs (Rust and SQL) are legitimate; competing claims for the same *exclusive* owner are an ambiguity that keeps both observations and refuses the ownership-dependent conclusion. |
+| Closure | the **least** closure reachable from the captured selection under named dependency relations, configuration and external policy (returning the whole repository is a fixed point that defeats islanding); selected units, copied build dependencies, declared externals and unknowns are recorded separately. |
+| Exclusion soundness | a property about behaviour under named assumptions, with a witness of the right kind: "omitted from the clone", "cannot influence this return value" and "cannot write the database" each need a different witness; crossing and exclusion laws cover **mixed-pack seams** (ORM → SQL → trigger). |
+| Self-contained clone | proved about what the modelled plan permits; observed for what the real build and tests read, execute and write under an isolated, declared **execution base**: the pinned toolchain and SDK and the permitted dependency inputs (the read-only package cache for pinned externals). An offline build can still read an undeclared file from the developer's machine, so the sandbox, not the offline flag, is the check. |
+| Binding, determinism | results bound to exact source and provider snapshots, configuration, resolver and pack identities and accepted binding decisions; *lost* and *ambiguous* specified; result order deterministic; the inputs that make old evidence stale listed. |
+| Gate 1 | proves named propositions over the model. |
+| Gate 2 | reports the corpus, the independent oracle, the unsupported cases and the counterexamples; passing it cannot close fidelity for unseen programs. |
+| Gate 3 | exercises **admitted** selections (positive cases) and verifies **refusal or qualified unknowns** on negative fixtures (unsupported layouts are required fixtures, not failures); skipped or absent tests are recorded explicitly. |
+
+**Qualification is per pack and per published profile** (a named configuration: target, features,
+test mode). A selection whose code spans several packs (Rust and SQL) gets a qualified Clone only
+if every pack on it is qualified for the profile in use and the seams between them are covered;
+otherwise the clone is advisory.
+
+**"Every code layout"** keeps an explicit domain: every input in the declared inventory gets an
+outcome; every layout the model admits satisfies the proved laws; correspondence with the real
+toolchain is qualified for the published profile and corpus. Proving a narrow profile and
+refusing a broader claim is a successful qualification result.
+
+**Rust first, concretely:** crate or library-package granularity for one pinned profile, with
+fixtures for a free-function Stitch, a method reached through a returned value, a callback
+invoked from outside, a feature-gated alternate implementation, and a **build script or generated
+input** the first profile must account for or explicitly refuse. A green crate build alone cannot
+qualify function-level extraction or show that an Endpoint is blocked.
+
 ### Clone with all dependencies
 
 ADR 0018 decision 4 lets each outbound dependency be copied in or referenced back. The owner's

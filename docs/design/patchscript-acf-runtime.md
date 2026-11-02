@@ -2,7 +2,8 @@
 
 - **Status:** proposed, for the owner's review. Nothing here is built unless marked ✅.
   Reviewed twice by Astra (2026-11-02: at `aa4ad8b`, mostly against the built code; at `2f914d3`,
-  as a future design) and twice by Fable (at `c6509d9`, and at `bf2de79`); the changes adopted
+  as a future design; a third time at `bf2de79`) and twice by Fable (at `c6509d9`, and at
+  `bf2de79`); the changes adopted
   are folded in and listed in §12. Owner decisions are recorded in §10 and §12; what stays open (§10
   questions 1–4) is naming and syntax that can wait for implementation.
 - **Date:** 2026-11-02
@@ -63,7 +64,10 @@
 | Drawing ACFs, the Concept Tree and Block Details, view functions (`acf:highlight/mark/unmark/layers`) | `acf` plugin | The visualizer; it may register more functions but need not |
 | Types, roles, profiles, functions with real logic | Each plugin | e.g. `patchwork-architecture` |
 
-**ACF functions are the IDE's (owner, 2026-11-02).** The IDE owns the script language and the
+**ACF functions are the IDE's (owner, 2026-11-02).** The host reserves each foundation
+function id at startup (before plugins load), so the CLI and PatchScript resolve the same
+registered implementation with or without the visualizer; a plugin registering a reserved id is
+refused (`plugin.function-reserved`). The IDE owns the script language and the
 ACF foundation, so it auto-registers the ACF functions itself: `acf:info`, `get`, `find`, `walk`,
 `links`, `pull`, `push`, `set`, `remove`, `convert`, later `diff`, `merge`, `rekey`, implemented
 over `pw_core` and `pw_store` (one traversal, sessions, validated edits). Their names stay
@@ -124,19 +128,36 @@ apply                admitted through the session (revision current, disk baseli
   `Billing.close`; the result is "none in this clone; unknown in the origin". Anything that
   authorizes a change from an absence (a merge preview, an Apply, a "safe to remove") needs a
   complete answer over the consumers it affects, or reports that it cannot establish one.
+- **Coverage is a frontier, not a path property** (Astra, third review). An empty result has no
+  path that could cross a warned reference, so coverage cannot be read off returned paths. A
+  query's coverage lists every **source that could contribute** to its answer and what happened
+  to each: searched (at which generation), **unavailable** (file missing, plugin missing, external
+  collapsed, a lookup failed), or out of budget. Example: Reporting.acf can call `Billing.close`
+  but Reporting is unavailable; `Incoming(Billing.close)` returns nothing, and its coverage names
+  Reporting as unsearched, so a merge preview withholds "safe to remove". The same frontier
+  governs island exclusions, reverse indexes (an index published without a source covers less,
+  and says so), merge previews and script Apply. A renderer hiding an edge never changes it.
+- **First acceptance case** for the whole design: *remove `Billing.close` while Reporting is
+  unavailable.* The CLI explains which caller population is unsearched, the island keeps that
+  unknown, the merge preview withholds its safe-removal conclusion, and reopening the graph in a
+  different renderer gives the same answer.
 
 ### Decisions S0 must settle first
 
-1. **The captured write set** (proposed by Fable's second pass, adopted). Under `Selected(keys)`
-   a run may change: the fields, name and links of selected blocks; add new blocks only as owned
-   children placed under a selected block; rekey or delete selected blocks. Roots change only
-   under `AllBlocks`. Another block's incoming relation may change only through a selected
-   block's own links (editing a source's links is the only way to change who points at a
-   target). Recreation under a deleted key counts as a new block and needs the same placement
-   rule. `Selected` holds keys of the run's one writable document only; qualified keys (other
-   files) may be read and traversed, never selected. Selected identities are bound to their
-   captured document and the invocation's lifetime. Nif Kit's final scope and topology check is
-   the precedent.
+1. **Write authority** (Fable's second pass, narrowed by Astra's third review for v1).
+   `Selected` binds **stable identities** in **one authored home file** and its captured
+   generation; qualified keys (other files) may be read and traversed, never selected, and a
+   composition or the Work Space ACF grants read scope only. Under `Selected(keys)`:
+   - **Scalar edits** (fields and name) of selected blocks are allowed by default.
+   - **Structural edits need explicit authority** declared by the action (`structural: true` in
+     its catalogue entry, shown before Run): adding blocks (only as owned children placed under a
+     selected block), deleting or rekeying selected blocks, changing ordered links, changing
+     ownership. Roots change only under `AllBlocks` with structural authority.
+   - Another block's incoming relation may change only through a selected block's own links.
+   - **Delete and recreate under the same key does not inherit the grant**: the new block is a
+     new identity and needs structural authority and the placement rule.
+   - Admission compares the **final delta** against the captured generation, including aliases
+     and incoming-relation effects. Nif Kit's final scope and topology check is the precedent.
 2. **Candidate-view identity and lifetime.** Several edits can happen at one session revision, so
    a read view handed to a registered function names the candidate and its **edit generation**;
    each call sees a fixed snapshot of that generation; the view expires with the invocation. Test:
@@ -155,6 +176,16 @@ apply                admitted through the session (revision current, disk baseli
    documents, compositions and the Work Space ACF are **read-only for scripts** (§14) until
    multi-document transactions are designed; a script writes one authored file per invocation.
    S0 runs on today's clone-based candidate; it does not wait for S4.
+5. **Refinements (Astra, third review).** Every registered read of the run's document, including a
+   call through a plugin adapter, resolves to the same host-owned candidate and edit generation;
+   tests cover two reads separated by an edit and an attempt to reuse an expired view. Read
+   dependencies record consulted **and failed** lookups, directory and reverse-index coverage
+   (the frontier above), shared-acceptance generations and provider snapshots; in v1 a mutation
+   that depends on an answer whose completeness cannot be established is refused. Admission
+   compares violations **by identity**, not by count per rule: today the host compares counts,
+   applies edits in a loop and then saves, so an edit can trade one violation for another of the
+   same rule unnoticed; that is the replacement's first regression test. A stale candidate is
+   retried only by rerunning; a failed save leaves the candidate pending.
 
 ## 3. Reading and writing values: trait-style accessors
 
@@ -231,7 +262,10 @@ NVSE resolves a trait name at run time; PatchScript knows the schema at compile 
   declared type instead of `json`. Inherited fields resolve through ancestry.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type
   is only `core.abstract` compiles to a lookup op: the name is interned once per run, resolved
-  through the block's type at run time, and cached per (type, name).
+  through the block's **concrete descriptor** at run time, and cached per (descriptor, name), plus
+  the semantic generation for role lookups. A (type name, field name) key would return the wrong
+  slot across composed files whose effective descriptors differ. Frozen or incompatible records
+  stay inspectable (reads) without typed writes.
 - **Ops.** The VM gains `GetMember { member, index }`, `SetMember { member, index }`,
   `SizeMember { member }` (direct), and the `…Dyn` forms (lookup). Neither builds JSON: values move
   between the block store and VM registers as the 16-byte values of §5.
@@ -295,8 +329,14 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   Per-block maps (inline or Plugins Plus's vector-then-map) are not worth it for ACF, whose types
   declare their members up front; only `openFields` blocks keep a small side vector of
   `(name, Values)` for undeclared fields.
-- **Measured in S4:** total resident cost (arrays, arenas, indexes) against the budgets, and a
-  sparse fallback only if a real pack shows types with many members that are almost always unset.
+- **Wide types are bounded.** 200,000 resident blocks of a type with 1,000 declared members cost
+  3.2 GB of slots alone. Slot arrays are **instantiated on demand** (a one-block `get` decodes one
+  record, never a type's whole population), the aggregate of resident slots and pinned
+  generations is budgeted, and fixture C includes a wide, mostly empty plugin type.
+  `size_of::<Values>()` is checked on every supported target.
+- **Measured in S4:** total resident cost (arrays, arenas, indexes) against the budgets. A sparse
+  fallback for wide, mostly empty types is **a later owner decision**, taken only on S4's
+  measurements.
 - **The registry decides the variant.** A field's `FieldType` (`String`, `Int`, `Float`, `Bool`,
   `StringList`, `Json`) fixes its value kind, checked once at decode or edit.
 - **Strings are interned** per document (Plugins Plus's `FixedString`, case-sensitive), matching
@@ -391,7 +431,12 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   | Merge preview, three inputs | 10 / 25 ms | 150 / 400 ms | n/a (regenerated) |
   | Peak RSS / binary size | — | ≤ 8× | ≤ 6× |
   | Missing-plugin decode / normal | ≤ 1.5× | ≤ 1.5× | ≤ 1.5× |
-  | Small-file size / JSON | — | — | ≤ 1.1 (aws-shop class) |
+  | Small-file size / JSON | — | — | ≤ 1.1 (aws-shop class; an estimate until measured) |
+
+  Plus a fixture **D**: C's logical graph spread across many files in a composition, measured for
+  the cold first answer, the first reverse query, a one-file refresh, wide-type peak RSS, and bytes
+  written by a one-field save versus a compaction. Sharing tables in the generated Work Space
+  projection does not shrink independently distributed authored files.
 
 ## 6. Islands as a step of a run
 
@@ -450,7 +495,7 @@ requires one), islanding is one more step before the run:
 | `pw-script/src/document.rs` | Add the §3 members to `MEMBERS`; `Kind` gains `Int`, `Float`, typed `Block(type)`; `Field`/`SetField` stay |
 | `pw-script/src/compiler.rs` | Gets the registry (today it has none; only the VM uses `Env.registry`); static block types (§4), field resolution by registry, `script.unknown-field`, `script.field-type`, narrowing by `Is` |
 | `pw-script/src/vm.rs` | `GetMember` / `SetMember` / `SizeMember` and their `…Dyn` forms; per-run name interning and (type, name) cache |
-| `pw-script` walk | Calls `pw_core::traversal`; the `acf` plugin's `acf:walk` does too |
+| `pw-script` walk | Calls `pw_core::traversal`; so does `acf:walk`, which the IDE registers (§1) |
 | `pw-host/src/scripts.rs` | Runs open the document's session (`pw_store::mount`) and take a candidate from it; scope check at acceptance; read functions get the candidate for the run's document |
 | `pw_core` | New `traversal` module; field roles in the effective descriptor or an analysis-schema identity (`encoding.rs`, S3); later (with the cutover) the §5 model behind accessor methods |
 | `pw-isolate` + VCS adapter | Island plan → clone → island ACF with its record (§6) |
@@ -460,14 +505,14 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
-| **C0 Code-system honesty** | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too | — |
+| **C0 Code-system honesty** | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too; a call whose receiver, destination System or Endpoint cannot be identified is kept as an unknown **at its source** (its caller's System, or the inventory scope), never dropped for lack of a crossing to attach to; declaration matching is Endpoint- and direction-aware; the outcomes are pinned for `check`, `session plan` and run evidence on **one** fixture, and `island_code` (which today filters only `m.crossings`) gets them too, not just the full code report | — |
 | **S0 Scope and candidate reads** | the four decisions of §2 first; `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check; runs on session candidates; host-owned read views with edit generations; recorded read dependencies and coverage on results; one atomic admission; the mandatory acceptance test (§2) | — |
 | **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
-| **S2 One traversal** | `pw_core::traversal`; `walk`, `acf:walk` and ownership on it | — |
+| **S2 One traversal** | `pw_core::traversal`; `walk`, the IDE's `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
 | **S4a Model costs on today's format** | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; delete without a scan of every link; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
-| **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
-| **S5 Islands** | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone (owner confirmed) |
+| **S4 Compact blocks** (needs S4a's baseline) | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
+| **S5 Islands** (needs S7's per-input capabilities; a qualification runner exercises clone before qualified Clone ships) | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone (owner confirmed) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
 | **S7 Resources, regions and capabilities** | packs consume versioned resources and regions (files by default); capabilities negotiated per operation and input; claim binding policies; the IDE routes through the registry (§11) | — |
 
@@ -505,7 +550,13 @@ requires one), islanding is one more step before the run:
    the determinism check. Byte equality is already incompatible with §5's "save is not
    compaction": a logically saved file keeps dead string slots that a fresh re-encode drops, so no
    logically saved file would mount again. What fidelity protects is information the reader cannot
-   interpret, and that is exactly the frozen records.
+   interpret, and that is exactly the frozen records. Details (Astra, third review): the exact
+   original bytes stay the disk and version-control baseline, and a no-op save preserves them;
+   semantic equality for understood records is defined down to unsigned integers, float bits,
+   bytes versus numeric arrays, absent versus empty, ordered links, qualified targets and
+   representable invalid data; for frozen records both the bytes **and the meaning of every table
+   index they contain** are preserved, so a compaction that cannot preserve that meaning does not
+   compact those tables; each encoder revision keeps a byte-exact golden test.
 8. ~~Why binary~~ (resolved by the owner, 2026-11-02): **for speed and size.** A dense code
    mapping format that is small and opens quickly even when Work Spaces become massive. The
    order stays: S4a (model costs), the fixed-width indexes, the S4 prototype measured against
@@ -539,6 +590,13 @@ pack (SQL embedded in a Rust string, a procedure body inside a migration, an ORM
 names database identifiers). The IDE derives membership and crossings from the results without
 language knowledge. A qualified selector names its pack by prefix (`rust:`). Bindings record the
 resource and region, not only path, line and fingerprint.
+
+**When packs overlap.** Two packs claiming the same region get a deterministic result: the
+declared tie-break decides which pack's units are authoritative, both observations are kept, and
+a recursive hand-back (pack A emits a child region pack B hands back to A) is refused after a
+bounded depth with `code.region-cycle`. Existing packs acquire roles for session and policy types
+through their block packs (S7); two packs providing the same role for one type is
+`pack.role-ambiguous`.
 
 **Binding policy per claim.** A curated selector follows either the **name** or the **entity**.
 Moving the original `ledger::post` to `ledger::apply` and creating a different `ledger::post` in
@@ -763,6 +821,31 @@ Confirmed: **semantic fidelity** (§10 question 7); AI groups in the **lowest au
 that references all their members, the Stitches ACF across repositories (§14); the **virtual Work
 Space ACF** (§14); **advisory clones** for packs not qualified by ADR 0020's gates.
 
+### Third review: Astra, 2026-11-02 (at `bf2de79`)
+
+Ratings as designed: code tracing and isolation **8/10**, block extension and flexibility
+**8/10**, performance and compaction **7/10**. Recommends proceeding with C0, and holding S0 until
+its write and admission rules are explicit (now in §2). Several findings (the flow → code default,
+fidelity, the groups' home) were already fixed at `02f9106` / `49c9a58`. Adopted:
+
+| Finding | Where it changed |
+|---|---|
+| Coverage must include unavailable sources, not only returned paths | §2 coverage frontier; first acceptance case; §14 warnings |
+| Wrong ADR 0019 decision cited | §14 (decision 9; decision 7's merge-domain protection kept) |
+| `acf:walk` still the plugin's in §7; reserved ids | §7, §8 S2; §1 note (`plugin.function-reserved`) |
+| Whitelist: subtypes and wildcards, `core.abstract`, separate acceptance / roles / ownership, bounded diagnostics, invalidation both ways, matrix test | §13 |
+| Composition: canonical home identity, diamonds, escaping, write home file, provenance directory, ownership conflicts, pack versions as provenance | §14 |
+| Proof claim too strong for diamonds | §14 proofs plan |
+| S0 write authority, candidate reads through adapters, failed lookups, violations by identity | §2 S0 decisions 1 and 5 |
+| C0 unknowns without destination, same-fixture outcomes, `island_code` | §8 C0 row |
+| Dynamic cache keyed by type name; wide types; sparse fallback as an owner decision | §4, §5 |
+| Two packs on one region; role acquisition | §11 |
+| Groups in diamonds; groups as island roots | §14 |
+| S4 needs S4a; S5 needs S7; qualification runner | §8 |
+| Laws pass vacuously; gate 3 positive vs refusal cases; execution base; mixed-pack qualification | ADR 0020, language-packs §9 |
+| Fidelity equality definition | §10 question 7 |
+| Budgets need a many-file fixture | §5 budgets |
+
 ### Research: Astra, 2026-11-02 (boundaries of islands)
 
 Adopted into [language-packs §8](language-packs.md), relative to each pack (owner): a model of
@@ -811,8 +894,13 @@ types.
   - `block.interaction-unaccepted` at document validation: two blocks of different plugins are
     linked through an unaccepted interaction. The block model reports it like any rule; edits and
     scripts that would create one are refused (`script.scope-violation`'s sibling for graph rules).
-  - `plugin.types-isolated` (warning): a loaded plugin's types neither accept nor are accepted by
-    any other loaded plugin, while blocks of them share a document with other plugins' blocks.
+  - `plugin.types-isolated` (info): a loaded plugin's types neither accept nor are accepted by any
+    other loaded plugin while sharing a document with other plugins' blocks. Sharing a file
+    without interacting is legitimate, so this is a summary, not a conflict.
+  - Diagnostics are computed from **actual interactions** (declared links and owner slots, and
+    actual linked blocks), never pairwise over every loaded plugin, and are **aggregated** per
+    (source type, member, target type): with the missing acceptance, an affected count and a
+    bounded list of examples.
 - **The user resolves a conflict** in Settings → Plugins: accept the pairing, remove a plugin, or
   leave it reported. Where an acceptance lives (owner, 2026-11-02):
   - **Shared:** an acceptance that changes what a graph means goes in the Work Space config
@@ -828,6 +916,21 @@ types.
 - **Registry and descriptor:** `accepts` is part of the pack, so it enters the pack's identity;
   the acceptance a document relied on is part of its analysis input (§2, read dependencies), so
   removing an acceptance marks the evidence that relied on it stale.
+- **Subtypes and wildcards.** Acceptance matches the **concrete type of the linking block**: if
+  `architecture` accepts `db.*` and a third plugin's `vendor.special` extends `db.table`, its
+  blocks inherit `db`'s owner slot but are *not* accepted until `architecture` accepts `vendor.*`
+  or the exact type (explicit opt-in for foreign-provider subtypes). Declaring a subtype stays
+  free; the subtype inheriting an interaction is what needs the opt-in. For a link whose declared
+  targets include `core.abstract`, acceptance is checked against the **actual target block's**
+  type at document validation, so the universal-core exemption cannot bypass the whitelist.
+- **Link acceptance, role consumption and ownership are separate.** Accepting a reference permits
+  that reference. Only an accepted **ownership** member (owner slot or owned forward link) can
+  affect island closure. Consuming another pack's role, or a renderer traversing a link, never pulls
+  a block into an island. Settings and the Work Space config name plugins by their canonical ids.
+- **Changes in either direction invalidate.** Narrowing an acceptance can invalidate a positive
+  result; widening one can invalidate an earlier "no dependency" result, so both mark the evidence
+  that relied on them stale. A cross-file edge is checked with the pack versions each file pinned
+  and the Work Space's shared acceptances; a local acceptance stays provisional.
 - **Closure respects acceptance.** Ownership is read generically from owner slots and owned
   forward links (`pw_core::acf::ownerships`), and island closure uses it. A block reached only
   through an unaccepted or merely local interaction is **not** pulled into an island; it is listed
@@ -851,7 +954,9 @@ to `code.call-site` and `code.function`; `testing` links to `architecture.endpoi
 `architecture` accepts `code.*` and `testing.*`; `code` accepts `flow.*`. That is the whole list on
 day one; a default plugin's whitelist is reviewed with its pack like any other declaration. User
 plugins that only extend default types (the `aws.*` example) need no acceptance; one that links
-to a default plugin's types is accepted by that plugin or reported as a conflict.
+to a default plugin's types is accepted by that plugin or reported as a conflict. The gate
+checks the **acceptance matrix** against the default packs, so a default installation never
+diagnoses its own graph (Astra found the flow → code gap that an earlier draft had).
 
 **Evidence.** The acceptances a result relied on (shared or local) are an input to that evidence:
 removing or narrowing one marks it stale (`evidence.stale-visible` gains acceptances as a covered
@@ -873,7 +978,7 @@ understand and traverse the whole code base visually. Render plugins use the tra
 the code base: a 3D view may suit one Work Space, a schema-like view a backend one.
 
 **How it fits what is decided.** Each repository keeps its authored architecture ACF (ADR 0019
-decision 7: separate histories, ownership, clones, forks and read-only reference roots), and the
+decision 9, acf-binary-encoding §0 decision 7: separate histories, ownership, clones, forks and read-only reference roots), and the
 Work Space definition stays a config file (ADR 0018 amendment 1). The **Work Space ACF** is one
 binary file that composes them (owner, 2026-11-02: composed; see "ACFs composed of ACFs" below):
 
@@ -906,7 +1011,14 @@ group lives in the **lowest authored composition that references all its members
 groups in that file; groups spanning files in the authored ACF that composes them); for groups
 spanning repositories that is the Work Space's Stitches ACF, whose `core.workspace` root is
 widened to link groups as well as Stitches. Never in the generated Work Space ACF (Fable's second
-pass; owner confirmed, 2026-11-02).
+pass; owner confirmed, 2026-11-02). In a diamond (two compositions both compose the members) there
+may be several lowest compositions: the group records the **author's chosen home**. A group in
+the view a person owns (a schema and services group) goes in the backend composition; the Stitches
+ACF holds Work-Space-wide groups or those with no suitable writable composition.
+**Groups and islands:** accepting a visual group never changes an existing island. Selecting a
+group as an island root expands it to its members and changes the selection; the plan captures
+those members and their generations, so a later AI regrouping cannot change an approved run (the
+code already follows group inclusions in `pw_isolate::island`).
 
 **Render plugins choose their traversal.** A render plugin already owns the canvas and rail for
 the files it opens (ADR 0017); it also chooses how it walks the graph, through the IDE's one
@@ -941,6 +1053,29 @@ do not nest". Composition lifts both limits:
   `compose()` leaves a mounted file's own qualified links untouched, and `block.id-unqualified`
   forbids `/` in ids. Nesting needs qualifier paths, re-qualification of a member's qualified links
   relative to its composing file, and the id rule kept (a block id still contains no `/`).
+- **One canonical home per file.** Every composed file has one **home identity** (its root and
+  path, through aliases when moved); a qualifier path is a **view path**, a way to navigate to
+  it, never a second identity. If A composes B and C and both compose D, D appears at two view
+  paths and is one file: island membership, incoming edges, coverage and edits deduplicate by home
+  identity. Qualifier paths define their escaping (a key containing `/` is escaped), are relative
+  to the composing file, and survive file moves through recorded aliases.
+- **Writes name their home file.** A write in the generated Work Space ACF or any composition
+  names one explicit writable home file and its captured generation; routing by repository root
+  alone is not enough when two ACFs share a repository. Scripts, the CLI and the desktop follow the
+  same rule.
+- **The projection directory records provenance.** The generated Work Space ACF's directory lists,
+  per member: its home identity, the source generation it was read at, its descriptor identities
+  and its coverage. **"Published"** (this generation is internally consistent) and **"complete
+  for this query"** (no unavailable or collapsed source on the query's frontier) are separate
+  fields: a published generation can still have externals collapsed or members unavailable.
+- **Composed ownership conflicts.** Two valid files can give the same unit incompatible owners:
+  every reference resolves, yet the ownership conclusion is invalid. That is
+  `acf.ownership-conflict` (error on the composition): the affected island and merge claims are
+  withheld until it is resolved. It is not one of the reference warnings.
+- **Pack versions and permissions.** A member's frozen descriptors and slot caches resolve in its
+  **home file's descriptor context**. Opening a referenced file selects its renderer under the
+  normal plugin grants; a file's plugin table is provenance, never permission to load native code
+  (ADR 0017 consent still applies).
 - **Cross-file hops are budgeted.** A walk crosses into a composed file only within the run's
   cross-file hop budget (default 1, at most 8), each hop counted against the walk's visit and byte
   budgets; a stop at the budget is reported as incomplete coverage (§2), not as absence.
@@ -1013,20 +1148,26 @@ exception:** a Stitch's sides and Endpoints, and the crossings checked against t
 | `acf.reference-aliased` | the target was rekeyed; the reference resolves through an alias |
 
 A warning never blocks opening, editing or saving either file. It does affect what may be
-concluded across it: a result whose path crosses a warned reference reports incomplete coverage
-there (§2), and a check that authorizes a change (a merge preview, an Apply, a qualification)
-treats a warned reference on its path as unknown, not as absent.
+concluded: a warned reference, an unavailable file, a missing plugin or a collapsed external on a
+query's **frontier** makes that query's coverage incomplete there (§2), whether or not a returned
+path crosses it, and a check that authorizes a change (a merge preview, an Apply, a qualification)
+treats it as unknown, not as absent.
 
 **Proofs.** `Mount.lean` proves that renaming keeps a graph well formed and that the union of
 well-formed graphs over disjoint Systems is well formed (`union_wellFormed` needs both inputs well
-formed). Nested composition is iterated union over disjoint qualifier paths, so the theorem
-extends by induction **over the warning-free parts**: every error rule holds within each file and
-for declared Stitches. That warnings are always reported, never hidden, is a Rust property with
-no proof; it is covered by tests (every warning rule has a fixture that must report it).
+formed and disjoint). That does not extend to nesting by itself: in a diamond, D's second
+occurrence is either the same Systems (disjointness fails) or a renamed duplicate (identity is
+wrong). The proof plan is therefore: (1) define **canonicalization** (one home identity per file,
+deduplication of diamonds); (2) prove the **resolved projection** of a finite composition sound,
+reusing `union_wellFormed` over canonical members; (3) prove separately which **unresolved
+frontiers must be reported** (the coverage rule of §2). That warnings are always reported, never
+hidden, is also covered by tests (every warning rule has a fixture that must report it).
 
 **Contracts this changes when accepted:** block-model (`core.composition`; "Mounted ACFs":
 composition nests, any ACF may compose others, qualifier paths, `acf.composition-cycle`, the
 warning table for navigation references, declared Stitches staying errors), acf-encoding
 (qualifier paths in the mount table), plugins (the `acf` row's functions move to the IDE; per-file
 default views on `core.acf`), workspace-store (`workspaceVersion` for `acceptances`), ADR 0019
-decision 7.
+decision 9 (amended for nested composition; decision 7's merge-domain protection, "a block never
+exported to a narrowed clone is outside the merge domain", is kept), acf-encoding
+(`encoding.fidelity` becomes the semantic rule of §10 question 7).
