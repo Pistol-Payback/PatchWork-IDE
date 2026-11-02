@@ -41,7 +41,9 @@ Modfolio's Source system exists.
    Modfolio's `(rawSha256, rawByteLength)`. Manifests of such identities use Modfolio's
    `snapshot-json-v1` canonical encoding. BLAKE3 remains an internal dedupe key of the session
    store and never appears in provenance.
-3. **The Work Space is an ACF.** `patchwork.workspace.acf` describes groups, roots (primary or
+3. **The Work Space is an ACF.** *(Superseded by Amendment 1 below: the definition is a config
+   file, `patchwork.workspace.json`, and the Work Space ACF is a view built from it.)*
+   `patchwork.workspace.acf` describes groups, roots (primary or
    reference), their repositories and the Stitches between roots (the plugins repository builds
    against PatchWork's crates: that is a cross-root Stitch). Its types belong to PatchWork's own
    built-in plugin (`patchwork`, ADR 0017), so the Work Space loads before any plugin is found;

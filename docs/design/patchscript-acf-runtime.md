@@ -530,7 +530,11 @@ must be a string or string list (`registry.rs`), so a pack declaring `"role": "s
 rejected whole and a structured claim (a database resource, a service reference) cannot exist.
 Proposed: packs **declare roles** (name, value shape, the pack that resolves it) in their block
 pack; `code` accepts typed claims as well as globs; roles enter the descriptor or analysis-schema
-identity and the ledger (S3), so a role change is never a silent reinterpretation.
+identity and the ledger (S3), so a role change is never a silent reinterpretation. A declared
+role is **namespaced** like a type (`db.schema-claim`); today's five (`code`, `symbol`,
+`packages`, `lifecycle`, `contracts`) are the IDE's built-in roles and keep their bare names; two
+packs declaring the same qualified role is a load error (`pack.role-duplicate`). Using another
+pack's role on one's own field is an interaction and needs that pack's acceptance (§13).
 
 **Units, not files.** Membership, island counts, run digests and staleness are computed over
 files with a fixed list of source extensions (`code.rs` `SOURCE_EXTENSIONS`): a `.sql` or
@@ -765,7 +769,20 @@ The database case: the database plugin adds `db.schema` with an owner slot to
 the schema into the System's islands; without the acceptance, the user sees
 `pack.interaction-unaccepted` naming both plugins.
 
+**The default plugins' whitelists** (first use): `patchwork-architecture` accepts
+`code.*` (the derived code ACF's blocks link to Systems), `testing.*` (sessions, policies, the
+island record), `evidence.*`, `flow.*` and `distributed.*`; `patchwork-code`, `patchwork-testing`,
+`patchwork-evidence`, `patchwork-flow` and `patchwork-distributed` accept `architecture.*`; a
+default plugin's whitelist is reviewed with its pack like any other declaration. User plugins
+(e.g. `aws.*` in `examples/plugins/aws-shop`) are accepted by whichever default plugin's types
+they link to, or the pairing is a conflict.
+
+**Evidence.** The acceptances a result relied on (shared or local) are an input to that evidence:
+removing or narrowing one marks it stale (`evidence.stale-visible` gains acceptances as a covered
+input), and evidence that relied on a local acceptance is provisional.
+
 **Contracts this changes when accepted:** workspace-store (`acceptances` in
-`patchwork.workspace.json`), block-model (`accepts`, the three rules),
+`patchwork.workspace.json`), evidence (`evidence.stale-visible`: acceptances as an input),
+block-model (`accepts`, the three rules, namespaced roles),
 `schemas/block-pack.schema.json`, plugins (Settings → Plugins conflict review), and a Lean note:
 acceptance is a graph-wide rule over the composed registry, like `block.link-target-type`.
