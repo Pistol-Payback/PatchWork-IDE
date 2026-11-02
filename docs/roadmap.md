@@ -64,7 +64,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
   (S3), compact blocks and selective reads with the binary cutover (S4), islands as a run step
   whose ACF records the mapping (S5, S6), versioned resources, regions and capabilities (S7).
-  Reviewed twice by Astra; S4's prototype gates the binary cutover. Island boundaries are
+  Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
+  model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are
   each language pack's answer (`analyze-boundary`, `verify-boundary`:
   [language-packs §8](design/language-packs.md)).
 - Native packages (analyzers, evidence sources, graph renderers).

@@ -2,7 +2,8 @@
 
 - **Status:** proposed, for the owner's review. Nothing here is built unless marked ✅.
   Reviewed twice by Astra (2026-11-02: at `aa4ad8b`, mostly against the built code; at `2f914d3`,
-  as a future design); the changes adopted are folded in and listed in §12.
+  as a future design) and by Fable (at `c6509d9`); the changes adopted are folded in and listed
+  in §12. Three owner decisions the reviews raise are open in §10.
 - **Date:** 2026-11-02
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
   (PatchScript over ACF), [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md) §6 (the code
@@ -52,6 +53,10 @@
 | Delivering a document to a run, apply, undo | IDE: `pw-host::scripts` ✅ (to be moved onto sessions, §2) | |
 | Drawing ACFs, the Concept Tree and Block Details, `acf:*` | `acf` plugin | The visualizer; scripts do not call through it |
 | Types, roles, profiles, functions with real logic | Each plugin | e.g. `patchwork-architecture` |
+
+**The derived code ACF is a cache.** It lives under `.patchwork/index/`, git-ignored, rebuilt
+from bindings and the packs; it is never merged, never the identity of anything, and is outside
+the merge, fidelity and canonical-order rules that apply to authored ACFs (Fable).
 
 **ACF is the common graph, not the store of everything.** Users, agents, scripts and renderers
 navigate ACFs. Authored architecture, ownership claims, declared Endpoints and Stitches live in
@@ -232,7 +237,8 @@ struct Block {
 }
 /// One member's values. Absent and empty stay distinct (absent, present-with-default and null
 /// are distinct on the wire).
-enum Values { Absent, Empty, One(Value), Many(Box<[Value]>), Links(Box<[Target]>) }
+/// `Many` and `Links` index arenas so `Values` stays 16 bytes (a `Box<[Value]>` would make it 24).
+enum Values { Absent, Empty, One(Value), Many(ListIx), Links(LinkListIx) }
 
 /// The resident model: an immutable shared base plus a small edit overlay per candidate.
 struct Document { base: Arc<Base>, overlay: BTreeMap<BlockIx, Arc<Block>>, added: Vec<Arc<Block>>,
@@ -244,6 +250,9 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
 - **Keys are slots.** A field or link is addressed by the dense slot its full `MemberRef` gets in
   the type's effective descriptor (permanent numbers come from the pack ledgers); names are looked
   up in the registry only for display, JSON and dynamic access.
+- **Per-type slot arrays are the expected shape** (Fable): the effective descriptor already
+  gives every member a dense slot, and two inline-8 keyed maps would cost about 512 bytes per
+  block even when empty.
 - **`Slots` is a prototype decision, not fixed.** Today's architecture ACF has 217 blocks: 183
   hold at most one field and 110 have no links. Candidates to measure: a sparse sorted
   `(slot, Values)` array per block; a dense array for types whose blocks fill most slots; and
@@ -292,10 +301,31 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   into many small files.
 - **JSON stays at the edges**: projection, `acf:pull` / `push`, `Field` / `SetField`, and open
   JSON values (atomic, in the `json` arena).
+- **The model is the cost today, not JSON** (Fable, from the code; consistent with Astra's
+  timings, where binary is smaller but not faster). Fixed first, on today's model, before any
+  cutover decision (phase S4a):
+  - validation is O(N·(N+E)) (a DFS per owned block in `check_ownership`, `ownerships` computed
+    twice) and runs on every edit: make it O(N+E) and cache effective descriptors per type;
+  - a script run holds five to seven full copies of the document, and every check re-reads and
+    re-decodes each mounted ACF from disk: overlay candidates (above) and mounts cached per
+    session;
+  - frozen keys are a `Vec` probed per block, so a missing plugin makes decode quadratic: a set;
+  - delete is O(E) per block.
+- **The format's indexes before cutover** (format version 1 is on no disk yet): a fixed-width
+  block directory, a string offset array, fixed-width sorted keys, lazily checked per-section
+  checksums (with the paging and fences above), so the cutover writes a format that can do
+  partial reads.
+- **Small files.** Descriptors flatten inheritance into every subtype (each member with an
+  eight-byte declaring identity and a string; each type a 32-byte hash): own members plus a
+  parent-entry reference, `(ancestorIndex, memberNumber)` references and a shorter hash per
+  distinct descriptor bring the aws-shop class to about 1.1× JSON (Fable's estimate).
+- **Bytes values** (wire tag 7) decode to a JSON array and nothing encodes them: fixed before
+  cutover.
 - **Cost of the change.** Everything that reads `Block.fields` or `links` today switches to
   accessor methods over the registry. The **S4 prototype comes before the cutover decision** so
   its measurements can gate it (acf-binary-encoding §8, gate 4); the switch itself lands with the
-  cutover.
+  cutover. Byte-pinned fixtures and a release benchmark are checked in (the baseline file has
+  changed size three times across the docs: 189, 193 and now 217 blocks).
 - **Budgets before cutover.** Numerical budgets on named Windows and Linux machines, for cold and
   warm p50 and p95, bytes and pages read, peak and retained memory, and bytes written, covering:
   `get`, one level of children, first and repeated `Incoming`, a bounded multi-hop walk, a full
@@ -304,7 +334,22 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   and dense types, long strings and concurrent readers. Doubling the graph with the lookup and the
   edit held fixed must leave the one-key read within budget, and candidate creation must allocate
   in proportion to the changed data. Selective reads and full verification are timed separately.
-  The timings in §12 measure today's reader and cannot establish these.
+  The timings in §12 measure today's reader and cannot establish these. Fable's proposed
+  starting budgets (release, p50 / p95), for A = the architecture file (217 blocks), B = a
+  generated 5k-block graph, C = a generated 200k-block code ACF:
+
+  | Metric | A | B | C |
+  |---|---|---|---|
+  | First CLI answer, cold | 60 / 120 ms | 150 / 300 ms | 400 / 800 ms |
+  | `get` one block, warm | 1 / 3 ms | 2 / 5 ms | 5 / 15 ms |
+  | Bytes read for one block | whole file | ≤ 64 KB | ≤ 64 KB + record |
+  | Full verified mount | 5 / 10 ms | 60 / 120 ms | 2.5 / 5 s |
+  | One-field edit and save, warm | 3 / 8 ms | 15 / 40 ms | 300 / 800 ms |
+  | Script run, one block changed | 5 / 10 ms | 40 / 100 ms | 1 / 2 s |
+  | Merge preview, three inputs | 10 / 25 ms | 150 / 400 ms | n/a (regenerated) |
+  | Peak RSS / binary size | — | ≤ 8× | ≤ 6× |
+  | Missing-plugin decode / normal | ≤ 1.5× | ≤ 1.5× | ≤ 1.5× |
+  | Small-file size / JSON | — | — | ≤ 1.1 (aws-shop class) |
 
 ## 6. Islands as a step of a run
 
@@ -322,7 +367,8 @@ requires one), islanding is one more step before the run:
 2. **Clone.** The VCS adapter copies the island's files into a new folder and records each file's
    exact-byte identity `(sha256, byteLength)` as the merge base (ADR 0018).
 3. **Record.** The island's own copy of the ACF (narrowed to the island's blocks) carries an
-   **island record**: one block of a type in the IDE's built-in pack (proposed `core.island`):
+   **island record**: one block of the testing plugin's island type, next to its session types
+   and read by role (not a `core.*` type: an island is a testing concept, hard rule 2; Fable):
    fields `folder`, `mode`, `originRoot`, `originChange`, `base` (the `snapshot-json-v1`
    manifest's identity); links `members` → the Systems; and per member System its cloned paths
    and items. Planning and enforcement are recorded **separately**, because they differ (today
@@ -360,7 +406,7 @@ requires one), islanding is one more step before the run:
 | Where | Change |
 |---|---|
 | `pw-script/src/document.rs` | Add the §3 members to `MEMBERS`; `Kind` gains `Int`, `Float`, typed `Block(type)`; `Field`/`SetField` stay |
-| `pw-script/src/compiler.rs` | Static block types (§4), field resolution by registry, `script.unknown-field`, `script.field-type`, narrowing by `Is` |
+| `pw-script/src/compiler.rs` | Gets the registry (today it has none; only the VM uses `Env.registry`); static block types (§4), field resolution by registry, `script.unknown-field`, `script.field-type`, narrowing by `Is` |
 | `pw-script/src/vm.rs` | `GetMember` / `SetMember` / `SizeMember` and their `…Dyn` forms; per-run name interning and (type, name) cache |
 | `pw-script` walk | Calls `pw_core::traversal`; the `acf` plugin's `acf:walk` does too |
 | `pw-host/src/scripts.rs` | Runs open the document's session (`pw_store::mount`) and take a candidate from it; scope check at acceptance; read functions get the candidate for the run's document |
@@ -372,10 +418,12 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
+| **C0 Code-system honesty** | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure; files outside every pack diagnosed | — |
 | **S0 Scope and candidate reads** | the four decisions of §2 first; `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check; runs on session candidates; host-owned read views with edit generations; recorded read dependencies and coverage on results; one atomic admission; the mandatory acceptance test (§2) | — |
 | **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
+| **S4a Model costs on today's format** | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; O(1)-ish delete; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
 | **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
 | **S5 Islands** | plan → clone (host-owned manifest) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` for packs that offer isolation (language-packs §8) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
@@ -399,8 +447,25 @@ requires one), islanding is one more step before the run:
 3. Static typing of `this`: closest common ancestor of `blockTypes` (proposed), or require
    `Scope Block <type>` for checked access?
 4. Syntax for role-based access (`B.Get(role:"code")` or a separate `B.GetRole("code")`).
-5. The island record's type: `core.island` in the IDE's built-in pack (proposed), or a type of the
-   testing plugin, next to its session types?
+5. ~~The island record's type~~: the testing plugin's, read by role (resolved on Fable's review).
+
+**Owner decisions the reviews raise:**
+
+6. **Claims a type does not own.** Fable would relax "registration, not extension": today a
+   database plugin cannot make an existing System claim a schema, and `type.field-role-unique`
+   stops a subtype adding a second claim. Options: (a) **composition** (proposed): the database
+   plugin's `db.schema` block is owned by the System and carries its own claim, so ownership
+   closure brings it into the System's islands and no type is extended; (b) several claim fields
+   per type, each naming its resolving pack; (c) let a pack attach role-bearing fields to another
+   plugin's type.
+7. **Fidelity.** acf-binary-encoding requires a byte-exact re-encode on mount; Fable would
+   reverse it, since any encoder change (compaction, canonical order) then makes every existing
+   binary file unmountable until a coordinated reconvert. Proposed: a semantic round-trip plus
+   byte-exact frozen records, with an encoder revision in the header.
+8. **Why binary.** Fable would measure before deciding the cutover: fix the model (S4a) on JSON
+   first, then decide whether binary is needed for speed or only for size. The owner's direction
+   is binary (Nif Kit's path); proposed: keep it, with S4a and the fixed-width indexes before
+   the cutover, so the cutover delivers what it promises.
 
 ## 11. Code mapping: claims in the ACF, facts outside, packs by file
 
@@ -438,12 +503,52 @@ attached to the original would follow the replacement. An entity-following claim
 an ambiguous replacement that needs confirmation, and keeps the last accepted binding with its
 provenance. File globs keep following whatever occupies their path.
 
+**Open roles and typed claims.** The role set is a closed five-variant enum and a role's value
+must be a string or string list (`registry.rs`), so a pack declaring `"role": "schema"` is
+rejected whole and a structured claim (a database resource, a service reference) cannot exist.
+Proposed: packs **declare roles** (name, value shape, the pack that resolves it) in their block
+pack; `code` accepts typed claims as well as globs; roles enter the descriptor or analysis-schema
+identity and the ledger (S3), so a role change is never a silent reinterpretation.
+
+**Units, not files.** Membership, island counts, run digests and staleness are computed over
+files with a fixed list of source extensions (`code.rs` `SOURCE_EXTENSIONS`): a `.sql` or
+`.proto` file a glob owns never enters membership, so a schema change never marks a run stale,
+and nothing says it was skipped. Proposed: a **unit** is whatever a pack gives an identity to
+(a file, an item, a catalog object, a generated artifact), with its own digest from its provider
+(file bytes, a catalog snapshot); staleness and islands count units; a claimed file no pack
+handles gets a diagnostic (`code.unhandled`), never silence.
+
 **Gap: routing.** Routing is hard-coded today (`.rs` → the Rust pack: `crates/pw-index/src/lib.rs`;
 the selector parser knows `rust:` explicitly: `crates/pw-isolate/src/code.rs`), and only Rust has
 a pack; other files map by whole file. Proposed: a pack's manifest declares its file types,
 dialects (a SQL file is PostgreSQL or SQLite by project configuration, not by extension),
 ecosystems (`cargo`, `npm`) and selector prefix, and the IDE routes files and selectors through
-the registry, as it routes files to render plugins. Phase **S7**.
+the registry, as it routes files to render plugins. A resource may go to **several packs**
+(a file holding Rust and embedded SQL), with a declared tie-break rather than the user's load
+order; the selector parser becomes "prefix → pack" from the registry, and an unparseable
+selector is reported as unparseable (today `py:pkg.mod.f` parses as a glob and reports an empty
+glob). Externals are ecosystem-qualified by any pack (`npm:`, `pip:`), not only `cargo:`.
+Session and policy types get roles too (`pw_isolate::session` still reads them by name).
+Phase **S7**.
+
+**Known gaps in the built code system** (Fable, verified in source at `c6509d9`; phase **C0**):
+- method calls across Systems produce no crossing and no unknown: the Rust pack leaves them
+  unresolved and the crossing loop skips unresolved references (`code.rs`, the `references` loop);
+- `endpoint.symbol-called` is satisfied by any same-named method on any receiver;
+- a Stitch between two Systems "declares" every call between them, without consulting its
+  Endpoints, so `check` can say "declared" for a call the E1 facade then withholds;
+- island unknowns come from Cargo manifests only (`island_code` reads crossings, not calls), so a
+  System carved by item selectors inside a shared crate reports no undeclared crossings and then
+  fails its build;
+- pack `unsupported` and `problems` (syntax errors, missing module files, the walk cap, `cargo
+  metadata` failures) never reach `check`, `session plan` or run evidence; a `cargo metadata`
+  failure shows up as every selector unbound, blaming the ACF;
+- island closure admits an unowned forward target by placement, wider than the Lean model;
+- a selector binding several items records only the first; same-named methods on several impl
+  blocks share one path;
+- an unresolvable `pub use` "resolves" to the `use` line; `pub use x::*` yields nothing;
+- bindings are written only by `check` and the desktop, so a Run that sees a rename first reports
+  it missing with no candidates.
 
 **Capabilities per operation and input.** A `code` role makes a field discoverable for
 membership; it does not make a System islandable (island roots separately need a crossing-side
@@ -532,6 +637,32 @@ Adopted:
 
 Reversed, on this review: "the file chooses the language" (now resources and regions),
 compaction on every save (now conditional), and S4 after the cutover (now before it).
+
+### Review: Fable, 2026-11-02 (at `c6509d9`)
+
+Ratings (weighted toward what is built): code tracing and islands **4/10**, block extension and
+flexibility **5/10**, performance and compaction **4/10**. Verdict: ACF is the right substrate
+for authored architecture, the island record, sessions and scripting; not for derived code
+facts (a cache) or, as specified, for non-file domains, which need pack-defined claims and units
+in the engine rather than a different store. Adopted:
+
+| Finding | Where it changed |
+|---|---|
+| The code system drops what it cannot resolve; plan and build disagree | §11 known gaps; phase C0 |
+| Roles closed and string-only; no structured claims | §11 open roles and typed claims |
+| Code is files: fixed extensions, files vanish silently | §11 units, not files; `code.unhandled` |
+| One pack per file; one selector prefix; `cargo:` only | §11 several packs per resource, prefix → pack, any ecosystem |
+| Session types read by name | §11 session and policy types get roles |
+| The model, validator and clones are the cost, not JSON | §5 model costs; phase S4a |
+| Variable-width indexes prevent partial reads | §5 fixed-width indexes before cutover |
+| Descriptors make small files grow | §5 small files |
+| `Values` with a boxed slice is 24 bytes; keyed maps cost 512 bytes empty | §5 sketch uses arena indices; per-type slot arrays |
+| Bytes values do not round-trip; the baseline keeps moving | §5 fixed before cutover; byte-pinned fixtures |
+| Budgets unnamed | §5 Fable's starting budgets |
+| The compiler has no registry | §7 |
+| The island record in core breaks rule 2 | §6 testing plugin's type; §10 question 5 resolved |
+| The derived code ACF should be a cache | §1 |
+| Relax "registration, not extension"; fidelity as byte equality; cutover before measurement | §10 owner decisions 6–8 |
 
 ### Research: Astra, 2026-11-02 (boundaries of islands)
 
