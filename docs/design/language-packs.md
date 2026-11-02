@@ -224,22 +224,27 @@ answer when the feature changes. Then change the facade and verify which bypass 
 actually closes. The test: can an agent ask "why is this outside, and what would make that answer
 false?" and get a checkable answer.
 
-## 9. Pack Laws in Bend 2 (proposed, owner direction 2026-11-02)
+## 9. Pack Laws (proposed, owner direction 2026-11-02)
 
 **Direction (owner).** Every language pack has a clearly defined **Law**. A pack is a *reliable
 islanding pack* only if it reliably maps its language, for every code layout, to ACF. The goal:
 click a System, or any block with code attached, clone it **and all of its dependencies** into its
-own repository, and have it compile in its own isolate that can be tested. The Law is written and
-proven in **Bend 2** (`references/bend2`: `LAWS.bend` declares rules, `PROOF.bend` proves them,
-and the compiler refuses an edit that breaks one).
+own repository, and have it compile in its own isolate that can be tested. The Law is what the
+pack claims; **Bend 2 and Lean are options a pack may use to verify it does what it claims**
+(owner), not requirements. Bend 2 (`references/bend2`): `LAWS.bend` declares rules, `PROOF.bend`
+proves them, and the compiler refuses an edit that breaks one. Lean 4: what PatchWork's own
+`proofs/` use.
 
 ### What a Law is
 
-A pack ships `law/LAWS.bend` and `law/PROOF.bend` beside its code. The laws are stated over the
-pack's **language model**: Bend data types for that language's units (files, modules, items,
-build units), references, configurations (targets, features), and the pack's functions over
-them (`map`, `resolve`, `closure`, `plan`). Every pack proves the **common laws**; a pack may add
-its own.
+A pack declares its Law against a **tool-neutral common-law signature** that lives with
+PatchWork's pack protocol, so the host can read what a pack claims and what it proved whatever
+the checker. The laws are stated over the pack's **language model**: data types for that
+language's units (files, modules, items, build units), references, configurations (targets,
+features), and the pack's functions over them (`map`, `resolve`, `closure`, `plan`). Every
+islanding pack claims the **common laws**; a pack may add its own. It verifies them in the
+checker it chooses: `law/LAWS.bend` + `law/PROOF.bend` (Bend 2), or a `lake` project in `law/`
+(Lean 4).
 
 | Law | Statement (over every layout the model admits) |
 |---|---|
@@ -258,8 +263,8 @@ never claims a layout its model does not cover.
 
 ### What a proof does and does not establish
 
-A Law is proven about the model and the pack's functions in Bend's semantics, not about the real
-compiler. Two gaps stay open and are closed by qualification, never by the proof (hard rule 5:
+A Law is proven about the model and the pack's functions in the checker's semantics, not about
+the real compiler. Two gaps stay open and are closed by qualification, never by the proof (hard rule 5:
 evidence is honest):
 
 1. **Model fidelity:** does the model describe the language as the real toolchain sees it
@@ -267,15 +272,15 @@ evidence is honest):
    (§8): fixtures and real repositories where an independent run or the real compiler
    contradicts the model are counterexamples.
 2. **Implementation conformance:** does the pack's running mapper compute what the proven
-   functions compute? Either the mapper's core *is* the proven Bend code, compiled (the proven
-   code is the code that runs), or the pack's Rust (or other) mapper is differential-tested
-   against the Bend functions on the fixture corpus, as PatchWork's Rust mirrors Lean models.
+   functions compute? Either the mapper's core *is* the proven code, compiled (Bend 2 compiles to
+   C or JavaScript; Lean compiles too), or the pack's Rust (or other) mapper is differential-tested
+   against the proven functions on the fixture corpus, as PatchWork's Rust mirrors Lean models.
 
 ### "Reliable islanding pack": three gates
 
 | Gate | Passes when |
 |---|---|
-| **Law** | `bend PROOF.bend` passes for the common laws and the pack's own; for qualification, `--verdict` (Bend's proven kernel) |
+| **Law** | the pack's proof of the common laws and its own passes in its chosen checker (Bend 2 with `--verdict`, its proven kernel; or Lean's `lake build`); the record names the checker and version |
 | **Fidelity** | the pack's qualification fixtures (§8 first fixture; Rust's `QUALIFICATION.md` rows) and a corpus of real repositories: no counterexample; every unsupported layout reported |
 | **Clone, build, test** | for every System (and code-bearing block) of the corpus: clone with its closure into a fresh repository, build it offline in its isolate, run its tests; it builds, the tests run, and the build read nothing outside the clone |
 
@@ -291,7 +296,7 @@ dependencies (`cargo:serde`), pinned to the versions the origin resolved. Outbou
 policy-controlled (pass / stub / block) inside the isolate. Inbound callers stay behind and are
 covered by the merge preview (patchscript-acf-runtime §6).
 
-### Bend 2's limits, and how PatchWork lives with them
+### If a pack chooses Bend 2: its limits
 
 From `references/bend2/README.md` (2026-10-30):
 
@@ -307,19 +312,15 @@ From `references/bend2/README.md` (2026-10-30):
 - **Young compiler, one C file per program, no incremental builds:** fine for a law kernel;
   another reason the mapper itself may stay Rust with differential tests.
 
-### Relation to Lean
+### Relation to PatchWork's own proofs
 
 Lean (`proofs/`) stays the proof system for PatchWork's own invariants (System graph, store,
-mounts, isolation closure). Bend 2 Laws are **pack-owned**: they ship with the pack, are checked
-in the pack's repository, and describe one language. A common-law signature that every pack
-instantiates lives with PatchWork's pack protocol, so the host can tell which laws a pack proved.
-Using a second proof system is decided in [ADR 0020](../decisions/0020-pack-laws-in-bend2.md)
-(proposed).
+mounts, isolation closure). A pack's Law is **pack-owned**, in Bend 2 or Lean: it ships with the
+pack, is checked in the pack's repository, and describes one language. Decided in
+[ADR 0020](../decisions/0020-pack-laws.md) (proposed).
 
 ### Open questions
 
-- Where the common-law signature lives (PatchWork's protocol schema, or a shared Bend package on
-  the Bend hub).
 - Whether the first Rust Law proves the free-function and method paths only (today's E1 facades)
   or waits for the semantic tier.
 - How a pack's qualification status (Law, Fidelity, Clone/build/test) is recorded: in its
