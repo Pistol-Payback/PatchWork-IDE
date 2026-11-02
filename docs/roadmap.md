@@ -67,7 +67,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
   model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are
   each language pack's answer (`analyze-boundary`, `verify-boundary`:
-  [language-packs §8](design/language-packs.md)).
+  [language-packs §8](design/language-packs.md)); a pack islands only once its Bend 2 Law is
+  proven and it passes fidelity and clone/build/test qualification (§9, proposed).
 - Native packages (analyzers, evidence sources, graph renderers).
 
 ## Phase 5 — Desktop UI

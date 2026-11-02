@@ -223,3 +223,104 @@ excluded item, expose the method bypass, keep the callback as an entry point, an
 answer when the feature changes. Then change the facade and verify which bypass the new artifact
 actually closes. The test: can an agent ask "why is this outside, and what would make that answer
 false?" and get a checkable answer.
+
+## 9. Pack Laws in Bend 2 (proposed, owner direction 2026-11-02)
+
+**Direction (owner).** Every language pack has a clearly defined **Law**. A pack is a *reliable
+islanding pack* only if it reliably maps its language, for every code layout, to ACF. The goal:
+click a System, or any block with code attached, clone it **and all of its dependencies** into its
+own repository, and have it compile in its own isolate that can be tested. The Law is written and
+proven in **Bend 2** (`references/bend2`: `LAWS.bend` declares rules, `PROOF.bend` proves them,
+and the compiler refuses an edit that breaks one).
+
+### What a Law is
+
+A pack ships `law/LAWS.bend` and `law/PROOF.bend` beside its code. The laws are stated over the
+pack's **language model**: Bend data types for that language's units (files, modules, items,
+build units), references, configurations (targets, features), and the pack's functions over
+them (`map`, `resolve`, `closure`, `plan`). Every pack proves the **common laws**; a pack may add
+its own.
+
+| Law | Statement (over every layout the model admits) |
+|---|---|
+| **Total classification** | every input is either *in the model* (mapped) or *classified unsupported* with a reason; nothing is silently dropped (the property Fable found broken today: unresolved references vanish) |
+| **Unique ownership** | every mapped unit is owned by exactly one block, or reported unowned |
+| **Crossing completeness** | every reference from a unit owned by one System to a unit owned by another is a crossing or an unknown, never neither |
+| **Closure** | `closure(selection, config)` is a fixed point of `resolve`: every reference from inside it resolves inside it, to a declared external package, or to a recorded unknown |
+| **Self-contained clone** | the files and items `closure` names, copied with the externals it declares, are everything the build plan reads: the plan never reaches outside the clone |
+| **Exclusion soundness** | an exclusion is emitted only with the evidence and coverage its property needs (§8) |
+| **Binding policy** | a name-following selector binds to what has the name; an entity-following one binds to the same entity or reports *lost* / *ambiguous* (patchscript-acf-runtime §11) |
+| **Determinism** | the same inputs give the same mapping |
+
+"For all code layouts" therefore means: **for every layout the model admits, and every other
+layout is detected and reported** (total classification). A pack widens its model over time; it
+never claims a layout its model does not cover.
+
+### What a proof does and does not establish
+
+A Law is proven about the model and the pack's functions in Bend's semantics, not about the real
+compiler. Two gaps stay open and are closed by qualification, never by the proof (hard rule 5:
+evidence is honest):
+
+1. **Model fidelity:** does the model describe the language as the real toolchain sees it
+   (macros, build scripts, generated code, conditional compilation)? Qualified by falsification
+   (§8): fixtures and real repositories where an independent run or the real compiler
+   contradicts the model are counterexamples.
+2. **Implementation conformance:** does the pack's running mapper compute what the proven
+   functions compute? Either the mapper's core *is* the proven Bend code, compiled (the proven
+   code is the code that runs), or the pack's Rust (or other) mapper is differential-tested
+   against the Bend functions on the fixture corpus, as PatchWork's Rust mirrors Lean models.
+
+### "Reliable islanding pack": three gates
+
+| Gate | Passes when |
+|---|---|
+| **Law** | `bend PROOF.bend` passes for the common laws and the pack's own; for qualification, `--verdict` (Bend's proven kernel) |
+| **Fidelity** | the pack's qualification fixtures (§8 first fixture; Rust's `QUALIFICATION.md` rows) and a corpus of real repositories: no counterexample; every unsupported layout reported |
+| **Clone, build, test** | for every System (and code-bearing block) of the corpus: clone with its closure into a fresh repository, build it offline in its isolate, run its tests; it builds, the tests run, and the build read nothing outside the clone |
+
+A pack that passes the Law gate but not the others is a *mapping* pack, not an islanding one;
+the IDE offers Clone only for packs that pass all three, and says why otherwise.
+
+### Clone with all dependencies
+
+ADR 0018 decision 4 lets each outbound dependency be copied in or referenced back. The owner's
+default for click-to-clone is **copy in**: the clone holds the selection and its whole closure
+(other Systems' code it depends on included), so it compiles on its own; externals stay package
+dependencies (`cargo:serde`), pinned to the versions the origin resolved. Outbound Stitches stay
+policy-controlled (pass / stub / block) inside the isolate. Inbound callers stay behind and are
+covered by the merge preview (patchscript-acf-runtime §6).
+
+### Bend 2's limits, and how PatchWork lives with them
+
+From `references/bend2/README.md` (2026-10-30):
+
+- **No native Windows** (WSL works). Windows is first-class for PatchWork (AGENTS rule 8), so
+  Bend 2 is a **qualification-time** tool: Laws are checked in CI on Linux (and in WSL locally);
+  the IDE never needs Bend 2 to run, and a pack's qualification status is shipped with it.
+  Proven code compiled to C or JavaScript can run on Windows if a pack chooses that path.
+- **The checker is unproven; `--verdict` uses a proven kernel**, but parsing and translation into
+  it are not. Qualification uses `--verdict` and records the Bend version.
+- **Numbers are `Nat`, `U32`, `F32`; strings are linked lists; no JSON:** the language model
+  works over interned identifiers (numbers), not text; parsing stays in the pack's native mapper,
+  whose output the model consumes.
+- **Young compiler, one C file per program, no incremental builds:** fine for a law kernel;
+  another reason the mapper itself may stay Rust with differential tests.
+
+### Relation to Lean
+
+Lean (`proofs/`) stays the proof system for PatchWork's own invariants (System graph, store,
+mounts, isolation closure). Bend 2 Laws are **pack-owned**: they ship with the pack, are checked
+in the pack's repository, and describe one language. A common-law signature that every pack
+instantiates lives with PatchWork's pack protocol, so the host can tell which laws a pack proved.
+Using a second proof system is a decision that needs an ADR (open question below).
+
+### Open questions
+
+- An ADR for Bend 2 as the pack-law language (beside Lean for core invariants).
+- Where the common-law signature lives (PatchWork's protocol schema, or a shared Bend package on
+  the Bend hub).
+- Whether the first Rust Law proves the free-function and method paths only (today's E1 facades)
+  or waits for the semantic tier.
+- How a pack's qualification status (Law, Fidelity, Clone/build/test) is recorded: in its
+  manifest, signed by the gate run, and shown in Settings → Plugins.
