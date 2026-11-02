@@ -433,4 +433,5 @@ from the Work Space folder, with this copy's own `patchwork` CLI first on `PATH`
 keeps the rows, bounded (5,000 rows, 2 MiB, 16 KiB per row; discarded rows counted), and the
 page only appends new rows and drops old ones (`@console`). A job starting brings the console
 forward; Ctrl+` does too. Not yet: **Impact** (`patchwork impact` for the selection, unknowns
-always shown), stopping a job, PatchScript as console input.
+always shown), stopping a job, PatchScript as console input, and the record agents read through
+the CLI ([console](console.md), planned).

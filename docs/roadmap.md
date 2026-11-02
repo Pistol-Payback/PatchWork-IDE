@@ -96,6 +96,12 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   `block-graph` retired); C2 canvas protocol, C3 panel API, C4 text viewer API, C5 graph API, C6
   code-system roles.
 
+- [Console and process logs](contracts/console.md) (planned contract): every process run through
+  PatchWork (builds, scripts, dev servers) recorded under `.patchwork/console/` with redaction and
+  bounds, and readable, followable and controllable through registered functions
+  (`console:list/read/follow/run/input/stop`). K1 logs on disk, K2 control, K3 interactive
+  terminal, K4 attribution.
+
 - [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
   provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,

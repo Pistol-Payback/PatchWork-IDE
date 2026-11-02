@@ -3079,8 +3079,11 @@ impl Session {
                     "Bypass",
                 ])
                 .arg("-Command")
+                // On a line of its own: the user's line is line 2 in any error, and the setup
+                // never shows in it.
                 .arg(format!(
-                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; {line}"
+                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8
+{line}"
                 ));
                 c
             }

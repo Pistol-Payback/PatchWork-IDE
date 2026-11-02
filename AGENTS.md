@@ -17,6 +17,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
 | PatchScript, plugins, the master registry | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, [master-registry](docs/design/master-registry.md) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
+| Console, process logs and their access from the CLI (planned) | [console](docs/contracts/console.md) | `patchwork-cli` |
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
 | Runs: tests (repeated), structured fuzzing, ZAP, fault injection; findings on Systems | [evidence](docs/contracts/evidence.md#runs-adr-0008), ADR 0008 | `blast-radius` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
