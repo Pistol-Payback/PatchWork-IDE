@@ -440,6 +440,7 @@ mod tests {
                 line: 1,
                 kind: "call".into(),
                 kinds: vec!["call".into()],
+                target_kind: "fn".into(),
                 declared_by: vec!["s".into()],
                 endpoint: None,
                 stitch: None,

@@ -94,6 +94,15 @@ pub fn cut(params: &Value) -> Result<Value, String> {
         "references": out.references,
         "files": out.files,
         "unsupported": out.unsupported,
+        // Problems are `<manifest>: <error>` (cargo metadata failing for that manifest).
+        "limits": out.limits.iter().cloned().chain(problems.iter().map(|p: &String| {
+            crate::cut::Limit {
+                problem: true,
+                file: p.split_once(": ").map(|(m, _)| m.to_owned()),
+                krate: None,
+                text: p.clone(),
+            }
+        })).collect::<Vec<_>>(),
         "problems": problems,
     }))
 }

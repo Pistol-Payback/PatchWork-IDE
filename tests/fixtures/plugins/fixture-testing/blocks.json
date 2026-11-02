@@ -1,0 +1,116 @@
+{
+  "namespace": "testing",
+  "types": [
+    {
+      "id": "session",
+      "number": 1,
+      "title": "Session",
+      "description": "A reproducible isolated verification campaign: the Systems selected, how they become islands, the policy on each boundary Stitch, and the suites to run.",
+      "fields": [
+        {
+          "name": "mode",
+          "number": 1,
+          "type": "string",
+          "description": "together (one island, the default) | separately (one island per selected System)"
+        },
+        {
+          "name": "suites",
+          "number": 2,
+          "type": "stringList",
+          "description": "tests | fuzz | faults | proofs | zap"
+        },
+        {
+          "name": "summary",
+          "number": 3,
+          "type": "string"
+        }
+      ],
+      "links": [
+        {
+          "label": "selects",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "fx.system",
+            "fx.group"
+          ],
+          "role": "back",
+          "delete": "back",
+          "incoming": "In sessions"
+        },
+        {
+          "label": "policies",
+          "number": 5,
+          "kind": "child",
+          "targets": [
+            "testing.stitch-policy"
+          ],
+          "role": "forward",
+          "delete": "owned",
+          "incoming": "Session"
+        }
+      ]
+    },
+    {
+      "id": "stitch-policy",
+      "number": 2,
+      "title": "Stitch policy",
+      "description": "What happens when one System calls another through a Stitch during a session's runs: the Stitch, the calling System (`from`), and optionally one Endpoint it overrides. Directions without a policy pass.",
+      "fields": [
+        {
+          "name": "policy",
+          "number": 1,
+          "type": "string",
+          "required": true,
+          "description": "pass | stub | block | fault"
+        },
+        {
+          "name": "fault",
+          "number": 2,
+          "type": "string",
+          "description": "For policy fault: error | panic | delay:<ms>, optionally @<rate> (default @0.5)"
+        }
+      ],
+      "links": [
+        {
+          "label": "stitch",
+          "number": 3,
+          "kind": "reference",
+          "targets": [
+            "fx.stitch"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true,
+          "incoming": "Policies"
+        },
+        {
+          "label": "from",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "fx.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true,
+          "incoming": "Policies on its calls"
+        },
+        {
+          "label": "endpoint",
+          "number": 5,
+          "kind": "reference",
+          "targets": [
+            "fx.endpoint"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "incoming": "Policies"
+        }
+      ]
+    }
+  ]
+}

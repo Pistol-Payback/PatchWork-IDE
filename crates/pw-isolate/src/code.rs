@@ -168,6 +168,9 @@ pub struct CallCrossing {
     /// and calls it is a call, whichever reference the pack emitted first.
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// The target item's kind (`fn`, `method`, `macro`, `struct`, `const`, …).
+    #[serde(default)]
+    pub target_kind: String,
     /// Crossing blocks (Stitches) declared between the two Systems; empty = undeclared.
     pub declared_by: Vec<String>,
     /// The Endpoint (referenced by a declared Stitch) whose symbol is exactly this item, if any.
@@ -905,19 +908,47 @@ pub fn membership(
         m.pack_limit_counts = (f.unsupported.len(), f.problems.len());
         let files: BTreeSet<&str> = owner_of.keys().copied().collect();
         let crates: BTreeSet<&str> = m.crates.iter().map(|c| c.name.as_str()).collect();
-        let limits = |list: &[String], problem: bool| -> Vec<PackLimit> {
-            list.iter()
-                .take(PACK_LIMITS)
-                .map(|t| PackLimit {
-                    scope: limit_scope(t, &files, &crates),
-                    problem,
-                    text: t.clone(),
+        m.pack_limits = if f.limits.is_empty() {
+            // An older pack: scope each limit from its text.
+            let limits = |list: &[String], problem: bool| -> Vec<PackLimit> {
+                list.iter()
+                    .take(PACK_LIMITS)
+                    .map(|t| PackLimit {
+                        scope: limit_scope(t, &files, &crates),
+                        problem,
+                        text: t.clone(),
+                    })
+                    .collect()
+            };
+            let mut all = limits(&f.unsupported, false);
+            all.extend(limits(&f.problems, true));
+            all
+        } else {
+            // The pack says what each limit is about: no text is parsed.
+            let mut problems = 0;
+            let mut unsupported = 0;
+            f.limits
+                .iter()
+                .filter(|l| {
+                    let n = if l.problem {
+                        &mut problems
+                    } else {
+                        &mut unsupported
+                    };
+                    *n += 1;
+                    *n <= PACK_LIMITS
+                })
+                .map(|l| PackLimit {
+                    scope: match (&l.file, &l.krate) {
+                        (Some(f), _) => LimitScope::File(f.clone()),
+                        (None, Some(k)) => LimitScope::Crate(k.clone()),
+                        (None, None) => LimitScope::Inventory,
+                    },
+                    problem: l.problem,
+                    text: l.text.clone(),
                 })
                 .collect()
         };
-        let mut all = limits(&f.unsupported, false);
-        all.extend(limits(&f.problems, true));
-        m.pack_limits = all;
         items(
             &mut m, acf, reg, f, &selectors, &owner_of, &declared, &channels, previous,
         );
@@ -1340,6 +1371,7 @@ fn items(
             line: r.line,
             kind: r.kind.clone(),
             kinds: vec![r.kind.clone()],
+            target_kind: target.kind.clone(),
             declared_by,
             endpoint,
             stitch,
@@ -1797,12 +1829,25 @@ pub fn baseline_path(acf_path: &Path) -> std::path::PathBuf {
     acf_path.with_file_name(format!("{stem}.endpoint-baseline.json"))
 }
 
-/// Every `stitch.endpoint-missing` finding for calls, sorted.
+/// Whether a reference must go through an Endpoint (`stitch.endpoint-missing`): a call; a
+/// function or method used as a value (`path` to a `fn` / `method`, called later, so a function
+/// pointer cannot escape the rule); another System's macro (E1 facades do not re-export macros,
+/// so an isolated build fails on it). Type, constant and static references are reported, not
+/// enforced: facades re-export public types.
+pub fn needs_endpoint(c: &CallCrossing) -> bool {
+    match c.kind.as_str() {
+        "call" | "macro" => true,
+        "path" => matches!(c.target_kind.as_str(), "fn" | "method"),
+        _ => false,
+    }
+}
+
+/// Every `stitch.endpoint-missing` finding, sorted.
 pub fn endpoint_findings(m: &Membership) -> Vec<EndpointFinding> {
     let mut out: Vec<EndpointFinding> = m
         .calls
         .iter()
-        .filter(|c| c.kind == "call" && !c.declared_by.is_empty() && c.endpoint.is_none())
+        .filter(|c| needs_endpoint(c) && !c.declared_by.is_empty() && c.endpoint.is_none())
         .map(|c| EndpointFinding {
             consumer: c.consumer.clone(),
             caller: c.from.clone(),
@@ -1926,8 +1971,17 @@ pub fn baseline_report(m: &Membership, acf_path: &Path) -> BaselineReport {
             rule: "stitch.endpoint-missing",
             subject: f.consumer.clone(),
             message: format!(
-                "`{}` calls `{}` ({}), which no Endpoint of the Stitch joining {} to {} names: add an Endpoint for it, or call through one that exists{hint}",
-                f.caller, f.target, f.provider, f.consumer, f.provider
+                "`{}` {} `{}` ({}), which no Endpoint of the Stitch joining {} to {} names: add an Endpoint for it, or go through one that exists{hint}",
+                f.caller,
+                match f.kind.as_str() {
+                    "path" => "uses as a value",
+                    "macro" => "uses the macro",
+                    _ => "calls",
+                },
+                f.target,
+                f.provider,
+                f.consumer,
+                f.provider
             ),
         });
     }
@@ -3073,6 +3127,25 @@ mod tests {
     }
 
     #[test]
+    fn the_pack_says_what_each_limit_is_about() {
+        // The Rust pack's structured `limits`: a syntax error names its file, so the host
+        // scopes it without reading the text.
+        let fx = Fixture::with_a(
+            "structured",
+            "pub fn run() { b::write(1); }\npub fn broken( {\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        assert!(
+            m.pack_limits
+                .iter()
+                .any(|l| l.scope == LimitScope::File("crates/a/src/lib.rs".into()) && !l.problem),
+            "{:#?}",
+            m.pack_limits
+        );
+    }
+
+    #[test]
     fn a_pack_limit_naming_nothing_known_is_inventory_wide_and_reaches_every_island() {
         let files: BTreeSet<&str> = ["crates/a/src/lib.rs"].into();
         let crates: BTreeSet<&str> = ["a"].into();
@@ -3233,6 +3306,37 @@ mod tests {
             m.unclaimed
         );
         assert!(!m.unclaimed.contains(&"sys.a".to_owned()));
+    }
+
+    #[test]
+    fn a_function_value_and_a_foreign_macro_need_an_endpoint_but_a_constant_does_not() {
+        let fx = Fixture::with_a(
+            "valuemacro",
+            "pub fn run() { b::write(1); let f = b::secret; f(); b::shout!(); let _ = b::LIMIT; }\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub const LIMIT: u8 = 3;\n#[macro_export]\nmacro_rules! shout { () => {} }\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        let found: Vec<(String, String)> = endpoint_findings(&m)
+            .into_iter()
+            .map(|f| (f.target, f.kind))
+            .collect();
+        assert!(
+            found.contains(&("b::secret".into(), "path".into())),
+            "a function value: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(t, k)| t.ends_with("shout") && k == "macro"),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|(t, _)| t == "b::LIMIT"),
+            "a constant: reported only"
+        );
+        assert!(endpoint_missing(&m)
+            .iter()
+            .any(|g| g.items.iter().any(|(i, _, _)| i == "b::LIMIT")));
     }
 
     #[test]

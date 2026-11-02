@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "fixture-testing",
+  "title": "Fixture: sessions and Stitch policies for PatchWork's own tests",
+  "version": "0.1.0",
+  "description": "Test data only. The testing plugin's session and Stitch-policy types (`testing.*`, the names `pw_isolate::session` reads) over the fixture's `fx` Systems, Stitches and Endpoints, so session runs can be tested without the default plugins.",
+  "components": [
+    {
+      "kind": "blocks",
+      "id": "types",
+      "title": "Fixture sessions",
+      "source": "blocks.json"
+    }
+  ]
+}

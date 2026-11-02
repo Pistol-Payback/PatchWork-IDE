@@ -86,6 +86,35 @@ pub struct Cut {
     pub files: Vec<String>,
     /// Things not understood: `#[path]` targets missing, files with syntax errors, …
     pub unsupported: Vec<String>,
+    /// The same, structured: what each limit is about, so the host never parses the text.
+    pub limits: Vec<Limit>,
+}
+
+/// One limit of the cut (protocol `limits`): the root-relative `file` or the `krate` it is
+/// about, when it is about one; neither means the whole inventory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    /// `true` for a failure (`problems`), `false` for something not understood (`unsupported`).
+    pub problem: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub krate: Option<String>,
+    pub text: String,
+}
+
+impl Cut {
+    /// Record something not understood, as text and structured.
+    fn unsupported(&mut self, file: Option<String>, krate: Option<String>, text: String) {
+        self.unsupported.push(text.clone());
+        self.limits.push(Limit {
+            problem: false,
+            file,
+            krate,
+            text,
+        });
+    }
 }
 
 /// FNV-1a 64, hex.
@@ -572,10 +601,11 @@ impl Walker<'_> {
                                     f.to_string_lossy().into_owned(),
                                     module_ctx.module.clone(),
                                 )),
-                                None => self
-                                    .out
-                                    .unsupported
-                                    .push(format!("{}: module `{n}` has no file", ctx.file)),
+                                None => self.out.unsupported(
+                                    Some(ctx.file.clone()),
+                                    None,
+                                    format!("{}: module `{n}` has no file", ctx.file),
+                                ),
                             }
                         }
                     }
@@ -693,8 +723,7 @@ pub fn cut_target_bounded(root: &Path, t: &Target, out: &mut Cut, max: usize) {
         .set_language(&tree_sitter_rust::LANGUAGE.into())
         .is_err()
     {
-        out.unsupported
-            .push("tree-sitter-rust grammar could not load".into());
+        out.unsupported(None, None, "tree-sitter-rust grammar could not load".into());
         return;
     }
     let mut queue: Vec<(String, String)> = vec![(
@@ -707,16 +736,25 @@ pub fn cut_target_bounded(root: &Path, t: &Target, out: &mut Cut, max: usize) {
             continue;
         }
         if seen.len() >= max {
-            out.unsupported.push(format!(
-                "{}: module walk stopped after {max} files; the cut is incomplete",
-                t.krate
-            ));
+            out.unsupported(
+                None,
+                Some(t.krate.clone()),
+                format!(
+                    "{}: module walk stopped after {max} files; the cut is incomplete",
+                    t.krate
+                ),
+            );
             break;
         }
         seen.insert(abs.clone());
         let path = Path::new(&abs);
         let Ok(src) = std::fs::read(path) else {
-            out.unsupported.push(format!("{abs}: unreadable"));
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.unsupported(Some(rel), None, format!("{abs}: unreadable"));
             continue;
         };
         let Some(tree) = parser.parse(&src, None) else {
@@ -728,9 +766,11 @@ pub fn cut_target_bounded(root: &Path, t: &Target, out: &mut Cut, max: usize) {
             .to_string_lossy()
             .replace('\\', "/");
         if tree.root_node().has_error() {
-            out.unsupported.push(format!(
-                "{rel}: syntax errors; items around them may be missing"
-            ));
+            out.unsupported(
+                Some(rel.clone()),
+                None,
+                format!("{rel}: syntax errors; items around them may be missing"),
+            );
         }
         out.files.push(rel.clone());
         // Child modules of `lib.rs`, `main.rs` and `mod.rs` live beside them; of `x.rs` in `x/`.

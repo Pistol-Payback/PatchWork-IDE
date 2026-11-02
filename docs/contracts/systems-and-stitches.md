@@ -109,10 +109,13 @@ architecture pack's fields with those roles.
   declares the dependency, but a call is checked against the Stitch's **Endpoints** on a
   correctly directed Stitch. Every reference between a caller and a target keeps all the kinds
   seen (`kinds`) and the strongest (`kind`: call over macro over path over type over use), so a
-  function that both names and calls an item is a call. A **call** to an item none of the
-  Endpoints names is `stitch.endpoint-missing`; type and path references are reported
-  (`endpointMissing`) but are not violations (E1 facades re-export types; methods of re-exported
-  types stay reachable, so they stay visible).
+  function that both names and calls an item is a call. These must go through an Endpoint
+  (`stitch.endpoint-missing`): a **call**; a **function or method used as a value** (a `path` to a
+  `fn` / `method`, called later, so a function pointer cannot escape the rule); another System's
+  **macro** (E1 facades do not re-export macros, so an isolated build fails on it). References to
+  types, constants and statics are reported (`endpointMissing`) but are not violations: E1
+  facades re-export public types (methods of re-exported types stay reachable, so they stay
+  visible).
 - **The baseline.** Today's accepted findings live beside the ACF (`<name>.endpoint-baseline.json`,
   written by `patchwork check --write-baseline`, reviewed like any diff). A finding's identity is
   consumer System, caller, provider System, target and kind: no file or line, so moving code
@@ -142,7 +145,10 @@ architecture pack's fields with those roles.
 - **Pack limits** (with a language pack): what the pack reports it could not do (`unsupported`:
   syntax errors, unreadable files, the walk cap, constructs it does not model) or failed at
   (`problems`: e.g. `cargo metadata`) reaches `check` (`packLimits`) with a **scope**: the file or
-  crate the entry names, or the whole **inventory** when it names neither. A scoped limit reaches
+  crate it is about, or the whole **inventory** when it is about neither. The pack says which in
+  the protocol (`limits`: `problem`, `file`, `krate`, `text`; `pw_index::FactLimit`), so the host
+  never parses the text; only for an older pack without `limits` is the scope read from the
+  text's leading file or crate name. A scoped limit reaches
   the islands holding that file or crate; an inventory-wide one reaches every island, whose
   coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
   blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.

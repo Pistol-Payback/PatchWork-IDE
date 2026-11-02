@@ -98,6 +98,22 @@ pub struct Facts {
     pub files: Vec<String>,
     pub unsupported: Vec<String>,
     pub problems: Vec<String>,
+    /// The same limits, structured (protocol `limits`): each names the root-relative `file` or
+    /// the `krate` it is about, or neither (the whole inventory). Absent from older packs.
+    #[serde(default)]
+    pub limits: Vec<FactLimit>,
+}
+
+/// One pack limit, structured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactLimit {
+    pub problem: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub krate: Option<String>,
+    pub text: String,
 }
 
 impl Facts {
@@ -277,6 +293,10 @@ impl Facts {
         self.unsupported.extend(cut.unsupported);
         self.unsupported.sort();
         self.unsupported.dedup();
+        self.limits
+            .retain(|l| !l.file.as_deref().is_some_and(replaced));
+        self.limits.extend(cut.limits);
+        self.limits.dedup();
         self.units = units;
         self
     }
