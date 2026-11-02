@@ -8,8 +8,9 @@ use pw_host::{
     text, Accepts, Effects, FunctionDecl, Param, ParamType, Plugin, PluginInfo, Registrar,
     RenderPluginDecl, HOST_API,
 };
+use pw_render::canvas::{Group, Item, Len, List, Radius, Shape, Update};
 use pw_render::scene::{Point, Scene};
-use pw_render::{Push, Rail, RenderCore, RenderPlugin};
+use pw_render::{LaneInput, Push, Rail, RenderCore, RenderPlugin};
 use serde_json::json;
 
 pub struct Probe;
@@ -47,11 +48,27 @@ impl Plugin for Probe {
     }
 }
 
-/// Lays nodes on a line; on open, selects `x` and says so; takes every input; its rail is the
-/// file's facts.
+/// Lays nodes on a line; on open, selects `x`, says so and retains a one-disc canvas picking `x`;
+/// takes every input; a pointer on `x` toggles it in the selection and sends a delta; ticks move
+/// the disc; its rail is the file's facts.
 #[derive(Default)]
 struct ProbeGraph {
     path: Option<PathBuf>,
+    pending: Option<Update>,
+    x: f32,
+}
+
+fn disc(r: f32) -> Group {
+    Group {
+        id: "x".into(),
+        z: 0,
+        items: vec![Item::from(Shape::Disc {
+            at: 0,
+            r: Len::px(r),
+            color: [1.0; 4],
+        })
+        .pick("x")],
+    }
 }
 
 impl RenderPlugin for ProbeGraph {
@@ -74,11 +91,42 @@ impl RenderPlugin for ProbeGraph {
                 self.path = Some(path.to_path_buf());
                 core.select("x");
                 core.set_status("probe opened");
+                self.pending = Some(Update {
+                    list: Some(List {
+                        anchors: vec![Radius::default()],
+                        groups: vec![disc(5.0)],
+                    }),
+                    positions: Some(vec![[0.0, 0.0]]),
+                    live: Some(true),
+                    fit: true,
+                    ..Update::default()
+                });
                 false
             }
-            Push::Input(_) => true,
+            Push::Pointer {
+                input: LaneInput::Down { .. },
+                picked: Some(id),
+            } => {
+                core.toggle_select(id);
+                self.pending = Some(Update {
+                    upsert: vec![disc(9.0)],
+                    ..Update::default()
+                });
+                true
+            }
+            Push::Input(_) | Push::Pointer { .. } => true,
             _ => false,
         }
+    }
+
+    fn canvas(&mut self, tick: Option<f32>) -> Result<Option<Update>, String> {
+        if let Some(dt) = tick {
+            self.x += dt;
+            let mut u = self.pending.take().unwrap_or_default();
+            u.positions = Some(vec![[self.x, 0.0]]);
+            return Ok(Some(u));
+        }
+        Ok(self.pending.take())
     }
 
     fn rail(&self, core: &dyn RenderCore) -> Rail {

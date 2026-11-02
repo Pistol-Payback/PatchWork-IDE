@@ -14,7 +14,11 @@
 //! | `pw_render_live` | `(inst, out) -> i32` | live simulation parameters (or `null`) |
 //! | `pw_render_push` | `(inst, push: PwStr, core: *const PwCore, out) -> i32` | a push; `out` is `true` if taken |
 //! | `pw_render_rail` | `(inst, core: *const PwCore, out) -> i32` | its rail |
+//! | `pw_render_canvas` | `(inst, tick: f32, out) -> i32` | its canvas update since the last call (`tick` ≥ 0: advance a live animation by that many seconds first); `out` empty for none |
 //! | `pw_buf_free` | `(PwBuf)` | frees a buffer it returned |
+//!
+//! Values cross as JSON, except a canvas update (`pw_render::canvas::Update::encode`): a short
+//! binary header, its JSON description, then its positions as `f32` pairs.
 //!
 //! Return codes: [`OK`], or [`ERR`] with the error text in `out`. Buffers are freed by the
 //! side that allocated them: a plugin's by `pw_buf_free`, the host's by [`PwCore::free`].
@@ -24,7 +28,8 @@ use std::ffi::c_void;
 use serde::{Deserialize, Serialize};
 
 /// The ABI version (the host's `HOST_API`): a library built for another is refused.
-pub const ABI_VERSION: u32 = 1;
+/// 2: the canvas protocol (`pw_render_canvas`; pointer, overlay, place and command pushes).
+pub const ABI_VERSION: u32 = 2;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.
@@ -41,6 +46,7 @@ pub mod symbols {
     pub const RENDER_LIVE: &[u8] = b"pw_render_live";
     pub const RENDER_PUSH: &[u8] = b"pw_render_push";
     pub const RENDER_RAIL: &[u8] = b"pw_render_rail";
+    pub const RENDER_CANVAS: &[u8] = b"pw_render_canvas";
     pub const BUF_FREE: &[u8] = b"pw_buf_free";
 }
 
@@ -180,11 +186,41 @@ pub struct CallContext {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PushMsg {
-    Open { path: String },
-    Changed { path: String },
-    Selection { ids: Vec<String> },
-    Resize { lane: [f32; 4] },
-    Input { input: serde_json::Value },
+    Open {
+        path: String,
+    },
+    Changed {
+        path: String,
+    },
+    Selection {
+        ids: Vec<String>,
+    },
+    Resize {
+        lane: [f32; 4],
+    },
+    Input {
+        input: serde_json::Value,
+    },
+    /// Canvas input: world coordinates and the picked id.
+    Pointer {
+        input: serde_json::Value,
+        #[serde(default)]
+        picked: Option<String>,
+    },
+    Overlays {
+        overlays: serde_json::Value,
+    },
+    Place {
+        #[serde(default)]
+        focus: Option<String>,
+        #[serde(default)]
+        expanded: Vec<String>,
+    },
+    Command {
+        name: String,
+        #[serde(default)]
+        id: Option<String>,
+    },
 }
 
 /// A render plugin's call to the core, as it crosses (`RenderCore`).
@@ -193,6 +229,9 @@ pub enum PushMsg {
 pub enum CoreRequest {
     Select {
         id: String,
+        /// Ctrl+click: add to the selection or take out of it.
+        #[serde(default)]
+        additive: bool,
     },
     Open {
         path: String,

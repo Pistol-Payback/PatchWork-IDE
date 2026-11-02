@@ -9,9 +9,12 @@
 //! - [`view`], [`sim`] and (feature `gpu`) [`gpu`]: drawing, the live simulation and wgpu.
 //! - [`RenderCore`], [`Push`], [`Rail`]: the render plugin core's conversation with a render
 //!   plugin (ADR 0017 §3): the core pushes to the plugin (its file, changes, input, selection,
-//!   resize), the plugin calls the core (select, open, redraw, status, problems, file facts),
-//!   and the plugin says what the right rail shows.
+//!   resize, overlays, place, commands), the plugin calls the core (select, open, redraw,
+//!   status, problems, file facts), and the plugin says what the right rail shows.
+//! - [`canvas`]: the canvas protocol (design `ide-canvas-and-acf-plugin.md` §2): the display
+//!   list a renderer retains in the IDE, the IDE's camera, picking and per-frame realization.
 
+pub mod canvas;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod plugins;
@@ -81,8 +84,26 @@ pub enum Push<'a> {
     Selection { ids: &'a [String] },
     /// The render lane moved or resized: `[x, y, width, height]`, physical pixels.
     Resize { lane: [f32; 4] },
-    /// Input over the render lane.
+    /// Input over the render lane, in lane pixels (renderers without a canvas).
     Input(LaneInput),
+    /// Input over the canvas: coordinates in **world** units, with the id the IDE picked there
+    /// (the display list's `pick`). The IDE pans and zooms itself; a renderer that takes a
+    /// `Down` keeps the pointer until `Up` or `Cancel` (the IDE does not pan meanwhile).
+    Pointer {
+        input: LaneInput,
+        picked: Option<&'a str>,
+    },
+    /// The IDE's data about ids changed (evidence, activity, isolation): the renderer draws it.
+    Overlays(&'a canvas::Overlays),
+    /// Go to a place (Back, a saved session, a breadcrumb): the container to show and the
+    /// containers expanded in place.
+    Place {
+        focus: Option<&'a str>,
+        expanded: &'a [String],
+    },
+    /// A command on the view (`enter`, `up`, `expand`, `collapse`, `reveal`, `relayout`, …) and
+    /// the id it applies to; a renderer ignores what it does not know.
+    Command { name: &'a str, id: Option<&'a str> },
 }
 
 /// Facts about a file the core can give a render plugin (for its rail, say).
@@ -110,6 +131,10 @@ pub struct FileFacts {
 pub trait RenderCore {
     /// Select a block of the open ACF.
     fn select(&mut self, id: &str);
+    /// Add a block to the selection, or take it out (Ctrl+click).
+    fn toggle_select(&mut self, id: &str) {
+        self.select(id);
+    }
     /// Open a file (through the views registered for its type).
     fn open(&mut self, path: &Path);
     /// Draw the lane again on the next frame.
@@ -154,6 +179,13 @@ pub trait RenderPlugin: Send {
     /// What the right rail shows (it may ask the core for facts).
     fn rail(&self, _core: &dyn RenderCore) -> Rail {
         Rail::Acf
+    }
+    /// The canvas: what changed in the display list it retains in the IDE since the last call
+    /// (`None`: nothing). The IDE asks after each push, and every frame while the renderer is
+    /// live, with `tick` = the seconds since the last frame (advance the animation first). An
+    /// error (a library's malformed update, say) is reported in Warnings, never drawn.
+    fn canvas(&mut self, _tick: Option<f32>) -> Result<Option<canvas::Update>, String> {
+        Ok(None)
     }
 }
 

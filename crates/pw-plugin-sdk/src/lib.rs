@@ -111,6 +111,16 @@ macro_rules! export_plugin {
             unsafe { $crate::render_rail(inst, core, out) }
         }
         /// # Safety
+        /// As `pw_render_layout`.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_canvas(
+            inst: *mut ::std::ffi::c_void,
+            tick: f32,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_canvas(inst, tick, out) }
+        }
+        /// # Safety
         /// `buf` was returned by this library, freed once.
         #[no_mangle]
         pub unsafe extern "C" fn pw_buf_free(buf: $crate::abi::PwBuf) {
@@ -367,7 +377,16 @@ impl RemoteCore<'_> {
 
 impl RenderCore for RemoteCore<'_> {
     fn select(&mut self, id: &str) {
-        self.request(&abi::CoreRequest::Select { id: id.to_owned() });
+        self.request(&abi::CoreRequest::Select {
+            id: id.to_owned(),
+            additive: false,
+        });
+    }
+    fn toggle_select(&mut self, id: &str) {
+        self.request(&abi::CoreRequest::Select {
+            id: id.to_owned(),
+            additive: true,
+        });
     }
     fn open(&mut self, path: &Path) {
         self.request(&abi::CoreRequest::Open {
@@ -415,7 +434,7 @@ pub unsafe fn render_push(
         };
         guard(|| {
             let msg: abi::PushMsg = serde_json::from_slice(push).map_err(|e| e.to_string())?;
-            let (path, ids, input);
+            let (path, ids, input, overlays);
             let push = match &msg {
                 abi::PushMsg::Open { path: p } => {
                     path = PathBuf::from(p);
@@ -434,6 +453,26 @@ pub unsafe fn render_push(
                     input = serde_json::from_value(i.clone()).map_err(|e| e.to_string())?;
                     Push::Input(input)
                 }
+                abi::PushMsg::Pointer { input: i, picked } => {
+                    input = serde_json::from_value(i.clone()).map_err(|e| e.to_string())?;
+                    Push::Pointer {
+                        input,
+                        picked: picked.as_deref(),
+                    }
+                }
+                abi::PushMsg::Overlays { overlays: o } => {
+                    overlays = serde_json::from_value::<pw_render::canvas::Overlays>(o.clone())
+                        .map_err(|e| e.to_string())?;
+                    Push::Overlays(&overlays)
+                }
+                abi::PushMsg::Place { focus, expanded } => Push::Place {
+                    focus: focus.as_deref(),
+                    expanded,
+                },
+                abi::PushMsg::Command { name, id } => Push::Command {
+                    name,
+                    id: id.as_deref(),
+                },
             };
             let taken = p.push(&push, &mut remote);
             serde_json::to_vec(&taken).map_err(|e| e.to_string())
@@ -455,6 +494,18 @@ pub unsafe fn render_rail(inst: *mut c_void, core: *const PwCore, out: *mut PwBu
         guard(|| {
             let rail: Rail = p.rail(&remote);
             serde_json::to_vec(&rail).map_err(|e| e.to_string())
+        })
+    });
+    unsafe { answer(out, r) }
+}
+
+/// # Safety
+/// As [`render_layout`].
+pub unsafe fn render_canvas(inst: *mut c_void, tick: f32, out: *mut PwBuf) -> i32 {
+    let r = unsafe { plugin(inst) }.and_then(|p| {
+        guard(|| {
+            let tick = (tick >= 0.0).then_some(tick);
+            Ok(p.canvas(tick)?.map(|u| u.encode()).unwrap_or_default())
         })
     });
     unsafe { answer(out, r) }

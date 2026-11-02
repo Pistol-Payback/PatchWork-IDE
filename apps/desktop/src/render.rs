@@ -230,12 +230,24 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                 scale: 1.0,
                 offset: [0.0, 0.0],
             };
-            let _ = gpu.draw(&[], &[], still, palette::BACKGROUND, Some([0, 0, 0, 0]));
+            let _ = gpu.draw(
+                &[],
+                &[],
+                still.into(),
+                palette::BACKGROUND,
+                Some([0, 0, 0, 0]),
+            );
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
         if gpu
-            .draw(&prims, &labels, cam, palette::BACKGROUND, Some(viewport))
+            .draw(
+                &prims,
+                &labels,
+                cam.into(),
+                palette::BACKGROUND,
+                Some(viewport),
+            )
             .is_err()
         {
             std::thread::sleep(Duration::from_millis(16));

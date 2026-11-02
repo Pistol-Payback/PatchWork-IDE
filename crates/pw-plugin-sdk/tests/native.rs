@@ -45,6 +45,9 @@ struct Core {
 }
 
 impl RenderCore for Core {
+    fn toggle_select(&mut self, id: &str) {
+        self.selected.push(format!("+{id}"));
+    }
     fn select(&mut self, id: &str) {
         self.selected.push(id.to_owned());
     }
@@ -153,6 +156,43 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     assert_eq!(core.selected, ["x"]);
     assert_eq!(core.status.as_deref(), Some("probe opened"));
     assert!(view.push(&Push::Input(pw_render::LaneInput::Leave), &mut core));
+
+    // Its canvas crosses as one binary update the IDE retains: a list, then a delta for a
+    // pointer on the picked id, then position frames while live.
+    let mut canvas = pw_render::canvas::Canvas::default();
+    let first = view
+        .canvas(None)
+        .unwrap()
+        .expect("the list it built on open");
+    canvas.apply(first).unwrap();
+    assert!(canvas.live);
+    let region = [0.0, 0.0, 200.0, 100.0];
+    let picked = canvas.pick(region, [100.0, 50.0], 0.0).map(str::to_owned);
+    assert_eq!(picked.as_deref(), Some("x"));
+    let down = pw_render::LaneInput::Down {
+        x: 0.0,
+        y: 0.0,
+        ctrl: true,
+    };
+    assert!(view.push(
+        &Push::Pointer {
+            input: down,
+            picked: picked.as_deref()
+        },
+        &mut core
+    ));
+    assert_eq!(core.selected, ["x", "+x"]);
+    canvas.apply(view.canvas(None).unwrap().unwrap()).unwrap();
+    assert!(canvas
+        .realize(region, 0.0)
+        .prims
+        .iter()
+        .any(|p| p.size == 9.0));
+    assert!(view.canvas(None).unwrap().is_none(), "nothing pending");
+    canvas
+        .apply(view.canvas(Some(0.5)).unwrap().unwrap())
+        .unwrap();
+    assert_eq!(canvas.positions(), [[0.5, 0.0]]);
     match view.rail(&core) {
         Rail::File(f) => assert_eq!(f.rel.as_deref(), Some("a.probe")),
         other => panic!("{other:?}"),

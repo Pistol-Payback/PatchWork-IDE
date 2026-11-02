@@ -186,65 +186,25 @@ pub fn hit_test(scene: &Scene, positions: &[Point], cam: Camera, px: [f32; 2]) -
         .map(|(k, _)| Hit::Edge(k))
 }
 
-/// One instanced primitive. Circles and lines are in world units through the camera; rects
-/// are screen-space (overlays).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
-pub struct Prim {
-    pub a: [f32; 2],
-    pub b: [f32; 2],
-    pub color: [f32; 4],
-    /// Circle: radius px. Line: width px. Rect: unused.
-    pub size: f32,
-    /// 0 circle, 1 line, 2 screen rect (`a` = min corner px, `b` = max corner px), 3 arrowhead
-    /// (`a` = base centre, `b` = tip, `size` = half-width px).
-    pub kind: u32,
-    pub _pad: [u32; 2],
+pub use crate::canvas::{Label, Prim};
+
+fn pcircle(p: Point, r: f32, color: [f32; 4]) -> Prim {
+    Prim::circle([p.x, p.y], r, color)
+}
+fn parrow(base: Point, tip: Point, half: f32, color: [f32; 4]) -> Prim {
+    Prim::arrow([base.x, base.y], [tip.x, tip.y], half, color)
+}
+fn pline(p: Point, q: Point, w: f32, color: [f32; 4]) -> Prim {
+    Prim::line([p.x, p.y], [q.x, q.y], w, color)
 }
 
-impl Prim {
-    fn circle(p: Point, r: f32, color: [f32; 4]) -> Prim {
-        Prim {
-            a: [p.x, p.y],
-            b: [p.x, p.y],
-            color,
-            size: r,
-            kind: 0,
-            _pad: [0; 2],
+impl From<Camera> for crate::canvas::Camera {
+    fn from(c: Camera) -> Self {
+        crate::canvas::Camera {
+            scale: c.scale,
+            offset: c.offset,
         }
     }
-    /// A filled arrowhead from `base` (centre of its back) to `tip`, `half` px wide each side.
-    fn arrow(base: Point, tip: Point, half: f32, color: [f32; 4]) -> Prim {
-        Prim {
-            a: [base.x, base.y],
-            b: [tip.x, tip.y],
-            color,
-            size: half,
-            kind: 3,
-            _pad: [0; 2],
-        }
-    }
-    fn line(p: Point, q: Point, w: f32, color: [f32; 4]) -> Prim {
-        Prim {
-            a: [p.x, p.y],
-            b: [q.x, q.y],
-            color,
-            size: w,
-            kind: 1,
-            _pad: [0; 2],
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Label {
-    pub text: String,
-    /// Surface px: top-left for `centered = false`, top-centre otherwise.
-    pub pos: [f32; 2],
-    pub size: f32,
-    pub color: [f32; 4],
-    pub centered: bool,
 }
 
 /// What the window highlights.
@@ -401,7 +361,7 @@ fn flow(
     let mut out = Vec::new();
     let mut s = start + (time * FLOW_SPEED).rem_euclid(FLOW_GAP);
     while s < end && out.len() < FLOW_MAX {
-        out.push(Prim::arrow(
+        out.push(parrow(
             at(s, 0.0, ARROW_LEN),
             at(s, 0.0, 0.0),
             ARROW_HALF,
@@ -456,10 +416,10 @@ fn glyph(
             ])
         };
         for pair in path.windows(2) {
-            prims.push(Prim::line(at(pair[0]), at(pair[1]), w + extra, c));
+            prims.push(pline(at(pair[0]), at(pair[1]), w + extra, c));
         }
         for &pt in path.iter().chain(dots) {
-            prims.push(Prim::circle(at(pt), (w + extra) * 0.5, c));
+            prims.push(pcircle(at(pt), (w + extra) * 0.5, c));
         }
     }
 }
@@ -635,7 +595,7 @@ pub fn frame(
             1.5
         };
         let (p, q) = (positions[a], positions[b]);
-        prims.push(Prim::line(p, q, width, color));
+        prims.push(pline(p, q, width, color));
         // Live activity on a Stitch this edge carries — touched by the change (delay 0) or in its
         // blast radius (delayed by call distance): a wave runs from the owner end to the caller
         // end, then the edge keeps a fading glow.
@@ -662,7 +622,7 @@ pub fn frame(
             };
             let heat = 0.28 * strength * (1.0 - age / HEAT_SECONDS).max(0.0);
             if heat > 0.0 {
-                prims.push(Prim::line(p, q, width + 1.5, [c[0], c[1], c[2], heat]));
+                prims.push(pline(p, q, width + 1.5, [c[0], c[1], c[2], heat]));
             }
             // A stream of particles leaves the owner's rim and runs to the caller's, each shrinking
             // and fading as it goes; they die on impact (where the caller's own burst begins).
@@ -685,13 +645,13 @@ pub fn frame(
                 };
                 let decay = 1.0 - k;
                 let a = strength * (0.35 + 0.65 * decay);
-                prims.push(Prim::line(
+                prims.push(pline(
                     at((k - 0.07).max(0.0)),
                     at(k),
                     (4.0 * decay).max(1.0),
                     [c[0], c[1], c[2], 0.45 * a],
                 ));
-                prims.push(Prim::circle(
+                prims.push(pcircle(
                     at(k),
                     2.0 + 3.5 * decay,
                     [c[0], c[1], c[2], 0.95 * a],
@@ -731,7 +691,7 @@ pub fn frame(
         // The end arrowhead is as strong as its edge (a faint edge gets a faint tip); red when
         // the edge is partly blocked. A two-way Stitch has no end to point at.
         if mirrored.is_none() || part_blocked {
-            prims.push(Prim::arrow(
+            prims.push(parrow(
                 along(rim(b) + 4.0 + 9.0),
                 along(rim(b) + 4.0),
                 4.5,
@@ -793,26 +753,22 @@ pub fn frame(
             let k = (since - BURST_SECONDS * 0.8) / SHOCK_SECONDS;
             if (0.0..1.0).contains(&k) {
                 let a = 0.7 * strength * (1.0 - k) * (1.0 - k);
-                prims.push(Prim::circle(
+                prims.push(pcircle(
                     p,
                     r + 4.0 + 22.0 * k,
                     fade([c[0], c[1], c[2], a * 0.5]),
                 ));
-                prims.push(Prim::circle(
-                    p,
-                    r + 2.0 + 10.0 * k,
-                    fade([c[0], c[1], c[2], a]),
-                ));
+                prims.push(pcircle(p, r + 2.0 + 10.0 * k, fade([c[0], c[1], c[2], a])));
             }
         }
         // Charcoal with a cream outline; containers get a second, fainter outline.
         if n.enterable {
-            prims.push(Prim::circle(
+            prims.push(pcircle(
                 p,
                 r + 4.0,
                 fade([CREAM[0], CREAM[1], CREAM[2], 0.35]),
             ));
-            prims.push(Prim::circle(p, r + 3.0, [0.0, 0.0, 0.0, 1.0]));
+            prims.push(pcircle(p, r + 3.0, [0.0, 0.0, 0.0, 1.0]));
         }
         // The selected node takes the incoming colour, a deeper shade of it.
         let outline = if selected {
@@ -822,7 +778,7 @@ pub fn frame(
         } else {
             DIM
         };
-        prims.push(Prim::circle(p, r + 1.5, fade(outline)));
+        prims.push(pcircle(p, r + 1.5, fade(outline)));
         let fill = if selected {
             SELECTED
         } else if hovered {
@@ -830,7 +786,7 @@ pub fn frame(
         } else {
             NODE
         };
-        prims.push(Prim::circle(p, r, fade(fill)));
+        prims.push(pcircle(p, r, fade(fill)));
         if let Some((age, since, kind, strength)) = lit {
             let c = if kind == Pulse::Boundary {
                 BOUNDARY
@@ -839,17 +795,13 @@ pub fn frame(
             };
             let tint = 0.55 * strength * (1.0 - age / HEAT_SECONDS).max(0.0);
             if tint > 0.0 {
-                prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], tint])));
+                prims.push(pcircle(p, r, fade([c[0], c[1], c[2], tint])));
             }
             if since < BURST_SECONDS {
                 // Core flash, swelling to fill the node.
                 let k = since / BURST_SECONDS;
                 let core = r * (0.3 + 0.7 * k);
-                prims.push(Prim::circle(
-                    p,
-                    core,
-                    fade([c[0], c[1], c[2], 0.95 * strength]),
-                ));
+                prims.push(pcircle(p, core, fade([c[0], c[1], c[2], 0.95 * strength])));
                 // Sparks flying from the centre to the rim, turning slightly as they go.
                 let s = cam.to_screen(p);
                 for j in 0..SPARKS {
@@ -857,13 +809,13 @@ pub fn frame(
                     let d = r * (0.2 + 0.85 * k);
                     let at = cam.to_world([s[0] + ang.cos() * d, s[1] + ang.sin() * d]);
                     let size = (2.8 * (1.0 - 0.5 * k)).max(1.0);
-                    prims.push(Prim::circle(at, size, fade([c[0], c[1], c[2], strength])));
+                    prims.push(pcircle(at, size, fade([c[0], c[1], c[2], strength])));
                 }
             } else if since < PULSE_SECONDS {
                 // Then the flash settles into the tint.
                 let k = (since - BURST_SECONDS) / (PULSE_SECONDS - BURST_SECONDS);
                 let a = 0.95 * strength * (1.0 - k);
-                prims.push(Prim::circle(p, r, fade([c[0], c[1], c[2], a])));
+                prims.push(pcircle(p, r, fade([c[0], c[1], c[2], a])));
             }
         }
         let s = cam.to_screen(p);
@@ -918,7 +870,7 @@ pub fn frame(
             let dots = 24;
             for k in 0..dots {
                 let a = k as f32 / dots as f32 * std::f32::consts::TAU;
-                prims.push(Prim::circle(
+                prims.push(pcircle(
                     Point {
                         x: p.x + ring * a.cos(),
                         y: p.y + ring * a.sin(),

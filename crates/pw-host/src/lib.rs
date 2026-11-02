@@ -24,7 +24,7 @@ pub mod native;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
-pub const HOST_API: u32 = 1;
+pub const HOST_API: u32 = 2;
 /// Functions one plugin may register (bounded, as every registry is).
 pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
 /// The largest ACF a function reads.

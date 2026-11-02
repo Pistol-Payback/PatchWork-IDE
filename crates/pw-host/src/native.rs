@@ -14,6 +14,7 @@ use libloading::Library;
 use pw_core::registry::Diagnostic;
 use pw_plugin_abi as abi;
 use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
+use pw_render::canvas::Update;
 use pw_render::{Push, Rail, RenderCore, RenderPlugin};
 use serde::Serialize;
 use serde_json::Value;
@@ -51,6 +52,7 @@ struct Lib {
     live: unsafe extern "C" fn(*mut c_void, *mut PwBuf) -> i32,
     push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
+    canvas: unsafe extern "C" fn(*mut c_void, f32, *mut PwBuf) -> i32,
     free: unsafe extern "C" fn(PwBuf),
 }
 
@@ -87,6 +89,7 @@ impl Lib {
             live: sym!(abi::symbols::RENDER_LIVE),
             push: sym!(abi::symbols::RENDER_PUSH),
             rail: sym!(abi::symbols::RENDER_RAIL),
+            canvas: sym!(abi::symbols::RENDER_CANVAS),
             free: sym!(abi::symbols::BUF_FREE),
             _lib: lib,
         };
@@ -348,7 +351,11 @@ unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf)
                     return Err("only file facts may be asked while the rail is drawn".into());
                 };
                 match r {
-                    abi::CoreRequest::Select { id } => c.select(&id),
+                    abi::CoreRequest::Select {
+                        id,
+                        additive: false,
+                    } => c.select(&id),
+                    abi::CoreRequest::Select { id, additive: true } => c.toggle_select(&id),
                     abi::CoreRequest::Open { path } => c.open(Path::new(&path)),
                     abi::CoreRequest::RequestRedraw => c.request_redraw(),
                     abi::CoreRequest::SetStatus { text } => c.set_status(&text),
@@ -441,6 +448,21 @@ impl RenderPlugin for NativeRender {
             Push::Input(i) => abi::PushMsg::Input {
                 input: serde_json::to_value(i).unwrap_or(Value::Null),
             },
+            Push::Pointer { input, picked } => abi::PushMsg::Pointer {
+                input: serde_json::to_value(input).unwrap_or(Value::Null),
+                picked: picked.map(str::to_owned),
+            },
+            Push::Overlays(o) => abi::PushMsg::Overlays {
+                overlays: serde_json::to_value(o).unwrap_or(Value::Null),
+            },
+            Push::Place { focus, expanded } => abi::PushMsg::Place {
+                focus: focus.map(str::to_owned),
+                expanded: expanded.to_vec(),
+            },
+            Push::Command { name, id } => abi::PushMsg::Command {
+                name: (*name).to_owned(),
+                id: id.map(str::to_owned),
+            },
         };
         let Ok(m) = serde_json::to_vec(&msg) else {
             return false;
@@ -458,6 +480,10 @@ impl RenderPlugin for NativeRender {
             .unwrap_or(false)
     }
 
+    fn canvas(&mut self, tick: Option<f32>) -> Result<Option<Update>, String> {
+        self.canvas_bytes(tick)
+    }
+
     fn rail(&self, core: &dyn RenderCore) -> Rail {
         let (lib, inst) = (self.lib, self.inst);
         let (code, out) = self.with_core(CoreRef::Read(core), |table| {
@@ -470,6 +496,21 @@ impl RenderPlugin for NativeRender {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Rail::Empty)
+    }
+}
+
+impl NativeRender {
+    /// The library's canvas update, decoded (bounded by `Update::decode`); a malformed one is an
+    /// error, reported rather than drawn.
+    fn canvas_bytes(&mut self, tick: Option<f32>) -> Result<Option<Update>, String> {
+        let mut out = PwBuf::EMPTY;
+        // SAFETY: as in `layout`.
+        let code = unsafe { (self.lib.canvas)(self.inst, tick.unwrap_or(-1.0), &mut out) };
+        let bytes = self.lib.take(code, out)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Update::decode(&bytes).map(Some)
     }
 }
 
