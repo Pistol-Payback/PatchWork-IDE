@@ -101,10 +101,9 @@ pub struct State {
 
 impl State {
     pub fn load(ws: Workspace, plugin_dirs: &[PathBuf], acf_path: &Path) -> Result<State, String> {
-        let text = std::fs::read_to_string(acf_path)
+        let bytes = std::fs::read(acf_path).map_err(|e| format!("{}: {e}", acf_path.display()))?;
+        let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
             .map_err(|e| format!("{}: {e}", acf_path.display()))?;
-        let acf: ConceptFile =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", acf_path.display()))?;
         Ok(State {
             ws,
             loaded: pw_plugins::load(plugin_dirs),

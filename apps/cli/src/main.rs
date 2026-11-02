@@ -416,6 +416,21 @@ enum AcfCommand {
         #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
         file: PathBuf,
     },
+    /// Convert between the JSON and binary ACF encodings (ADR 0019). With `--check`, round-trip
+    /// each file through the binary encoding (exact decode, byte-identical re-encode) and report
+    /// both sizes, writing nothing. Otherwise convert one file to `--out` (never in place until
+    /// the cutover).
+    Convert {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// `binary` or `json`; default: the other encoding than the file's.
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 /// `blocks` as given to `acf set`: one block or an array, inline or from `@file`.
@@ -551,9 +566,101 @@ fn emit(status: &str, data: Value) {
     println!("{envelope}");
 }
 
-fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+/// An ACF in either encoding (ADR 0019's dual reader, until the cutover).
+fn load_acf(path: &Path) -> Result<ConceptFile, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `patchwork acf convert`: JSON ⇄ binary ACF (ADR 0019), or a round-trip check of many files.
+fn convert_acf(
+    files: &[PathBuf],
+    to: Option<&str>,
+    out: Option<&Path>,
+    check: bool,
+    plugin_dirs: &[PathBuf],
+) -> Result<(bool, Value), String> {
+    use pw_core::encoding;
+    let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+    let packs = loaded.pack_identities();
+    let read = |f: &Path| -> Result<(Vec<u8>, ConceptFile, Option<encoding::Decoded>), String> {
+        let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        if encoding::is_binary(&bytes) {
+            let d = encoding::decode(&bytes, Some(&loaded.registry)).map_err(|d| {
+                format!(
+                    "{}: {}",
+                    f.display(),
+                    d.iter()
+                        .map(|x| x.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            })?;
+            Ok((bytes, d.acf.clone(), Some(d)))
+        } else {
+            let acf =
+                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", f.display()))?;
+            Ok((bytes, acf, None))
+        }
+    };
+    let encode = |acf: &ConceptFile, prev: Option<&encoding::Decoded>| {
+        encoding::encode(acf, &loaded.registry, &packs, prev).map_err(|d| {
+            d.iter()
+                .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    };
+    if check {
+        let mut ok = true;
+        let mut results = Vec::new();
+        for f in files {
+            let (bytes, acf, prev) = read(f)?;
+            let report = match encode(&acf, prev.as_ref()) {
+                Err(e) => json!({ "file": f, "ok": false, "error": e }),
+                Ok(bin) => {
+                    let back = encoding::decode(&bin, Some(&loaded.registry));
+                    let (exact, fidelity, frozen) = match &back {
+                        Ok(d) => (
+                            d.acf == acf,
+                            encode(&d.acf, Some(d)).as_ref() == Ok(&bin),
+                            d.frozen.len(),
+                        ),
+                        Err(_) => (false, false, 0),
+                    };
+                    let json_bytes = pw_core::edit::canonical(&acf).len();
+                    json!({
+                        "file": f, "ok": exact && fidelity, "exact": exact, "fidelity": fidelity,
+                        "frozen": frozen, "blocks": acf.blocks.len(),
+                        "jsonBytes": json_bytes, "binaryBytes": bin.len(),
+                        "ratio": (bin.len() as f64 / json_bytes.max(1) as f64 * 1000.0).round() / 1000.0,
+                        "input": if prev.is_some() { "binary" } else { "json" }, "inputBytes": bytes.len(),
+                    })
+                }
+            };
+            ok &= report["ok"] == json!(true);
+            results.push(report);
+        }
+        return Ok((ok, json!({ "files": results })));
+    }
+    let [file] = files else {
+        return Err("convert one file at a time (or use --check for many)".into());
+    };
+    let out =
+        out.ok_or("give --out: ACFs are not converted in place until the cutover (ADR 0019)")?;
+    let (_, acf, prev) = read(file)?;
+    let to = to.unwrap_or(if prev.is_some() { "json" } else { "binary" });
+    let bytes = match to {
+        "binary" => encode(&acf, prev.as_ref())?,
+        "json" => pw_core::edit::canonical(&acf).into_bytes(),
+        other => return Err(format!("--to `{other}`: expected binary or json")),
+    };
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok((
+        true,
+        json!({ "file": file, "out": out, "to": to, "bytes": bytes.len(),
+                "frozen": prev.map(|d| d.frozen).unwrap_or_default() }),
+    ))
 }
 
 /// `patchwork plugins ledger`: each block pack of `plugin` against its ledger; with `publish`,
@@ -619,7 +726,7 @@ fn ledger_command(
 fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, String> {
     let mut out: Option<ConceptFile> = None;
     for path in &root.architecture {
-        let file: ConceptFile = load(path)?;
+        let file: ConceptFile = load_acf(path)?;
         match &mut out {
             None => out = Some(file),
             Some(acc) => {
@@ -694,7 +801,7 @@ fn check_workspace(
             summary,
         });
     };
-    let acf: ConceptFile = load(def)?;
+    let acf: ConceptFile = load_acf(def)?;
     // Lazy: only the mounts the Work Space ACF names are composed for its own rules.
     let all: BTreeMap<String, ConceptFile> = repos
         .iter()
@@ -823,7 +930,7 @@ fn run(
             Ok((true, json!({ "function": name, "result": result })))
         }
         Command::Check { path } => {
-            let file: ConceptFile = load(&path)?;
+            let file: ConceptFile = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             // Whether a profile's render plugin is loaded depends on what the user allowed (ADR
             // 0017), not on the document: it is reported by `plugins` and the Warnings dropdown.
@@ -988,7 +1095,7 @@ fn run(
             ))
         }
         Command::Validate { path } => {
-            let doc: ConceptFile = load(&path)?;
+            let doc: ConceptFile = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             let violations = doc.validate(&loaded.registry);
             let data = json!({ "blocks": doc.blocks.len(), "pluginDiagnostics": loaded.diagnostics,
@@ -1000,7 +1107,7 @@ fn run(
             let Some(path) = acf else {
                 return Ok((true, json!({ "profiles": loaded.profiles })));
             };
-            let file: ConceptFile = load(&path)?;
+            let file: ConceptFile = load_acf(&path)?;
             let (admissions, default) = loaded.admissions(&file);
             Ok((
                 true,
@@ -1013,7 +1120,7 @@ fn run(
             focus,
         } => {
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
-            let file: ConceptFile = load(&acf)?;
+            let file: ConceptFile = load_acf(&acf)?;
             let id = match profile {
                 Some(id) => id,
                 None => loaded.admissions(&file).1.ok_or(
@@ -1043,7 +1150,7 @@ fn run(
             Ok((true, json!({ "scene": scene, "positions": positions })))
         }
         Command::Children { block, file } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1240,7 +1347,7 @@ fn run(
             max,
             file,
         } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1269,10 +1376,19 @@ fn run(
         Command::Acf {
             action: AcfCommand::Remove { ids, file },
         } => Ok((true, remove_acf(&file, plugin_dirs, ws_arg, &ids)?)),
+        Command::Acf {
+            action:
+                AcfCommand::Convert {
+                    files,
+                    to,
+                    out,
+                    check,
+                },
+        } => convert_acf(&files, to.as_deref(), out.as_deref(), check, plugin_dirs),
         Command::Session {
             action: SessionCommand::List { file },
         } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             Ok((
                 true,
                 json!({ "sessions": pw_isolate::session::sessions(&acf) }),
@@ -1289,7 +1405,7 @@ fn run(
                     file,
                 },
         } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1325,7 +1441,7 @@ fn run(
                     file,
                 },
         } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1369,7 +1485,7 @@ fn run(
             let mode = pw_isolate::Mode::parse(&mode).ok_or_else(|| {
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1393,7 +1509,7 @@ fn run(
             Ok((true, data))
         }
         Command::Links { block, file } => {
-            let acf: ConceptFile = load(&file)?;
+            let acf: ConceptFile = load_acf(&file)?;
             let b = find(&acf, &block)?;
             let mut outgoing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
             for (label, targets) in &b.links {

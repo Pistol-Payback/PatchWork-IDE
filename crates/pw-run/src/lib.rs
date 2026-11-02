@@ -272,10 +272,10 @@ pub struct Context {
 
 impl Context {
     pub fn load(opts: &Options, ws: &pw_store::workspace::Workspace) -> Result<Context, String> {
-        let text = std::fs::read_to_string(&opts.acf_path)
+        let bytes = std::fs::read(&opts.acf_path)
             .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-        let acf: ConceptFile =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+        let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
+            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
         let (files, truncated) =
             pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT);
@@ -592,10 +592,10 @@ pub fn run_session(
     id: &str,
     progress: Progress,
 ) -> Result<Run, String> {
-    let text = std::fs::read_to_string(&opts.acf_path)
+    let bytes =
+        std::fs::read(&opts.acf_path).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
+    let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
         .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-    let acf: ConceptFile =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
     let s = pw_isolate::session::session(&acf, id).ok_or_else(|| format!("no session `{id}`"))?;
     let mut o = opts.clone();
     o.systems = s.selects.clone();

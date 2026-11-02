@@ -146,9 +146,8 @@ impl Context<'_> {
                 path.display()
             ));
         }
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 

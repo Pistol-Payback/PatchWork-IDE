@@ -3,7 +3,9 @@
 - **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0);
   [ADR 0019](../decisions/0019-binary-acf.md). **E0 built:** ADR 0019, the
   [encoding contract](../contracts/acf-encoding.md), permanent numbers on every pack and the
-  allocation ledgers (`pw_core::ledger`, `patchwork plugins ledger`). E1 next.
+  allocation ledgers (`pw_core::ledger`, `patchwork plugins ledger`). **E1 built:** the codec
+  (`pw_core::encoding`), frozen blocks, pack identities, the dual reader in every ACF reader,
+  `patchwork acf convert`. E2 next.
 - **Date:** 2026-11-01
 - **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
   NIF encoding (too heavy to store and modify); files are mounted (loaded into memory) to be
@@ -235,6 +237,15 @@ its evidence (rule 5).
 | **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
 | **E5 PatchScript** | the full Nif Script port over mounted ACFs |
 | **E6 Code as blocks** | derived code ACF, symbols tier, pins |
+
+**First measurements (E1, sizes only):** every ACF in both repositories round-trips exactly
+with byte-identical re-encodes (`patchwork acf convert --check`). `architecture/patchwork.acf`
+(193 blocks): 46,588 → 22,915 bytes (0.49); `patchwork.workspace.acf`: 4,209 → 3,640 (0.86);
+`PatchWork-Plugins/architecture/plugins.acf`: 4,325 → 3,809 (0.88); `examples/aws-shop.acf`
+(12 blocks): 2,474 → 3,879 (1.57). Self-describing descriptors cost a fixed amount per type, which
+small files feel (aws-shop's five types extend `distributed.*` types with many members); large
+files gain. Storing descriptors through the string table (E1) cut aws-shop from 6,169 bytes. Times
+are not measured yet (E2's gate).
 
 **Cutover gates (review):**
 

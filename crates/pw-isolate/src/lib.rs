@@ -460,8 +460,8 @@ mod tests {
         );
         assert_eq!(
             ids(&ws.outbound),
-            ["stitch.external.workspace"],
-            "its only dependency is outside the Work Space"
+            ["stitch.external.workspace", "stitch.core.workspace"],
+            "outside the Work Space, and the block model (to read binary ACFs, ADR 0019)"
         );
         // PatchWork as a whole depends only on external Systems.
         let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];

@@ -257,15 +257,20 @@ impl Workspace {
 
     /// Load a definition: an ACF (`.acf`) or the older JSON form.
     pub fn load(file: &Path) -> Result<Workspace, String> {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let is_acf = file
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("acf"));
         let (def, mut problems) = if is_acf {
+            // Either encoding (ADR 0019's dual reader): the binary one decodes without plugins,
+            // which the Work Space must, since it is read before any plugin is found.
+            let acf = pw_core::encoding::read_acf(&bytes)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            let text = serde_json::to_string(&acf).map_err(|e| e.to_string())?;
             definition_from_acf(&text).map_err(|e| format!("{}: {e}", file.display()))?
         } else {
             let def: Definition =
-                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
             if def.workspace_version != WORKSPACE_VERSION {
                 return Err(format!(
                     "{}: workspaceVersion {} is not {WORKSPACE_VERSION}",
@@ -782,6 +787,30 @@ mod tests {
             .problems
             .iter()
             .any(|p| p.contains("`missing`, which is not in the file")));
+    }
+
+    #[test]
+    fn a_binary_workspace_acf_loads_like_its_json_form() {
+        let json = std::fs::read(repo().join(FILE_NAME)).unwrap();
+        let mut acf = pw_core::encoding::read_acf(&json).unwrap();
+        // Only the built-in blocks: what the loader reads, and all a core-only registry can
+        // encode here (the Stitches between repositories are a plugin's type). Decoding needs no
+        // plugin at all, which is what lets the Work Space load before plugins are found.
+        acf.blocks.retain(|b| b.ty.starts_with("core."));
+        let reg = pw_core::registry::Registry::with_core();
+        let bytes = pw_core::encoding::encode(&acf, &reg, &std::collections::BTreeMap::new(), None)
+            .unwrap();
+        // The same definition, in the binary encoding, beside the original (its root paths are
+        // relative to it).
+        let file = repo().join(format!(".ws-bin-{}.acf", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        let bin = Workspace::load(&file);
+        let _ = std::fs::remove_file(&file);
+        let bin = bin.unwrap();
+        let text = Workspace::discover(&repo());
+        let ids = |w: &Workspace| w.roots.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&bin), ids(&text));
+        assert_eq!(bin.groups, text.groups);
     }
 
     #[test]

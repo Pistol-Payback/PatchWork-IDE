@@ -5,7 +5,7 @@
 //! `scripts` (PatchScript actions). A broken plugin produces diagnostics for itself only;
 //! every other plugin still loads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component as PathPart, Path, PathBuf};
 
 use pw_core::registry::{BlockPack, Diagnostic, Registry};
@@ -82,6 +82,10 @@ pub struct LoadedPlugin {
     pub manifest: Manifest,
     #[serde(skip)]
     pub packs: Vec<BlockPack>,
+    /// Each pack file's exact identity (version, `(sha256, byteLength)`), in the same order as
+    /// `packs`: what a binary ACF records about the pack its types came from (ADR 0019).
+    #[serde(skip)]
+    pub identities: Vec<pw_core::encoding::PackIdentity>,
     /// Each pack's published ledger, in the same order as `packs`.
     #[serde(skip)]
     pub ledgers: Vec<Option<pw_core::ledger::Ledger>>,
@@ -137,6 +141,25 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Every loaded pack's exact identity by plugin id, the built-in `core` pack's included: what
+    /// a binary ACF's plugin table records (ADR 0019).
+    pub fn pack_identities(&self) -> BTreeMap<String, pw_core::encoding::PackIdentity> {
+        let mut out = BTreeMap::new();
+        out.insert(
+            pw_core::registry::CORE_NAMESPACE.to_owned(),
+            pw_core::encoding::pack_identity(
+                env!("CARGO_PKG_VERSION"),
+                pw_core::registry::core_pack_bytes(),
+            ),
+        );
+        for p in &self.plugins {
+            if let Some(id) = p.identities.last() {
+                out.insert(p.manifest.id.clone(), id.clone());
+            }
+        }
+        out
+    }
+
     /// Every profile with its admission for `acf`, in catalogue order, and the default: the
     /// first admitting profile (Nif Kit's default-profile rule). `None` when no loaded profile
     /// admits it: the ACF is then shown as plain text.
@@ -283,6 +306,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         ));
     }
     let mut packs = Vec::new();
+    let mut identities = Vec::new();
     let mut ledgers = Vec::new();
     let mut profiles = Vec::new();
     let mut natives = Vec::new();
@@ -316,7 +340,13 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         })?;
         match c {
             Component::Blocks { ledger, .. } => {
-                packs.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?);
+                let bytes = read_bytes(&path).map_err(|m| diag(rule, &manifest.id, m))?;
+                packs.push(
+                    serde_json::from_slice(&bytes).map_err(|e| {
+                        diag(rule, &manifest.id, format!("{}: {e}", path.display()))
+                    })?,
+                );
+                identities.push(pw_core::encoding::pack_identity(&manifest.version, &bytes));
                 let ledger = match ledger {
                     None => None,
                     Some(l) => {
@@ -347,6 +377,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         path: folder.to_path_buf(),
         manifest,
         packs,
+        identities,
         ledgers,
         profiles,
         natives,
@@ -360,7 +391,7 @@ fn contained(folder: &Path, rel: &str) -> Option<PathBuf> {
         .then(|| folder.join(p))
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let len = std::fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .len();
@@ -370,8 +401,12 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
             path.display()
         ));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes = read_bytes(path)?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<String>) -> Diagnostic {

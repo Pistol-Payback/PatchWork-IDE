@@ -16,6 +16,11 @@ pub const ABSTRACT: &str = "core.abstract";
 
 const CORE_PACK: &str = include_str!("core-blocks.json");
 
+/// The exact bytes of the built-in pack, for its identity in binary ACFs (ADR 0019).
+pub fn core_pack_bytes() -> &'static [u8] {
+    CORE_PACK.as_bytes()
+}
+
 /// A set of block types declared by one plugin component.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

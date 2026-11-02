@@ -2886,6 +2886,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3064,6 +3065,7 @@ dependencies = [
 name = "pw-store"
 version = "0.1.0"
 dependencies = [
+ "pw-core",
  "schemars 0.8.22",
  "serde",
  "serde_json",

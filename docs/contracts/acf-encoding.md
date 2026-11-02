@@ -1,9 +1,10 @@
 # Contract: ACF encoding (binary, format version 1)
 
-Normative for the ACF codec (phase E1, ADR 0019; [design](../design/acf-binary-encoding.md)).
-**Status:** contract only; nothing reads or writes this format yet. ACF files stay JSON
-([block model](block-model.md#acf-files)) until the cutover. Rust mirror: `pw_core::acf::encoding`
-(E1). Lean: none (byte decoding is a named proof gap, ADR 0019).
+Normative for the ACF codec (ADR 0019; [design](../design/acf-binary-encoding.md)).
+**Status:** built (E1): `pw_core::encoding` (`encode`, `decode`, `read_acf`, `descriptor`,
+`pack_identity`), `patchwork acf convert`. Every ACF reader accepts both encodings (the **dual
+reader**); ACF files stay JSON on disk ([block model](block-model.md#acf-files)) until the cutover.
+Lean: none (byte decoding is a named proof gap, ADR 0019).
 
 ## Conventions
 
@@ -63,51 +64,60 @@ unless a feature flag requires them.
 - **Strings:** `count` entries of `varuint length, bytes` (valid UTF-8; `encoding.utf8`). Index 0
   is the empty string. No duplicates.
 - **Plugins:** per plugin `str id, str version, packRawSha256 [32], packRawByteLength u64`. Index 0
-  is PatchWork's built-in `core` pack. Only plugins whose types the file uses are listed.
-- **Types:** per type `localType u64` (`pluginIndex << 32 | permanentTypeNumber`), `str
-  qualifiedName`, `descriptorEncodingVersion u16`, `varuint descriptorLength`, `descriptor bytes`,
-  `descriptorSha256 [32]` (SHA-256 of the descriptor bytes). A `localType` appears once.
-- **Mounts:** per mount `str qualifier` (a repository's root id, ADR 0018).
+  is always PatchWork's built-in `core` pack; the others are the plugins whose types the file uses,
+  in first-use order. A plugin with no known pack is recorded with an empty version and a zero
+  hash.
+- **Types:** per type, in first-use order: `localType u64` (`pluginIndex << 32 | permanentTypeNumber`),
+  `str qualifiedName`, `descriptorEncodingVersion u16`, `varuint length`, the descriptor in its
+  **stored form** (the layout below with every string as a `str` index into this file's table, so
+  strings are shared across types), then `descriptorSha256 [32]`: the SHA-256 of the descriptor's
+  **canonical form** (the same layout with strings inline as `varuint length, bytes`), which does
+  not depend on the file. A reader rebuilds the canonical form and checks the hash.
+- **Mounts:** per mount `str qualifier`. Mount 0 is always the empty qualifier: **this file**, for a
+  link to a key it does not contain (an invalid document still round-trips); the others are the
+  repositories its links reach (ADR 0018), in first-use order.
 - **Block directory:** per block, in wire-index order: `varuint typeEntry, u64 recordOffset
   (into the Blocks section), varuint recordLength`.
 - **Keys:** per keyed block `str key, varuint wireIndex`, sorted by key bytes (binary search);
   keys unique (`encoding.key-unique`).
-- **Blocks:** per block a record: `varuint flags` (bit 0: frozen — written as decoded, never
-  edited), `opt str displayName`, `varuint memberCount`, then per member `varuint memberIndex`
-  (into the type's descriptor), `value`; then `varuint openCount` and per open field `str name,
-  tagged value`. A link member's value is `varuint count` and per target `varuint ref`: `ref = 2·i`
-  is wire index `i` of this file, `ref = 2·(m·2³² + k) + 1` is key string `k` in mount `m`. Keys
-  live in the Keys section, not in the record.
-- **Roots:** `varuint count`, wire indices.
+- **Blocks:** per block a record: `varuint flags` (reserved: 0 in version 1; any other value is
+  `encoding.feature-unknown` — frozen is the reader's judgment, never stored), `opt str
+  displayName`, `varuint memberCount`, then per member `varuint memberIndex` (its position in the
+  type's descriptor) and its value: a field's is a **tagged value** (so a value that does not match
+  its declared kind still round-trips; validation reports it), a link's is `targets`; then
+  `varuint openFieldCount` and per field `str name, tagged value`; then `varuint openLinkCount` and
+  per link `str label, targets` (fields and links the descriptor does not declare). `targets` is
+  `varuint count` and per target `varuint ref`: `ref = 2·i` is wire index `i` of this file,
+  `ref = 2·(m·2³² + k) + 1` is key string `k` in mount `m`. Keys live in the Keys section, not in
+  the record.
+- **Roots:** `targets`.
 
 ## Effective descriptor (`descriptorEncodingVersion` 1)
 
-Canonical bytes, hashed for the type entry: `varuint ancestorCount, ancestors (u64 localType or
-qualified-name str)`, then per member, ordered by `(declaringPluginId, declaringTypeNumber,
-memberNumber)`: `str declaringPluginId, u32 declaringTypeNumber, u32 memberNumber, str name,
-u8 memberKind (0 field, 1 link)`, and for a field `u8 valueKind, u8 required`, for a link `str
-kind, u8 role, u8 delete, u8 cardinality, u8 ordering (0 sequence, 1 set), u8 owner, u8 crossing
-(0 none, 1 sides, 2 via), u8 required, varuint targetCount, targets`; then `u8 openFields`,
-`varuint distinctGroupCount` and the groups. Titles, descriptions and other presentation text are
-not part of it.
+Layout (`s` = a string: inline in the canonical form, a `str` index in the stored form):
+`varuint ancestorCount, s…` (qualified names, nearest first, the type itself excluded), then
+`varuint memberCount` and per member, ordered by `(declaringPluginId, declaringTypeNumber,
+memberNumber)`: `s declaringPluginId, u32 declaringTypeNumber, u32 memberNumber, s name, u8
+memberKind (0 field, 1 link)`, and for a field `u8 valueKind (0 string, 1 int, 2 float, 3 bool, 4
+stringList, 5 json), u8 required`, for a link `s kind, u8 role (0 forward, 1 back), u8 delete (0
+owned, 1 back), u8 cardinality (0 one, 1 many), u8 ordering (0 sequence, 1 set), u8 owner, u8
+crossing (0 none, 1 sides, 2 via), u8 required, varuint targetCount, s…`; then `u8 openFields`,
+`varuint distinctGroupCount` and per group `varuint count, s…`. Titles, descriptions and other
+presentation text are not part of it. Every type and member must have its permanent number
+(`encoding.type-unnumbered`).
 
 ## Values
 
-| Value kind | Encoding |
-|---|---|
-| string | `str` |
-| int | `varint` |
-| float | `f64` bits (`u64`), exact |
-| bool | `u8` 0 / 1 |
-| stringList | `varuint count, str…` |
-| json (open fields, `json` fields) | tagged value |
-
-Tagged values: `u8 tag` then — 0 null; 1 false; 2 true; 3 `varint`; 4 `varuint` (unsigned beyond
-`i64`); 5 `f64` bits; 6 `str`; 7 `varuint length, bytes`; 8 array (`varuint count, values`); 9
-object (`varuint count`, then `str key, value` with keys unique and in string-table order).
+Every field value is a **tagged value**: `u8 tag` then — 0 null; 1 false; 2 true; 3 `varint`
+(fits `i64`); 4 `varuint` (unsigned beyond `i64`); 5 `f64` bits, exact (finite only); 6 `str`; 7
+`varuint length, bytes`; 8 array (`varuint count, values`); 9 object (`varuint count`, then `str
+key, value`, keys unique, in their order). Nesting is bounded (64).
 
 ## Decoding rules
 
+- **Determinism:** strings are interned in a fixed order (plugin ids and versions, type names,
+  mounts, keys in wire order, then record contents, roots and descriptor strings), types and
+  plugins in first-use order, keys sorted. Encoding a decoded file reproduces its bytes.
 - **Self-describing:** a block whose type's plugin is missing, or whose installed descriptor hash
   differs incompatibly, decodes through its embedded descriptor and is **frozen**: shown with its
   values and the missing definition named, written back byte-for-byte, and pinned with every
@@ -131,3 +141,10 @@ object (`varuint count`, then `str key, value` with keys unique and in string-ta
 | `encoding.utf8` | Strings are valid UTF-8. |
 | `encoding.key-unique` | Keys are unique and sorted. |
 | `encoding.fidelity` | An editable mount re-encodes to the same bytes. |
+| `encoding.descriptor`, `encoding.value` | Descriptors and tagged values are well formed (known kinds and tags, finite floats, unique object keys). |
+| `encoding.type-unknown`, `encoding.type-unnumbered` | Encoding refuses a type neither installed nor recorded by the file it was decoded from, and an installed type or member without its permanent number. |
+
+Notes (decoding succeeds; reported by `decode` and `patchwork acf convert`):
+`encoding.type-missing` (a type's plugin is not installed: its blocks are frozen),
+`encoding.type-changed` (the installed descriptor differs: its blocks are frozen),
+`encoding.pack-differs` (the recorded pack bytes differ from the installed ones).

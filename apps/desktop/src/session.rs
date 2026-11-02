@@ -992,9 +992,9 @@ impl Session {
             };
             let mut file: Option<ConceptFile> = None;
             for path in &root.architecture {
-                let Some(part) = std::fs::read_to_string(path)
+                let Some(part) = std::fs::read(path)
                     .ok()
-                    .and_then(|t| serde_json::from_str::<ConceptFile>(&t).ok())
+                    .and_then(|b| pw_core::encoding::read_acf(&b).ok())
                 else {
                     continue;
                 };
@@ -1042,9 +1042,11 @@ impl Session {
     }
 
     pub fn open(&mut self, path: &Path) -> Result<Patch, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Either encoding (ADR 0019's dual reader, until the cutover).
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let acf: ConceptFile =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         self.membership = self.code_membership(&acf);
         if let Some(m) = &self.membership {
@@ -1155,7 +1157,8 @@ impl Session {
         }
         d.stamp.pending = None;
         d.stamp.seen = Some(meta);
-        let text = std::fs::read_to_string(&d.path).ok()?;
+        let bytes = std::fs::read(&d.path).ok()?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let hash = text_hash(&text);
         if hash == d.stamp.hash {
             return None;
@@ -1166,7 +1169,7 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match serde_json::from_str::<ConceptFile>(&text) {
+        match pw_core::encoding::read_acf(&bytes) {
             Ok(acf) => {
                 self.adopt(acf);
                 self.last_error = None;
@@ -4003,6 +4006,30 @@ mod tests {
         let mut host = pw_host::Host::builtin();
         host.load(&StandIns);
         Session::with_host(Workspace::discover(&root), host)
+    }
+
+    #[test]
+    fn a_binary_acf_opens_like_its_json_form() {
+        let mut s = session();
+        let root = s.roots[0].clone();
+        let json = root.join("architecture/patchwork.acf");
+        s.open(&json).unwrap();
+        let (acf, profile) = {
+            let d = s.doc.as_ref().unwrap();
+            (d.acf.clone(), d.profile.clone())
+        };
+        let bytes =
+            pw_core::encoding::encode(&acf, &s.loaded.registry, &s.loaded.pack_identities(), None)
+                .unwrap();
+        let bin = root.join(format!("architecture/.bin-{}.acf", std::process::id()));
+        std::fs::write(&bin, &bytes).unwrap();
+        let opened = s
+            .open(&bin)
+            .map(|_| s.doc.as_ref().map(|d| (d.acf.clone(), d.profile.clone())));
+        let _ = std::fs::remove_file(&bin);
+        let (bin_acf, bin_profile) = opened.unwrap().unwrap();
+        assert_eq!(bin_acf, acf);
+        assert_eq!(bin_profile, profile);
     }
 
     #[test]
