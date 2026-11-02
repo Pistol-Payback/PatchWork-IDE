@@ -9,8 +9,9 @@
 //! - `Base/`: the copy you trust, replaced only by Promote; run the IDE from it, so a broken
 //!   `New` can always be rebuilt.
 //!
-//! Each copy loads only its own plugins (`PW_PLUGIN_DIRS`) and has its own consent store
-//! (`PW_DATA_DIR` = `<copy>/data`). Clicking Rebuild is the user's consent for the plugin
+//! Each copy is configured like any PatchWork install, by its own portable data folder
+//! (`<copy>/data`, `pw_store::prefs`): its preferences name the Work Space it opens and its own
+//! `plugins` folder, and its consent store is there too. Clicking Rebuild is the user's consent for the plugin
 //! libraries that build produced, by their exact bytes, in that copy's store only; the user's own
 //! store is never touched. Only folders inside a test root that carries PatchWork's marker are
 //! ever deleted.
@@ -104,10 +105,45 @@ fn clear(l: &Layout, dir: &Path) -> Result<(), String> {
             dir.display()
         ));
     }
+    if let Some(f) = in_use(dir) {
+        return Err(format!(
+            "{} is running ({} is in use): close that PatchWork, then try again; nothing was deleted",
+            dir.display(),
+            f.display()
+        ));
+    }
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     Ok(())
+}
+
+/// A file of copy `dir` a running PatchWork holds open: its executables, or the plugin libraries
+/// it loaded from its native cache. Checked before deleting anything, so a copy in use is never
+/// left half deleted. (Windows refuses writes to a running image; elsewhere this finds nothing,
+/// and deleting a running file is harmless there.)
+fn in_use(dir: &Path) -> Option<PathBuf> {
+    let files = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .take(10_000)
+            .collect()
+    };
+    let mut candidates: Vec<PathBuf> = files(dir)
+        .into_iter()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(std::env::consts::EXE_EXTENSION))
+        })
+        .collect();
+    candidates.extend(files(&dir.join("data").join("native-cache")));
+    candidates
+        .into_iter()
+        .find(|f| std::fs::OpenOptions::new().write(true).open(f).is_err())
 }
 
 /// Copy a folder recursively, skipping what `skip` names; bounded.
@@ -195,6 +231,62 @@ fn plugin_folders(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Progress on stderr (the CLI's log stream, which the desktop's console shows live).
+fn progress(line: &str) {
+    eprintln!("{line}");
+}
+
+/// Run a build step, every line of its output on stderr as it comes (prefixed with the
+/// repository) and in `log`.
+fn run_streamed(
+    c: &mut Command,
+    repo: &str,
+    log: &mut String,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::io::BufRead;
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|r| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(r)
+                .split(b'\n')
+                .map_while(Result::ok)
+            {
+                let line = String::from_utf8_lossy(&line)
+                    .trim_end_matches('\r')
+                    .to_owned();
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    })
+    .collect();
+    drop(tx);
+    for line in rx {
+        progress(&format!("[{repo}] {line}"));
+        log.push_str(&line);
+        log.push('\n');
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    child.wait()
+}
+
 /// Build one repository into `build` (the staging folder): run its steps, collect its outputs.
 fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Value, String> {
     let recipe = root
@@ -205,6 +297,7 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
     std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     let log_path = logs.join(format!("{}.log", root.id));
     let mut log = String::new();
+    progress(&format!("building `{}`", root.id));
     for step in recipe["steps"].as_array().into_iter().flatten() {
         let cmd =
             step_command(step).ok_or_else(|| format!("`{}`: a step without `run`", root.id))?;
@@ -216,18 +309,17 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
         for (k, v) in step["env"].as_object().into_iter().flatten() {
             c.env(k, expand(v.as_str().unwrap_or_default(), &target, build));
         }
-        log.push_str(&format!("$ {}\n", args.join(" ")));
-        let out = c
-            .output()
+        let line = format!("$ {}", args.join(" "));
+        progress(&format!("[{}] {line}", root.id));
+        log.push_str(&line);
+        log.push('\n');
+        let status = run_streamed(&mut c, &root.id, &mut log)
             .map_err(|e| format!("`{}`: {}: {e}", root.id, args[0]))?;
-        log.push_str(&String::from_utf8_lossy(&out.stdout));
-        log.push_str(&String::from_utf8_lossy(&out.stderr));
-        if !out.status.success() {
+        if !status.success() {
             let _ = std::fs::write(&log_path, &log);
             return Err(format!(
-                "`{}` failed ({}): see {}",
+                "`{}` failed ({status}): see {}",
                 root.id,
-                out.status,
                 log_path.display()
             ));
         }
@@ -342,7 +434,10 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
     let mut built = Vec::new();
     for root in &roots {
         match build_repo(&l, root, &staging, &logs) {
-            Ok(r) => built.push(r),
+            Ok(r) => {
+                progress(&format!("built `{}`", root.id));
+                built.push(r)
+            }
             Err(e) => {
                 let failed = l.builds.join(format!("{v}.failed"));
                 let _ = std::fs::rename(&staging, &failed);
@@ -367,14 +462,22 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
     std::fs::rename(&staging, &build).map_err(|e| format!("{}: {e}", build.display()))?;
     // Install as New, with its plugins admitted in its own store (the Rebuild click is the
     // consent, for these bytes, in this copy only).
-    clear(&l, &l.new)?;
+    // New's preferences (its Work Space, recent ones) outlive the copy they configure.
+    let kept = pw_store::prefs::load_from(&l.new.join("data"));
+    clear(&l, &l.new).map_err(|e| format!("{e} (build {v} is complete in {})", build.display()))?;
     copy_dir(&build, &l.new, &|_| false, &mut 0)?;
+    configure(ws, &l.new, kept)?;
     let admitted = admit_builds(&l.new)?;
+    progress(&format!(
+        "build {v} installed as New ({} native plugin(s) admitted in its store)",
+        admitted.len()
+    ));
     // The first good build is also the fallback until a Promote replaces it.
     let seeded_base = !l.base.join("build.json").is_file();
     if seeded_base {
         clear(&l, &l.base)?;
         copy_dir(&l.new, &l.base, &|_| false, &mut 0)?;
+        configure(ws, &l.base, pw_store::prefs::load_from(&l.new.join("data")))?;
     }
     let launched = if launch_it {
         Some(launch(ws, "new")?)
@@ -387,7 +490,37 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
     }))
 }
 
-/// Start the `new` or `base` copy on this Work Space, with its own plugins and consent store.
+/// A copy's preferences (`<copy>/data/preferences.json`): `prefs` (the ones it had) with this
+/// Work Space when they name none, and the copy's own `plugins` folder instead of discovery, so
+/// it never loads the repositories' freshly built plugins.
+fn configure(
+    ws: &Workspace,
+    copy: &Path,
+    mut prefs: pw_store::prefs::Preferences,
+) -> Result<(), String> {
+    if prefs.workspace.is_none() {
+        let target = match &ws.file {
+            Some(f) => f.clone(),
+            None => folder(ws)?,
+        };
+        prefs.opened(&target);
+    }
+    prefs.plugin_dirs = vec![copy.join("plugins")];
+    pw_store::prefs::save_to(&copy.join("data"), &prefs)
+}
+
+/// The Work Space's folder: where its definition is, else its first primary root.
+fn folder(ws: &Workspace) -> Result<PathBuf, String> {
+    ws.file
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| ws.primary().next().map(|r| r.path.clone()))
+        .ok_or_else(|| "the Work Space has no folder".to_owned())
+}
+
+/// Start the `new` or `base` copy on this Work Space; its own data folder gives it its plugins
+/// and consent store.
 pub fn launch(ws: &Workspace, which: &str) -> Result<Value, String> {
     let l = layout(ws)?;
     let dir = match which {
@@ -402,18 +535,13 @@ pub fn launch(ws: &Workspace, which: &str) -> Result<Value, String> {
             exe.display()
         ));
     }
-    let folder = ws
-        .file
-        .as_deref()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .or_else(|| ws.primary().next().map(|r| r.path.clone()))
-        .ok_or("the Work Space has no folder")?;
+    let folder = folder(ws)?;
     let child = Command::new(&exe)
         .arg(&folder)
         .current_dir(&folder)
-        .env("PW_DATA_DIR", dir.join("data"))
-        .env("PW_PLUGIN_DIRS", dir.join("plugins"))
+        // The copy's own data folder configures it, never this process's overrides.
+        .env_remove("PW_DATA_DIR")
+        .env_remove("PW_PLUGIN_DIRS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -427,8 +555,10 @@ pub fn promote(ws: &Workspace) -> Result<Value, String> {
     let l = layout(ws)?;
     let info = std::fs::read_to_string(l.new.join("build.json"))
         .map_err(|_| format!("{} holds no build to promote", l.new.display()))?;
+    let kept = pw_store::prefs::load_from(&l.base.join("data"));
     clear(&l, &l.base)?;
     copy_dir(&l.new, &l.base, &|_| false, &mut 0)?;
+    configure(ws, &l.base, kept)?;
     let v: Value = serde_json::from_str(&info).unwrap_or(Value::Null);
     Ok(json!({ "promoted": v["version"], "base": l.base }))
 }

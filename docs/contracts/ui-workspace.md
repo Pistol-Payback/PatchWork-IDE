@@ -16,7 +16,7 @@ Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
 Block Details (Details, Connections, Changes, Errors, Calls, Scripts),
-Plugins and Settings pages, status bar, code tabs (shared text editor: open, edit, save with
+Plugins and Settings pages (Settings: Open Work Space… with a file dialog, recent Work Spaces, the plugin folders to load; saved in the copy's preferences, [workspace-store](workspace-store.md)), right-click actions registered functions declare (Rebuild on a repository), status bar, code tabs (shared text editor: open, edit, save with
 conflict detection; references read-only). Windows only. Not yet: ACF editing, lane divider,
 custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlighting. Self-test:
 `PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).
@@ -420,5 +420,15 @@ Nothing is stacked above the tab row: actions live in Details, changes in their 
 
 ## Bottom panes
 
-**Information** (selection summary), **Impact** (`patchwork impact` for the selection;
-unknowns always shown), **Console** (script output).
+Under the render window (and under code tabs), resizable by its top edge (the height is
+remembered per viewer): **Information** (selection summary) and **Console** (built:
+`pw_ui::console`, Nif Kit's Program console). The console shows build and command output as it
+comes: a background job (a context-menu action such as Rebuild, or a line typed at its
+`patchwork>` prompt — the leading `patchwork` optional, quotes group words, `clear` empties it,
+Up/Down walk the window's history) streams its stderr line by line, its stdout too when typed,
+and ends with its outcome (finished, or failed with the envelope's message); notices are
+recorded as well. Compiler and test errors and warnings are coloured; errors badge the tab. Rust
+keeps the rows, bounded (5,000 rows, 2 MiB, 16 KiB per row; discarded rows counted), and the
+page only appends new rows and drops old ones (`@console`). A job starting brings the console
+forward; Ctrl+` does too. Not yet: **Impact** (`patchwork impact` for the selection, unknowns
+always shown), stopping a job, PatchScript as console input.

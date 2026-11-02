@@ -40,7 +40,21 @@
     <div class="render-toolbar" id="toolbar"></div>
     <!-- Transparent: the graph is drawn by wgpu under the page here (overlay mode, ADR 0015). -->
     <div class="render-host" id="render" tabindex="0" aria-label="Render window"></div>
-    <div class="info" id="info"></div>
+    <!-- The bottom panel: Information and the Console (build and command output). -->
+    <section class="bottom-panel" aria-label="Bottom panel">
+      <div class="bottom-resize" id="bottom-resize" role="separator" aria-orientation="horizontal" aria-label="Resize the bottom panel" title="Drag to resize"></div>
+      <nav class="bottom-tabs" id="bottom-tabs" role="tablist" aria-label="Bottom panel"></nav>
+      <div class="info" id="info"></div>
+      <div class="console-pane">
+        <div class="console-log" id="console-log" role="log" aria-label="Console output" aria-live="polite" tabindex="0"></div>
+        <div class="console-input-row">
+          <span class="console-prompt">patchwork&gt;</span>
+          <input class="console-input" id="console-input" aria-label="Run a patchwork command" placeholder="call patchwork:rebuild · check · functions · clear" spellcheck="false" autocomplete="off">
+          <span class="console-status" id="console-status"></span>
+          <button class="btn" data-cmd="console_run" data-args='{"line":"clear"}'>Clear</button>
+        </div>
+      </div>
+    </section>
   </section>
   <section class="right-lane">
     <div class="tree-head" id="tree-head"></div>

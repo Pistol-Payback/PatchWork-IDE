@@ -106,7 +106,7 @@ them (feature `export`, on only in those builds). PatchWork never links them.
 (`{ "kind": "native", "id", "title", "library": "bin/block_graph_native" }`, resolved per
 platform: `block_graph_native.dll`, `libblock_graph_native.so`). PatchWork loads it only once **the user allowed its
 exact bytes**: decisions (SHA-256 and length, allow or deny) live in the user's data
-(`plugin-admission.json` in `%APPDATA%\PatchWork` or `~/.config/patchwork`; `PW_DATA_DIR`
+(`plugin-admission.json` in the copy's data folder — `data` beside the executable, else `%LOCALAPPDATA%\PatchWork` / `~/.local/share/patchwork` ([workspace-store](workspace-store.md)); `PW_DATA_DIR`
 overrides), never in the plugin folder; changed bytes are undecided again. An allowed library is
 copied to `native-cache/<sha256>` and loaded from there (the built file is never held open),
 once per process, never unloaded. Undecided libraries are listed `pending`

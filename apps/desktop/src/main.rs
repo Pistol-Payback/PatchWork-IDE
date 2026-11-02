@@ -52,14 +52,12 @@ fn ui_init(app: Cmd) -> Out {
     Ok(with(&app, |s| {
         s.code_tabs.clear();
         s.active_code = None;
-        match s.incoming.take() {
-            Some(t) => {
-                let mut p = s.patch_all();
-                p.extend(s.adopt_transfer(&t));
-                p
-            }
-            None => s.patch_all(),
+        let mut p = s.patch_all();
+        p.extend(s.patch_console_all());
+        if let Some(t) = s.incoming.take() {
+            p.extend(s.adopt_transfer(&t));
         }
+        p
     }))
 }
 
@@ -133,6 +131,95 @@ fn new_window(app: Cmd) -> Out {
     let ws = with(&app, |s| s.ws.clone());
     transfer::spawn(&ws, None, None)?;
     Ok(Patch::new())
+}
+
+/// Open the Work Space at `path` (a definition, or a folder): a fresh window on it replaces
+/// this one, as an IDE opens another solution. Refused while a code tab has unsaved changes.
+#[tauri::command]
+fn console_run(app: Cmd, line: String) -> Out {
+    Ok(with(&app, |s| s.console_run(&line)))
+}
+
+#[tauri::command]
+fn bottom_tab(app: Cmd, tab: String) -> Out {
+    Ok(with(&app, |s| s.set_bottom(&tab)))
+}
+
+#[tauri::command]
+fn switch_workspace(app: Cmd, handle: tauri::AppHandle, path: PathBuf) -> Out {
+    if let Some(f) = with(&app, |s| s.unsaved().map(Path::to_path_buf)) {
+        return Err(format!(
+            "{} has unsaved changes: save or close it first",
+            f.display()
+        ));
+    }
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    transfer::spawn(&open_workspace(&path), None, None)?;
+    handle.exit(0);
+    Ok(Patch::new())
+}
+
+/// Choose a Work Space definition with the system's file dialog, then open it.
+#[tauri::command]
+fn open_workspace_dialog(app: Cmd, handle: tauri::AppHandle) -> Out {
+    let start = with(&app, |s| s.ws.file.clone()).and_then(|f| f.parent().map(Path::to_path_buf));
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Open Work Space")
+        .add_filter("PatchWork Work Space", &["acf", "json"]);
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    match dialog.pick_file() {
+        Some(path) => switch_workspace(app, handle, path),
+        None => Ok(Patch::new()),
+    }
+}
+
+/// Restart on the same Work Space (plugin folders changed).
+#[tauri::command]
+fn restart(app: Cmd, handle: tauri::AppHandle) -> Out {
+    let target = with(&app, |s| {
+        s.ws.file
+            .clone()
+            .or_else(|| s.ws.primary().next().map(|r| r.path.clone()))
+    })
+    .ok_or("the Work Space has no folder")?;
+    switch_workspace(app, handle, target)
+}
+
+#[tauri::command]
+fn plugin_dir_add(app: Cmd) -> Out {
+    let Some(dir) = rfd::FileDialog::new()
+        .set_title("Add a plugin folder")
+        .pick_folder()
+    else {
+        return Ok(Patch::new());
+    };
+    Ok(with(&app, |s| {
+        s.set_plugin_dirs(|d| {
+            if !d.contains(&dir) {
+                d.push(dir);
+            }
+        })
+    }))
+}
+
+#[tauri::command]
+fn plugin_dir_remove(app: Cmd, index: usize) -> Out {
+    Ok(with(&app, |s| {
+        s.set_plugin_dirs(|d| {
+            if index < d.len() {
+                d.remove(index);
+            }
+        })
+    }))
+}
+
+#[tauri::command]
+fn plugin_dirs_discover(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.set_plugin_dirs(Vec::clear)))
 }
 
 #[tauri::command]
@@ -496,6 +583,18 @@ struct WindowArgs {
     at: Option<(i32, i32)>,
 }
 
+/// The Work Space a definition file names, or the one at or above a folder.
+fn open_workspace(p: &Path) -> Workspace {
+    if p.is_dir() {
+        return Workspace::discover(&workspace_dir(p));
+    }
+    Workspace::load(p).unwrap_or_else(|e| {
+        let mut w = Workspace::implicit(p.parent().unwrap_or(Path::new(".")));
+        w.problems.push(e);
+        w
+    })
+}
+
 fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
     let mut ws = None;
     let mut open = None;
@@ -515,16 +614,8 @@ fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
         }
         let p = PathBuf::from(&a);
         let p = p.canonicalize().unwrap_or(p);
-        if p.is_dir() {
-            ws.get_or_insert_with(|| Workspace::discover(&workspace_dir(&p)));
-        } else if pw_store::workspace::is_definition(&p) {
-            ws.get_or_insert_with(|| {
-                Workspace::load(&p).unwrap_or_else(|e| {
-                    let mut w = Workspace::implicit(p.parent().unwrap_or(Path::new(".")));
-                    w.problems.push(e);
-                    w
-                })
-            });
+        if p.is_dir() || pw_store::workspace::is_definition(&p) {
+            ws.get_or_insert_with(|| open_workspace(&p));
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")) {
             if let Some(parent) = p.parent() {
                 ws.get_or_insert_with(|| Workspace::discover(&workspace_dir(parent)));
@@ -532,15 +623,34 @@ fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
             open.get_or_insert(p);
         }
     }
-    let ws = ws.unwrap_or_else(|| {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Workspace::discover(&workspace_dir(&cwd))
-    });
+    // Without one named, the Work Space the preferences remember (like an IDE's last
+    // solution), else the folder it was started in.
+    let ws = ws.unwrap_or_else(
+        || match pw_store::prefs::load().workspace.filter(|p| p.exists()) {
+            Some(p) => open_workspace(&p),
+            None => {
+                let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                Workspace::discover(&workspace_dir(&cwd))
+            }
+        },
+    );
     (ws, open, win)
 }
 
 fn main() {
     let (ws, open, win) = parse_args();
+    // Remember it (the copy's own preferences): the next start opens it again.
+    if let Some(target) = ws
+        .file
+        .clone()
+        .or_else(|| ws.primary().next().map(|r| r.path.clone()))
+    {
+        let mut prefs = pw_store::prefs::load();
+        prefs.opened(&target);
+        if let Err(e) = pw_store::prefs::save(&prefs) {
+            eprintln!("preferences: {e}");
+        }
+    }
     let mut session = Session::new(ws);
     session.incoming = win.transfer;
     if let Some(p) = &open {
@@ -560,6 +670,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_init,
+            console_run,
+            bottom_tab,
+            switch_workspace,
+            open_workspace_dialog,
+            restart,
+            plugin_dir_add,
+            plugin_dir_remove,
+            plugin_dirs_discover,
             run_action,
             refresh,
             select_block,

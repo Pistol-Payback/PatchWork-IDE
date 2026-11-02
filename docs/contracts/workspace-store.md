@@ -58,11 +58,24 @@ types, so it loads before any plugin is found
   and Base untouched; success installs the build as New and admits its native plugins by exact
   bytes in New's own consent store (`<copy>/data`) — the Rebuild click is that consent, in that
   copy only. The first good build also seeds Base; after that only **Promote** (New over Base)
-  replaces it. **Launch** starts a copy's `patchwork-desktop` on this Work Space with
-  `PW_DATA_DIR=<copy>/data` and `PW_PLUGIN_DIRS=<copy>/plugins`, which replaces plugin
-  discovery, so a copy never loads the repositories' freshly built plugins. These are the
+  replaces it. **Launch** starts a copy's `patchwork-desktop` on this Work Space. A copy is
+  configured like any PatchWork install, by its portable data folder (below): Rebuild writes
+  its preferences — the Work Space it was built from (kept across rebuilds once set) and its
+  own `plugins` folder instead of discovery — so it never loads the repositories' freshly
+  built plugins, whether launched from the IDE or double-clicked. These are the
   registered functions `patchwork:rebuild` / `patchwork:launch` / `patchwork:promote`, offered on
   `core.repo` as context-menu actions.
+- **Data folder and preferences** (Nif Kit's rule, built: `pw_store::prefs`): every copy of
+  PatchWork keeps its data in a portable `data` folder beside its executable (`PW_DATA_DIR`
+  names another, with no fallback; only when the portable folder is not writable does
+  `%LOCALAPPDATA%\PatchWork` / `$XDG_DATA_HOME/patchwork` stand in). It holds the plugin
+  consent store and `preferences.json` (version 1, replaced whole): `workspace` — the Work
+  Space opened when none is named, like an IDE's solution — `recent` (at most 10) and
+  `pluginDirs` (at most 32; non-empty replaces discovery; `PW_PLUGIN_DIRS` overrides it). The
+  desktop remembers each Work Space it opens; the Settings tab opens another (a file dialog or
+  a recent one, in a fresh window; refused while a code tab has unsaved changes) and edits the
+  plugin folders, which apply on restart. Repositories, groups and build recipes are edited in
+  the Work Space ACF.
 - **Stitches between repositories** (W1c): `core.workspace` owns them (`stitches`); their links
   name blocks of the repositories' ACFs by qualifier (`patchwork/sys.plugins`), checked on the
   composition ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)).

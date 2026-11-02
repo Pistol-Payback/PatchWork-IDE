@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub mod activity;
 pub mod code_nav;
+pub mod console;
 pub mod details;
 pub mod editor;
 pub mod explorer;

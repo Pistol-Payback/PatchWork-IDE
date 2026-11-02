@@ -12,5 +12,6 @@
 
 pub mod files;
 pub mod mount;
+pub mod prefs;
 pub mod search;
 pub mod workspace;

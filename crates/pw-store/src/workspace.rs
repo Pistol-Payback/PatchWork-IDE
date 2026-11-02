@@ -432,12 +432,17 @@ impl Workspace {
     /// Plugin folders: a **primary** root that directly holds plugin folders (a plugins
     /// repository), else every directory named `plugins` within two levels of it (excluded
     /// paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
-    /// replaces all of it.
+    /// replaces all of it; so do the plugin folders the preferences name (a test copy's own,
+    /// `pw_store::prefs`).
     pub fn plugin_dirs(&self) -> Vec<PathBuf> {
         // A test copy launched by Rebuild (ADR 0018) loads only its own plugins, never the
         // repositories' freshly built ones: `PW_PLUGIN_DIRS` replaces discovery.
         if let Some(dirs) = std::env::var_os("PW_PLUGIN_DIRS").filter(|d| !d.is_empty()) {
             return std::env::split_paths(&dirs).collect();
+        }
+        let named = crate::prefs::load().plugin_dirs;
+        if !named.is_empty() {
+            return named;
         }
         let mut out = Vec::new();
         for root in self.primary() {

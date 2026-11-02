@@ -16,6 +16,9 @@ function apply(patch) {
     // The active render plugin's rail (ADR 0017): the ACF rail, or its own.
     if (id === '@rail') { document.body.dataset.rail = html; continue; }
     if (id === '@editor' || id === '@reveal') continue;
+    // The bottom panel's pane, and new console rows (Rust keeps the rows; this only appends).
+    if (id === '@bottom') { document.body.dataset.bottom = html; continue; }
+    if (id === '@console') { consolePatch(JSON.parse(html)); continue; }
     // A context menu Rust built for a right-click (empty: close it).
     if (id === '@menu') { const m = JSON.parse(html); if (m.html) showMenu(m); else { closeMenu(); closeWarnings(); } continue; }
     // One element by id (e.g. a Connections group's rows while its filter keeps focus).
@@ -202,6 +205,73 @@ document.addEventListener('keydown', (e) => {
     document.querySelector('.nt-trigger')?.focus({ preventScroll: true });
   }
 });
+
+// Console: append what Rust sent, drop what fell off the front, follow the end when there.
+function consolePatch(c) {
+  const log = document.getElementById('console-log');
+  if (!log) return;
+  const follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  if (c.reset) log.replaceChildren();
+  for (let i = 0; i < c.drop && log.firstElementChild; i++) log.firstElementChild.remove();
+  if (c.append) log.insertAdjacentHTML('beforeend', c.append);
+  const st = document.getElementById('console-status');
+  if (st) st.textContent = c.status || '';
+  if (follow || c.reset) log.scrollTop = log.scrollHeight;
+}
+// The console's input: Enter runs the line, Up/Down walk this window's history.
+const consoleHistory = [];
+let consoleAt = 0;
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'console-input') return;
+  const input = e.target;
+  if (e.key === 'Enter' && input.value.trim()) {
+    consoleHistory.push(input.value);
+    consoleAt = consoleHistory.length;
+    run('console_run', { line: input.value });
+    input.value = '';
+  } else if (e.key === 'ArrowUp' && consoleAt > 0) {
+    input.value = consoleHistory[--consoleAt]; e.preventDefault();
+  } else if (e.key === 'ArrowDown' && consoleAt < consoleHistory.length) {
+    consoleAt += 1; input.value = consoleHistory[consoleAt] || ''; e.preventDefault();
+  }
+});
+// Ctrl+` brings the console forward and focuses its input (as in VS Code).
+document.addEventListener('keydown', (e) => {
+  if (e.key === '`' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    run('bottom_tab', { tab: 'console' }).then(() => document.getElementById('console-input')?.focus());
+  }
+});
+// The bottom panel's height: drag its top edge; remembered per viewer (presentation only).
+(() => {
+  const lane = document.querySelector('.center-lane');
+  const grip = document.getElementById('bottom-resize');
+  if (!lane || !grip) return;
+  const set = (px) => {
+    const max = Math.max(80, lane.clientHeight - 140);
+    const h = Math.round(Math.min(Math.max(px, 60), max));
+    lane.style.setProperty('--bottom-height', h + 'px');
+    return h;
+  };
+  try { const saved = Number(localStorage.getItem('pw.bottomHeight')); if (saved) set(saved); } catch (_) {}
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing-bottom');
+    const startY = e.clientY;
+    const startH = lane.querySelector('.bottom-panel').getBoundingClientRect().height;
+    let h = startH;
+    const move = (m) => { h = set(startH + (startY - m.clientY)); };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      document.body.classList.remove('resizing-bottom');
+      try { localStorage.setItem('pw.bottomHeight', String(h)); } catch (_) {}
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  });
+})();
 
 let inputTimer;
 document.addEventListener('input', (e) => {

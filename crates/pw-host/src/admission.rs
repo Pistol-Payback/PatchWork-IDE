@@ -40,23 +40,11 @@ pub struct Store {
     pub entries: Vec<Entry>,
 }
 
-/// PatchWork's folder in the user's data: `PW_DATA_DIR`, else `%APPDATA%\PatchWork` (Windows),
-/// `$XDG_CONFIG_HOME/patchwork` or `~/.config/patchwork`.
+/// PatchWork's data folder (`pw_store::prefs::data_dir`): `PW_DATA_DIR`, else the portable
+/// `data` folder beside the executable, else the per-user one. Each copy of PatchWork keeps its
+/// own consent store there.
 pub fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("PW_DATA_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
-    }
-    if cfg!(windows) {
-        if let Some(a) = std::env::var_os("APPDATA") {
-            return PathBuf::from(a).join("PatchWork");
-        }
-    }
-    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
-        return PathBuf::from(x).join("patchwork");
-    }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".config/patchwork"))
-        .unwrap_or_else(|| PathBuf::from(".patchwork-user"))
+    pw_store::prefs::data_dir()
 }
 
 pub fn store_file() -> PathBuf {

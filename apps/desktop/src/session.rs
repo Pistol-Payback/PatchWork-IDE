@@ -222,14 +222,60 @@ impl CodeTab {
     }
 }
 
-/// A registered function running through the CLI in the background (`Session::run_action`).
+/// A `patchwork` command running in the background (a context-menu action, or a line typed
+/// in the console): its output reaches the console line by line as it comes.
 pub struct Job {
     key: String,
-    pub function: String,
+    /// What the console calls it: the function (`patchwork:rebuild`) or `console`.
+    pub label: String,
     child: std::process::Child,
-    /// Its stdout (the CLI's JSON envelope) and stderr.
-    out: PathBuf,
-    log: PathBuf,
+    /// Lines from its stdout (`true`) and stderr; disconnected once both ended.
+    lines: std::sync::mpsc::Receiver<(bool, String)>,
+    ended: bool,
+    /// Its stdout so far (the CLI's JSON envelope), bounded.
+    stdout: String,
+    /// Show stdout in the console too (a typed command), not only its outcome.
+    echo: bool,
+}
+
+/// Stdout a job keeps for its envelope.
+const MAX_JOB_STDOUT: usize = 4 * 1024 * 1024;
+
+/// A console line as words: whitespace separates, double or single quotes group (a JSON
+/// argument: `--args '{"copy": "new"}'`).
+pub fn split_words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    for ch in line.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(ch);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Which pane the bottom panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bottom {
+    Info,
+    Console,
 }
 
 pub struct Session {
@@ -337,6 +383,11 @@ pub struct Session {
     /// such as Rebuild, ADR 0018), oldest first, and how many were ever started.
     pub jobs: Vec<Job>,
     jobs_started: u64,
+    /// The console under the render window, the bottom panel's pane, and the last notice the
+    /// console recorded.
+    pub console: pw_ui::console::Console,
+    pub bottom: Bottom,
+    logged_notice: Option<String>,
     pub last_error: Option<String>,
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
@@ -528,6 +579,9 @@ impl Session {
             cli_run: None,
             jobs: vec![],
             jobs_started: 0,
+            console: Default::default(),
+            bottom: Bottom::Info,
+            logged_notice: None,
             last_error,
             dismissed_warnings: HashMap::new(),
             reports: Default::default(),
@@ -2711,7 +2765,7 @@ impl Session {
                             };
                             args.insert(param.clone(), json!(keys));
                         }
-                        let busy = self.jobs.iter().any(|j| j.function == function);
+                        let busy = self.jobs.iter().any(|j| j.label == function);
                         items.push(MenuItem::new(
                             if busy {
                                 format!("{} (running)", a.label)
@@ -2754,22 +2808,64 @@ impl Session {
     }
 
     /// Run registered function `function` with `args` in the background through the CLI
-    /// (`patchwork call`, from the Work Space folder): a context-menu action. It shows as
-    /// activity until `poll_jobs` sees it finish.
+    /// (`patchwork call`, from the Work Space folder): a context-menu action. Its progress
+    /// streams into the console, which comes forward.
     pub fn run_action(&mut self, function: &str, args: serde_json::Value) -> Patch {
-        if let Err(e) = self.start_job(function, &args) {
+        let started = if self.jobs.iter().any(|j| j.label == function) {
+            Err(format!("`{function}` is already running"))
+        } else {
+            let cli = vec![
+                "call".to_owned(),
+                function.to_owned(),
+                "--args".to_owned(),
+                args.to_string(),
+            ];
+            self.start_job(function, cli, false)
+        };
+        self.after_start(started)
+    }
+
+    /// A line typed in the console: `patchwork` arguments (the leading `patchwork` optional;
+    /// quotes group words), run like any job with all of its output shown; `clear` empties it.
+    pub fn console_run(&mut self, line: &str) -> Patch {
+        let words = split_words(line);
+        let words: Vec<String> = match words.first().map(String::as_str) {
+            Some("patchwork") => words[1..].to_vec(),
+            _ => words,
+        };
+        if words.is_empty() {
+            return Patch::new();
+        }
+        if words.len() == 1 && matches!(words[0].as_str(), "clear" | "cls") {
+            self.console.clear();
+            return self.patch_console();
+        }
+        self.console.push(
+            pw_ui::console::Level::Command,
+            "console",
+            &format!("$ patchwork {}", words.join(" ")),
+        );
+        let started = self.start_job("console", words, true);
+        self.after_start(started)
+    }
+
+    /// Show the console (a job started) or the error that kept it from starting.
+    fn after_start(&mut self, started: Result<(), String>) -> Patch {
+        if let Err(e) = started {
+            self.console
+                .push(pw_ui::console::Level::Error, "console", &e);
             self.notice = Some(e);
         }
+        self.bottom = Bottom::Console;
         let mut p = self.patch_activity();
         p.insert("status", self.status_html());
+        p.extend(self.patch_console());
         p
     }
 
-    fn start_job(&mut self, function: &str, args: &serde_json::Value) -> Result<(), String> {
+    fn start_job(&mut self, label: &str, cli: Vec<String>, echo: bool) -> Result<(), String> {
+        use std::io::BufRead;
         use std::process::{Command, Stdio};
-        if self.jobs.iter().any(|j| j.function == function) {
-            return Err(format!("`{function}` is already running"));
-        }
         // The CLI built beside this app (a test copy has both; so does a cargo build).
         let exe = std::env::current_exe()
             .map_err(|e| e.to_string())?
@@ -2788,71 +2884,294 @@ impl Session {
             .map(Path::to_path_buf)
             .or_else(|| self.roots.first().cloned())
             .ok_or("no Work Space folder")?;
-        let logs = std::env::temp_dir().join("patchwork-jobs");
-        std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
-        self.jobs_started += 1;
-        let out = logs.join(format!("{}-{}.json", std::process::id(), self.jobs_started));
-        let err = out.with_extension("log");
-        let file = |p: &Path| std::fs::File::create(p).map_err(|e| format!("{}: {e}", p.display()));
         let mut c = Command::new(&exe);
-        c.arg("call")
-            .arg(function)
-            .arg("--args")
-            .arg(args.to_string())
+        c.args(&cli)
             .current_dir(&dir)
             .stdin(Stdio::null())
-            .stdout(file(&out)?)
-            .stderr(file(&err)?);
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             c.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        let mut child = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        let (tx, lines) = std::sync::mpsc::channel();
+        let readers: [(bool, Option<Box<dyn std::io::Read + Send>>); 2] = [
+            (true, child.stdout.take().map(|o| Box::new(o) as _)),
+            (false, child.stderr.take().map(|e| Box::new(e) as _)),
+        ];
+        for (is_stdout, r) in readers {
+            let Some(r) = r else { continue };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(r)
+                    .split(b'\n')
+                    .map_while(Result::ok)
+                {
+                    let line = String::from_utf8_lossy(&line)
+                        .trim_end_matches('\r')
+                        .to_owned();
+                    if tx.send((is_stdout, line)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        self.jobs_started += 1;
         let key = format!("job-{}", self.jobs_started);
-        self.work.insert(key.clone(), format!("Running {function}"));
+        self.work.insert(key.clone(), format!("Running {label}"));
         self.jobs.push(Job {
             key,
-            function: function.to_owned(),
+            label: label.to_owned(),
             child,
-            out,
-            log: err,
+            lines,
+            ended: false,
+            stdout: String::new(),
+            echo,
         });
         Ok(())
     }
 
-    /// Finished background jobs: each leaves a notice with its result (the CLI envelope's
-    /// `message` on error). Polled with the ACF.
+    /// New output from background jobs into the console, and finished jobs: each leaves its
+    /// outcome there and as a notice (the CLI envelope's `message` on error). Notices set
+    /// elsewhere are recorded too. Polled with the ACF.
     pub fn poll_jobs(&mut self) -> Option<Patch> {
+        use pw_ui::console::Level;
         let mut done = vec![];
         for (i, j) in self.jobs.iter_mut().enumerate() {
-            if let Ok(Some(status)) = j.child.try_wait() {
-                done.push((i, status.success()));
+            loop {
+                match j.lines.try_recv() {
+                    Ok((true, line)) => {
+                        if j.stdout.len() + line.len() < MAX_JOB_STDOUT {
+                            j.stdout.push_str(&line);
+                            j.stdout.push('\n');
+                        }
+                        if j.echo {
+                            self.console.push(Level::Output, &j.label, &line);
+                        }
+                    }
+                    Ok((false, line)) => {
+                        self.console.push(Level::of_output(&line), &j.label, &line)
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        j.ended = true;
+                        break;
+                    }
+                }
+            }
+            if j.ended {
+                if let Ok(Some(status)) = j.child.try_wait() {
+                    done.push((i, status));
+                }
             }
         }
-        if done.is_empty() {
-            return None;
-        }
-        for (i, ok) in done.into_iter().rev() {
+        let finished = !done.is_empty();
+        for (i, status) in done.into_iter().rev() {
             let j = self.jobs.remove(i);
             self.work.remove(&j.key);
-            let envelope: Option<serde_json::Value> = std::fs::read_to_string(&j.out)
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok());
+            let envelope: Option<serde_json::Value> = serde_json::from_str(j.stdout.trim()).ok();
             let message = envelope
                 .as_ref()
                 .and_then(|e| e["data"]["message"].as_str())
                 .map(str::to_owned);
-            self.notice = Some(match (ok, message) {
-                (true, _) => format!("{} finished", j.function),
-                (false, Some(m)) => format!("{} failed: {m}", j.function),
-                (false, None) => format!("{} failed: see {}", j.function, j.log.display()),
-            });
+            let (level, line) = match (status.success(), message) {
+                (true, _) => (Level::Success, format!("{} finished", j.label)),
+                (false, Some(m)) => (Level::Error, format!("{} failed: {m}", j.label)),
+                (false, None) => (Level::Error, format!("{} failed ({status})", j.label)),
+            };
+            self.console.push(level, &j.label, &line);
+            self.notice = Some(line.clone());
+            self.logged_notice = Some(line);
         }
-        let mut p = self.patch_activity();
+        if self.notice != self.logged_notice {
+            if let Some(n) = &self.notice {
+                self.console.push(Level::Info, "notice", n);
+            }
+            self.logged_notice = self.notice.clone();
+        }
+        let mut p = self.patch_console();
+        if finished {
+            p.extend(self.patch_activity());
+            p.insert("status", self.status_html());
+        }
+        (!p.is_empty()).then_some(p)
+    }
+
+    /// What changed in the bottom panel: its tabs, the pane shown, new console rows.
+    pub fn patch_console(&mut self) -> Patch {
+        let mut p = Patch::new();
+        if let Some(c) = self.console.patch() {
+            p.insert("@console", c);
+            p.insert("bottom-tabs", self.bottom_tabs());
+            p.insert(
+                "@bottom",
+                match self.bottom {
+                    Bottom::Info => "info",
+                    Bottom::Console => "console",
+                }
+                .into(),
+            );
+        }
+        p
+    }
+
+    fn bottom_tabs(&self) -> String {
+        pw_ui::console::tabs(
+            self.bottom == Bottom::Console,
+            self.console.errors(),
+            !self.jobs.is_empty(),
+        )
+    }
+
+    /// Switch the bottom panel to Information or Console.
+    pub fn set_bottom(&mut self, tab: &str) -> Patch {
+        self.bottom = if tab == "console" {
+            Bottom::Console
+        } else {
+            Bottom::Info
+        };
+        let mut p = Patch::new();
+        p.insert("bottom-tabs", self.bottom_tabs());
+        p.insert(
+            "@bottom",
+            if self.bottom == Bottom::Console {
+                "console"
+            } else {
+                "info"
+            }
+            .into(),
+        );
+        p
+    }
+
+    /// The whole bottom panel (a page load).
+    pub fn patch_console_all(&mut self) -> Patch {
+        self.console.redraw();
+        let mut p = self.patch_console();
+        p.extend(self.set_bottom(if self.bottom == Bottom::Console {
+            "console"
+        } else {
+            "info"
+        }));
+        p
+    }
+
+    /// The Settings page (Nif Kit's preferences): the Work Space this copy opens and the recent
+    /// ones, its roots, and the plugin folders it loads. Saved in the copy's own data folder
+    /// (`pw_store::prefs`); a Work Space opens in a fresh window, plugin folders apply on restart.
+    fn settings_page(&self) -> String {
+        let prefs = pw_store::prefs::load();
+        let path = |p: &Path| format!("<code>{}</code>", esc(&p.to_string_lossy()));
+        let current = self.ws.file.as_deref().map_or(
+            "none: one folder as an implicit primary root".to_owned(),
+            path,
+        );
+        let recent: String = prefs
+            .recent
+            .iter()
+            .filter(|r| Some(r.as_path()) != self.ws.file.as_deref())
+            .map(|r| {
+                format!(
+                    r#"<li><button class="btn" {}>Open</button> {}{}</li>"#,
+                    cmd("switch_workspace", json!({ "path": r })),
+                    path(r),
+                    if r.exists() { "" } else { " · missing" }
+                )
+            })
+            .collect();
+        let roots: String = self
+            .ws
+            .roots
+            .iter()
+            .map(|r| {
+                format!(
+                    "<li><b>{}</b> · {:?}{}{} {}</li>",
+                    esc(&r.name),
+                    r.role,
+                    if r.read_only { " · read-only" } else { "" },
+                    if r.exists { "" } else { " · missing" },
+                    path(&r.path)
+                )
+            })
+            .collect();
+        let named = !prefs.plugin_dirs.is_empty();
+        let source = if std::env::var_os("PW_PLUGIN_DIRS").is_some_and(|d| !d.is_empty()) {
+            "from <code>PW_PLUGIN_DIRS</code>, which overrides these settings"
+        } else if named {
+            "the folders below, instead of discovery"
+        } else {
+            "discovered in the Work Space's primary roots"
+        };
+        let loaded: String = self
+            .plugin_dirs
+            .iter()
+            .map(|p| format!("<li>{}</li>", path(p)))
+            .collect();
+        let chosen: String = prefs
+            .plugin_dirs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                format!(
+                    r#"<li><button class="btn" {}>Remove</button> {}</li>"#,
+                    cmd("plugin_dir_remove", json!({ "index": i })),
+                    path(p)
+                )
+            })
+            .collect();
+        let pending = if prefs.plugin_dirs != self.plugin_dirs && named {
+            format!(
+                r#"<div class="panel-notice">Plugin folders changed: they load when PatchWork restarts. <button class="btn" {}>Restart</button></div>"#,
+                cmd("restart", json!({}))
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<div class="page"><h2>Settings</h2>
+<h3>Work Space · {name}</h3><p>Definition: {current}</p>
+<p><button class="btn" {open}>Open Work Space…</button> a <code>patchwork.workspace.acf</code> (opens in a new window, like a solution in an IDE)</p>
+{recent_block}<h4>Roots</h4><ul>{roots}</ul>
+<h3>Plugin folders</h3><p>Loaded: {source}.</p><ul>{loaded}</ul>
+<h4>Load these instead of discovering</h4><ul>{chosen}</ul>
+<p><button class="btn" {add}>Add folder…</button> <button class="btn" {discover}>Use discovery</button></p>{pending}
+<div class="panel-notice">Saved in {data}. Repositories, groups and build recipes are edited in the Work Space ACF.</div></div>"#,
+            name = esc(&self.ws.name),
+            open = cmd("open_workspace_dialog", json!({})),
+            recent_block = if recent.is_empty() {
+                String::new()
+            } else {
+                format!("<h4>Recent</h4><ul>{recent}</ul>")
+            },
+            add = cmd("plugin_dir_add", json!({})),
+            discover = cmd("plugin_dirs_discover", json!({})),
+            data = path(&pw_store::prefs::data_dir().join(pw_store::prefs::FILE)),
+        )
+    }
+
+    /// Change the plugin folders the preferences name (`None` clears them: discovery), and
+    /// show the Settings page again.
+    pub fn set_plugin_dirs(&mut self, f: impl FnOnce(&mut Vec<PathBuf>)) -> Patch {
+        let mut prefs = pw_store::prefs::load();
+        f(&mut prefs.plugin_dirs);
+        if let Err(e) = pw_store::prefs::save(&prefs) {
+            self.notice = Some(e);
+        }
+        let mut p = Patch::new();
+        p.insert("tab-page", self.tab_page());
         p.insert("status", self.status_html());
-        Some(p)
+        p
+    }
+
+    /// Whether a code tab holds unsaved changes (switching Work Space would lose them).
+    pub fn unsaved(&self) -> Option<&Path> {
+        self.code_tabs
+            .iter()
+            .find(|t| t.dirty)
+            .map(|t| t.path.as_path())
     }
 
     /// Block (or unblock) every direction into System `id`: no other System calls it in their
@@ -3726,12 +4045,7 @@ impl Session {
             MainTab::Workspace => String::new(),
             MainTab::Plugins => format!(r#"<div class="page"><h2>Plugins</h2>{}</div>"#, pw_ui::panels::plugins(&self.loaded)),
             MainTab::Scripts => r#"<div class="page"><h2>Scripts</h2><div class="panel-notice">PatchScript (Nif Script for ACF block trees) runs here once <code>pw-script</code> lands: actions from plugins, scoped to block types, against a candidate revision.</div></div>"#.into(),
-            MainTab::Settings => {
-                let dirs: String = self.plugin_dirs.iter().map(|p| format!("<li><code>{}</code></li>", esc(&p.to_string_lossy()))).collect();
-                let roots: String = self.ws.roots.iter().map(|r| format!("<li><b>{}</b> · {:?}{}{} <code>{}</code></li>", esc(&r.name), r.role, if r.read_only { " · read-only" } else { "" }, if r.exists { "" } else { " · missing" }, esc(&r.path.to_string_lossy()))).collect();
-                let file = self.ws.file.as_ref().map_or("none (one implicit primary root)".to_owned(), |f| format!("<code>{}</code>", esc(&f.to_string_lossy())));
-                format!(r#"<div class="page"><h2>Settings</h2><h3>Work Space · {}</h3><p>Definition: {file}</p><ul>{roots}</ul><h3>Plugin folders</h3><ul>{dirs}</ul><div class="panel-notice">Roots come from <code>patchwork.workspace.json</code> (reference roots from <code>references/manifest.json</code>); <code>patchwork workspace</code> prints the same. Editing them here is not built yet.</div></div>"#, esc(&self.ws.name))
-            }
+            MainTab::Settings => self.settings_page(),
         }
     }
 
@@ -4166,6 +4480,52 @@ mod tests {
     }
 
     #[test]
+    fn the_console_runs_patchwork_commands_and_shows_why_one_could_not_start() {
+        assert_eq!(
+            split_words(r#"patchwork call patchwork:launch --args '{"copy": "new"}'"#),
+            [
+                "patchwork",
+                "call",
+                "patchwork:launch",
+                "--args",
+                r#"{"copy": "new"}"#
+            ]
+        );
+        assert_eq!(split_words(r#"  a  "" b "#), ["a", "", "b"]);
+        let mut s = session();
+        assert!(s.console_run("   ").is_empty());
+        // A real command: its output streams in and its outcome closes it. (When no CLI is
+        // built beside the binary, the console says so instead.)
+        let p = s.console_run("patchwork functions");
+        assert_eq!(s.bottom, Bottom::Console);
+        assert_eq!(p["@bottom"], "console");
+        assert!(p["@console"].contains("$ patchwork functions"));
+        let mut shown = p["@console"].clone();
+        for _ in 0..1200 {
+            if s.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(p) = s.poll_jobs() {
+                shown.push_str(p.get("@console").map_or("", String::as_str));
+            }
+        }
+        assert!(s.jobs.is_empty(), "the job ended");
+        // Finished or failed (`functions` exits 1 while plugins wait for consent), its stdout
+        // (the envelope) shown; or no CLI at all.
+        if !shown.contains("is missing") {
+            assert!(
+                shown.contains("console finished") || shown.contains("console failed"),
+                "{shown}"
+            );
+            assert!(shown.contains("&quot;data&quot;"), "stdout shown: {shown}");
+        }
+        let p = s.console_run("clear");
+        assert!(p["@console"].contains("No output."));
+        assert!(s.console.is_empty() && s.poll_jobs().is_none());
+    }
+
+    #[test]
     fn a_binary_acf_opens_like_its_json_form() {
         let mut s = session();
         let root = s.roots[0].clone();
@@ -4255,6 +4615,16 @@ mod tests {
             m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
             "{m}"
         );
+        // Settings opens another Work Space and chooses the plugin folders.
+        s.tab = MainTab::Settings;
+        let page = s.tab_page();
+        for want in [
+            "open_workspace_dialog",
+            "plugin_dir_add",
+            "plugin_dirs_discover",
+        ] {
+            assert!(page.contains(want), "{want}: {page}");
+        }
         // A repository shows its ACFs; entering one opens it.
         s.enter("plugins");
         assert_eq!(ids(&s), ["plugins.architecture"]);
