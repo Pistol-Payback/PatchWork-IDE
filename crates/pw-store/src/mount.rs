@@ -314,7 +314,7 @@ impl Mount {
         };
         let (frozen, notes) = decoded
             .as_ref()
-            .map(|d| (d.frozen.clone(), d.notes.clone()))
+            .map(|d| (d.frozen.iter().cloned().collect(), d.notes.clone()))
             .unwrap_or_default();
         let mut m = Mount {
             path: path.to_path_buf(),
