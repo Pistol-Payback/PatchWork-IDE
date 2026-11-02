@@ -51,6 +51,13 @@ pub struct IslandEvidence {
     /// destination may lie outside it), as `session plan` reports them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unresolved: Vec<pw_isolate::code::Unresolved>,
+    /// Calls across the island's boundary that no declared Stitch's Endpoint names: the E1
+    /// facade withholds them (listed from the plan, before the build).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undeclared_calls: Vec<pw_isolate::code::CallCrossing>,
+    /// The language pack's limits touching the island's files or crates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pack_limits: Vec<String>,
 }
 
 /// The blocks an island stands for: its members and every Stitch crossing its boundary or
@@ -208,11 +215,14 @@ pub fn tests(
             };
             crates.push(ev);
         }
+        let code = pw_isolate::code::island_code(&ctx.membership, &isl.members);
         islands_out.push(IslandEvidence {
             roots: isl.roots.clone(),
             boundary,
             crates,
-            unresolved: pw_isolate::code::island_code(&ctx.membership, &isl.members).unresolved,
+            unresolved: code.unresolved,
+            undeclared_calls: code.undeclared_calls,
+            pack_limits: code.pack_limits,
         });
     }
     if islands_out.iter().all(|i| i.crates.is_empty()) {

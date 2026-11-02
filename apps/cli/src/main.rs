@@ -1059,6 +1059,7 @@ fn run(
                     "carved": m.carved,
                     "calls": m.calls.len(),
                     "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
+                    "endpointMissing": pw_isolate::code::endpoint_missing(&m),
                     "endpointUse": {
                         "called": m.endpoint_use.iter().filter(|u| u.status == "called").count(),
                         "unverified": m.endpoint_use.iter().filter(|u| u.status == "unverified").map(|u| &u.block).collect::<Vec<_>>(),
@@ -1067,6 +1068,12 @@ fn run(
                     "unresolved": {
                         "count": m.unresolved.iter().map(|u| u.count).sum::<usize>(),
                         "systems": m.unresolved,
+                    },
+                    "packLimits": {
+                        "unsupported": m.pack_limit_counts.0,
+                        "problems": m.pack_limit_counts.1,
+                        "unsupportedFirst": m.pack_unsupported,
+                        "problemsFirst": m.pack_problems,
                     },
                     "lost": m.lost,
                     "plannedSystems": m.planned_systems,

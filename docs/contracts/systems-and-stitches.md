@@ -105,6 +105,20 @@ architecture pack's fields with those roles.
   `use`. External Systems are roots (one, or several under an `External` group — the ACF's
   choice); E1 builds keep them real (E0).
 
+- **Calls outside a Stitch's Endpoints** (with a language pack): a Stitch between two Systems
+  declares the dependency, but a call is checked against the Stitch's **Endpoints**: a reference
+  to an item none of them names is reported as `endpointMissing` (rule id reserved:
+  `stitch.endpoint-missing`), never counted as "declared" through the Stitch alone. An E1 facade
+  withholds such functions, so an island lists the boundary *calls* among them as
+  `undeclaredCalls` before any build (types are re-exported by the facade and are not listed
+  there). It is reported, not yet a violation: on PatchWork itself 727 references across 43
+  System pairs (234 calls, 373 type references, 120 paths) go through a Stitch without an
+  Endpoint, so enforcing it is an owner decision with the Endpoints it needs.
+- **Pack limits** (with a language pack): what the pack reports it could not do (`unsupported`:
+  syntax errors, unreadable files, the walk cap, constructs it does not model) or failed at
+  (`problems`: e.g. `cargo metadata`) reaches `check` (`packLimits`) and every island whose files
+  or crates an entry names (`packLimits`), so a selector that binds to nothing because the pack
+  failed is not blamed on the ACF silently.
 - **Unresolved references** (with a language pack): a reference the pack cannot resolve (a
   method call whose receiver is unknown, a glob import, a macro-generated item) is kept as an
   **unknown at the System it starts in** (the System owning the calling function, or the file

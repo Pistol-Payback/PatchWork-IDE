@@ -25,6 +25,8 @@ pub const SOURCE_EXTENSIONS: &[&str] = &[
 ];
 /// Unresolved references kept as examples per System.
 const UNRESOLVED_SITES: usize = 5;
+/// Pack `unsupported` and `problems` entries kept (counts are kept in full).
+const PACK_LIMITS: usize = 100;
 /// Bytes read per file when resolving symbols or manifests.
 const MAX_READ: u64 = 1024 * 1024;
 
@@ -149,7 +151,7 @@ pub struct Carved {
 }
 
 /// A resolved reference from one System's function to another System's item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CallCrossing {
     /// The calling function's path, and the item it names (re-exports followed).
@@ -252,6 +254,14 @@ pub struct Membership {
     pub calls: Vec<CallCrossing>,
     /// References the pack could not resolve, per System they start in (with a pack).
     pub unresolved: Vec<Unresolved>,
+    /// What the pack says it could not do (`unsupported`: syntax errors, unreadable files, a walk
+    /// cap, constructs it does not model) and failed outright (`problems`: e.g. `cargo metadata`),
+    /// the first `PACK_LIMITS` of each. A selector that binds to nothing may be the pack's limit,
+    /// not the ACF's mistake.
+    pub pack_unsupported: Vec<String>,
+    pub pack_problems: Vec<String>,
+    /// How many of each there were in all (the lists above are cut).
+    pub pack_limit_counts: (usize, usize),
     /// Current bindings of item selectors (`selector:<system>:<selector>`) and Endpoint
     /// symbols (`symbol:<endpoint>`), to remember for the next snapshot.
     pub bindings: BTreeMap<String, Binding>,
@@ -683,6 +693,9 @@ pub fn membership(
     }
 
     if let Some(f) = facts {
+        m.pack_limit_counts = (f.unsupported.len(), f.problems.len());
+        m.pack_unsupported = f.unsupported.iter().take(PACK_LIMITS).cloned().collect();
+        m.pack_problems = f.problems.iter().take(PACK_LIMITS).cloned().collect();
         items(
             &mut m, acf, reg, f, &selectors, &owner_of, &declared, &channels, previous,
         );
@@ -1340,6 +1353,48 @@ pub fn repo_crossing_diagnostics(crossings: &[RepoCrossing]) -> Vec<Diagnostic> 
         .collect()
 }
 
+/// Calls between two Systems that a Stitch joins, to an item none of that Stitch's Endpoints
+/// names (`stitch.endpoint-missing`): the Stitch exists, but this call does not go through it, so
+/// an isolated (E1) build withholds the item. Grouped per (consumer, provider, Stitch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointMissing {
+    pub consumer: String,
+    pub provider: String,
+    pub stitches: Vec<String>,
+    pub count: usize,
+    /// Count per reference kind (`call`, `type`, `path`, `macro`).
+    pub kinds: BTreeMap<String, usize>,
+    /// The first few items reached: (item, file, line).
+    pub items: Vec<(String, String, u32)>,
+}
+
+pub fn endpoint_missing(m: &Membership) -> Vec<EndpointMissing> {
+    let mut groups: BTreeMap<(&str, &str), EndpointMissing> = BTreeMap::new();
+    for c in m
+        .calls
+        .iter()
+        .filter(|c| !c.declared_by.is_empty() && c.endpoint.is_none())
+    {
+        let g = groups
+            .entry((c.consumer.as_str(), c.provider.as_str()))
+            .or_insert_with(|| EndpointMissing {
+                consumer: c.consumer.clone(),
+                provider: c.provider.clone(),
+                stitches: c.declared_by.clone(),
+                count: 0,
+                kinds: BTreeMap::new(),
+                items: vec![],
+            });
+        g.count += 1;
+        *g.kinds.entry(c.kind.clone()).or_default() += 1;
+        if g.items.len() < UNRESOLVED_SITES {
+            g.items.push((c.to.clone(), c.file.clone(), c.line));
+        }
+    }
+    groups.into_values().collect()
+}
+
 /// Violations for `patchwork check`.
 pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     let d = |rule: &'static str, subject: &str, message: String| Diagnostic {
@@ -1689,6 +1744,13 @@ pub struct IslandCode {
     /// References inside the island the pack could not resolve: their destination may lie
     /// outside, so the island cannot be called closed while any remain. Unknowns, never hidden.
     pub unresolved: Vec<Unresolved>,
+    /// Calls crossing the island's boundary that no declared Stitch's Endpoint names (no Stitch
+    /// at all, or a Stitch whose Endpoints do not include the callee): an E1 facade withholds
+    /// those functions, so the isolated build refuses them. Listed before the build, not after.
+    pub undeclared_calls: Vec<CallCrossing>,
+    /// The pack's `unsupported` and `problems` entries naming one of the island's files or
+    /// crates: where its picture of the island is incomplete.
+    pub pack_limits: Vec<String>,
     /// External crossings with exactly one end in the island: dependencies of island code on
     /// packages outside it, or (for a selected external System) its users outside.
     pub externals: Vec<ExternalCrossing>,
@@ -1733,6 +1795,42 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
             .filter(|u| u.system.as_deref().is_some_and(|s| inside.contains(s)))
             .cloned()
             .collect(),
+        undeclared_calls: m
+            .calls
+            .iter()
+            .filter(|c| {
+                c.kind == "call"
+                    && (c.declared_by.is_empty() || c.endpoint.is_none())
+                    && inside.contains(c.consumer.as_str()) != inside.contains(c.provider.as_str())
+            })
+            .cloned()
+            .collect(),
+        pack_limits: {
+            let files: Vec<&str> = members
+                .iter()
+                .filter_map(|b| m.files.get(b))
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            let crates: Vec<&str> = m
+                .crates
+                .iter()
+                .filter(|c| inside.contains(c.owner.as_str()))
+                .map(|c| c.name.as_str())
+                .collect();
+            let names = |l: &&String| {
+                files
+                    .iter()
+                    .chain(&crates)
+                    .any(|x| l.starts_with(&format!("{x}:")) || l.contains(&format!("/{x}:")))
+            };
+            m.pack_unsupported
+                .iter()
+                .chain(&m.pack_problems)
+                .filter(names)
+                .cloned()
+                .collect()
+        },
         unmapped: members
             .iter()
             .filter(|b| {
@@ -1910,6 +2008,33 @@ mod tests {
             "covered by the Stitch, not one of its Endpoints"
         );
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+        // The Stitch exists but names no Endpoint for `b::secret`: listed, not "declared".
+        let missing = endpoint_missing(&m);
+        assert_eq!(missing.len(), 1, "{missing:#?}");
+        assert_eq!(
+            (missing[0].consumer.as_str(), missing[0].provider.as_str()),
+            ("sys.a", "sys.b")
+        );
+        assert_eq!(missing[0].stitches, ["stitch.a.b"]);
+        assert!(missing[0].items.iter().any(|(i, _, _)| i == "b::secret"));
+        assert!(!missing[0].items.iter().any(|(i, _, _)| i == "b::write"));
+        // On A's island, the call an E1 facade would withhold is listed before any build.
+        let code = island_code(&m, &["sys.a".to_owned()]);
+        let calls: Vec<&str> = code
+            .undeclared_calls
+            .iter()
+            .map(|c| c.to.as_str())
+            .collect();
+        assert_eq!(
+            calls,
+            ["b::secret"],
+            "only the call outside the Stitch's Endpoints"
+        );
+        let both = island_code(&m, &["sys.a".to_owned(), "sys.b".to_owned()]);
+        assert!(
+            both.undeclared_calls.is_empty(),
+            "inside the island, not on its boundary"
+        );
     }
 
     #[test]
@@ -2064,6 +2189,26 @@ mod tests {
             .unresolved
             .iter()
             .all(|u| u.system.as_deref() == Some("sys.b")));
+    }
+
+    #[test]
+    fn pack_limits_are_reported_and_reach_the_islands_they_touch() {
+        // A syntax error in `a`: the pack reports it as unsupported.
+        let fx = Fixture::with_a(
+            "limits",
+            "pub fn run() { b::write(1); }\npub fn broken( {\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        assert!(m.pack_limit_counts.0 >= 1, "{:#?}", m.pack_unsupported);
+        assert!(m
+            .pack_unsupported
+            .iter()
+            .any(|l| l.starts_with("crates/a/src/lib.rs:")));
+        let a = island_code(&m, &["sys.a".to_owned()]);
+        assert!(a.pack_limits.iter().any(|l| l.contains("syntax")), "{a:#?}");
+        let b = island_code(&m, &["sys.b".to_owned()]);
+        assert!(b.pack_limits.is_empty(), "{b:#?}");
     }
 
     #[test]

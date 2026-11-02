@@ -70,7 +70,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   plugins and renderer, references that open the other file, and reference conflicts as
   warnings (§14).
   ✅ C0 first slice: unresolved references are unknowns at the caller's System in `check`,
-  `session plan` and session runs; by-name method matches are `unverified`.
+  `session plan` and session runs; by-name method matches are `unverified`. ✅ C0 second slice:
+  calls a Stitch covers without an Endpoint are reported (`endpointMissing`), islands list the
+  boundary calls an E1 facade withholds (`undeclaredCalls`), and pack limits reach `check` and
+  islands (`packLimits`).
   Cross-plugin interactions by an accept whitelist, undeclared ones reported as conflicts (§13).
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
   model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are

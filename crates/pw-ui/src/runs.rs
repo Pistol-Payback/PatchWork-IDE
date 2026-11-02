@@ -585,6 +585,8 @@ mod tests {
                 note: String::new(),
             }],
             unresolved: vec![],
+            undeclared_calls: vec![],
+            pack_limits: vec![],
         }];
         s.proofs = vec![pw_run::proofs::ProofResult {
             contract: "contract.p".into(),

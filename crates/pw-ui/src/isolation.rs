@@ -163,6 +163,27 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             esc(&kinds.join(", ")),
         ));
     }
+    for c in &c.undeclared_calls {
+        let why = if c.declared_by.is_empty() {
+            "no Stitch".to_owned()
+        } else {
+            format!("not an Endpoint of {}", esc(&c.declared_by.join(", ")))
+        };
+        body.push_str(&format!(
+            r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">Withheld call: <code>{}</code> → <code>{}</code> ({} → <b>{}</b>), {why}</span></div>"#,
+            icon(Icon::Warning, 14),
+            esc(&c.from),
+            esc(&c.to),
+            esc(name(acf, &c.consumer)),
+            esc(name(acf, &c.provider)),
+        ));
+    }
+    for l in &c.pack_limits {
+        body.push_str(&format!(
+            r#"<div class="rel-row iso-unknown"><span class="end">Pack limit: {}</span></div>"#,
+            esc(l)
+        ));
+    }
     // External crossings, grouped by consumer and external System: a boundary an isolated
     // run cannot cut unless the dependency is stubbed.
     let mut groups: std::collections::BTreeMap<(&str, Option<&str>), Vec<&str>> =
@@ -378,6 +399,19 @@ mod tests {
                 kinds: [("method".to_owned(), 2)].into(),
                 sites: vec![],
             }],
+            undeclared_calls: vec![pw_isolate::code::CallCrossing {
+                from: "a::run".into(),
+                to: "b::secret".into(),
+                consumer: "a".into(),
+                provider: "b".into(),
+                file: "a.rs".into(),
+                line: 1,
+                kind: "call".into(),
+                declared_by: vec!["s".into()],
+                endpoint: None,
+                stitch: None,
+            }],
+            pack_limits: vec!["a.rs: syntax errors; items around them may be missing".into()],
             externals: vec![pw_isolate::code::ExternalCrossing {
                 consumer: "a".into(),
                 from_crate: "pw-a".into(),
@@ -404,6 +438,10 @@ mod tests {
             html.contains("Unresolved in <b>A</b>: 2 references (2 method); destination unknown"),
             "unresolved references are the island's unknowns"
         );
+        assert!(html.contains(
+            "Withheld call: <code>a::run</code> → <code>b::secret</code> (A → <b>B</b>), not an Endpoint of s"
+        ));
+        assert!(html.contains("Pack limit: a.rs: syntax errors"));
         assert!(html.contains(">B → A<"), "consumer → provider");
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
         // Each boundary row carries its policy; the default is pass.
