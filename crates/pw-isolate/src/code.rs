@@ -214,6 +214,71 @@ pub struct PackLimit {
     pub text: String,
 }
 
+/// Crates (path identifiers) the pack indexed completely: it has items for them, no pack limit
+/// touches them (and none is inventory-wide), none of their `use` imports went unresolved (a glob
+/// or unfollowed re-export can bring items in), and they define no `macro_rules!` (which can
+/// generate items). Only in such a crate is a missing item evidence that it is gone.
+fn complete_crates(
+    m: &Membership,
+    f: &pw_index::Facts,
+    crate_owner: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    if m.pack_limits
+        .iter()
+        .any(|l| l.scope == LimitScope::Inventory)
+    {
+        return BTreeSet::new();
+    }
+    let mut files_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut macros: BTreeSet<&str> = BTreeSet::new();
+    for e in &f.entities {
+        files_of
+            .entry(e.krate.as_str())
+            .or_default()
+            .insert(e.file.as_str());
+        if e.kind == "macro" {
+            macros.insert(e.krate.as_str());
+        }
+    }
+    let crate_of_file = |file: &str| {
+        files_of
+            .iter()
+            .find(|(_, fs)| fs.contains(file))
+            .map(|(k, _)| *k)
+    };
+    let mut incomplete: BTreeSet<&str> = macros;
+    for r in f
+        .references
+        .iter()
+        .filter(|r| r.resolved.is_none() && r.kind == "use")
+    {
+        if let Some(k) = crate_of_file(&r.file) {
+            incomplete.insert(k);
+        }
+    }
+    for l in &m.pack_limits {
+        match &l.scope {
+            LimitScope::Crate(c) => {
+                let ident = c.replace('-', "_");
+                if let Some(k) = files_of.keys().find(|k| **k == ident) {
+                    incomplete.insert(k);
+                }
+            }
+            LimitScope::File(file) => {
+                if let Some(k) = crate_of_file(file) {
+                    incomplete.insert(k);
+                }
+            }
+            LimitScope::Inventory => {}
+        }
+    }
+    crate_owner
+        .keys()
+        .filter(|k| files_of.contains_key(k.as_str()) && !incomplete.contains(k.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// Scope a pack limit's text: `<file>: …` (root-relative or absolute) or `<crate>: …`, else the
 /// whole inventory.
 fn limit_scope(text: &str, files: &BTreeSet<&str>, crates: &BTreeSet<&str>) -> LimitScope {
@@ -228,6 +293,30 @@ fn limit_scope(text: &str, files: &BTreeSet<&str>, crates: &BTreeSet<&str>) -> L
         return LimitScope::Crate(head);
     }
     LimitScope::Inventory
+}
+
+/// A reference whose path resolves into a crate of the Work Space but names no item there
+/// (a call to a deleted function, a stale path). `broken` when the target crate was indexed
+/// completely (no pack limits on it, no unfollowed `use`, no `macro_rules!` that could generate
+/// the item): there is evidence the item is gone. Otherwise `unknown`, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Dangling {
+    /// The System the reference starts in (`None`: inventory scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// The calling function, or the file for references outside functions.
+    pub caller: String,
+    pub target: String,
+    /// The System owning the target's crate, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_system: Option<String>,
+    pub file: String,
+    pub line: u32,
+    pub kind: String,
+    /// `broken` or `unknown`.
+    pub status: String,
+    pub reason: String,
 }
 
 /// Whether an Endpoint a Stitch references is used by code on the Stitch's other side (rule
@@ -295,6 +384,16 @@ pub struct Membership {
     pub calls: Vec<CallCrossing>,
     /// References the pack could not resolve, per System they start in (with a pack).
     pub unresolved: Vec<Unresolved>,
+    /// References into a Work Space crate that name no item there (with a pack).
+    pub dangling: Vec<Dangling>,
+    /// Resolved references whose caller or target lies in a file no System owns, per System they
+    /// start in (`None`: the caller's file is unowned too): counted, since the island boundary
+    /// cannot be drawn through them.
+    pub unattributed: Vec<Unresolved>,
+    /// References to members the pack does not index (enum variants, trait items, associated
+    /// constants: a path whose parent is a type): resolved to their type, not crossings of their
+    /// own. Counted so nothing is dropped without a number.
+    pub member_refs: usize,
     /// What the pack says it could not do (`unsupported`: syntax errors, unreadable files, a walk
     /// cap, constructs it does not model) and failed outright (`problems`: e.g. `cargo metadata`),
     /// the first `PACK_LIMITS` of each. A selector that binds to nothing may be the pack's limit,
@@ -1001,15 +1100,90 @@ fn items(
     };
     let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut contained: BTreeSet<(String, String)> = BTreeSet::new();
+    // Crates of the Work Space (by their path identifier) and their owners; which of them the
+    // pack indexed completely, so a missing item there is evidence, not a gap.
+    let crate_owner: BTreeMap<String, String> = m
+        .crates
+        .iter()
+        .map(|c| (c.name.replace('-', "_"), c.owner.clone()))
+        .collect();
+    let complete = complete_crates(m, f, &crate_owner);
+    let mut unattributed: BTreeMap<Option<String>, Unresolved> = BTreeMap::new();
+    let mut dangling = Vec::new();
+    let mut member_refs = 0;
     for r in &f.references {
-        let (Some(from), Some(to)) = (&r.from, &r.resolved) else {
+        let Some(to) = &r.resolved else { continue };
+        // A reference outside any function (`use`, `impl b::Trait for T`, module scope) starts
+        // at its file, owned by the file's System.
+        let from = r.from.clone().unwrap_or_else(|| r.file.clone());
+        let a = match &r.from {
+            Some(x) => m.entity_owner.get(x).cloned(),
+            None => owner_of.get(r.file.as_str()).map(|o| (*o).to_owned()),
+        };
+        let Some(target) = f.entity(to) else {
+            let head = to.split("::").next().unwrap_or("");
+            if !crate_owner.contains_key(head) {
+                continue; // `std`, `core`, `alloc` or a dependency: an external (see `externals`)
+            }
+            // `use a_crate;` and `use m::{self}` name a crate or module, not a missing item.
+            let to = to.strip_suffix("::self").unwrap_or(to);
+            if to == head || f.entity(to).is_some_and(|e| e.kind == "mod") {
+                continue;
+            }
+            let (parent, _) = to.rsplit_once("::").unwrap_or((to, ""));
+            let parent_entity = f.entity(parent);
+            if parent_entity.is_some_and(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "struct" | "enum" | "union" | "trait" | "type" | "impl"
+                )
+            }) {
+                member_refs += 1;
+                continue;
+            }
+            let module_indexed = parent == head || parent_entity.is_some_and(|e| e.kind == "mod");
+            let (status, reason) = if !module_indexed {
+                (
+                    "unknown",
+                    "its module is not indexed (a re-exported or generated module)",
+                )
+            } else if complete.contains(head) {
+                (
+                    "broken",
+                    "no such item in a module the pack indexed completely",
+                )
+            } else {
+                ("unknown", "no such item, but the pack did not index this crate completely (limits, unfollowed `use`, or `macro_rules!`)")
+            };
+            dangling.push(Dangling {
+                system: a,
+                caller: from,
+                target: to.to_owned(),
+                target_system: crate_owner.get(head).cloned(),
+                file: r.file.clone(),
+                line: r.line,
+                kind: r.kind.clone(),
+                status: status.into(),
+                reason: reason.into(),
+            });
             continue;
         };
-        let Some(target) = f.entity(to) else { continue };
-        let (Some(a), Some(b)) = (m.entity_owner.get(from), m.entity_owner.get(&target.path))
-        else {
+        let b = m.entity_owner.get(&target.path).cloned();
+        let (Some(a), Some(b)) = (a.clone(), b) else {
+            let u = unattributed.entry(a.clone()).or_insert_with(|| Unresolved {
+                system: a,
+                count: 0,
+                kinds: BTreeMap::new(),
+                sites: vec![],
+            });
+            u.count += 1;
+            *u.kinds.entry(r.kind.clone()).or_default() += 1;
+            if u.sites.len() < UNRESOLVED_SITES {
+                u.sites.push((r.file.clone(), r.line, r.text.clone()));
+            }
             continue;
         };
+        let (a, b) = (&a, &b);
         if a == b {
             continue;
         }
@@ -1050,7 +1224,7 @@ fn items(
             .unwrap_or_default();
         seen.insert((from.clone(), target.path.clone()), m.calls.len());
         m.calls.push(CallCrossing {
-            from: from.clone(),
+            from,
             to: target.path.clone(),
             consumer: a.clone(),
             provider: b.clone(),
@@ -1063,6 +1237,10 @@ fn items(
             stitch,
         });
     }
+
+    m.dangling = dangling;
+    m.unattributed = unattributed.into_values().collect();
+    m.member_refs = member_refs;
 
     // Unresolved references: unknowns at the System they start in.
     let mut unresolved: BTreeMap<Option<String>, Unresolved> = BTreeMap::new();
@@ -1690,11 +1868,23 @@ pub fn baseline_write(
         .map(|t| serde_json::from_str(&t))
         .transpose()
         .map_err(|e| format!("the existing baseline is invalid: {e}"))?;
-    let next = current_baseline(m);
+    let mut next = current_baseline(m);
     let old: BTreeSet<&EndpointFinding> = existing
         .as_ref()
         .map(|b| b.findings.iter().collect())
         .unwrap_or_default();
+    // Entries the pack may not have seen (a scoped limit touches their Systems) are carried
+    // forward, as reading suppresses them: a syntax error in one crate never shrinks the
+    // baseline for calls it merely hid.
+    let limited = limited_systems(m);
+    let carried: Vec<EndpointFinding> = old
+        .iter()
+        .filter(|f| !next.findings.contains(f))
+        .filter(|f| limited.contains(&f.consumer) || limited.contains(&f.provider))
+        .map(|f| (*f).clone())
+        .collect();
+    next.findings.extend(carried);
+    next.findings.sort();
     let new: BTreeSet<&EndpointFinding> = next.findings.iter().collect();
     let added: Vec<EndpointFinding> = new.difference(&old).map(|f| (*f).clone()).collect();
     let removed: Vec<EndpointFinding> = old.difference(&new).map(|f| (*f).clone()).collect();
@@ -1842,6 +2032,20 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             SymbolStatus::Unclaimed => out.push(d("endpoint.symbol-resolves", &s.block, format!("`{}` names a crate its external owner does not claim in `packages`", s.symbol))),
             _ => {}
         }
+    }
+    for x in m.dangling.iter().filter(|x| x.status == "broken") {
+        out.push(d(
+            "code.dangling",
+            x.system.as_deref().unwrap_or("inventory"),
+            format!(
+                "`{}` refers to `{}` ({}:{}), which no longer exists in {} (indexed completely)",
+                x.caller,
+                x.target,
+                x.file,
+                x.line,
+                x.target_system.as_deref().unwrap_or("its crate")
+            ),
+        ));
     }
     for u in m.endpoint_use.iter().filter(|u| u.status == "uncalled") {
         out.push(d(
@@ -2076,6 +2280,11 @@ pub struct IslandCode {
     /// The pack's limits on the island: those scoped to its files or crates, and every
     /// inventory-wide one (which leaves the island's coverage incomplete).
     pub pack_limits: Vec<PackLimit>,
+    /// References from the island's code into a Work Space crate that name no item there:
+    /// `broken` (evidence the item is gone) or `unknown`.
+    pub dangling: Vec<Dangling>,
+    /// Resolved references from the island whose target lies in a file no System owns.
+    pub unattributed: Vec<Unresolved>,
     /// External crossings with exactly one end in the island: dependencies of island code on
     /// packages outside it, or (for a selected external System) its users outside.
     pub externals: Vec<ExternalCrossing>,
@@ -2116,6 +2325,18 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
             .collect(),
         unresolved: m
             .unresolved
+            .iter()
+            .filter(|u| u.system.as_deref().is_some_and(|s| inside.contains(s)))
+            .cloned()
+            .collect(),
+        dangling: m
+            .dangling
+            .iter()
+            .filter(|x| x.system.as_deref().is_some_and(|s| inside.contains(s)))
+            .cloned()
+            .collect(),
+        unattributed: m
+            .unattributed
             .iter()
             .filter(|u| u.system.as_deref().is_some_and(|s| inside.contains(s)))
             .cloned()
@@ -2339,7 +2560,10 @@ mod tests {
             secret.endpoint.is_none() && secret.declared_by == ["stitch.a.b"],
             "covered by the Stitch, not one of its Endpoints"
         );
-        assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+        // `a`'s `drive(s: b::S)` names a type this `b` does not define: the one violation is that
+        // broken reference, found because `b` was indexed completely.
+        let rules: Vec<_> = diagnostics(&m).into_iter().map(|d| d.rule).collect();
+        assert_eq!(rules, ["code.dangling"], "{:#?}", diagnostics(&m));
         // The Stitch exists but names no Endpoint for `b::secret`: listed, not "declared".
         let missing = endpoint_missing(&m);
         assert_eq!(missing.len(), 1, "{missing:#?}");
@@ -2688,10 +2912,15 @@ mod tests {
         assert!(grow.contains("a::run → b::secret"), "{grow}");
         let (b, added, removed) = baseline_write(&m, &acf, true).unwrap();
         assert_eq!((b.findings.len(), added.len(), removed.len()), (1, 1, 0));
+        // Under a limit scoped to the consumer's file, the entry the pack did not see is
+        // carried forward, not dropped.
+        std::fs::write(&path, serde_json::to_string(&current_baseline(&m)).unwrap()).unwrap();
+        let (b, _, removed) = baseline_write(&scoped, &acf, false).unwrap();
+        assert!(removed.is_empty() && b.findings.len() == 1, "{b:#?}");
         let (_, added, removed) = baseline_write(&fewer, &acf, false).unwrap();
         assert_eq!(
             (added.len(), removed.len()),
-            (0, 0),
+            (0, 1),
             "shrinking needs no permission"
         );
 
@@ -2730,6 +2959,77 @@ mod tests {
         for island in [vec!["sys.a".to_owned()], vec!["sys.b".to_owned()]] {
             assert_eq!(island_code(&m, &island).pack_limits.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_call_to_a_deleted_function_is_broken_only_where_the_crate_was_indexed_completely() {
+        // `b::gone` does not exist; `b` defines no macro and has no pack limits.
+        let fx = Fixture::with_a(
+            "dangling",
+            "pub fn run() { b::write(1); b::gone(); std::mem::drop(1); }\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        let gone: Vec<&Dangling> = m
+            .dangling
+            .iter()
+            .filter(|x| x.target == "b::gone")
+            .collect();
+        assert_eq!(gone.len(), 1, "{:#?}", m.dangling);
+        assert_eq!(gone[0].status, "broken");
+        assert_eq!(gone[0].system.as_deref(), Some("sys.a"));
+        assert_eq!(gone[0].target_system.as_deref(), Some("sys.b"));
+        assert!(
+            !m.dangling.iter().any(|x| x.target.starts_with("std::")),
+            "std is an external, never dangling"
+        );
+        assert!(diagnostics(&m)
+            .iter()
+            .any(|d| d.rule == "code.dangling" && d.subject == "sys.a"));
+        assert_eq!(island_code(&m, &["sys.a".to_owned()]).dangling.len(), 1);
+        assert!(island_code(&m, &["sys.b".to_owned()]).dangling.is_empty());
+
+        // The same call into a crate with `macro_rules!` (it could generate `gone`): unknown.
+        let fx = Fixture::with_a(
+            "dangling-macro",
+            "pub fn run() { b::write(1); b::gone(); }\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\nmacro_rules! mk { () => { pub fn made() {} } }\nmk!();\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        let gone = m.dangling.iter().find(|x| x.target == "b::gone").unwrap();
+        assert_eq!(gone.status, "unknown", "{gone:#?}");
+        assert!(!diagnostics(&m).iter().any(|d| d.rule == "code.dangling"));
+    }
+
+    #[test]
+    fn references_outside_functions_and_from_unowned_files_are_kept() {
+        // `use b::write;` at module scope is a crossing from the file; `extra.rs` is reached by
+        // the module walk but no System owns it, so its call is counted as unattributed.
+        let fx = Fixture::with_a(
+            "outside",
+            "use b::write;\nmod extra;\npub fn run() { write(1); }\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        std::fs::write(
+            fx.dir.join("crates/a/src/extra.rs"),
+            "pub fn x() { b::secret(); }\n",
+        )
+        .unwrap();
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        assert!(
+            m.calls.iter().any(|c| c.from == "crates/a/src/lib.rs"
+                && c.to == "b::write"
+                && c.kind == "use"
+                && c.consumer == "sys.a"),
+            "{:#?}",
+            m.calls
+        );
+        let n: usize = m.unattributed.iter().map(|u| u.count).sum();
+        assert!(n >= 1, "{:#?}", m.unattributed);
+        assert!(m
+            .unattributed
+            .iter()
+            .any(|u| u.sites.iter().any(|(f, _, _)| f == "crates/a/src/extra.rs")));
     }
 
     #[test]

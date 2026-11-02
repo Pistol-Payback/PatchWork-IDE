@@ -24,7 +24,7 @@ Step 'cargo test' { cargo test --locked }
 $target = if (-not $env:CARGO_TARGET_DIR) { Join-Path $root 'target' } elseif ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR)) }
 $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
-Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check }
+Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check --require-pack }
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
 Step 'binary ACF round trip' { cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/patchwork.acf architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins | Out-Null }
 # Every plugin loads; the only reports allowed are about native code, which never runs here.

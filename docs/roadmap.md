@@ -77,8 +77,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   against a shrink-only identity baseline beside the ACF (PatchWork: 241 calls to 108 functions);
   islands distinguish undeclared outbound references from outside callers; pack limits carry a
   file, crate or inventory scope. The baseline is gated on the pack's facts and limits (a pack
-  that saw less never turns it stale), and writing it cannot grow it silently. Next in C0: dangling calls (a resolved path with no item) as broken or
-  unknown. Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
+  that saw less never turns it stale), and writing it cannot grow it silently. ✅ Dangling
+  references (broken only in a crate indexed completely), references outside functions and into
+  unowned files kept, and `check --require-pack` in the gate. Next in C0: selectors binding several items, unresolvable `pub use`,
+  owners in island closure, unclaimed Systems, Runs writing bindings, the envelope schema.
+  Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).
   Cross-plugin interactions by an accept whitelist, undeclared ones reported as conflicts (§13).

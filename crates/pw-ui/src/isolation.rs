@@ -187,6 +187,23 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             ));
         }
     }
+    for x in &c.dangling {
+        body.push_str(&format!(
+            r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">{}: <code>{}</code> → <code>{}</code> ({})</span></div>"#,
+            icon(Icon::Warning, 14),
+            if x.status == "broken" { "Broken reference" } else { "Dangling (unknown)" },
+            esc(&x.caller),
+            esc(&x.target),
+            esc(&x.reason),
+        ));
+    }
+    for u in &c.unattributed {
+        body.push_str(&format!(
+            r#"<div class="rel-row iso-unknown"><span class="end">{} reference{} into files no System owns</span></div>"#,
+            u.count,
+            if u.count == 1 { "" } else { "s" },
+        ));
+    }
     for l in &c.pack_limits {
         let scope = match &l.scope {
             pw_isolate::code::LimitScope::Inventory => " (whole inventory)",
@@ -427,6 +444,18 @@ mod tests {
                 endpoint: None,
                 stitch: None,
             }],
+            dangling: vec![pw_isolate::code::Dangling {
+                system: Some("a".into()),
+                caller: "a::run".into(),
+                target: "b::gone".into(),
+                target_system: Some("b".into()),
+                file: "a.rs".into(),
+                line: 2,
+                kind: "call".into(),
+                status: "broken".into(),
+                reason: "no such item".into(),
+            }],
+            unattributed: vec![],
             pack_limits: vec![pw_isolate::code::PackLimit {
                 scope: pw_isolate::code::LimitScope::File("a.rs".into()),
                 problem: false,
@@ -462,6 +491,9 @@ mod tests {
             "Undeclared outbound call: <code>a::run</code> → <code>b::secret</code> (A → <b>B</b>), not an Endpoint of s"
         ));
         assert!(html.contains("Pack limit: a.rs: syntax errors"));
+        assert!(html.contains(
+            "Broken reference: <code>a::run</code> → <code>b::gone</code> (no such item)"
+        ));
         assert!(html.contains(">B → A<"), "consumer → provider");
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
         // Each boundary row carries its policy; the default is pass.

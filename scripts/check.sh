@@ -18,7 +18,7 @@ step "cargo test";      cargo test --locked
 case "${CARGO_TARGET_DIR:-}" in /*) target="$CARGO_TARGET_DIR" ;; "") target="$PWD/target" ;; *) target="$PWD/$CARGO_TARGET_DIR" ;; esac
 export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
-step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check
+step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
 step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/patchwork.acf architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
 # Every plugin loads; the only reports allowed are about native code, which never runs here.

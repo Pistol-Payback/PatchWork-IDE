@@ -588,6 +588,8 @@ mod tests {
             undeclared_outbound: vec![],
             outside_callers: vec![],
             pack_limits: vec![],
+            dangling: vec![],
+            unattributed: vec![],
         }];
         s.proofs = vec![pw_run::proofs::ProofResult {
             contract: "contract.p".into(),

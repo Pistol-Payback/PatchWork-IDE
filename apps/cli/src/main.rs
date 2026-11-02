@@ -183,6 +183,10 @@ enum Command {
         write_baseline: bool,
         #[arg(long, requires = "write_baseline")]
         allow_new: bool,
+        /// Fail (`baseline.skipped`) when the language pack produced no facts, so Endpoint
+        /// enforcement cannot silently stop on a machine without the pack (the gate uses it).
+        #[arg(long)]
+        require_pack: bool,
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
@@ -1001,6 +1005,7 @@ fn run(
             path,
             write_baseline,
             allow_new,
+            require_pack,
         } => {
             let file: ConceptFile = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
@@ -1083,6 +1088,15 @@ fn run(
                 }
                 let report = pw_isolate::code::baseline_report(&m, &path);
                 violations.extend(report.diagnostics.iter().cloned());
+                if require_pack {
+                    if let Some(why) = report.skipped {
+                        violations.push(Diagnostic {
+                            rule: "baseline.skipped",
+                            subject: path.display().to_string(),
+                            message: format!("--require-pack: {why}"),
+                        });
+                    }
+                }
                 Some(json!({
                     "analysis": m.analysis,
                     "pack": m.pack,
@@ -1092,6 +1106,16 @@ fn run(
                     "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
                     "endpointMissing": pw_isolate::code::endpoint_missing(&m),
                     "endpointFindings": pw_isolate::code::endpoint_findings(&m).len(),
+                    "dangling": {
+                        "broken": m.dangling.iter().filter(|d| d.status == "broken").count(),
+                        "unknown": m.dangling.iter().filter(|d| d.status == "unknown").count(),
+                        "first": m.dangling.iter().take(50).collect::<Vec<_>>(),
+                    },
+                    "unattributed": {
+                        "count": m.unattributed.iter().map(|u| u.count).sum::<usize>(),
+                        "systems": m.unattributed,
+                    },
+                    "memberRefs": m.member_refs,
                     "baseline": report,
                     "baselineWritten": written,
                     "endpointUse": {

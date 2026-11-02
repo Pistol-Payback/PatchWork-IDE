@@ -61,6 +61,12 @@ pub struct IslandEvidence {
     /// The language pack's limits touching the island's files or crates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pack_limits: Vec<pw_isolate::code::PackLimit>,
+    /// References from the island into Work Space crates that name no item (broken or unknown).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dangling: Vec<pw_isolate::code::Dangling>,
+    /// References from the island whose target lies in a file no System owns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unattributed: Vec<pw_isolate::code::Unresolved>,
 }
 
 /// The blocks an island stands for: its members and every Stitch crossing its boundary or
@@ -227,6 +233,8 @@ pub fn tests(
             undeclared_outbound: code.undeclared_outbound,
             outside_callers: code.outside_callers,
             pack_limits: code.pack_limits,
+            dangling: code.dangling,
+            unattributed: code.unattributed,
         });
     }
     if islands_out.iter().all(|i| i.crates.is_empty()) {

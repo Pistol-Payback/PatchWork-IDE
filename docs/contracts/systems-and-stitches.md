@@ -124,9 +124,12 @@ architecture pack's fields with those roles.
   pack's facts it is not compared at all (`baseline.skipped` in the report: no calls are known),
   and while the pack reports problems or inventory-wide limits, entries it no longer finds are
   suppressed (`staleSuppressed`), not stale; an entry whose consumer or provider a scoped limit
-  touches is suppressed too. **Writing it** (`check --write-baseline`) is refused under the same
-  conditions (it would drop what the pack merely missed) and refused when it would add findings
-  to an existing baseline unless `--allow-new`; it reports what it added and removed. PatchWork's
+  touches is suppressed too. **Writing it** (`check --write-baseline`) is refused without facts or
+  under pack problems or inventory-wide limits (it would drop what the pack merely missed),
+  **carries forward** entries a scoped limit suppresses, and is refused when it would add findings
+  to an existing baseline unless `--allow-new`; it reports what it added and removed. With
+  `--require-pack` (the gate uses it) a skipped baseline is a violation (`baseline.skipped`), so
+  Endpoint enforcement cannot silently stop on a machine without the pack. PatchWork's
   own baseline holds 239 calls to distinct functions across 34 System pairs; each is reviewed by
   target (some deserve an Endpoint, others should call through an existing one). A baselined call
   still appears in island planning and evidence.
@@ -142,6 +145,21 @@ architecture pack's fields with those roles.
   the islands holding that file or crate; an inventory-wide one reaches every island, whose
   coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
   blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.
+- **Dangling references** (with a language pack): a reference whose path resolves into a crate
+  of the Work Space but names no item there (`code.dangling` when **broken**). Paths into `std`,
+  `core`, `alloc` or a dependency are externals, never dangling; a path naming a crate or a module
+  (`use a_crate;`, `use m::{self}`) is not dangling; a path whose parent is a type (an enum
+  variant, a trait item, an associated constant: members the pack does not index) is counted as a
+  member reference (`memberRefs`), not dangling. **Broken** only when the target crate was indexed
+  completely: no pack limit touches it (and none is inventory-wide), none of its `use` imports
+  went unresolved, and it defines no `macro_rules!`; otherwise **unknown**, with the reason. A
+  path through a module the pack did not index is unknown too. Islands and session runs carry the
+  dangling references starting in them.
+- **References outside functions and from unowned files** (with a language pack): a resolved
+  reference outside any function (`use b::x;`, `impl b::Trait for T`, module scope) is a crossing
+  from its **file**, owned by the file's System; a resolved reference whose caller or target lies
+  in a file no System owns is counted as **unattributed** (per System it starts in, or the
+  inventory), never dropped.
 - **Unresolved references** (with a language pack): a reference the pack cannot resolve (a
   method call whose receiver is unknown, a glob import, a macro-generated item) is kept as an
   **unknown at the System it starts in** (the System owning the calling function, or the file
