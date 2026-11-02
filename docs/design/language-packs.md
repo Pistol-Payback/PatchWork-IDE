@@ -246,20 +246,34 @@ islanding pack claims the **common laws**; a pack may add its own. It verifies t
 checker it chooses: `law/LAWS.bend` + `law/PROOF.bend` (Bend 2), or a `lake` project in `law/`
 (Lean 4).
 
+**Pack laws** (the pack proves them; it knows units and references, not Systems):
+
 | Law | Statement (over every layout the model admits) |
 |---|---|
 | **Total classification** | every input is either *in the model* (mapped) or *classified unsupported* with a reason; nothing is silently dropped (the property Fable found broken today: unresolved references vanish) |
-| **Unique ownership** | every mapped unit is owned by exactly one block, or reported unowned |
-| **Crossing completeness** | every reference from a unit owned by one System to a unit owned by another is a crossing or an unknown, never neither |
+| **Reference completeness** | every reference between units is resolved or classified unknown, never neither |
 | **Closure** | `closure(selection, config)` is a fixed point of `resolve`: every reference from inside it resolves inside it, to a declared external package, or to a recorded unknown |
-| **Self-contained clone** | the files and items `closure` names, copied with the externals it declares, are everything the build plan reads: the plan never reaches outside the clone |
-| **Exclusion soundness** | an exclusion is emitted only with the evidence and coverage its property needs (§8) |
-| **Binding policy** | a name-following selector binds to what has the name; an entity-following one binds to the same entity or reports *lost* / *ambiguous* (patchscript-acf-runtime §11) |
+| **Exclusion soundness** | an exclusion is emitted only with the evidence and coverage its property needs (§8); only at tiers whose model expresses dependence (types, dispatch); a syntax-tier model classifies unresolved calls as unknown instead |
 | **Determinism** | the same inputs give the same mapping |
+| **Declared gaps** | the pack lists what its model leaves out (macros, build scripts, generated code, …) |
+
+**Host laws** (PatchWork proves them in Lean, `proofs/`, from the pack's answers): **unique
+ownership** (every mapped unit owned by exactly one block, or reported unowned:
+`system.paths-partition`), **binding policy** (name- or entity-following selectors: the binder in
+`pw-isolate`; patchscript-acf-runtime §11), **crossing completeness over Systems** (given
+reference completeness, every reference between units of different Systems is a crossing or an
+unknown).
+
+**Observed, not proven:** **self-contained clone** (the build reads nothing outside the clone and
+the allowed outside set: the pinned toolchain and the read-only package cache). It depends on
+build scripts, the environment and `include!`, which no model contains, so it is checked by gate 3
+under a filesystem-restricted sandbox.
 
 "For all code layouts" therefore means: **for every layout the model admits, and every other
-layout is detected and reported** (total classification). A pack widens its model over time; it
-never claims a layout its model does not cover.
+layout is detected and reported** (total classification). That is necessary, not sufficient (a
+pack could classify everything unsupported), so the Fidelity gate publishes the share of units
+mapped against unsupported per corpus. A pack widens its model over time; it never claims a layout
+its model does not cover.
 
 ### What a proof does and does not establish
 
@@ -282,10 +296,14 @@ evidence is honest):
 |---|---|
 | **Law** | the pack's proof of the common laws and its own passes in its chosen checker (Bend 2 with `--verdict`, its proven kernel; or Lean's `lake build`); the record names the checker and version |
 | **Fidelity** | the pack's qualification fixtures (§8 first fixture; Rust's `QUALIFICATION.md` rows) and a corpus of real repositories: no counterexample; every unsupported layout reported |
-| **Clone, build, test** | for every System (and code-bearing block) of the corpus: clone with its closure into a fresh repository, build it offline in its isolate, run its tests; it builds, the tests run, and the build read nothing outside the clone |
+| **Clone, build, test** | for every System (and code-bearing block) of the corpus: clone with its closure into a fresh repository, build it offline in its isolate under a filesystem-restricted sandbox, run its tests; it builds, the tests run, and the build read nothing outside the clone and the allowed outside set. Qualification runs the clone machinery itself, unreleased, so the gate is not circular |
 
-A pack that passes the Law gate but not the others is a *mapping* pack, not an islanding one;
-the IDE offers Clone only for packs that pass all three, and says why otherwise.
+A pack that passes all three offers a **qualified Clone** (enforcement and exclusions claimed). Any
+other pack is a *mapping* pack and offers an **advisory clone** (ADR 0018 decision 4: unknowns
+listed at E0, no enforcement claimed, labeled as such).
+
+**Rust first:** Lean, at crate granularity. Gate 2 needs an independent oracle, the semantic tier,
+so it is scheduled with that tier; until then Rust offers advisory clones.
 
 ### Clone with all dependencies
 
@@ -321,7 +339,5 @@ pack, is checked in the pack's repository, and describes one language. Decided i
 
 ### Open questions
 
-- Whether the first Rust Law proves the free-function and method paths only (today's E1 facades)
-  or waits for the semantic tier.
 - How a pack's qualification status (Law, Fidelity, Clone/build/test) is recorded: in its
   manifest, signed by the gate run, and shown in Settings → Plugins.

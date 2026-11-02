@@ -197,6 +197,8 @@ working unchanged.
    selection calls. For each, the plan proposes **copy** (bring it into the clone) or
    **reference** (keep calling the origin across a cross-root Stitch, as the plugins repository
    references `pw-host`). Default: reference, unless the dependency is private to the selection.
+   *(Proposed in ADR 0020: the click-to-clone default becomes copy-in of the whole closure;
+   reference stays a choice.)*
 3. Inbound callers stay behind; they are listed so the user knows what will *not* see the
    clone's changes until a merge.
 4. The cut per file: whole file, or items carved by selectors through the language pack's cut

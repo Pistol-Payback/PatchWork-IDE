@@ -73,8 +73,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
   model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are
   each language pack's answer (`analyze-boundary`, `verify-boundary`:
-  [language-packs §8](design/language-packs.md)); a pack islands only once its Law is
-  proven (in Bend 2 or Lean, its choice) and it passes fidelity and clone/build/test qualification (§9, [ADR 0020](decisions/0020-pack-laws.md), proposed).
+  [language-packs §8](design/language-packs.md)); a pack offers a qualified Clone only once its Law is
+  proven (in Bend 2 or Lean, its choice) and it passes fidelity and clone/build/test qualification
+  (§9, [ADR 0020](decisions/0020-pack-laws.md), proposed); otherwise its clones are advisory. Rust
+  first: Lean, crate granularity, gate 2 with the semantic tier.
 - Native packages (analyzers, evidence sources, graph renderers).
 
 ## Phase 5 — Desktop UI

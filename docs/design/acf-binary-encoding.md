@@ -100,7 +100,9 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
     exact).
   - **On disk, indexed** (Nif Kit's `NiString` / NifSkope's header string table: blocks hold
     indices into the header's table). While a file is mounted the table only grows; it is
-    **compacted at save**, when the generic codec knows every string slot from the descriptors
+    **compacted at save** *(amended, proposed: save is not compaction; compaction runs only within a
+    measured budget or into a new generation: [patchscript-acf-runtime §5](patchscript-acf-runtime.md))*,
+    when the generic codec knows every string slot from the descriptors
     and can remap them exhaustively, except the slots frozen records pin.
 - **Type table:** `localType:u64le` (plugin index << 32 | permanent type number),
   `qualifiedNameStr`, `descriptorEncodingVersion`, the **effective descriptor** bytes and their
@@ -143,7 +145,8 @@ opaque future extension pins the whole index space it could use (Nif Kit's rule)
   authorizes a save or a merge.
 - **Editable mount (`AcfSession`, Nif Kit's `DocumentSession`):** fidelity re-encode and graph
   checks on promotion; mutations staged, validated (block model, mounts) and admitted atomically
-  with revisions; stale revisions refused. Deleting a block renumbers wire indices and rewrites
+  with revisions; stale revisions refused. *(Amended, proposed: delete keeps stable slots and drops its per-delete link scan;
+  [patchscript-acf-runtime §5](patchscript-acf-runtime.md), S4a.)* Deleting a block renumbers wire indices and rewrites
   this file's links; handles and keys do not change.
 - **Save:** a save token binds the prepared bytes, the captured revision and the disk baseline;
   writers to the destination are coordinated, the baseline verified, the file replaced

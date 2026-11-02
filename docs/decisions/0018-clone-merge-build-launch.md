@@ -49,7 +49,10 @@ Modfolio's Source system exists.
    built-in plugin (`patchwork`, ADR 0017), so the Work Space loads before any plugin is found;
    `patchwork.workspace.json` keeps loading as an older form. Each root's own architecture
    ACFs stay where they are; the Work Space ACF places and links them.
-4. **Clone = a fork narrowed to a selection.** Cloning selected Systems creates a new primary
+4. **Clone = a fork narrowed to a selection.** *(Default amended by ADR 0020, proposed: the
+   click-to-clone default copies the closure in; a pack not qualified by ADR 0020's three gates
+   offers this decision's clone as an **advisory** clone, unknowns listed at E0.)* Cloning
+   selected Systems creates a new primary
    root with its **own, independent history** holding only the selection's bytes (whole files,
    and items cut by the language pack), plus a provenance record: origin root, origin change
    (JJ change id and commit), and the exact-byte identity of every file and item it took. Each

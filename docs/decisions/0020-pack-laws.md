@@ -37,13 +37,21 @@ checker the pack chooses, plus qualification against the real toolchain.
    functions over it (`map`, `resolve`, `closure`, `plan`). The **common-law signature** is
    tool-neutral and lives with PatchWork's pack protocol, so the host can read which laws a pack
    claims and which it proved, whatever the checker.
-2. **Common laws every islanding pack claims**, plus any it adds: **total classification**
-   (every input is mapped or reported unsupported with a reason; nothing is silently dropped),
-   **unique ownership**, **crossing completeness** (a reference between Systems is a crossing or
-   an unknown), **closure** (a fixed point of `resolve`), **self-contained clone** (the build
-   plan reads nothing outside the clone), **exclusion soundness** (language-packs §8), **binding
-   policy** (name- or entity-following), **determinism**. "Every code layout" means every layout
-   the model admits; every other layout is detected and reported.
+2. **Pack laws and host laws are split** (Fable's second pass). A pack knows units and
+   references, not Systems, so it proves only what it can know; the host proves what it computes
+   from the pack's answers, in PatchWork's Lean proofs where the System graph already lives.
+   - **Pack laws** (every islanding pack): **total classification** (every input is mapped or
+     reported unsupported with a reason; nothing silently dropped), **reference completeness**
+     (every reference between units is resolved or classified unknown), **closure** (a fixed
+     point of `resolve`), **determinism**, and its **declared model gaps**. **Exclusion soundness**
+     (language-packs §8) is a pack law only at tiers whose model expresses dependence (types,
+     dispatch); a syntax-tier model treats every unresolved call as unknown instead.
+   - **Host laws** (Lean, `proofs/`): **unique ownership** (the partition of claims,
+     `system.paths-partition`), **binding policy** (the selector binder in `pw-isolate`), and
+     **crossing completeness over Systems** (given reference completeness from the pack).
+   "Every code layout" honestly means the classifier is **total**: necessary, not sufficient, since
+   a pack could classify everything unsupported. The Fidelity gate therefore publishes, per corpus,
+   the share of units mapped against unsupported, so a Law's usefulness is visible.
 3. **The pack chooses how to verify its Law.** Accepted checkers: **Bend 2** (`law/LAWS.bend`,
    `law/PROOF.bend`, checked with `--verdict`) and **Lean 4** (a `lake` project in `law/`). The
    qualification record names the checker and its version. Another checker can be accepted by a
@@ -56,11 +64,16 @@ checker the pack chooses, plus qualification against the real toolchain.
       counterexample against the real toolchain, and every unsupported layout in them is
       reported. Qualification is by falsification.
    3. **Clone, build, test:** for every System and code-bearing block of the corpus, a clone with
-      its closure builds offline in its isolate, its tests run, and the build read nothing outside
-      the clone.
-   A pack that passes only some gates is a **mapping pack**: it maps and traces, and the IDE says
-   what it lacks. **Clone is offered only for blocks whose code every involved pack qualifies for
-   all three.**
+      its closure builds offline in its isolate under a **filesystem-restricted sandbox** (E4),
+      its tests run, and the build read nothing outside the clone **and the allowed outside set**:
+      the pinned toolchain and the read-only package cache holding the pinned external
+      dependencies, nothing else. "Self-contained clone" is this **observed** property, not a
+      law: whether a build reads outside depends on build scripts, the environment and
+      `include!`, which no language model contains. Qualification runs the clone machinery
+      itself, unreleased, so the gate is not circular.
+   A pack that passes all three offers a **qualified Clone**: enforcement and exclusions are
+   claimed. Any other pack is a **mapping pack** and offers an **advisory clone**, as ADR 0018
+   decision 4 already allows: unknowns listed at E0, no enforcement claimed, labeled as such.
 5. **The proof is about the model; the gaps are named.** A Law proves the pack's model and
    functions in the checker's semantics. Model fidelity (does the model match the real toolchain:
    macros, build scripts, generated code, conditional compilation) is closed only by the Fidelity
@@ -68,7 +81,8 @@ checker the pack chooses, plus qualification against the real toolchain.
    compiles to C or JavaScript; Lean compiles too), or by differential tests of the pack's native
    mapper against the proven functions on the fixture corpus, as PatchWork's Rust mirrors its Lean
    models. The Law never stands in for the Fidelity gate.
-6. **Click-to-clone copies the closure in** (amends ADR 0018 decision 4's default): the clone holds
+6. **Click-to-clone copies the closure in** (amends ADR 0018 decision 4's default and
+   clone-merge-build §4.1 step 2, "Default: reference"): the clone holds
    the selection and everything its closure names, other Systems' code included; external packages
    stay pinned dependencies at the versions the origin resolved; outbound Stitches keep their
    pass / stub / block policies in the isolate; inbound callers stay behind and are covered by the
@@ -84,14 +98,25 @@ checker the pack chooses, plus qualification against the real toolchain.
 
 ## Consequences
 
-- The pack protocol (`schemas/language-pack.schema.json`) gains the common-law signature and the
-  qualification record (checker, version, gates passed, pack bytes); `analyze-boundary` /
-  `verify-boundary` (language-packs §8) are the operations the Law is about.
-- The Rust pack is a mapping pack until its Law and gates pass; Clone stays unavailable for it
-  meanwhile. Its first Law covers the paths E1 enforces today (free functions, the method
-  bypass reported, the callback kept as an entry point, the feature-gated case).
+- The pack protocol gains a schema file (`schemas/language-pack.schema.json`, which does not
+  exist yet) with the common-law signature and the qualification record (checker, version, gates
+  passed, pack bytes); `analyze-boundary` / `verify-boundary` (language-packs §8) are the
+  operations the Law is about.
+- **Rust first: Lean, at crate granularity.** Gate 1 in Lean over a syntax-tier model is feasible
+  with the repository's toolchain and skills. Gate 2 needs an independent oracle, which is the
+  semantic tier (rust-analyzer / SCIP), so it is scheduled with that tier; gate 3 at crate
+  granularity is close to what `patchwork island` does today; item granularity stays unsupported
+  (`packs/rust/QUALIFICATION.md`). Until then the Rust pack is a mapping pack with advisory clones.
+- **One capability vocabulary.** The protocol's capabilities map onto the operations:
+
+  | Operation (patchscript-acf-runtime §11) | Protocol capabilities (language-packs §3, §8) | Law functions |
+  |---|---|---|
+  | map | `syntax`, `symbols` | `map` |
+  | resolve | `symbols`, `flow`, `analyze-boundary` | `resolve`, `closure` |
+  | reproduce | `build-island` | `plan` |
+  | isolate | `interpose`, `harness`, `verify-boundary` | (observed, gate 3) |
 - The known gaps in the built code system (patchscript-acf-runtime §11, phase C0) are exactly the
-  total-classification and crossing-completeness laws failing; C0 fixes them in Rust first, and
+  total-classification and reference-completeness laws failing (and the host's crossing completeness with them); C0 fixes them in Rust first, and
   the Law then keeps them fixed.
 - Choosing Bend 2: a Linux (or WSL) CI step with a pinned version; its checker is young and its
   parser and translation are unproven, so the recorded version matters; its model works over
@@ -102,8 +127,6 @@ checker the pack chooses, plus qualification against the real toolchain.
 
 ## Open questions
 
-1. Whether the first Rust Law waits for the semantic tier, or proves today's syntax tier with
-   method calls classified unsupported.
-2. The size and makeup of the Fidelity corpus per language, and who maintains it.
-3. How qualification is signed (by the gate run, against the pack's exact bytes) and when it
+1. The size and makeup of the Fidelity corpus per language, and who maintains it.
+2. How qualification is signed (by the gate run, against the pack's exact bytes) and when it
    expires (a new checker, compiler or pack version).
