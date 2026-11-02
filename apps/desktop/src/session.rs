@@ -128,6 +128,12 @@ pub fn primary_files(ws: &Workspace) -> (Vec<pw_store::search::FileRef>, bool) {
 
 /// Map `acf` onto the primary root's files with `facts` (or a fresh cut when `None`), and save
 /// the bindings. Free of session state so the watcher can run it outside the session lock.
+/// A path's file name, for labels.
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
 pub fn map_code(
     ws: &Workspace,
     reg: &pw_core::registry::Registry,
@@ -274,6 +280,9 @@ pub struct Session {
     pub text_view: Option<Box<dyn pw_render::RenderPlugin>>,
     /// Problems render plugins reported (`RenderCore::report`), newest last, bounded.
     pub view_problems: Vec<Diagnostic>,
+    /// The Endpoint baseline's notes for the open ACF (not compared, staleness suppressed):
+    /// warnings, so a skipped baseline is visible, not only its violations.
+    pub baseline_notes: Vec<Diagnostic>,
     /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
     pushing: bool,
     pub loaded: Loaded,
@@ -531,6 +540,7 @@ impl Session {
             text_view: host.render_plugin("text@1"),
             graph_view: None,
             view_problems: Vec::new(),
+            baseline_notes: Vec::new(),
             pushing: false,
             host,
             loaded,
@@ -1147,9 +1157,12 @@ impl Session {
             message,
         }));
         self.membership = self.code_membership(&acf);
+        self.baseline_notes.clear();
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
-            problems.extend(pw_isolate::code::baseline_diagnostics(m, path));
+            let r = pw_isolate::code::baseline_report(m, path);
+            problems.extend(r.diagnostics.iter().cloned());
+            self.baseline_notes = pw_isolate::code::baseline_notes(&r, &name);
         }
         let (admissions, best) = self.loaded.admissions(&acf);
         let of_view = view.and_then(|v| {
@@ -1586,12 +1599,16 @@ impl Session {
     fn adopt(&mut self, acf: ConceptFile) {
         let membership = self.code_membership_with(&acf, true);
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
+        let mut notes = Vec::new();
         if let Some(m) = &membership {
             problems.extend(pw_isolate::code::diagnostics(m));
             if let Some(d) = &self.doc {
-                problems.extend(pw_isolate::code::baseline_diagnostics(m, &d.path));
+                let r = pw_isolate::code::baseline_report(m, &d.path);
+                problems.extend(r.diagnostics.iter().cloned());
+                notes = pw_isolate::code::baseline_notes(&r, &file_name(&d.path));
             }
         }
+        self.baseline_notes = notes;
         let Some(d) = self.doc.as_mut() else { return };
         let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id);
         d.selection.retain(|id| exists(id));
@@ -1649,7 +1666,9 @@ impl Session {
         if let (Some(m), Some(d)) = (&membership, self.doc.as_mut()) {
             let mut problems = d.acf.validate_mounted(&self.loaded.registry, &mounts);
             problems.extend(pw_isolate::code::diagnostics(m));
-            problems.extend(pw_isolate::code::baseline_diagnostics(m, &d.path));
+            let r = pw_isolate::code::baseline_report(m, &d.path);
+            problems.extend(r.diagnostics.iter().cloned());
+            self.baseline_notes = pw_isolate::code::baseline_notes(&r, &file_name(&d.path));
             d.problems = problems;
         }
         if membership.is_some() {
@@ -4426,6 +4445,11 @@ impl Session {
                 .partition(|p| p.rule.starts_with("acf.") || p.rule.starts_with("block."));
             out.push(("acf", format!("Active ACF · {file}"), acf));
             out.push(("code", format!("Code mapping · {file}"), code));
+            out.push((
+                "baseline",
+                format!("Endpoint baseline · {file}"),
+                self.baseline_notes.clone(),
+            ));
         }
         out
     }
@@ -5385,7 +5409,8 @@ mod tests {
         s.select("sys.patchwork");
         assert!(
             s.details_html().contains("Errors · 1"),
-            "parents show their subtree"
+            "parents show their subtree: {:#?}",
+            s.doc.as_ref().map(|d| &d.problems)
         );
         s.select("sys.ui");
         assert!(!s.details_html().contains("Errors"), "no evidence, no tab");

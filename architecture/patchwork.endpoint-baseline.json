@@ -908,13 +908,6 @@
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::adopt",
       "provider": "sys.isolate",
-      "target": "pw_isolate::code::baseline_diagnostics",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::adopt",
-      "provider": "sys.isolate",
       "target": "pw_isolate::code::diagnostics",
       "kind": "call"
     },
@@ -1126,13 +1119,6 @@
       "caller": "patchwork_desktop::session::Session::load_session",
       "provider": "sys.run",
       "target": "pw_run::Suite::parse",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::open_in",
-      "provider": "sys.isolate",
-      "target": "pw_isolate::code::baseline_diagnostics",
       "kind": "call"
     },
     {
@@ -1581,13 +1567,6 @@
       "caller": "pw_ui::isolation::crossing_rows",
       "provider": "sys.isolate",
       "target": "pw_isolate::code::is_external_system",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui.activity",
-      "caller": "patchwork_desktop::session::Session::adopt_code",
-      "provider": "sys.isolate",
-      "target": "pw_isolate::code::baseline_diagnostics",
       "kind": "call"
     },
     {

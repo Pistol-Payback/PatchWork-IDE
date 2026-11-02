@@ -145,6 +145,14 @@ architecture pack's fields with those roles.
   the islands holding that file or crate; an inventory-wide one reaches every island, whose
   coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
   blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.
+- **Ambiguous identities** (with a language pack): an item selector that binds to several items
+  (`glob#helper` matching every `helper` in its files) carves all of them but remembers only the
+  first as its binding, so it is reported (`multiBound`: System, selector, count, first items) to
+  be narrowed when one item is meant; a qualified path the pack gives to several items (two
+  `impl` blocks of one type defining the same method) is reported (`duplicatePaths`), since
+  references, bindings and baseline targets cannot tell them apart. A re-export whose target the
+  pack could not resolve names nothing (`pw_index::Facts::entity` returns none), never its own
+  `use` line, so a path through it is unresolved or dangling, not a crossing to the `use`.
 - **Dangling references** (with a language pack): a reference whose path resolves into a crate
   of the Work Space but names no item there (`code.dangling` when **broken**). Paths into `std`,
   `core`, `alloc` or a dependency are externals, never dangling; a path naming a crate or a module

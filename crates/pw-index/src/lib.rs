@@ -101,13 +101,16 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// The entity a qualified path names, following re-exports (bounded).
+    /// The entity a qualified path names, following re-exports (bounded). A re-export whose
+    /// target the pack could not resolve names nothing it knows (`None`), never its own `use`
+    /// line: callers report such a path as unresolved instead of binding to the re-export.
     pub fn entity(&self, path: &str) -> Option<&Entity> {
         let mut p = path.to_owned();
         for _ in 0..8 {
             let e = self.entities.iter().find(|e| e.path == p)?;
             match (&e.kind[..], &e.target) {
                 ("reexport", Some(t)) => p = t.clone(),
+                ("reexport", None) => return None,
                 _ => return Some(e),
             }
         }
@@ -484,6 +487,43 @@ pub fn rust_build(root: &Path, files: &[String], plan: Value) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unresolvable_reexport_names_nothing_never_its_use_line() {
+        let e = |path: &str, kind: &str, target: Option<&str>| Entity {
+            file: "b/src/lib.rs".into(),
+            krate: "b".into(),
+            path: path.into(),
+            name: path.rsplit("::").next().unwrap().into(),
+            kind: kind.into(),
+            span: Span {
+                start_line: 1,
+                end_line: 1,
+                start_byte: 0,
+                end_byte: 0,
+            },
+            fingerprint: String::new(),
+            signature: None,
+            public: true,
+            target: target.map(Into::into),
+        };
+        let facts = Facts {
+            entities: vec![
+                e("b::real", "fn", None),
+                e("b::alias", "reexport", Some("b::real")),
+                e("b::lost", "reexport", None),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            facts.entity("b::alias").map(|x| x.path.as_str()),
+            Some("b::real")
+        );
+        assert!(
+            facts.entity("b::lost").is_none(),
+            "an unresolvable `pub use` is unresolved, not the `use` line"
+        );
+    }
 
     #[test]
     fn facts_follow_reexports_and_carry_the_pack_tier() {

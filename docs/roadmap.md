@@ -79,8 +79,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   file, crate or inventory scope. The baseline is gated on the pack's facts and limits (a pack
   that saw less never turns it stale), and writing it cannot grow it silently. ✅ Dangling
   references (broken only in a crate indexed completely), references outside functions and into
-  unowned files kept, and `check --require-pack` in the gate. Next in C0: selectors binding several items, unresolvable `pub use`,
-  owners in island closure, unclaimed Systems, Runs writing bindings, the envelope schema.
+  unowned files kept, and `check --require-pack` in the gate. ✅ Selectors binding several items and shared paths reported, unresolvable
+  `pub use` unresolved, the baseline's notes in the desktop's Warnings. Next in C0: owners in
+  island closure, unclaimed Systems, Runs writing bindings, the envelope schema.
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).

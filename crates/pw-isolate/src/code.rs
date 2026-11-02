@@ -295,6 +295,31 @@ fn limit_scope(text: &str, files: &BTreeSet<&str>, crates: &BTreeSet<&str>) -> L
     LimitScope::Inventory
 }
 
+/// An item selector that binds to several items (`glob#helper` matching every `helper` in its
+/// files): all of them are carved, but only the first is remembered as its binding, so a rename
+/// of the others goes unnoticed. Reported so the selector can be narrowed (`Type::method`, a
+/// qualified `rust:` path) when one item is meant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiBound {
+    pub system: String,
+    pub selector: String,
+    pub count: usize,
+    /// The first few items it binds.
+    pub items: Vec<String>,
+}
+
+/// One qualified path the pack gives to several items (same-named methods in several `impl`
+/// blocks of one type, items behind `#[cfg]`): references to it, bindings and baseline targets
+/// cannot tell them apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatePath {
+    pub path: String,
+    /// (file, line) of each item.
+    pub sites: Vec<(String, u32)>,
+}
+
 /// A reference whose path resolves into a crate of the Work Space but names no item there
 /// (a call to a deleted function, a stale path). `broken` when the target crate was indexed
 /// completely (no pack limits on it, no unfollowed `use`, no `macro_rules!` that could generate
@@ -408,6 +433,10 @@ pub struct Membership {
     pub lost: Vec<Lost>,
     /// Item selectors that bind to nothing: (System, selector).
     pub unbound: Vec<(String, String)>,
+    /// Item selectors that bind to several items (with a pack).
+    pub multi_bound: Vec<MultiBound>,
+    /// Qualified paths the pack gives to several items (with a pack).
+    pub duplicate_paths: Vec<DuplicatePath>,
     /// Per Stitch and resolved Endpoint, whether the other side's code uses it (with a pack).
     pub endpoint_use: Vec<EndpointUse>,
     /// Item path → owning System (with a pack).
@@ -973,8 +1002,27 @@ fn items(
         }
     };
 
+    // Paths the pack gives to more than one item (`impl` blocks are named by their type and
+    // trait, so two of them may share a path too).
+    let mut by_path: BTreeMap<&str, Vec<(String, u32)>> = BTreeMap::new();
+    for e in &f.entities {
+        by_path
+            .entry(e.path.as_str())
+            .or_default()
+            .push((e.file.clone(), e.span.start_line));
+    }
+    m.duplicate_paths = by_path
+        .into_iter()
+        .filter(|(_, sites)| sites.len() > 1)
+        .map(|(path, sites)| DuplicatePath {
+            path: path.to_owned(),
+            sites,
+        })
+        .collect();
+
     // Entity ownership: the file's owner, unless an item selector claims it (most specific wins).
     let mut bound: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut bound_items: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for e in &f.entities {
         let file_owner = owner_of.get(e.file.as_str()).map(|o| (*o).to_owned());
         let mut best: Vec<(usize, &str, &str)> = Vec::new();
@@ -984,6 +1032,12 @@ fn items(
                 *bound
                     .entry(((*system).to_owned(), raw.clone()))
                     .or_default() += 1;
+                let items = bound_items
+                    .entry(((*system).to_owned(), raw.clone()))
+                    .or_default();
+                if items.len() < UNRESOLVED_SITES {
+                    items.push(e.path.clone());
+                }
                 m.bindings
                     .entry(format!("selector:{system}:{raw}"))
                     .or_insert_with(|| bind(e));
@@ -1026,6 +1080,19 @@ fn items(
             lose(m, format!("selector:{system}:{raw}"));
         }
     }
+    m.multi_bound = bound
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|((system, selector), n)| MultiBound {
+            system: system.clone(),
+            selector: selector.clone(),
+            count: *n,
+            items: bound_items
+                .get(&(system.clone(), selector.clone()))
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect();
 
     // Endpoint symbols: the exact item, re-exports followed, owned within the provider's
     // subtree.
@@ -1844,6 +1911,33 @@ pub fn baseline_report(m: &Membership, acf_path: &Path) -> BaselineReport {
         });
     }
     report
+}
+
+/// The report's notes for a person, as warnings (never violations): that the baseline was not
+/// compared, or that entries were not reported stale because the pack may have seen less.
+pub fn baseline_notes(r: &BaselineReport, file: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if let Some(why) = r.skipped {
+        out.push(Diagnostic {
+            rule: "baseline.skipped",
+            subject: file.to_owned(),
+            message: why.to_owned(),
+        });
+    }
+    if r.stale_suppressed > 0 {
+        out.push(Diagnostic {
+            rule: "baseline.suppressed",
+            subject: file.to_owned(),
+            message: format!(
+                "{} entr{} not reported stale: {}",
+                r.stale_suppressed,
+                if r.stale_suppressed == 1 { "y" } else { "ies" },
+                r.suppressed_because
+                    .unwrap_or("the pack may have seen less")
+            ),
+        });
+    }
+    out
 }
 
 /// The diagnostics of [`baseline_report`].
@@ -3030,6 +3124,40 @@ mod tests {
             .unattributed
             .iter()
             .any(|u| u.sites.iter().any(|(f, _, _)| f == "crates/a/src/extra.rs")));
+    }
+
+    #[test]
+    fn a_selector_binding_several_items_and_a_shared_path_are_reported() {
+        // `helper` exists twice in B's file; the selector carves both into A.
+        let fx = Fixture::new(
+            "multi",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub fn helper() {}\npub mod inner { pub fn helper() {} }\npub struct S;\nimpl S { pub fn go(&self) {} }\nimpl S { pub fn go(&self, _x: u8) {} }\n",
+        );
+        let mut acf = Fixture::acf(None);
+        acf.blocks
+            .iter_mut()
+            .find(|b| b.id == "sys.a")
+            .unwrap()
+            .fields
+            .get_mut("paths")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("crates/b/src/lib.rs#helper"));
+        let m = fx.membership(&acf, &BTreeMap::new());
+        let mb = m
+            .multi_bound
+            .iter()
+            .find(|x| x.selector == "crates/b/src/lib.rs#helper")
+            .unwrap_or_else(|| panic!("{:#?}", m.multi_bound));
+        assert_eq!((mb.system.as_str(), mb.count), ("sys.a", 2));
+        // Two `impl S` blocks define `go`: one path, two items.
+        let dup = m
+            .duplicate_paths
+            .iter()
+            .find(|d| d.path == "b::S::go")
+            .unwrap_or_else(|| panic!("{:#?}", m.duplicate_paths));
+        assert_eq!(dup.sites.len(), 2);
     }
 
     #[test]

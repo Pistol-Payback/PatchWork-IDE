@@ -1116,6 +1116,11 @@ fn run(
                         "systems": m.unattributed,
                     },
                     "memberRefs": m.member_refs,
+                    "multiBound": m.multi_bound,
+                    "duplicatePaths": {
+                        "count": m.duplicate_paths.len(),
+                        "first": m.duplicate_paths.iter().take(50).collect::<Vec<_>>(),
+                    },
                     "baseline": report,
                     "baselineWritten": written,
                     "endpointUse": {
