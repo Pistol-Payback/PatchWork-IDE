@@ -4745,11 +4745,36 @@ mod tests {
         s.set_settings_section("general");
         assert!(s.tab_page().contains("Autosave backups"));
         s.set_settings_section("scripts");
-        let page = s.tab_page();
-        assert!(page.contains("patchwork:rebuild"), "{page}");
-        s.script_select("patchwork:rebuild");
-        let page = s.tab_page();
-        assert!(page.contains("Writes") && page.contains("repos"), "{page}");
+        assert!(s.tab_page().contains("Open the Scripts tab"));
+        // The Scripts tab has its own lanes: the browser and Batch Configuration, with the
+        // shared editor lent to it.
+        let p = s.set_tab(MainTab::Scripts);
+        assert_eq!(p["@tab"], "scripts");
+        for want in ["Recommended Scripts", "All Scripts", "Uncategorized"] {
+            assert!(
+                p["script-browser"].contains(want),
+                "{want}: {}",
+                p["script-browser"]
+            );
+        }
+        assert!(p["script-form"].contains("No script chosen"));
+        // With the plugins repository's core pack: a script with an HTML form configures.
+        if s.ensure_scripts_has("patchwork-core:replace-name-prefix") {
+            let p = s.script_select("patchwork-core:replace-name-prefix");
+            assert!(
+                p["script-form"].contains("Replace name prefix"),
+                "{}",
+                p["script-form"]
+            );
+            assert!(
+                p["script-form"].contains("data-pw-input"),
+                "the form is bound"
+            );
+            assert!(p["@editor"].contains("script:patchwork-core:replace-name-prefix"));
+        }
+        // Leaving gives the editor back to the code tabs.
+        let p = s.set_tab(MainTab::Workspace);
+        assert!(p["@editor"].contains("hide"), "{p:?}");
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
         let stitches = root.join("architecture/workspace.acf");

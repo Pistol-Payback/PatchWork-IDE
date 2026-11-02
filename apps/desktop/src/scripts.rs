@@ -168,6 +168,13 @@ impl Session {
         self.ensure_scripts();
     }
 
+    /// Whether the catalogue holds script `id` (loading it first).
+    #[cfg(test)]
+    pub fn ensure_scripts_has(&mut self, id: &str) -> bool {
+        self.ensure_scripts();
+        self.action(id).is_some()
+    }
+
     fn action(&self, id: &str) -> Option<&Action> {
         self.settings.scripts.scripts.as_ref()?.catalogue.get(id)
     }
