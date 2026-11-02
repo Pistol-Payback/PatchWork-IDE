@@ -226,6 +226,10 @@ crate like the others):
 
 ## 6. PatchScript over ACF (master-registry phase 4)
 
+Refined (proposed, 2026-11-02) by [patchscript-acf-runtime](patchscript-acf-runtime.md): the IDE
+delivers the document, values are read through trait-style accessors, and §2's in-memory model
+becomes traits-style storage.
+
 Port Nif Script (scopes `Block`, `File`, `Run`, `Configure`, `Function`; `walk`; typed get/set;
 private-candidate writes). An invocation captures its selection, file, revision, mounted read
 revisions and allowed effects. Field paths resolve through the recorded descriptor. `walk` follows

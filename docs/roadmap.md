@@ -59,6 +59,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   the first pack, `patchwork-core`, in the plugins repository. Next: Cancel during desktop runs
   (a run thread), the Block Details Scripts subtab, events with script handlers, `MoveTo` /
   `Source` / `Patch` / `impact()` once code blocks exist (Phase 3).
+- Proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
+  trait-style indexed field accessors typed by the registry (S1), one core traversal (S2), runs on
+  session candidates with the scope check restored (S3), compact traits-style blocks with the
+  binary cutover (S4), islands as a run step whose ACF records the mapping (S5, S6).
 - Native packages (analyzers, evidence sources, graph renderers).
 
 ## Phase 5 — Desktop UI

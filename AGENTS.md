@@ -15,7 +15,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Work Space roots (primary / reference), cross-root search, workspace store | [workspace-store](docs/contracts/workspace-store.md), ADR 0007 | `reference-library` |
 | Clone / merge Systems, version control, multi-root builds, launch, Modfolio as remote | [clone-merge-build](docs/design/clone-merge-build.md), ADR 0018 | `reference-library`, `blast-radius` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
-| PatchScript, plugins, the master registry | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, [master-registry](docs/design/master-registry.md) | — |
+| PatchScript, plugins, the master registry | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, [master-registry](docs/design/master-registry.md), [patchscript-acf-runtime](docs/design/patchscript-acf-runtime.md) (proposed) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
 | Console, process logs and their access from the CLI (planned) | [console](docs/contracts/console.md) | `patchwork-cli` |
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |

@@ -122,6 +122,10 @@ documents through its handles and candidate, never through a function that write
 run's budgets. The host supplies signatures and calls through a trait; the CLI and agents call
 the same functions with `patchwork call`.
 
+Proposed next (not normative until accepted): [patchscript-acf-runtime](../design/patchscript-acf-runtime.md)
+— indexed, registry-typed field accessors (`Has`, `Size`, `TypeOf`, `Get`, `Set`, …), runs on
+session candidates with Nif Kit's scope check, and islands as a run step.
+
 ### Not carried over (yet)
 
 `Resource` declarations (`script.resource-unsupported`), math values (vectors, quaternions,
