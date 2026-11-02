@@ -584,6 +584,7 @@ mod tests {
                 blocked: 0,
                 note: String::new(),
             }],
+            unresolved: vec![],
         }];
         s.proofs = vec![pw_run::proofs::ProofResult {
             contract: "contract.p".into(),

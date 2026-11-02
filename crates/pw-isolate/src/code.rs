@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use pw_core::acf::ConceptFile;
 use pw_core::registry::{Diagnostic, Registry};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{crossings, island};
 
@@ -23,6 +23,8 @@ use crate::{crossings, island};
 pub const SOURCE_EXTENSIONS: &[&str] = &[
     "rs", "lean", "bend", "hvm", "js", "ts", "html", "css", "py", "ps1", "sh",
 ];
+/// Unresolved references kept as examples per System.
+const UNRESOLVED_SITES: usize = 5;
 /// Bytes read per file when resolving symbols or manifests.
 const MAX_READ: u64 = 1024 * 1024;
 
@@ -169,6 +171,22 @@ pub struct CallCrossing {
     pub stitch: Option<String>,
 }
 
+/// References the pack could not resolve, kept where they start: the System owning the calling
+/// function (or the file, for references outside functions), or `None` (inventory scope) when no
+/// System owns it. A call whose destination is unknown can still leave its System, so these are
+/// unknowns of every island holding `system`, never dropped for want of a crossing to attach to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Unresolved {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    pub count: usize,
+    /// Count per reference kind (`method`, `call`, `use`, …).
+    pub kinds: BTreeMap<String, usize>,
+    /// The first few: (file, line, text).
+    pub sites: Vec<(String, u32, String)>,
+}
+
 /// Whether an Endpoint a Stitch references is used by code on the Stitch's other side (rule
 /// `endpoint.symbol-called`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -181,8 +199,9 @@ pub struct EndpointUse {
     /// The System expected to use it (the Stitch's other side).
     pub consumer: String,
     pub symbol: String,
-    /// `called` (resolved references to the exact item), `by-name` (a method: only calls with
-    /// its name were seen, receivers are not resolved at the syntax tier) or `uncalled`.
+    /// `called` (resolved references to the exact item), `unverified` (a method: only calls with
+    /// its name were seen; receivers are not resolved at the syntax tier, so the use is unknown,
+    /// never counted as satisfying `endpoint.symbol-called`) or `uncalled`.
     pub status: &'static str,
     /// References counted: (file, line) of the first few.
     pub sites: Vec<(String, u32)>,
@@ -231,6 +250,8 @@ pub struct Membership {
     pub carved: Vec<Carved>,
     /// Resolved references between Systems' items (with a pack).
     pub calls: Vec<CallCrossing>,
+    /// References the pack could not resolve, per System they start in (with a pack).
+    pub unresolved: Vec<Unresolved>,
     /// Current bindings of item selectors (`selector:<system>:<selector>`) and Endpoint
     /// symbols (`symbol:<endpoint>`), to remember for the next snapshot.
     pub bindings: BTreeMap<String, Binding>,
@@ -948,9 +969,32 @@ fn items(
         });
     }
 
+    // Unresolved references: unknowns at the System they start in.
+    let mut unresolved: BTreeMap<Option<String>, Unresolved> = BTreeMap::new();
+    for r in f.references.iter().filter(|r| r.resolved.is_none()) {
+        let system = match &r.from {
+            Some(from) => m.entity_owner.get(from).cloned(),
+            None => owner_of.get(r.file.as_str()).map(|o| (*o).to_owned()),
+        };
+        let u = unresolved
+            .entry(system.clone())
+            .or_insert_with(|| Unresolved {
+                system,
+                count: 0,
+                kinds: BTreeMap::new(),
+                sites: vec![],
+            });
+        u.count += 1;
+        *u.kinds.entry(r.kind.clone()).or_default() += 1;
+        if u.sites.len() < UNRESOLVED_SITES {
+            u.sites.push((r.file.clone(), r.line, r.text.clone()));
+        }
+    }
+    m.unresolved = unresolved.into_values().collect();
+
     // Endpoint use: per Stitch, each resolved Endpoint it references must be referenced (not
-    // merely imported) by a function the Stitch's other side owns. Methods are matched by name
-    // only: the syntax tier does not resolve receivers.
+    // merely imported) by a function the Stitch's other side owns. A method seen only by name
+    // (the syntax tier does not resolve receivers) is `unverified`: an unknown, not a use.
     const SITES: usize = 3;
     let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
     let mut uses = Vec::new();
@@ -1001,7 +1045,7 @@ fn items(
         };
         let (status, sites) = match (exact.is_empty(), named.is_empty()) {
             (false, _) => ("called", exact),
-            (true, false) => ("by-name", named),
+            (true, false) => ("unverified", named),
             (true, true) => ("uncalled", vec![]),
         };
         uses.push(EndpointUse {
@@ -1642,6 +1686,9 @@ pub struct IslandCode {
     pub undeclared: Vec<CodeCrossing>,
     /// Members that own no code (conceptual, or not mapped yet).
     pub unmapped: Vec<String>,
+    /// References inside the island the pack could not resolve: their destination may lie
+    /// outside, so the island cannot be called closed while any remain. Unknowns, never hidden.
+    pub unresolved: Vec<Unresolved>,
     /// External crossings with exactly one end in the island: dependencies of island code on
     /// packages outside it, or (for a selected external System) its users outside.
     pub externals: Vec<ExternalCrossing>,
@@ -1678,6 +1725,12 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
                 inside.contains(e.consumer.as_str())
                     != e.mapped_by.as_deref().is_some_and(|x| inside.contains(x))
             })
+            .cloned()
+            .collect(),
+        unresolved: m
+            .unresolved
+            .iter()
+            .filter(|u| u.system.as_deref().is_some_and(|s| inside.contains(s)))
             .cloned()
             .collect(),
         unmapped: members
@@ -1720,6 +1773,10 @@ mod tests {
         (serde_json::from_str(&text).unwrap(), loaded.registry, files)
     }
 
+    /// `a`'s default source: calls into `b`, and a method call whose receiver the syntax tier
+    /// cannot resolve.
+    const A_SRC: &str = "pub fn run() { b::write(1); b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\npub fn drive(s: b::S) { s.go(); }\n";
+
     /// A two-crate Cargo workspace: `a` calls `b`, and the ACF maps them to `sys.a` / `sys.b`.
     struct Fixture {
         dir: std::path::PathBuf,
@@ -1727,6 +1784,11 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str, b_src: &str) -> Fixture {
+            Fixture::with_a(name, A_SRC, b_src)
+        }
+
+        /// Like `new`, with `a`'s source given too.
+        fn with_a(name: &str, a_src: &str, b_src: &str) -> Fixture {
             let dir = std::env::temp_dir()
                 .join(format!("pw-isolate-items-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1740,7 +1802,7 @@ mod tests {
                 "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
             );
             w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
-            w("crates/a/src/lib.rs", "pub fn run() { b::write(1); b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\npub fn drive(s: b::S) { s.go(); }\n");
+            w("crates/a/src/lib.rs", a_src);
             w(
                 "crates/b/Cargo.toml",
                 "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1974,6 +2036,63 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_call_stays_an_unknown_of_its_callers_system_and_island() {
+        let fx = Fixture::new(
+            "unresolved",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+        );
+        let acf = Fixture::acf(None);
+        let m = fx.membership(&acf, &BTreeMap::new());
+        // `drive(s: b::S) { s.go(); }`: the receiver is not resolved, so the call's destination
+        // is unknown; it is kept at the caller's System, not dropped.
+        let a = m
+            .unresolved
+            .iter()
+            .find(|u| u.system.as_deref() == Some("sys.a"))
+            .unwrap_or_else(|| panic!("no unknown at sys.a: {:#?}", m.unresolved));
+        assert!(a.kinds.get("method").copied().unwrap_or(0) >= 1, "{a:#?}");
+        assert!(a.sites.iter().any(|(_, _, t)| t.contains("go")), "{a:#?}");
+        assert!(
+            !m.calls.iter().any(|c| c.to.ends_with("::go")),
+            "an unresolved call is no crossing either"
+        );
+        // The island holding sys.a carries it; an island without sys.a does not.
+        let code = island_code(&m, &["sys.a".to_owned()]);
+        assert_eq!(code.unresolved, vec![a.clone()]);
+        let b = island_code(&m, &["sys.b".to_owned()]);
+        assert!(b
+            .unresolved
+            .iter()
+            .all(|u| u.system.as_deref() == Some("sys.b")));
+    }
+
+    #[test]
+    fn a_same_named_method_on_another_receiver_leaves_the_endpoint_unverified() {
+        // `a` never calls `b::S::go`; it calls `go` on its own type `T`.
+        let fx = Fixture::with_a(
+            "samename",
+            "pub fn run() { b::write(1); }\npub struct T;\nimpl T { pub fn go(&self) {} }\npub fn other(t: T) { t.go(); }\n",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+        );
+        let mut acf = Fixture::acf(None);
+        Fixture::add_endpoint(&mut acf, "ep.b.go", "b::S::go");
+        let m = fx.membership(&acf, &BTreeMap::new());
+        let u = m
+            .endpoint_use
+            .iter()
+            .find(|u| u.block == "ep.b.go")
+            .unwrap();
+        assert_eq!(
+            u.status, "unverified",
+            "a name match is not a use of `b::S::go`"
+        );
+        assert!(m
+            .unresolved
+            .iter()
+            .any(|u| u.system.as_deref() == Some("sys.a")));
+    }
+
+    #[test]
     fn a_stitch_whose_symbol_its_caller_never_uses_is_flagged() {
         let fx = Fixture::new(
             "uses",
@@ -1998,8 +2117,8 @@ mod tests {
         assert_eq!(status("ep.b.unused"), Some("uncalled"));
         assert_eq!(
             status("ep.b.go"),
-            Some("by-name"),
-            "a method is matched by name only"
+            Some("unverified"),
+            "a method seen only by name is unknown, not a use"
         );
         assert_eq!(status("ep.b.stop"), Some("uncalled"));
         let flagged: Vec<(String, String)> = diagnostics(&m)

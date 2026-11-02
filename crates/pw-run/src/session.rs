@@ -47,6 +47,10 @@ pub struct IslandEvidence {
     /// Boundary Stitches and the policy applied: (stitch, policy, enforced tier).
     pub boundary: Vec<(String, String, String)>,
     pub crates: Vec<CrateEvidence>,
+    /// References inside the island the pack could not resolve (unknowns of the island: their
+    /// destination may lie outside it), as `session plan` reports them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<pw_isolate::code::Unresolved>,
 }
 
 /// The blocks an island stands for: its members and every Stitch crossing its boundary or
@@ -208,6 +212,7 @@ pub fn tests(
             roots: isl.roots.clone(),
             boundary,
             crates,
+            unresolved: pw_isolate::code::island_code(&ctx.membership, &isl.members).unresolved,
         });
     }
     if islands_out.iter().all(|i| i.crates.is_empty()) {

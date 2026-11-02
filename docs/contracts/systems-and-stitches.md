@@ -91,7 +91,7 @@ architecture pack's fields with those roles.
 | `system.code-owned` | Every source file (`rs lean bend hvm js ts html css py ps1 sh`) in the mapped root is owned by a System. |
 | `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
 | `endpoint.symbol-resolves` | An Endpoint's `symbol` is defined in its owning System's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
-| `endpoint.symbol-called` | With a language pack, each resolved Endpoint a Stitch references is used — called, or named in a type or path, not merely imported — by a function the Stitch's other System (or a sub-System) owns. A method is matched by name only (`by-name`: receivers are not resolved at the syntax tier); otherwise unused is a violation, reported on the Stitch. A planned Stitch is not checked. `check` reports `endpointUse` (`called`, `byName`, `uncalled`). |
+| `endpoint.symbol-called` | With a language pack, each resolved Endpoint a Stitch references is used — called, or named in a type or path, not merely imported — by a function the Stitch's other System (or a sub-System) owns. A method seen only by name (receivers are not resolved at the syntax tier) is `unverified`: an unknown, never a use, so it does not satisfy the rule (and is not reported as a violation either); otherwise unused is a violation, reported on the Stitch. A planned Stitch is not checked. `check` reports `endpointUse` (`called`, `unverified`, `uncalled`). |
 | `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
 | `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch between A (or a sub-System) and B (or a sub-System) referencing Endpoints A owns. |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. A crate another primary root of the Work Space provides is not outside it: that dependency is a crossing between repositories (`workspace.crossing-declared`). |
@@ -104,6 +104,16 @@ architecture pack's fields with those roles.
   Stitch's other side refers into any package its owner claims — calls, types, paths and imports alike, since a derive needs only its
   `use`. External Systems are roots (one, or several under an `External` group — the ACF's
   choice); E1 builds keep them real (E0).
+
+- **Unresolved references** (with a language pack): a reference the pack cannot resolve (a
+  method call whose receiver is unknown, a glob import, a macro-generated item) is kept as an
+  **unknown at the System it starts in** (the System owning the calling function, or the file
+  for references outside functions; inventory scope when no System owns it), never dropped for
+  want of a crossing: its destination may be another System. `check` reports `unresolved`
+  (`count`, and per System `count`, `kinds`, the first `sites`); every island holding the System
+  carries them (`session plan`'s `code.unresolved`, a session run's `islands[].unresolved`), so no
+  island is reported closed while any remain. Unknowns are not violations (hard rule 5: listed,
+  never hidden).
 
 - **Item selectors** (with a language pack, ADR 0009): `crates/x/src/lib.rs#helper` (items named
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`

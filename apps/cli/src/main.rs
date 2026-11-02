@@ -1061,8 +1061,12 @@ fn run(
                     "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
                     "endpointUse": {
                         "called": m.endpoint_use.iter().filter(|u| u.status == "called").count(),
-                        "byName": m.endpoint_use.iter().filter(|u| u.status == "by-name").map(|u| &u.block).collect::<Vec<_>>(),
+                        "unverified": m.endpoint_use.iter().filter(|u| u.status == "unverified").map(|u| &u.block).collect::<Vec<_>>(),
                         "uncalled": m.endpoint_use.iter().filter(|u| u.status == "uncalled").map(|u| &u.block).collect::<Vec<_>>(),
+                    },
+                    "unresolved": {
+                        "count": m.unresolved.iter().map(|u| u.count).sum::<usize>(),
+                        "systems": m.unresolved,
                     },
                     "lost": m.lost,
                     "plannedSystems": m.planned_systems,
