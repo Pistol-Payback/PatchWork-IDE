@@ -439,22 +439,6 @@ const MISSING_RULES: &[&str] = &[
 /// Recent errors the Warnings dropdown keeps.
 const MAX_REPORTS: usize = 50;
 
-/// The ACF a document shows: a Work Space definition's view, built from the config in memory
-/// (ADR 0018 amendment 1; read-only), with what loading it reported; else the file itself, in
-/// either encoding (ADR 0019's dual reader).
-fn read_doc_acf(path: &Path, bytes: &[u8]) -> Result<(ConceptFile, Vec<String>), String> {
-    if pw_store::workspace::is_definition(path) {
-        let ws = Workspace::load(path)?;
-        let (acf, unread) = ws.view();
-        let mut problems = ws.problems;
-        problems.extend(unread);
-        return Ok((acf, problems));
-    }
-    pw_core::encoding::read_acf(bytes)
-        .map(|acf| (acf, Vec::new()))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The Explorer's Work Space groups, in definition order (ADR 0007).
 fn explorer_groups(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerGroup> {
     ws.groups
@@ -1121,7 +1105,8 @@ impl Session {
         strict: bool,
     ) -> Result<Patch, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (acf, unread) = read_doc_acf(path, &bytes)?;
+        // A Work Space definition shows as its view (ADR 0018 amendment 1).
+        let (acf, unread) = pw_store::workspace::read_document(path)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let name = path
@@ -1267,7 +1252,7 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match read_doc_acf(&path, &bytes) {
+        match pw_store::workspace::read_document(&path) {
             Ok((acf, _)) => {
                 self.adopt(acf);
                 self.last_error = None;

@@ -797,6 +797,35 @@ impl Workspace {
     }
 }
 
+/// What a document path reads as (ADR 0018 amendment 1): a Work Space definition as its view,
+/// built in memory and read-only, with what loading it reported; any other path as the ACF it
+/// holds, in either encoding (bounded). The desktop, the CLI and `mount::View` read through this,
+/// so the Work Space opens like an ACF everywhere.
+pub fn read_document(path: &Path) -> Result<(ConceptFile, Vec<String>), String> {
+    if is_definition(path) {
+        let ws = Workspace::load(path)?;
+        let (acf, unread) = ws.view();
+        let mut problems = ws.problems;
+        problems.extend(unread);
+        return Ok((acf, problems));
+    }
+    let bytes = crate::mount::read_bounded(path)?;
+    pw_core::encoding::read_acf(&bytes)
+        .map(|acf| (acf, Vec::new()))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Refuse to write ACF blocks into a Work Space definition: its view is read-only.
+pub fn refuse_view_write(path: &Path) -> Result<(), String> {
+    if is_definition(path) {
+        return Err(format!(
+            "{}: the Work Space view is read-only: edit {FILE_NAME} itself, or the Stitches ACF it names",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// A retired Work Space ACF converted (`patchwork workspace --migrate`): the definition, and the
 /// Stitches ACF when it declares any (written to [`STITCHES_FILE`], which `definition` names).
 pub struct Migrated {
@@ -1239,6 +1268,19 @@ mod tests {
                 .unwrap();
         assert_eq!(st.blocks.len(), on_disk.blocks.len());
         assert_eq!(st.roots, on_disk.roots);
+    }
+
+    #[test]
+    fn a_definition_reads_as_its_view_and_refuses_writes() {
+        let file = repo().join(FILE_NAME);
+        let (acf, problems) = read_document(&file).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(acf.roots, ["ws"]);
+        let view = crate::mount::View::open(&file).unwrap();
+        assert!(view.acf.blocks.iter().any(|b| b.id == "grp.plugins"));
+        let reg = pw_core::registry::Registry::with_core();
+        assert!(crate::mount::Mount::open(&file, &reg, &BTreeMap::new())
+            .is_err_and(|e| e.contains("read-only")));
     }
 
     #[test]

@@ -482,6 +482,7 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
+    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(missing) = ids
@@ -517,6 +518,7 @@ fn edit_acf(
     blocks: &[pw_core::acf::Block],
     roots: &[String],
 ) -> Result<Value, String> {
+    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let out = pw_core::edit::upsert(&text, blocks, roots)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
@@ -573,8 +575,8 @@ fn emit(status: &str, data: Value) {
 
 /// An ACF in either encoding (ADR 0019's dual reader, until the cutover).
 fn load_acf(path: &Path) -> Result<ConceptFile, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    // A Work Space definition loads as its view (ADR 0018 amendment 1).
+    pw_store::workspace::read_document(path).map(|(acf, _)| acf)
 }
 
 /// `patchwork acf convert`: JSON ⇄ binary ACF (ADR 0019), or a round-trip check of many files.

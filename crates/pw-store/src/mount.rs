@@ -104,6 +104,12 @@ pub struct View {
 
 impl View {
     pub fn open(path: &Path) -> Result<View, String> {
+        // A Work Space definition is viewed as the ACF built from it (ADR 0018 amendment 1).
+        if crate::workspace::is_definition(path) {
+            let (acf, _) = crate::workspace::read_document(path)?;
+            let bytes = std::fs::metadata(path).map_or(0, |m| m.len() as usize);
+            return Ok(View::of(path, Encoding::Json, acf, bytes));
+        }
         let bytes = read_bounded(path)?;
         let encoding = if encoding::is_binary(&bytes) {
             Encoding::Binary
@@ -211,6 +217,7 @@ impl Mount {
         reg: &Registry,
         packs: &BTreeMap<String, PackIdentity>,
     ) -> Result<Mount, String> {
+        crate::workspace::refuse_view_write(path)?;
         let bytes = read_bounded(path)?;
         let baseline = fingerprint(&bytes);
         let (encoding, acf, decoded, baseline_text) = if encoding::is_binary(&bytes) {
