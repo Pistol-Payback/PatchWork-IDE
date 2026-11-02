@@ -245,6 +245,9 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
                 &Default::default(),
             );
             violations.extend(pw_isolate::code::diagnostics(&m));
+            // The same baseline rule as `check` (skipped while serve maps at the syntax tier:
+            // without pack facts there are no calls to compare).
+            violations.extend(pw_isolate::code::baseline_report(&m, &state.acf_path).diagnostics);
             ok(json!({ "acf": state.acf_path, "violations": violations }))
         }
         "/api/plan" => {

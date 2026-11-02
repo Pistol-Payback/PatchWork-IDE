@@ -119,8 +119,15 @@ architecture pack's fields with those roles.
   keeps it, and a new caller of the same item is a new finding. A finding not in the baseline is
   a violation; an entry no longer found is `baseline.stale` (remove it: the baseline only
   shrinks, so fixing one finding never buys room for another); an unreadable baseline is
-  `baseline.invalid`. Without a baseline file every finding is a violation. PatchWork's own
-  baseline holds 241 calls to 108 distinct functions across 34 System pairs; each is reviewed by
+  `baseline.invalid`. Without a baseline file every finding is a violation, and the first one
+  says how to record a baseline. **The baseline only compares what the pack saw:** without a
+  pack's facts it is not compared at all (`baseline.skipped` in the report: no calls are known),
+  and while the pack reports problems or inventory-wide limits, entries it no longer finds are
+  suppressed (`staleSuppressed`), not stale; an entry whose consumer or provider a scoped limit
+  touches is suppressed too. **Writing it** (`check --write-baseline`) is refused under the same
+  conditions (it would drop what the pack merely missed) and refused when it would add findings
+  to an existing baseline unless `--allow-new`; it reports what it added and removed. PatchWork's
+  own baseline holds 239 calls to distinct functions across 34 System pairs; each is reviewed by
   target (some deserve an Endpoint, others should call through an existing one). A baselined call
   still appears in island planning and evidence.
 - **On islands** an architecture finding is not a build prediction: `undeclaredOutbound` lists

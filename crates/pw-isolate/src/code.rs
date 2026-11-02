@@ -1538,45 +1538,125 @@ pub fn current_baseline(m: &Membership) -> EndpointBaseline {
     }
 }
 
+/// Why the baseline cannot be compared, or `None` when it can: without a pack's facts there are
+/// no calls to compare (the syntax tier finds none), and a pack problem or an inventory-wide
+/// limit means it may have seen less. A comparison then would turn "the mapper saw less" into
+/// stale entries.
+pub fn baseline_blocked(m: &Membership) -> Option<&'static str> {
+    if m.pack.is_none() {
+        return Some("no language pack facts: calls are not known, so the baseline is not checked");
+    }
+    if m.pack_limit_counts.1 > 0 {
+        return Some("the language pack reported problems: entries it no longer finds are not reported stale");
+    }
+    if m.pack_limits
+        .iter()
+        .any(|l| l.scope == LimitScope::Inventory)
+    {
+        return Some("the language pack has inventory-wide limits: entries it no longer finds are not reported stale");
+    }
+    None
+}
+
+/// Systems a scoped pack limit touches (through the file's or crate's owner).
+fn limited_systems(m: &Membership) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for l in &m.pack_limits {
+        match &l.scope {
+            LimitScope::File(f) => {
+                if let Some((owner, _)) = m.files.iter().find(|(_, fs)| fs.contains(f)) {
+                    out.insert(owner.clone());
+                }
+            }
+            LimitScope::Crate(c) => {
+                if let Some(k) = m.crates.iter().find(|k| &k.name == c) {
+                    out.insert(k.owner.clone());
+                }
+            }
+            LimitScope::Inventory => {}
+        }
+    }
+    out
+}
+
+/// The baseline compared with what was found.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineReport {
+    #[serde(skip)]
+    pub diagnostics: Vec<Diagnostic>,
+    /// Whether a baseline file exists beside the ACF.
+    pub present: bool,
+    /// Why it was not compared (no pack facts), if so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<&'static str>,
+    /// Entries no longer found but not reported stale, because the pack may have seen less.
+    pub stale_suppressed: usize,
+    /// Why staleness was suppressed, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed_because: Option<&'static str>,
+}
+
 /// `stitch.endpoint-missing` for calls not in the ACF's baseline, `baseline.stale` for entries no
 /// longer found, `baseline.invalid` for an unreadable baseline. With no baseline file every
-/// finding is a violation. Only with a pack's facts (the syntax tier finds no calls).
-pub fn baseline_diagnostics(m: &Membership, acf_path: &Path) -> Vec<Diagnostic> {
+/// finding is a violation (the first one says how to record a baseline). Not compared at all
+/// without a pack's facts; staleness is suppressed while the pack reports problems or
+/// inventory-wide limits, and for entries whose consumer or provider a scoped limit touches.
+pub fn baseline_report(m: &Membership, acf_path: &Path) -> BaselineReport {
     let path = baseline_path(acf_path);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut out = Vec::new();
-    let baseline: EndpointBaseline = match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(b) => b,
-            Err(e) => {
-                out.push(Diagnostic {
-                    rule: "baseline.invalid",
-                    subject: name,
-                    message: format!("{e}"),
-                });
-                return out;
-            }
-        },
-        Err(_) => EndpointBaseline::default(),
+    let mut report = BaselineReport::default();
+    let text = std::fs::read_to_string(&path).ok();
+    report.present = text.is_some();
+    if m.pack.is_none() {
+        report.skipped = baseline_blocked(m);
+        return report;
+    }
+    let baseline: EndpointBaseline = match text.as_deref().map(serde_json::from_str) {
+        Some(Ok(b)) => b,
+        Some(Err(e)) => {
+            report.diagnostics.push(Diagnostic {
+                rule: "baseline.invalid",
+                subject: name,
+                message: format!("{e}"),
+            });
+            return report;
+        }
+        None => EndpointBaseline::default(),
     };
     let known: BTreeSet<&EndpointFinding> = baseline.findings.iter().collect();
     let found = endpoint_findings(m);
     let current: BTreeSet<&EndpointFinding> = found.iter().collect();
-    for f in found.iter().filter(|f| !known.contains(f)) {
-        out.push(Diagnostic {
+    for (i, f) in found.iter().filter(|f| !known.contains(f)).enumerate() {
+        let hint = if i == 0 && !report.present {
+            format!(" (no `{name}` yet: `patchwork check --write-baseline` records today's findings so only new ones fail)")
+        } else {
+            String::new()
+        };
+        report.diagnostics.push(Diagnostic {
             rule: "stitch.endpoint-missing",
             subject: f.consumer.clone(),
             message: format!(
-                "`{}` calls `{}` ({}), which no Endpoint of the Stitch joining {} to {} names: add an Endpoint for it, or call through one that exists",
+                "`{}` calls `{}` ({}), which no Endpoint of the Stitch joining {} to {} names: add an Endpoint for it, or call through one that exists{hint}",
                 f.caller, f.target, f.provider, f.consumer, f.provider
             ),
         });
     }
+    let blocked = baseline_blocked(m);
+    let limited = limited_systems(m);
     for f in baseline.findings.iter().filter(|f| !current.contains(f)) {
-        out.push(Diagnostic {
+        if blocked.is_some() || limited.contains(&f.consumer) || limited.contains(&f.provider) {
+            report.stale_suppressed += 1;
+            report.suppressed_because =
+                Some(blocked.unwrap_or(
+                    "a pack limit touches the entry's Systems: it may not have been seen",
+                ));
+            continue;
+        }
+        report.diagnostics.push(Diagnostic {
             rule: "baseline.stale",
             subject: name.clone(),
             message: format!(
@@ -1585,7 +1665,53 @@ pub fn baseline_diagnostics(m: &Membership, acf_path: &Path) -> Vec<Diagnostic> 
             ),
         });
     }
-    out
+    report
+}
+
+/// The diagnostics of [`baseline_report`].
+pub fn baseline_diagnostics(m: &Membership, acf_path: &Path) -> Vec<Diagnostic> {
+    baseline_report(m, acf_path).diagnostics
+}
+
+/// The baseline `--write-baseline` would write, with what it adds and removes. Refused without a
+/// pack's facts or while the pack reports problems or inventory-wide limits (it would drop
+/// entries the pack merely failed to see), and refused when it would add findings unless
+/// `allow_new` (the baseline only shrinks; adding is a deliberate, reviewed act).
+pub fn baseline_write(
+    m: &Membership,
+    acf_path: &Path,
+    allow_new: bool,
+) -> Result<(EndpointBaseline, Vec<EndpointFinding>, Vec<EndpointFinding>), String> {
+    if let Some(why) = baseline_blocked(m) {
+        return Err(format!("not writing the baseline: {why}"));
+    }
+    let existing: Option<EndpointBaseline> = std::fs::read_to_string(baseline_path(acf_path))
+        .ok()
+        .map(|t| serde_json::from_str(&t))
+        .transpose()
+        .map_err(|e| format!("the existing baseline is invalid: {e}"))?;
+    let next = current_baseline(m);
+    let old: BTreeSet<&EndpointFinding> = existing
+        .as_ref()
+        .map(|b| b.findings.iter().collect())
+        .unwrap_or_default();
+    let new: BTreeSet<&EndpointFinding> = next.findings.iter().collect();
+    let added: Vec<EndpointFinding> = new.difference(&old).map(|f| (*f).clone()).collect();
+    let removed: Vec<EndpointFinding> = old.difference(&new).map(|f| (*f).clone()).collect();
+    if existing.is_some() && !added.is_empty() && !allow_new {
+        let first: Vec<String> = added
+            .iter()
+            .take(10)
+            .map(|f| format!("{} → {}", f.caller, f.target))
+            .collect();
+        return Err(format!(
+            "the baseline would grow by {} finding(s) ({}{}); fix them, or pass --allow-new to accept them",
+            added.len(),
+            first.join(", "),
+            if added.len() > 10 { ", …" } else { "" }
+        ));
+    }
+    Ok((next, added, removed))
 }
 
 /// Violations for `patchwork check`.
@@ -2488,6 +2614,91 @@ mod tests {
         }
         std::fs::remove_file(baseline_path(&acf)).unwrap();
         assert!(baseline_diagnostics(&typed, &acf).is_empty());
+    }
+
+    #[test]
+    fn a_pack_that_saw_less_never_turns_the_baseline_stale() {
+        let fx = Fixture::new(
+            "seeless",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        let acf = fx.dir.join("architecture.acf");
+        let path = baseline_path(&acf);
+        std::fs::write(&path, serde_json::to_string(&current_baseline(&m)).unwrap()).unwrap();
+        assert!(baseline_diagnostics(&m, &acf).is_empty());
+
+        // No pack facts (e.g. `cargo metadata` failed upstream): no calls are known, so the
+        // baseline is not compared at all, rather than every entry being stale.
+        let syntax = Membership {
+            pack: None,
+            ..m.clone()
+        };
+        let r = baseline_report(&syntax, &acf);
+        assert!(
+            r.diagnostics.is_empty() && r.present && r.skipped.is_some(),
+            "{r:#?}"
+        );
+
+        // The pack ran but reported a problem (or an inventory-wide limit) and found fewer calls:
+        // entries it no longer sees are suppressed, not stale.
+        let mut fewer = m.clone();
+        fewer.calls.retain(|c| c.to != "b::secret");
+        assert_eq!(
+            baseline_diagnostics(&fewer, &acf)
+                .into_iter()
+                .map(|d| d.rule)
+                .collect::<Vec<_>>(),
+            ["baseline.stale"],
+            "with a clean pack, a vanished finding is stale"
+        );
+        let mut troubled = fewer.clone();
+        troubled.pack_limit_counts = (0, 1);
+        troubled.pack_limits = vec![PackLimit {
+            scope: LimitScope::Inventory,
+            problem: true,
+            text: "cargo metadata: failed".into(),
+        }];
+        let r = baseline_report(&troubled, &acf);
+        assert!(r.diagnostics.is_empty(), "{r:#?}");
+        assert_eq!(r.stale_suppressed, 1);
+        // A limit scoped to the consumer's file suppresses that entry only.
+        let mut scoped = fewer.clone();
+        scoped.pack_limits = vec![PackLimit {
+            scope: LimitScope::File("crates/a/src/lib.rs".into()),
+            problem: false,
+            text: "crates/a/src/lib.rs: syntax errors".into(),
+        }];
+        let r = baseline_report(&scoped, &acf);
+        assert!(
+            r.diagnostics.is_empty() && r.stale_suppressed == 1,
+            "{r:#?}"
+        );
+
+        // Writing: refused without facts or with problems (it would drop what the pack missed),
+        // and refused when it would grow unless new findings are allowed explicitly.
+        assert!(baseline_write(&syntax, &acf, false).is_err());
+        assert!(baseline_write(&troubled, &acf, false).is_err());
+        std::fs::write(
+            &path,
+            serde_json::to_string(&current_baseline(&fewer)).unwrap(),
+        )
+        .unwrap();
+        let grow = baseline_write(&m, &acf, false).unwrap_err();
+        assert!(grow.contains("a::run → b::secret"), "{grow}");
+        let (b, added, removed) = baseline_write(&m, &acf, true).unwrap();
+        assert_eq!((b.findings.len(), added.len(), removed.len()), (1, 1, 0));
+        let (_, added, removed) = baseline_write(&fewer, &acf, false).unwrap();
+        assert_eq!(
+            (added.len(), removed.len()),
+            (0, 0),
+            "shrinking needs no permission"
+        );
+
+        // Without a baseline file the first violation says how to record one.
+        std::fs::remove_file(&path).unwrap();
+        let d = baseline_diagnostics(&m, &acf);
+        assert!(d[0].message.contains("--write-baseline"), "{d:#?}");
     }
 
     #[test]

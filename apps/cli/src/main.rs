@@ -173,12 +173,16 @@ enum Command {
     /// Validate an architecture ACF (PatchWork's own by default): every block rule, plus each
     /// `contracts` field id resolving to a file in the sibling `contracts/` folder.
     /// `--write-baseline` records today's `stitch.endpoint-missing` findings beside the ACF
-    /// (`<name>.endpoint-baseline.json`); review its diff like any other change.
+    /// (`<name>.endpoint-baseline.json`); review its diff like any other change. It refuses to
+    /// add findings to an existing baseline unless `--allow-new`, and refuses without the
+    /// language pack's facts or while the pack reports problems.
     Check {
         #[arg(default_value = DEFAULT_ARCHITECTURE)]
         path: PathBuf,
         #[arg(long)]
         write_baseline: bool,
+        #[arg(long, requires = "write_baseline")]
+        allow_new: bool,
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
@@ -996,6 +1000,7 @@ fn run(
         Command::Check {
             path,
             write_baseline,
+            allow_new,
         } => {
             let file: ConceptFile = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
@@ -1059,14 +1064,25 @@ fn run(
                     .collect();
                 pw_isolate::code::take_workspace_crates(&mut m, &others);
                 violations.extend(pw_isolate::code::diagnostics(&m));
+                let mut written = Value::Null;
                 if write_baseline {
-                    let b = pw_isolate::code::current_baseline(&m);
+                    let (b, added, removed) =
+                        pw_isolate::code::baseline_write(&m, &path, allow_new)?;
                     let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())? + "\n";
                     let out = pw_isolate::code::baseline_path(&path);
                     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
-                    eprintln!("wrote {} ({} findings)", out.display(), b.findings.len());
+                    eprintln!(
+                        "wrote {} ({} findings: {} added, {} removed)",
+                        out.display(),
+                        b.findings.len(),
+                        added.len(),
+                        removed.len()
+                    );
+                    written =
+                        json!({ "findings": b.findings.len(), "added": added, "removed": removed });
                 }
-                violations.extend(pw_isolate::code::baseline_diagnostics(&m, &path));
+                let report = pw_isolate::code::baseline_report(&m, &path);
+                violations.extend(report.diagnostics.iter().cloned());
                 Some(json!({
                     "analysis": m.analysis,
                     "pack": m.pack,
@@ -1076,6 +1092,8 @@ fn run(
                     "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
                     "endpointMissing": pw_isolate::code::endpoint_missing(&m),
                     "endpointFindings": pw_isolate::code::endpoint_findings(&m).len(),
+                    "baseline": report,
+                    "baselineWritten": written,
                     "endpointUse": {
                         "called": m.endpoint_use.iter().filter(|u| u.status == "called").count(),
                         "unverified": m.endpoint_use.iter().filter(|u| u.status == "unverified").map(|u| &u.block).collect::<Vec<_>>(),

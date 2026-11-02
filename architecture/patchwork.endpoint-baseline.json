@@ -110,21 +110,7 @@
       "consumer": "sys.cli",
       "caller": "patchwork::run",
       "provider": "sys.isolate",
-      "target": "pw_isolate::code::baseline_diagnostics",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
-      "caller": "patchwork::run",
-      "provider": "sys.isolate",
       "target": "pw_isolate::code::baseline_path",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
-      "caller": "patchwork::run",
-      "provider": "sys.isolate",
-      "target": "pw_isolate::code::current_baseline",
       "kind": "call"
     },
     {

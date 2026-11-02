@@ -509,7 +509,7 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
-| **C0 Code-system honesty** (✅ first slice: unresolved references kept as unknowns at the caller's System through `check`, `session plan`, `island_code` and session-run evidence; a same-named method is `unverified`, never satisfying `endpoint.symbol-called`. ✅ second slice: Endpoint-aware declarations reported as `endpointMissing` (`stitch.endpoint-missing` reserved; enforcing it is an owner decision: 727 references on PatchWork itself), call-level undeclared crossings on island boundaries (`undeclaredCalls`), pack `unsupported` / `problems` in `check` and on islands (`packLimits`). ✅ third slice (Astra's order): every kind kept per caller and target; `stitch.endpoint-missing` a violation for calls, with an identity baseline beside the ACF that may only shrink (PatchWork: 241 calls, 108 targets, 34 pairs); islands split into `undeclaredOutbound` and `outsideCallers`, with no build prediction; pack limits scoped to a file, a crate or the inventory. Next: **dangling calls** (a resolved path with no item) kept at the caller's System as broken or unknown, §16) | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too; a call whose receiver, destination System or Endpoint cannot be identified is kept as an unknown **at its source** (its caller's System, or the inventory scope), never dropped for lack of a crossing to attach to; declaration matching is Endpoint- and direction-aware; the outcomes are pinned for `check`, `session plan` and run evidence on **one** fixture, and `island_code` (which today filters only `m.crossings`) gets them too, not just the full code report | — |
+| **C0 Code-system honesty** (✅ first slice: unresolved references kept as unknowns at the caller's System through `check`, `session plan`, `island_code` and session-run evidence; a same-named method is `unverified`, never satisfying `endpoint.symbol-called`. ✅ second slice: Endpoint-aware declarations reported as `endpointMissing` (`stitch.endpoint-missing` reserved; enforcing it is an owner decision: 727 references on PatchWork itself), call-level undeclared crossings on island boundaries (`undeclaredCalls`), pack `unsupported` / `problems` in `check` and on islands (`packLimits`). ✅ third slice (Astra's order): every kind kept per caller and target; `stitch.endpoint-missing` a violation for calls, with an identity baseline beside the ACF that may only shrink (PatchWork: 241 calls, 108 targets, 34 pairs); islands split into `undeclaredOutbound` and `outsideCallers`, with no build prediction; pack limits scoped to a file, a crate or the inventory. ✅ fix after Fable's review: the baseline is not compared without pack facts and is not reported stale while the pack reports problems or inventory-wide limits (or for entries a scoped limit touches); `--write-baseline` is refused in those cases and refuses to grow without `--allow-new`; serve applies the same rule. **Remaining, in order (Fable, 2026-11-02):** dangling calls, separating externals (`std`, `core`, `alloc`, dependencies, which the pack resolves to their written path) before classifying anything broken; the two other silent drops in the crossing loop (callers or targets in files no System owns; resolved references with no calling function, such as `use` and `impl b::Trait for T`), counted at the file's System or the inventory; `path` (a function used as a value) and cross-System `macro` references decided as violations or not; selectors binding several items and duplicate entity paths; unresolvable `pub use` returned unresolved (it also stabilizes baseline targets); owners required in island closure; unclaimed Systems; Runs writing bindings; the envelope schema gaining the unknown fields, validated against a real envelope; pack limits carrying `file` / `crate` fields in the protocol instead of the host parsing text; one fixture driven through `check`, `session plan` and `session run` asserting the same unknowns in all three; UI wording that tells "no Stitch" from "no Stitch at this level or direction"; a rule that a Stitch whose Endpoints are all method-shaped is unverifiable at the syntax tier (14 of PatchWork's 110 Endpoints) | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too; a call whose receiver, destination System or Endpoint cannot be identified is kept as an unknown **at its source** (its caller's System, or the inventory scope), never dropped for lack of a crossing to attach to; declaration matching is Endpoint- and direction-aware; the outcomes are pinned for `check`, `session plan` and run evidence on **one** fixture, and `island_code` (which today filters only `m.crossings`) gets them too, not just the full code report | — |
 | **S0 Scope and candidate reads** | the four decisions of §2 first; `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check; runs on session candidates; host-owned read views with edit generations; recorded read dependencies and coverage on results; one atomic admission; the mandatory acceptance test (§2) | — |
 | **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, the IDE's `acf:walk` and ownership on it | — |
@@ -849,6 +849,16 @@ fidelity, the groups' home) were already fixed at `02f9106` / `49c9a58`. Adopted
 | Laws pass vacuously; gate 3 positive vs refusal cases; execution base; mixed-pack qualification | ADR 0020, language-packs §9 |
 | Fidelity equality definition | §10 question 7 |
 | Budgets need a many-file fixture | §5 budgets |
+
+### Review: Fable, 2026-11-02 (at `cac2efa`, the C0 code)
+
+Adopted: the baseline must not compare when the pack saw less (fixed in code: skipped without
+facts, staleness suppressed under pack problems, inventory-wide limits or scoped limits on the
+entry's Systems; writing refused in those cases and refused to grow without `--allow-new`; serve
+applies it); the remaining C0 order and the silent drops it lists (§8 C0 row); relation kinds
+before Threads, `thread.used` unverified, observed provenance, required / optional per
+operation, unenforced required Threads as E0 (§15); the completeness gate on `Missing`, more link
+states, stale as a separate dimension, overlay generations (§16).
 
 ### Research: Astra, 2026-11-02 (boundaries of islands)
 
@@ -1231,6 +1241,21 @@ caller's code could not be resolved. Static evidence (`possible`), configuration
 configuration), traffic (`observed`) and proxy enforcement (`enforced`) keep their separate
 provenance (acf-binary-encoding §7).
 
+**Prerequisite (Fable's review).** A Thread reuses the `sides` / `via` crossing roles, and the
+only thing distinguishing it from a Stitch is the link's **relation kind**, which the registry
+does not have yet. Shipped before it, `crossings()` would treat a Thread like a Stitch: it would
+"declare" every call between its two Systems, `session policy` would accept pass / stub / block on
+it and an E1 build would report it enforced. So relation kinds, carried on the pack's link
+declaration and read by `crossings()` and `items()`, land **before** `architecture.thread`, and
+the first Thread test is that a Thread never satisfies a missing Stitch. Also:
+- `thread.used`: an unused Thread is **unverified** (as name-only methods are), not a violation,
+  until a pack resolves routes; route spotting is weak at the syntax tier.
+- `thread.route-served`: observed traffic is `observed` provenance; it shows the route was served,
+  but it does not satisfy a static rule.
+- The type records **required / optional per operation** (a field, not prose), and a run with an
+  unenforced **required** Thread is reported as **not isolated** (E0) for that island, not merely
+  listed.
+
 **Two independent questions** (Astra). A Stitch asks: does the caller use an Endpoint the
 callee exposes, and can the island build with the declared facade? A Thread asks: which
 configured destination and operation can it reach, and during this test was the request passed,
@@ -1259,6 +1284,20 @@ target is gone) is never shown for **unknown** (we cannot tell).
 | **Probably moved** | the Endpoint's binding is *lost* with exactly one candidate of equal fingerprint (`probable rename or move`, already computed) | the route moved to a new path with the same handler | a cut line with a "Rebind to `x::y`?" action |
 | **Unknown** | unresolved references on it, methods matched only by name (`unverified`), pack limits on either side, an unavailable file (§2 frontier) | a dynamic URL, an unreachable target, no traffic observed | a grey dashed line |
 | **Stale** | its evidence predates a change to either side (`evidence.stale-visible`) | same | a faded line (as stale halos are drawn today) |
+
+**The same completeness gate applies to `Missing`** (Fable's review). `SymbolStatus::Missing`
+today arises both when the item is gone and when the owner's crate was not indexed (a failed
+`cargo metadata` leaves every symbol missing), so "broken" for a missing Endpoint symbol also
+requires that the owner's crate was indexed completely; otherwise it is unknown. Since "indexed
+completely" rarely holds for a Rust crate with `macro_rules!` or `include!`, broken will be rare
+at the syntax tier, which is honest. More states and rules:
+- **No Endpoints** (a Stitch that declares a dependency but names nothing) and **planned** (code not
+  written yet) are states of their own, drawn distinctly; an **uncalled** Endpoint (a violation)
+  marks its Stitch.
+- **Stale is a second dimension**, not a state on the same scale: a line can be broken and stale;
+  staleness fades it, it does not replace the state.
+- **The overlay is evidence**: it carries the generation it was computed from, so a renderer never
+  draws yesterday's break as today's.
 
 A Stitch with several Endpoints can be **partly broken**: the line shows a break marker and its
 details list which Endpoints or calls are gone. States combine by severity: broken over probably
