@@ -73,7 +73,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   `session plan` and session runs; by-name method matches are `unverified`. ✅ C0 second slice:
   calls a Stitch covers without an Endpoint are reported (`endpointMissing`), islands list the
   boundary calls an E1 facade withholds (`undeclaredCalls`), and pack limits reach `check` and
-  islands (`packLimits`).
+  islands (`packLimits`). Next in C0: dangling calls (a resolved path with no item) as broken or
+  unknown. Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
+  never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
+  layer by every renderer (§15, §16).
   Cross-plugin interactions by an accept whitelist, undeclared ones reported as conflicts (§13).
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
   model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are

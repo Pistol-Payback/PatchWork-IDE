@@ -509,7 +509,7 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
-| **C0 Code-system honesty** (✅ first slice: unresolved references kept as unknowns at the caller's System through `check`, `session plan`, `island_code` and session-run evidence; a same-named method is `unverified`, never satisfying `endpoint.symbol-called`. ✅ second slice: Endpoint-aware declarations reported as `endpointMissing` (`stitch.endpoint-missing` reserved; enforcing it is an owner decision: 727 references on PatchWork itself), call-level undeclared crossings on island boundaries (`undeclaredCalls`), pack `unsupported` / `problems` in `check` and on islands (`packLimits`)) | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too; a call whose receiver, destination System or Endpoint cannot be identified is kept as an unknown **at its source** (its caller's System, or the inventory scope), never dropped for lack of a crossing to attach to; declaration matching is Endpoint- and direction-aware; the outcomes are pinned for `check`, `session plan` and run evidence on **one** fixture, and `island_code` (which today filters only `m.crossings`) gets them too, not just the full code report | — |
+| **C0 Code-system honesty** (✅ first slice: unresolved references kept as unknowns at the caller's System through `check`, `session plan`, `island_code` and session-run evidence; a same-named method is `unverified`, never satisfying `endpoint.symbol-called`. ✅ second slice: Endpoint-aware declarations reported as `endpointMissing` (`stitch.endpoint-missing` reserved; enforcing it is an owner decision: 727 references on PatchWork itself), call-level undeclared crossings on island boundaries (`undeclaredCalls`), pack `unsupported` / `problems` in `check` and on islands (`packLimits`). Next: **dangling calls** (a resolved path with no item) kept at the caller's System as broken or unknown, §16) | the built code system stops dropping what it cannot resolve (§11, "Known gaps in the built code system"): unresolved references, pack `unsupported` and `problems` counted per System and per island boundary in `check`, `session plan` and run evidence; call-level undeclared crossings on island boundaries; Endpoint-aware `declared_by`; multi-binding selectors and duplicate entity paths reported; unresolved re-exports; owners required in island closure (`island.owner-missing`, with the matching `Isolation.lean` change); files outside every pack diagnosed (`code.unhandled`), and a System with no claim at all (`system.unclaimed`, info); a Stitch with no Endpoint matching a call is `stitch.endpoint-missing`, not "declared"; by-name method matches reported as **unverified** (`endpointUse.byName`), never satisfying `endpoint.symbol-called`; unknowns carried in the CLI envelope (`schemas/cli-envelope.schema.json` gains them); Runs write bindings too; a call whose receiver, destination System or Endpoint cannot be identified is kept as an unknown **at its source** (its caller's System, or the inventory scope), never dropped for lack of a crossing to attach to; declaration matching is Endpoint- and direction-aware; the outcomes are pinned for `check`, `session plan` and run evidence on **one** fixture, and `island_code` (which today filters only `m.crossings`) gets them too, not just the full code report | — |
 | **S0 Scope and candidate reads** | the four decisions of §2 first; `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check; runs on session candidates; host-owned read views with edit generations; recorded read dependencies and coverage on results; one atomic admission; the mandatory acceptance test (§2) | — |
 | **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, the IDE's `acf:walk` and ownership on it | — |
@@ -1175,3 +1175,96 @@ default views on `core.acf`), workspace-store (`workspaceVersion` for `acceptanc
 decision 9 (amended for nested composition; decision 7's merge-domain protection, "a block never
 exported to a narrowed clone is outside the merge domain", is kept), acf-encoding
 (`encoding.fidelity` becomes the semantic rule of §10 question 7).
+
+## 15. Threads: run-time connections (owner direction, 2026-11-02; proposed)
+
+**Direction (owner).** A Stitch represents a connection between Systems that the code needs to
+compile, build and link. Some connections are softer: a System calls a web server's API, publishes
+to a queue, or reads a database over the network. It does not rely on the other side to compile,
+build or even exist locally. Those are **Threads**.
+
+| | Stitch | Thread |
+|---|---|---|
+| Needed to compile or link | yes | no |
+| Other side exists locally | yes | not necessarily: another System of the Work Space, or an external service |
+| Joins through | Endpoints (code symbols) | a **route**: protocol plus method and path, topic, queue, table or address; optionally mapped to an Endpoint (the handler) or a `distributed.endpoint` |
+| Found by | the language pack resolving symbols | the pack spotting client calls (URLs, routes, topics; weak at the syntax tier), configuration, and observed traffic (OpenTelemetry spans) |
+| Cut in an island by | E1, at build time | E2 (in-process interposition) or E3 (a network proxy); never E1 |
+
+**The type.** `architecture.thread`, owned by the architecture plugin beside `architecture.stitch`
+(it is not a core type: rule 2). Fields: `protocol` (`http`, `grpc`, `amqp`, `kafka`, `sql`, …),
+`route` (a pattern: `POST /invoices/{id}`, a topic, a table), `direction` (`request`, `publish`,
+`subscribe`, `remote-read`, `remote-write`), `summary`, `contracts`, `status`. Links: `from` (the
+calling System, crossing role `sides`), `to` (the target System, internal or external, crossing
+role `sides`), `handler` (optional: the Endpoint that serves the route, crossing role `via`). It
+uses the same crossing roles as a Stitch, so the IDE's code system stays generic (C6, §11); a
+Thread differs from a Stitch by its links' **relation kind** (§11), which is remote, not link-time.
+The `distributed` pack's `calls` / `publishes` / `subscribes` / `reads` / `writes` describe the
+same connections between cloud components; they map onto Threads (a `distributed.service` calling
+a `distributed.endpoint` is a Thread whose route is that endpoint's), accepted by the architecture
+plugin (§13), rather than a second model.
+
+**Rules (proposed).**
+
+| Rule | Statement |
+|---|---|
+| `thread.crossing-declared` | A remote call the pack finds (a client call with a resolvable route, a topic or table name) from code System A owns to a route System B serves, or to an external service, needs a Thread from A to B whose `route` matches. Reported per (A, B, route). |
+| `thread.route-served` | A Thread's route is served by its target: the target's code registers a handler for it (pack fact), or it maps to the target's Endpoint, or traffic shows it served. Otherwise the Thread is **broken** or **unknown** (§16). |
+| `thread.used` | A Thread is used: the pack sees the call, or traffic shows it. An unused Thread is reported like an uncalled Endpoint (`endpoint.symbol-called`). |
+
+A dynamic URL, a host from configuration or an environment variable is an **unknown** at the
+caller's System (the C0 rule), never a missing Thread.
+
+**In islands.** A Thread whose target is outside the island is part of the boundary, with
+run-time policies: **pass** (the real network), **stub** (a mock server, or a recorded replay of
+captured interactions), **block** (the proxy refuses the connection with a defined error),
+**fault** (latency, errors, cut connections; Toxiproxy is in the reference library). The island
+record states, per Thread, which tier actually enforced it (E2 interposition of the client, E3
+proxy, E4 sandboxed network); a Thread no mechanism can cut is listed as **unenforced**, never
+reported as blocked. Language packs declare which client libraries they can interpose
+(`interpose`, language-packs §3), and the boundary analysis (language-packs §8) lists Threads
+among what omitted code can still reach.
+
+**Evidence.** Threads are often only partly known, which the coverage frontier (§2) already
+handles: "no caller of `POST /invoices`" is unknown wherever traffic was not observed or the
+caller's code could not be resolved. Static evidence (`possible`), configuration (`resolved` for a
+configuration), traffic (`observed`) and proxy enforcement (`enforced`) keep their separate
+provenance (acf-binary-encoding §7).
+
+**Naming.** In code, "thread" also means a concurrency thread, which language packs and flow
+analysis talk about. Docs and UI say **Thread** (capitalised, a run-time connection) for the block
+type and "OS thread" or "concurrency" for the other.
+
+## 16. Link states: intact, broken, probably moved, unknown, stale (owner direction, 2026-11-02)
+
+**Direction (owner).** When a System calls functions that no longer exist, show it visually as a
+broken Stitch or Thread. The design rule that makes it honest: **broken** (there is evidence the
+target is gone) is never shown for **unknown** (we cannot tell).
+
+| State | Stitch: when | Thread: when | Drawn as |
+|---|---|---|---|
+| **Intact** | its calls resolve to an Endpoint's item | the route is served (`thread.route-served`) | a normal line |
+| **Broken** | an Endpoint's symbol no longer exists in its owner's code (`SymbolStatus::Missing`); or a call names an item in a crate the pack indexed **completely**, and that item is gone (a **dangling** call) | the target no longer serves the route, or the target block was removed | a cut line (split, red), with the call sites listed |
+| **Probably moved** | the Endpoint's binding is *lost* with exactly one candidate of equal fingerprint (`probable rename or move`, already computed) | the route moved to a new path with the same handler | a cut line with a "Rebind to `x::y`?" action |
+| **Unknown** | unresolved references on it, methods matched only by name (`unverified`), pack limits on either side, an unavailable file (§2 frontier) | a dynamic URL, an unreachable target, no traffic observed | a grey dashed line |
+| **Stale** | its evidence predates a change to either side (`evidence.stale-visible`) | same | a faded line (as stale halos are drawn today) |
+
+A Stitch with several Endpoints can be **partly broken**: the line shows a break marker and its
+details list which Endpoints or calls are gone. States combine by severity: broken over probably
+moved over unknown over stale over intact, with every contributing cause kept.
+
+**Computed once, drawn everywhere.** The IDE's code system computes the state per Stitch and
+Thread (with its causes, sites and coverage) and publishes it as an **overlay layer** through the
+mechanism the `acf` plugin already offers (`acf:mark`, overlay layers, phase C5). Every renderer,
+the 3D view, a schema view and the Block Details (which lists the broken call sites with file and
+line), shows the same answer; a renderer may choose how to draw a state, never whether a state
+applies. The same states feed `check`, `session plan` and the merge preview: **broken** may block
+a merge or an Apply, **unknown** may only withhold a conclusion, never assert one.
+
+**Dangling calls (added to C0).** Today the crossing loop skips a reference whose path resolves
+(`resolved: Some(path)`) to an item no entity has (`crates/pw-isolate/src/code.rs`, the
+`f.entity(to)` check), so a call to a deleted function disappears. C0 keeps it as a **dangling**
+reference at the caller's System: **broken** when the target crate was indexed completely (no pack
+limits on it, no unfollowed `pub use`, no macro-generated items it could be), **unknown**
+otherwise. A dangling call into another System's crate marks the Stitch between them broken
+(or unknown) per the table above.
