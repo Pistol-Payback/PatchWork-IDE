@@ -39,6 +39,12 @@
 6. **Registration, not extension.** Plugins register block types into the IDE's registry; no
    plugin extends another plugin's existing type, and plugins do not register per-type script
    methods to read their own values.
+7. **New types only when needed; the adding plugin owns the stack; interactions are accepted
+   (owner, 2026-11-02).** An ACF is handled by a few language plugins. A plugin adds a block type
+   only to represent a paradigm the default types cannot; when it does, it owns the whole stack:
+   it decides how its types interact with every other type. Interactions between different
+   plugins' types are declared by a simple per-plugin **whitelist** ("this plugin accepts these
+   block types"); types that meet without a declared interaction are a **conflict** (§13).
 
 ## 1. Who owns what
 
@@ -451,13 +457,11 @@ requires one), islanding is one more step before the run:
 
 **Owner decisions the reviews raise:**
 
-6. **Claims a type does not own.** Fable would relax "registration, not extension": today a
-   database plugin cannot make an existing System claim a schema, and `type.field-role-unique`
-   stops a subtype adding a second claim. Options: (a) **composition** (proposed): the database
-   plugin's `db.schema` block is owned by the System and carries its own claim, so ownership
-   closure brings it into the System's islands and no type is extended; (b) several claim fields
-   per type, each naming its resolving pack; (c) let a pack attach role-bearing fields to another
-   plugin's type.
+6. ~~Claims a type does not own~~ (resolved by the owner, §0.7 and §13): no type is extended.
+   The plugin that adds `db.schema` owns its stack and declares its interactions (an owner slot
+   to `architecture.system`, its own claim); the architecture plugin's whitelist accepts it, or
+   the pairing is a conflict the user sees and resolves. Ownership closure then brings the schema
+   into the System's islands.
 7. **Fidelity.** acf-binary-encoding requires a byte-exact re-encode on mount; Fable would
    reverse it, since any encoder change (compaction, canonical order) then makes every existing
    binary file unmountable until a coordinated reconvert. Proposed: a semantic round-trip plus
@@ -638,6 +642,12 @@ Adopted:
 Reversed, on this review: "the file chooses the language" (now resources and regions),
 compaction on every save (now conditional), and S4 after the cutover (now before it).
 
+### Owner decision 6 (2026-11-02): interactions by whitelist
+
+Adopted as §0.7 and §13: plugins add types only when needed, own the stack of the types they add,
+and declare interactions with other plugins' types by an accept whitelist; undeclared
+interactions are conflicts.
+
 ### Review: Fable, 2026-11-02 (at `c6509d9`)
 
 Ratings (weighted toward what is built): code tracing and islands **4/10**, block extension and
@@ -672,3 +682,62 @@ evidence); `analyze-boundary` and `verify-boundary`; outside summaries kept dist
 stubs; crossings that carry handles, callbacks, state and privileges; qualification by
 falsification; and a first Rust fixture (free-function Stitch, method through a returned type,
 callback invoked outside, feature-gated implementation).
+
+## 13. Interactions between plugins' types: the accept whitelist (owner, 2026-11-02)
+
+**Direction.** When an ACF loads, a few language plugins handle it. A plugin registers a new block
+type only to represent a paradigm the default types (core and the default plugins) cannot. A
+plugin that adds types **owns the whole stack**: it decides how they interact with any other
+type. If ten plugins each add types and none defines how they interact, that is a **conflict**,
+recognized as such, not a graph that silently mixes them.
+
+**Today.** A pack may already point its links at another plugin's types: `db.schema` could declare
+an owner slot targeting `architecture.system`, and `pack.references-resolve` only checks that the
+type exists. Nothing asks the plugin whose type is targeted, and nothing reports two plugins'
+types meeting without either one saying how.
+
+**The whitelist.** A block pack may declare `accepts`: the other plugins' block types (exact
+qualified ids, or a namespace such as `db.*`; subtypes included) that may interact with its own
+types.
+
+```json
+{ "namespace": "architecture",
+  "accepts": ["db.schema", "testing.island", "aws.*"],
+  "types": [ … ] }
+```
+
+- **What counts as an interaction:** any link between a block of plugin A's type and a block of
+  plugin B's type (placement, ownership, reference, crossing; either direction), and any type of
+  A that extends or targets a type of B. `core.*` types are universal and need no acceptance.
+- **Declared when:** the plugin whose link it is declares it (the link's `targets`, as today:
+  the adding plugin owns the stack) **and** the other plugin accepts that type (its `accepts`).
+  For a link between two plugins' types, the linked-to plugin's whitelist must list the linking
+  type, or the linking plugin's whitelist must list the linked-to type when it is the one being
+  placed (a child declaring an owner slot is accepted by the owner's plugin).
+- **Conflict rules** (diagnostics, with both plugins named):
+  - `pack.interaction-unaccepted` at registry build: a pack's link targets, owner slot or
+    `extends` reach another plugin's type that does not accept it. The pack still loads; the
+    interaction is marked unaccepted.
+  - `block.interaction-unaccepted` at document validation: two blocks of different plugins are
+    linked through an unaccepted interaction. The block model reports it like any rule; edits and
+    scripts that would create one are refused (`script.scope-violation`'s sibling for graph rules).
+  - `plugin.types-isolated` (warning): a loaded plugin's types neither accept nor are accepted by
+    any other loaded plugin, while blocks of them share a document with other plugins' blocks.
+- **The user resolves a conflict** in Settings → Plugins: accept the pairing locally (recorded in
+  PatchWork's preferences, never in a plugin's folder, as consent is), remove a plugin, or leave it
+  reported. A local acceptance is shown as the user's, not the plugin's.
+- **Registry and descriptor:** `accepts` is part of the pack, so it enters the pack's identity;
+  the acceptance a document relied on is part of its analysis input (§2, read dependencies), so
+  removing an acceptance marks the evidence that relied on it stale.
+
+**Why a whitelist and not extension.** It keeps each plugin the single owner of its types (no
+plugin edits another's), makes every cross-plugin interaction explicit and checkable, and turns
+"many plugins, no defined interactions" into a reported conflict instead of an ambiguous graph.
+The database case: the database plugin adds `db.schema` with an owner slot to
+`architecture.system` and its own claim; `architecture` accepts `db.*`; ownership closure brings
+the schema into the System's islands; without the acceptance, the user sees
+`pack.interaction-unaccepted` naming both plugins.
+
+**Contracts this changes when accepted:** block-model (`accepts`, the three rules),
+`schemas/block-pack.schema.json`, plugins (Settings → Plugins conflict review), and a Lean note:
+acceptance is a graph-wide rule over the composed registry, like `block.link-target-type`.
