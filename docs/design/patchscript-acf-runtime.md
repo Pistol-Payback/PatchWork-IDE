@@ -241,6 +241,7 @@ requires one), islanding is one more step before the run:
 | **S4 Compact blocks** | §5 model and direct ops without JSON; measured under cutover gate 4 | the binary cutover (E3) |
 | **S5 Islands** | plan → clone → island ACF with record → run → merge preview | ADR 0018 clone and merge phases |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
+| **S7 Pack routing** | packs declare file types, ecosystems and selector prefixes; the IDE routes through the registry (§11) | — |
 
 ## 9. Not doing
 
@@ -262,3 +263,32 @@ requires one), islanding is one more step before the run:
 4. Syntax for role-based access (`B.Get(role:"code")` or a separate `B.GetRole("code")`).
 5. The island record's type: `core.island` in the IDE's built-in pack (proposed), or a type of the
    testing plugin, next to its session types?
+
+## 11. Code mapping: claims in the ACF, facts outside, packs by file
+
+**In the ACF: claims only.** A block's claims are authored strings in fields that carry a role
+(C6 ✅): `code` (file globs `crates/x/**`, item selectors `crates/x/src/lib.rs#helper` and
+`rust:pw_isolate::code::glob_match`), `symbol` (an Endpoint's exact item), `packages` (an external
+System's `cargo:tauri`). The ACF holds no spans, lines or syntax.
+
+**Outside the ACF: derived facts, rebuildable.** `.patchwork/index/bindings.json` (where each
+selector last bound: path, line, fingerprint; a selector that stops binding is *lost*, with
+candidates, never rebound silently), the code index (`pw-index`), and later the derived code ACF
+(`.patchwork/index/code.acf`, `patchwork-code` types: regenerated, never merged;
+acf-binary-encoding §7).
+
+**Custom types map through roles.** The code system asks the registry which field of a block's
+type has the `code`, `symbol` or `packages` role (`Registry::field_for`); it never names a type
+or a field. Any plugin's type that declares a `code` field gets membership, crossings, islands
+and impact; subtypes inherit the role.
+
+**The file chooses the language.** A System has no language; its claimed files do. The IDE
+expands claims into files, routes each file to its language pack (cut: items, symbols,
+references, calls; binding item selectors), and derives membership and crossings from the
+results without language knowledge. A qualified selector names its pack by prefix (`rust:`).
+
+**Gap.** Routing is hard-coded today (`.rs` → the Rust pack: `crates/pw-isolate/src/code.rs`,
+`crates/pw-index/src/lib.rs`), and only Rust has a pack; other files map by whole file. Proposed:
+a pack's manifest declares its file extensions, ecosystems (`cargo`, `npm`) and selector prefix,
+and the IDE routes files and selectors through the registry, as it routes files to render
+plugins. Phase **S7**, independent of S1–S6.
