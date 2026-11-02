@@ -181,6 +181,13 @@ impl Loaded {
 }
 
 pub fn load(dirs: &[PathBuf]) -> Loaded {
+    load_ordered(dirs, &[])
+}
+
+/// [`load`] in a load order (plugin ids): plugins it lists come first, in its order; the rest
+/// follow in discovery order. A plugin later in the order wins: its render profiles are tried
+/// first.
+pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
     let mut plugins = Vec::new();
     let mut diagnostics = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
@@ -234,6 +241,9 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
         }
     }
+    // Stable: listed plugins in the order's order, then the rest as discovered.
+    let rank = |id: &str| order.iter().position(|o| o == id).unwrap_or(order.len());
+    plugins.sort_by_key(|p: &LoadedPlugin| rank(&p.manifest.id));
     // A pack without permanent numbers, or one that breaks its published ledger, is rejected as
     // a whole like any pack rule (ADR 0019).
     let mut packs = Vec::new();
@@ -255,7 +265,9 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
 
     let mut profiles = Vec::new();
     let mut profile_ids = std::collections::HashSet::new();
-    for p in &plugins {
+    // The later a plugin loads, the earlier its profiles are tried (it wins); a plugin's own
+    // profiles keep their catalogue order.
+    for p in plugins.iter().rev() {
         for profile in &p.profiles {
             let id = format!("{}:{}", p.manifest.id, profile.id);
             if !profile_ids.insert(id.clone()) {
@@ -420,6 +432,45 @@ fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_load_order_puts_listed_plugins_first_and_later_ones_win() {
+        let dir = std::env::temp_dir().join(format!("pw-load-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for id in ["alpha", "beta", "gamma"] {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::write(
+                dir.join(id).join("plugin.json"),
+                format!(
+                    r#"{{"manifestVersion": 1, "id": "{id}", "title": "{id}", "version": "1.0.0", "components": []}}"#
+                ),
+            )
+            .unwrap();
+        }
+        let ids = |order: &[&str]| -> Vec<String> {
+            let order: Vec<String> = order.iter().map(|s| (*s).to_owned()).collect();
+            load_ordered(std::slice::from_ref(&dir), &order)
+                .plugins
+                .iter()
+                .map(|p| p.manifest.id.clone())
+                .collect()
+        };
+        let unordered = ids(&[]);
+        let ordered = ids(&["gamma", "alpha"]);
+        let unknown = ids(&["nope", "beta"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(unordered, ["alpha", "beta", "gamma"], "discovery order");
+        assert_eq!(
+            ordered,
+            ["gamma", "alpha", "beta"],
+            "listed first, the rest after"
+        );
+        assert_eq!(
+            unknown,
+            ["beta", "alpha", "gamma"],
+            "unknown ids are skipped"
+        );
+    }
 
     /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
     fn fixture_plugins() -> std::path::PathBuf {

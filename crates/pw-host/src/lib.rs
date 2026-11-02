@@ -413,7 +413,8 @@ impl Host {
 
     /// Admit and load the native components of the plugins in `dirs`.
     pub fn load_natives(&mut self, dirs: &[PathBuf]) {
-        let data = pw_plugins::load(dirs);
+        // In the load order: a later plugin's render plugins rank first (`views_for`).
+        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
         let store = admission::Store::load();
         for p in &data.plugins {
             for c in &p.natives {
@@ -634,8 +635,9 @@ impl Host {
             .collect()
     }
 
-    /// The render plugins registered for `path`'s type, best priority first (ties in
-    /// registration order). The text viewer (`*`) is always last.
+    /// The render plugins registered for `path`'s type, the winner first: a plugin later in the
+    /// load order before an earlier one, then by priority. The built-in text viewer (`*`, the
+    /// first plugin) is last.
     pub fn views_for(&self, path: &Path) -> Vec<RenderPluginInfo> {
         let name = path
             .file_name()
@@ -654,7 +656,13 @@ impl Host {
             .into_iter()
             .filter(|r| r.files.iter().any(|f| matches(f)))
             .collect();
-        out.sort_by_key(|r| std::cmp::Reverse(r.priority));
+        let rank = |plugin: &str| self.plugins.iter().position(|p| p.id == plugin);
+        out.sort_by_key(|r| {
+            (
+                std::cmp::Reverse(rank(&r.plugin)),
+                std::cmp::Reverse(r.priority),
+            )
+        });
         out
     }
 
@@ -670,7 +678,7 @@ impl Host {
     /// the registered render plugins: a profile naming one this host does not have is left out
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
-        let mut loaded = pw_plugins::load(dirs);
+        let mut loaded = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
         let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();
         for p in std::mem::take(&mut loaded.profiles) {

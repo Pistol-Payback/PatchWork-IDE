@@ -66,6 +66,22 @@ stand-ins for their render plugins, as no plugin code runs in PatchWork's tests 
 `examples/plugins/aws-shop` shows a user plugin extending `patchwork-distributed` with AWS
 types, and `examples/aws-shop.acf` maps a small backend with it.
 
+## Load order
+
+Plugins load in an order the user sets on the Plugins page (↑ / ↓; saved as `pluginOrder` in the
+copy's preferences, [workspace-store](workspace-store.md); applied on restart). Plugins it does
+not list load after it, in discovery order. **A plugin later in the order wins** where several
+offer the same thing, as in a mod load order:
+
+- the view a file opens in (`Host::views_for`: later plugin first, then the render plugin's
+  `priority`; the built-in text viewer loads first, so it is last), unless the user set a
+  **default view** for the file's type (`defaultViews`, `*.acf` → a render plugin id, from the
+  Explorer's right-click **Always open `*.acf` with …**);
+- the render profile an ACF is drawn with (a later plugin's admitting profiles are tried
+  first; **Open with** a render plugin uses its admitting profile, or says it has none).
+
+Not yet: block types one plugin extends from another by load order (they still merge as packs).
+
 ## Native packages (explicit enable, later)
 
 **Direction ([ADR 0017](../decisions/0017-master-registry.md), [design](../design/master-registry.md)):**

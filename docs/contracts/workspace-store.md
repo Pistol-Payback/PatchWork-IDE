@@ -77,7 +77,9 @@ types, so it loads before any plugin is found
   `%LOCALAPPDATA%\PatchWork` / `$XDG_DATA_HOME/patchwork` stand in). It holds the plugin
   consent store and `preferences.json` (version 1, replaced whole): `workspace` — the Work
   Space opened when none is named, like an IDE's solution — `recent` (at most 10) and
-  `pluginDirs` (at most 32; non-empty replaces discovery; `PW_PLUGIN_DIRS` overrides it). The
+  `pluginDirs` (at most 32; non-empty replaces discovery; `PW_PLUGIN_DIRS` overrides it),
+  `pluginOrder` (the load order, at most 512 ids, [plugins](plugins.md#load-order)) and
+  `defaultViews` (at most 128: a file pattern `*.ext` → the render plugin it opens in). The
   desktop remembers each Work Space it opens; the Settings tab opens another (a file dialog or
   a recent one, in a fresh window; refused while a code tab has unsaved changes) and edits the
   plugin folders, which apply on restart. Repositories, groups and build recipes are edited in

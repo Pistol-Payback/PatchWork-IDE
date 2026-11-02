@@ -75,9 +75,18 @@ fn row(
         ""
     };
     format!(
-        r#"<div class="{class}" style="--depth:{depth}" title="{}" {action}><span class="ex-toggle">{lead}</span><span class="ex-name">{}</span>{badge}</div>"#,
+        r#"<div class="{class}" style="--depth:{depth}" title="{}" {action}{menu}><span class="ex-toggle">{lead}</span><span class="ex-name">{}</span>{badge}</div>"#,
         esc(&path.to_string_lossy()),
-        esc(label)
+        esc(label),
+        // Right-click a file: the views that can open it (Open with).
+        menu = if is_dir {
+            String::new()
+        } else {
+            format!(
+                r#" data-menu="{}""#,
+                esc(&json!({ "file": path }).to_string())
+            )
+        }
     )
 }
 

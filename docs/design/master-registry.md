@@ -64,9 +64,11 @@ RenderPluginDecl { id: "knowledge-graph@1", label: "Knowledge graph",
 RenderPluginDecl { id: "json-tree@1", files: ["*.json"], accepts: Any, priority: 0 }
 ```
 
-Opening a file asks the registry for the render plugins registered for its type, best priority
-first (for ACFs, through the profiles that admit it, as today); the user can switch between them
-on the file's tab. **The text viewer is registered for every file at the lowest priority**, so a
+Opening a file asks the registry for the render plugins registered for its type, the winner
+first: a plugin later in the **load order** before an earlier one, then by priority (for ACFs,
+through the profiles that admit it). A **default view** set for the file's type wins over the
+order. Right-click a file for **Open with** (every view that can open it) and **Always open
+`*.ext` with** (the default); built, see [plugins](../contracts/plugins.md#load-order). **The text viewer is registered for every file at the lowest priority**, so a
 file nothing else renders opens as text (ADR 0016's rule, for every file).
 
 ### The render plugin core

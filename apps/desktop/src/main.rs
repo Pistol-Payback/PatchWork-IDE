@@ -136,6 +136,18 @@ fn new_window(app: Cmd) -> Out {
 /// Open the Work Space at `path` (a definition, or a folder): a fresh window on it replaces
 /// this one, as an IDE opens another solution. Refused while a code tab has unsaved changes.
 #[tauri::command]
+fn set_default_view(app: Cmd, pattern: String, view: Option<String>) -> Out {
+    Ok(with(&app, |s| {
+        s.set_default_view(&pattern, view.as_deref())
+    }))
+}
+
+#[tauri::command]
+fn plugin_move(app: Cmd, id: String, delta: i32) -> Out {
+    Ok(with(&app, |s| s.move_plugin(&id, delta)))
+}
+
+#[tauri::command]
 fn console_run(app: Cmd, line: String) -> Out {
     Ok(with(&app, |s| s.console_run(&line)))
 }
@@ -286,7 +298,10 @@ fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
                 .and_then(|v| v.as_str())
                 .map(str::to_owned),
         },
-        None => return Ok(Patch::new()),
+        None => match target.get("file").and_then(|v| v.as_str()) {
+            Some(f) => session::MenuTarget::File(PathBuf::from(f)),
+            None => return Ok(Patch::new()),
+        },
     };
     Ok(with(&app, |s| {
         session::Session::menu_patch(&s.context_menu(&t), x, y, "page")
@@ -670,6 +685,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_init,
+            set_default_view,
+            plugin_move,
             console_run,
             bottom_tab,
             switch_workspace,

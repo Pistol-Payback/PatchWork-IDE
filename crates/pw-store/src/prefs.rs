@@ -18,6 +18,9 @@ pub const FILE: &str = "preferences.json";
 pub const MAX_RECENT: usize = 10;
 /// Plugin folders a preference may name.
 pub const MAX_PLUGIN_DIRS: usize = 32;
+/// Plugins a load order may list, and file types a default view may be set for.
+pub const MAX_PLUGIN_ORDER: usize = 512;
+pub const MAX_DEFAULT_VIEWS: usize = 128;
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +38,15 @@ pub struct Preferences {
     /// (a test copy loads its own); empty means discovery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_dirs: Vec<PathBuf>,
+    /// The plugin load order, by plugin id: a plugin later in it wins where several offer the
+    /// same thing (the view a file opens in, a render profile). Plugins it does not list load
+    /// after it, in discovery order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_order: Vec<String>,
+    /// The view each file type opens in by default, by pattern (`*.acf` → `block-graph@1`),
+    /// over the load order.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub default_views: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Preferences {
@@ -44,11 +56,20 @@ impl Default for Preferences {
             workspace: None,
             recent: vec![],
             plugin_dirs: vec![],
+            plugin_order: vec![],
+            default_views: Default::default(),
         }
     }
 }
 
 impl Preferences {
+    /// The default view for a file, by its extension's pattern (`*.acf`).
+    pub fn default_view(&self, path: &Path) -> Option<&str> {
+        self.default_views
+            .get(&view_pattern(path)?)
+            .map(String::as_str)
+    }
+
     /// Remember `ws` as the Work Space to open next time, first among the recent ones.
     pub fn opened(&mut self, ws: &Path) {
         self.workspace = Some(ws.to_path_buf());
@@ -64,13 +85,23 @@ impl Preferences {
                 self.version
             ));
         }
-        if self.recent.len() > MAX_RECENT || self.plugin_dirs.len() > MAX_PLUGIN_DIRS {
+        if self.recent.len() > MAX_RECENT
+            || self.plugin_dirs.len() > MAX_PLUGIN_DIRS
+            || self.plugin_order.len() > MAX_PLUGIN_ORDER
+            || self.default_views.len() > MAX_DEFAULT_VIEWS
+        {
             return Err(format!(
-                "at most {MAX_RECENT} recent Work Spaces and {MAX_PLUGIN_DIRS} plugin folders"
+                "at most {MAX_RECENT} recent Work Spaces, {MAX_PLUGIN_DIRS} plugin folders, {MAX_PLUGIN_ORDER} plugins in the load order and {MAX_DEFAULT_VIEWS} default views"
             ));
         }
         Ok(())
     }
+}
+
+/// The pattern a default view is kept under: `*.` and the file's extension, lowercase.
+pub fn view_pattern(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    Some(format!("*.{ext}"))
 }
 
 /// The data folder this process uses, resolved once.
@@ -192,6 +223,11 @@ mod tests {
             1
         );
         p.plugin_dirs = vec!["plugins".into()];
+        p.plugin_order = vec!["acf".into(), "block-graph".into()];
+        p.default_views
+            .insert("*.acf".into(), "block-graph@1".into());
+        assert_eq!(p.default_view(Path::new("a/B.ACF")), Some("block-graph@1"));
+        assert_eq!(p.default_view(Path::new("a/b.rs")), None);
         save_to(&dir, &p).unwrap();
         let back = load_from(&dir);
         std::fs::write(dir.join(FILE), r#"{"version": 99}"#).unwrap();

@@ -16,7 +16,7 @@ Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
 Block Details (Details, Connections, Changes, Errors, Calls, Scripts),
-Plugins and Settings pages (Settings: Open Work Space… with a file dialog, recent Work Spaces, the plugin folders to load; saved in the copy's preferences, [workspace-store](workspace-store.md)), right-click actions registered functions declare (Rebuild on a repository), status bar, code tabs (shared text editor: open, edit, save with
+Plugins and Settings pages (Settings: Open Work Space… with a file dialog, recent Work Spaces, the plugin folders to load; saved in the copy's preferences, [workspace-store](workspace-store.md)), right-click actions registered functions declare (Rebuild on a repository), right-click on an Explorer file (**Open with** each view that can open it, the default marked; **Always open `*.ext` with …**), the Plugins page's load order (↑ / ↓, later wins), status bar, code tabs (shared text editor: open, edit, save with
 conflict detection; references read-only). Windows only. Not yet: ACF editing, lane divider,
 custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlighting. Self-test:
 `PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).

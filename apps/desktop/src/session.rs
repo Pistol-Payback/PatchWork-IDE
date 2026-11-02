@@ -90,6 +90,8 @@ pub enum MenuTarget {
     Function { id: String, key: Option<String> },
     /// A node or edge of the render window.
     Hit(Hit),
+    /// A file (an Explorer row): the views that can open it.
+    File(PathBuf),
 }
 
 /// What inline rows of a block's Connections show, by target id: bodies (a Stitch's
@@ -1112,6 +1114,17 @@ impl Session {
     }
 
     pub fn open(&mut self, path: &Path) -> Result<Patch, String> {
+        self.open_in(path, None, false)
+    }
+
+    /// Open an ACF in the render window with a profile of render plugin `view` when one admits
+    /// it (`strict`: only then), else the best profile that does (later plugins first).
+    pub fn open_in(
+        &mut self,
+        path: &Path,
+        view: Option<&str>,
+        strict: bool,
+    ) -> Result<Patch, String> {
         // Either encoding (ADR 0019's dual reader, until the cutover).
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let acf: ConceptFile =
@@ -1122,7 +1135,21 @@ impl Session {
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
         }
-        let Some(profile) = self.loaded.admissions(&acf).1 else {
+        let (admissions, best) = self.loaded.admissions(&acf);
+        let of_view = view.and_then(|v| {
+            admissions
+                .iter()
+                .find(|a| a.admits == "full" && a.plugin == v)
+                .map(|a| a.profile.clone())
+        });
+        if strict && of_view.is_none() {
+            return Err(format!(
+                "{} has no render profile that admits {}",
+                view.unwrap_or_default(),
+                path.display()
+            ));
+        }
+        let Some(profile) = of_view.or(best) else {
             // No render plugin draws it: it is shown as what it is, plain text.
             let p = self.open_code(path);
             self.notice = Some(format!(
@@ -1934,13 +1961,13 @@ impl Session {
         // A node that names a file opens it (a Work Space's ACF reference); Back returns here.
         if let Some(path) = self.open_target(id) {
             let here = self.doc.as_ref().map(|d| d.path.clone());
-            let is_acf = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("acf"));
-            if !is_acf {
+            let Some(view) = self
+                .view_for(&path)
+                .filter(|v| v.accepts == pw_host::Accepts::Profiles)
+            else {
                 return self.open_code(&path);
-            }
-            return match self.open(&path) {
+            };
+            return match self.open_in(&path, Some(&view.id), false) {
                 Ok(p) => {
                     self.doc_back.extend(here);
                     p
@@ -2321,16 +2348,189 @@ impl Session {
             .find(|v| v.id == view)
             .map(|v| v.accepts);
         match accepts {
-            Some(pw_host::Accepts::Profiles) => match self.open(path) {
+            Some(pw_host::Accepts::Profiles) => match self.open_in(path, Some(view), true) {
                 Ok(p) => p,
                 Err(e) => {
-                    self.last_error = Some(e);
-                    self.patch_selection()
+                    self.notice = Some(e);
+                    let mut p = self.patch_selection();
+                    p.insert("status", self.status_html());
+                    p
                 }
             },
             Some(pw_host::Accepts::Any) => self.open_code(path),
             None => Patch::new(),
         }
+    }
+
+    /// The view a file opens in: the default set for its type when it can, else the winner of
+    /// the load order (`Host::views_for`).
+    pub fn view_for(&self, path: &Path) -> Option<pw_host::RenderPluginInfo> {
+        let views = self.host.views_for(path);
+        let prefs = pw_store::prefs::load();
+        prefs
+            .default_view(path)
+            .and_then(|d| views.iter().find(|v| v.id == d))
+            .or(views.first())
+            .cloned()
+    }
+
+    /// Set (or clear, `None`) the view files like `pattern` (`*.acf`) open in.
+    pub fn set_default_view(&mut self, pattern: &str, view: Option<&str>) -> Patch {
+        let mut prefs = pw_store::prefs::load();
+        match view {
+            Some(v) => {
+                prefs.default_views.insert(pattern.to_owned(), v.to_owned());
+            }
+            None => {
+                prefs.default_views.remove(pattern);
+            }
+        }
+        self.notice = Some(match (pw_store::prefs::save(&prefs), view) {
+            (Err(e), _) => e,
+            (Ok(()), Some(v)) => format!("{pattern} files open in {v}"),
+            (Ok(()), None) => format!("{pattern} files open in the load order's view"),
+        });
+        let mut p = Patch::new();
+        p.insert("status", self.status_html());
+        p
+    }
+
+    /// Move plugin `id` by `delta` in the load order (saved; it applies on restart).
+    pub fn move_plugin(&mut self, id: &str, delta: i32) -> Patch {
+        let mut prefs = pw_store::prefs::load();
+        // The order as it stands: the saved one, then any loaded plugin it does not list.
+        let mut order = prefs.plugin_order.clone();
+        for p in &self.loaded.plugins {
+            if !order.contains(&p.manifest.id) {
+                order.push(p.manifest.id.clone());
+            }
+        }
+        if let Some(i) = order.iter().position(|o| o == id) {
+            let j = (i as i64 + i64::from(delta)).clamp(0, order.len() as i64 - 1) as usize;
+            let item = order.remove(i);
+            order.insert(j, item);
+        }
+        prefs.plugin_order = order;
+        if let Err(e) = pw_store::prefs::save(&prefs) {
+            self.notice = Some(e);
+        }
+        let mut p = Patch::new();
+        p.insert("tab-page", self.tab_page());
+        p.insert("status", self.status_html());
+        p
+    }
+
+    /// The Plugins page's load order: plugins as they will load next start, later ones winning,
+    /// each movable; a pending change offers a restart.
+    fn load_order_html(&self) -> String {
+        let prefs = pw_store::prefs::load();
+        let mut order = prefs.plugin_order.clone();
+        for p in &self.loaded.plugins {
+            if !order.contains(&p.manifest.id) {
+                order.push(p.manifest.id.clone());
+            }
+        }
+        let loaded: Vec<&str> = self
+            .loaded
+            .plugins
+            .iter()
+            .map(|p| p.manifest.id.as_str())
+            .collect();
+        let rows: String = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let missing = if loaded.contains(&id.as_str()) {
+                    ""
+                } else {
+                    " · not found"
+                };
+                format!(
+                    r#"<li class="load-row"><span class="load-n">{}</span><b>{}</b>{missing} <button class="btn" title="Earlier: loses to more plugins" {}>↑</button><button class="btn" title="Later: wins over more plugins" {}>↓</button></li>"#,
+                    i + 1,
+                    esc(id),
+                    cmd("plugin_move", json!({ "id": id, "delta": -1 })),
+                    cmd("plugin_move", json!({ "id": id, "delta": 1 })),
+                )
+            })
+            .collect();
+        let pending: Vec<&str> = order
+            .iter()
+            .map(String::as_str)
+            .filter(|id| loaded.contains(id))
+            .collect();
+        let restart = if pending != loaded {
+            format!(
+                r#"<div class="panel-notice">The load order changed: it applies when PatchWork restarts. <button class="btn" {}>Restart</button></div>"#,
+                cmd("restart", json!({}))
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<h3>Load order</h3><p>Later plugins win where several offer the same thing: the view a file opens in (unless a default is set for its type) and the render profile an ACF is drawn with.</p><ol class="load-order">{rows}</ol>{restart}"#
+        )
+    }
+
+    /// The context menu on a file: open it, with each view that can (the default marked), and
+    /// make one the default for its type.
+    fn file_menu(&self, path: &Path) -> String {
+        use pw_ui::icons::Icon;
+        use pw_ui::MenuItem;
+        let views = self.host.views_for(path);
+        let prefs = pw_store::prefs::load();
+        let chosen = self.view_for(path).map(|v| v.id);
+        let mut items = vec![MenuItem::new(
+            "Open",
+            Icon::Graph,
+            cmd("open_path", json!({ "path": path })),
+        )];
+        items.push(MenuItem::separator());
+        for v in &views {
+            items.push(MenuItem::new(
+                format!(
+                    "Open with {} · {}{}",
+                    v.label,
+                    v.plugin,
+                    if chosen.as_deref() == Some(v.id.as_str()) {
+                        " (default)"
+                    } else {
+                        ""
+                    }
+                ),
+                if v.accepts == pw_host::Accepts::Any {
+                    Icon::Code
+                } else {
+                    Icon::Layers
+                },
+                cmd("open_with", json!({ "path": path, "view": v.id })),
+            ));
+        }
+        if let Some(pattern) = pw_store::prefs::view_pattern(path) {
+            let set = prefs.default_view(path);
+            items.push(MenuItem::separator());
+            for v in views.iter().filter(|v| Some(v.id.as_str()) != set) {
+                items.push(MenuItem::new(
+                    format!("Always open {pattern} with {}", v.label),
+                    Icon::Link,
+                    cmd(
+                        "set_default_view",
+                        json!({ "pattern": pattern, "view": v.id }),
+                    ),
+                ));
+            }
+            if set.is_some() {
+                items.push(MenuItem::new(
+                    format!("Open {pattern} by the load order"),
+                    Icon::Refresh,
+                    cmd(
+                        "set_default_view",
+                        json!({ "pattern": pattern, "view": null }),
+                    ),
+                ));
+            }
+        }
+        pw_ui::context_menu("Open with", &items)
     }
 
     #[cfg(test)]
@@ -2574,6 +2774,9 @@ impl Session {
     pub fn context_menu(&self, target: &MenuTarget) -> String {
         use pw_ui::icons::Icon;
         use pw_ui::MenuItem;
+        if let MenuTarget::File(path) = target {
+            return self.file_menu(path);
+        }
         let Some(d) = self.doc.as_ref() else {
             return String::new();
         };
@@ -2701,6 +2904,8 @@ impl Session {
                     items.push(block_item(&key, &what));
                 }
             }
+            // Handled above, before an ACF is needed.
+            MenuTarget::File(_) => {}
             MenuTarget::Hit(Hit::Node(i)) => {
                 let Some(n) = d.scene.nodes.get(*i) else {
                     return String::new();
@@ -3321,15 +3526,13 @@ impl Session {
         // The best view registered for the file's type: one drawing through render profiles
         // (ACFs) opens in the render window — as plain text when no profile admits it — and
         // anything else in the text viewer (ADR 0017).
-        let through_profiles = self
-            .host
-            .views_for(path)
-            .first()
-            .is_some_and(|v| v.accepts == pw_host::Accepts::Profiles);
-        if through_profiles {
+        let view = self
+            .view_for(path)
+            .filter(|v| v.accepts == pw_host::Accepts::Profiles);
+        if let Some(v) = view {
             self.explorer_selected = None;
             self.notice = None;
-            return match self.open(path) {
+            return match self.open_in(path, Some(&v.id), false) {
                 Ok(p) => p,
                 Err(e) => {
                     self.last_error = Some(e);
@@ -4043,7 +4246,7 @@ impl Session {
     fn tab_page(&self) -> String {
         match self.tab {
             MainTab::Workspace => String::new(),
-            MainTab::Plugins => format!(r#"<div class="page"><h2>Plugins</h2>{}</div>"#, pw_ui::panels::plugins(&self.loaded)),
+            MainTab::Plugins => format!(r#"<div class="page"><h2>Plugins</h2>{}{}</div>"#, self.load_order_html(), pw_ui::panels::plugins(&self.loaded)),
             MainTab::Scripts => r#"<div class="page"><h2>Scripts</h2><div class="panel-notice">PatchScript (Nif Script for ACF block trees) runs here once <code>pw-script</code> lands: actions from plugins, scoped to block types, against a candidate revision.</div></div>"#.into(),
             MainTab::Settings => self.settings_page(),
         }
@@ -4619,6 +4822,22 @@ mod tests {
         ] {
             assert!(page.contains(want), "{want}: {page}");
         }
+        // Right-click a file: every view that can open it, and making one the default. An ACF
+        // opens through render profiles, anything else in the text viewer.
+        let m = s.context_menu(&MenuTarget::File(ws.clone()));
+        for want in ["Open with", "text@1", "Always open *.acf with"] {
+            assert!(m.contains(want), "{want}: {m}");
+        }
+        assert_eq!(
+            s.view_for(&ws).map(|v| v.accepts),
+            Some(pw_host::Accepts::Profiles)
+        );
+        assert_eq!(
+            s.view_for(&root.join("Cargo.toml")).map(|v| v.id),
+            Some("text@1".to_owned())
+        );
+        s.tab = MainTab::Plugins;
+        assert!(s.tab_page().contains("Load order"));
         // A repository shows its ACFs; entering one opens it.
         s.enter("plugins");
         assert_eq!(ids(&s), ["plugins.architecture"]);
