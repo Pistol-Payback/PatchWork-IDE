@@ -180,8 +180,9 @@ body[data-busy] .activity-pending { display: block; }
   display: grid; min-height: 0;
   grid-template-columns: 40px var(--left-track) 1fr var(--right-track);
 }
-body[data-tab="page"] .workspace { display: none; }
-body[data-tab="workspace"] .tab-page { display: none; }
+body:is([data-tab="page"], [data-tab="scripts"]) .workspace { display: none; }
+body:is([data-tab="workspace"], [data-tab="scripts"]) .tab-page { display: none; }
+body:not([data-tab="scripts"]) .scripts-main { display: none; }
 .tab-page { overflow: auto; min-height: 0; background: var(--surface-dark); }
 
 .tool-rail { display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--hairline); }
@@ -737,3 +738,57 @@ body[data-density="comfortable"] :is(.tree-row, .ex-row, .list-row, .load-row, .
 body[data-density="comfortable"] :is(.settings-pane, .settings-page) .btn { height: 30px; }
 /* The Warnings summary can be hidden; validation still runs. */
 body[data-diagnostics="off"] .nt-trigger { display: none; }
+
+/* Scripts tab (Nif Kit's Batch workspace, batch.css): the browser over the Program console on
+   the left; Batch Configuration or the source (the shared editor, lent by glue.js) on the
+   right. */
+.scripts-main { display: grid; grid-template-columns: minmax(280px, 456px) minmax(0, 1fr); min-height: 0; background: var(--surface-dark); }
+.script-left { display: grid; grid-template-rows: minmax(0, 3fr) minmax(140px, 2fr); min-height: 0; border-right: 1px solid var(--hairline); }
+.script-browser { display: flex; flex-direction: column; min-height: 0; border-bottom: 4px solid var(--surface); }
+.script-toolbar { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid var(--hairline); }
+.script-toolbar .input { flex: 1; }
+.scripts-main .btn { height: 28px; padding: 0 12px; border-radius: 4px; border: 1px solid var(--hairline); background: transparent; cursor: pointer; white-space: nowrap; }
+.scripts-main .btn:hover:not([disabled]) { background: var(--surface-raised); }
+.scripts-main .btn[disabled] { opacity: 0.4; cursor: default; }
+.scripts-main .btn.primary { border-color: var(--color-cream); }
+.scripts-main .btn.pressed { background: var(--surface-raised); border-color: var(--color-cream); }
+.script-filters { padding: 8px 12px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
+.filter-option { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
+.script-list { flex: 1; min-height: 0; overflow: auto; padding: 6px 0 12px; }
+.script-group { margin-bottom: 6px; }
+.script-section { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 12px; border: 0; background: transparent; font-weight: 700; text-align: left; cursor: pointer; }
+.script-section:hover { background: var(--surface-raised); }
+.script-section .caret { width: 12px; font-size: 11px; }
+.script-categories { padding-left: 12px; }
+.script-category .script-section { font-weight: 600; padding: 4px 12px; }
+.script-count, .script-shared { margin-left: auto; color: var(--text-dim); font-weight: 400; font-size: 12px; }
+.script-for, .script-empty { margin: 0 0 4px 30px; color: var(--text-dim); font-size: 12px; }
+.script-list .script-rows { margin: 0; padding: 0 8px 0 18px; list-style: none; }
+.script-list .script-row { display: flex; align-items: center; gap: 6px; padding-right: 6px; border-radius: 3px; border: 1px solid transparent; }
+.script-list .script-row:hover { background: color-mix(in srgb, var(--color-white) 4%, transparent); }
+.script-list .script-row.selected { background: var(--surface-raised); border-color: color-mix(in srgb, var(--color-cream) 40%, transparent); }
+.script-list .script-name { flex: 1; padding: 3px 8px; border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; }
+.script-list .script-row.unavailable .script-name { color: var(--text-dim); text-decoration: line-through; }
+.script-console { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.script-console-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--hairline); }
+.script-console-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
+.script-console-slot { display: grid; min-height: 0; }
+.script-console-slot .console-pane { display: grid; }
+.script-right { display: grid; grid-template-rows: 36px minmax(0, 1fr); min-height: 0; min-width: 0; }
+.script-tabs { display: flex; align-items: stretch; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
+.script-tab { padding: 0 12px; border: 0; background: transparent; color: var(--text-dim); cursor: pointer; }
+.script-tab.active { background: var(--surface-raised); color: var(--color-white); box-shadow: inset 0 -2px 0 var(--color-cream); }
+.script-form { overflow: auto; min-height: 0; }
+.script-source { display: grid; grid-template-rows: 38px minmax(0, 1fr); min-height: 0; }
+body:not([data-script-pane="source"]) .script-source { display: none; }
+body[data-script-pane="source"] .script-form { display: none; }
+/* The lent editor shows whatever pane Rust made active, whichever document the lane shows. */
+body[data-tab="scripts"] .script-source .editor-bar { display: flex; }
+body[data-tab="scripts"] .script-source .editor-root { display: block; }
+.script-where { font-family: var(--font-mono); font-size: 11px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.script-head { padding: 12px 16px 10px; border-bottom: 1px solid var(--hairline); }
+.script-head h2 { margin: 0; font-size: 15px; }
+.script-head p { margin: 2px 0 0; font-size: 12px; }
+.script-body { padding: 8px 16px 20px; max-width: 900px; }
+.script-body h4 { margin: 16px 0 6px; font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+.script-body .field .input { width: 100%; }

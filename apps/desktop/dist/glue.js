@@ -11,7 +11,9 @@ const { listen } = window.__TAURI__.event;
 let shownSel = null;
 function apply(patch) {
   for (const [id, html] of Object.entries(patch || {})) {
-    if (id === '@tab') { document.body.dataset.tab = html; continue; }
+    if (id === '@tab') { setTab(html); continue; }
+    // The Scripts tab's right lane: Batch Configuration (`form`) or the source (`source`).
+    if (id === '@script-pane') { document.body.dataset.scriptPane = html; continue; }
     if (id === '@center') { document.body.dataset.center = html; continue; }
     // The active render plugin's rail (ADR 0017): the ACF rail, or its own.
     if (id === '@rail') { document.body.dataset.rail = html; continue; }
@@ -285,6 +287,38 @@ document.addEventListener('input', (e) => {
   const args = JSON.parse(t.dataset.args || '{}');
   inputTimer = setTimeout(() => run(t.dataset.inputCmd, { ...args, query: t.value }), 80);
 });
+
+// The Scripts tab (Nif Kit's Batch workspace) shows the one shared editor and the console in
+// its own lanes: they move there while it is shown and back after, never rebuilt, so open
+// editors, their undo history and the console's rows survive. Rust decides what they show.
+const homes = new Map();
+function borrow(el, into) {
+  if (!el || !into) return;
+  if (!homes.has(el)) homes.set(el, { parent: el.parentNode, next: el.nextSibling });
+  into.append(el);
+}
+function giveBack(el) {
+  const h = el && homes.get(el);
+  if (!h) return;
+  if (h.next && h.next.parentNode === h.parent) h.parent.insertBefore(el, h.next);
+  else h.parent.append(el);
+  homes.delete(el);
+}
+function setTab(tab) {
+  document.body.dataset.tab = tab;
+  const bar = document.getElementById('editor-bar');
+  const root = document.getElementById('editor-root');
+  const consolePane = document.querySelector('.console-pane');
+  if (tab === 'scripts') {
+    const source = document.getElementById('script-source');
+    borrow(bar, source);
+    borrow(root, source);
+    borrow(consolePane, document.getElementById('script-console-slot'));
+  } else {
+    // Back in reverse order, so each finds the sibling it sat before.
+    [consolePane, root, bar].forEach(giveBack);
+  }
+}
 
 // General settings (Settings → General): Rust decides, this only sets them on the page and
 // keeps the autosave timer at the interval Rust sent.

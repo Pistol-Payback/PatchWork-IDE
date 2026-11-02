@@ -19,6 +19,7 @@ pub mod icons;
 pub mod isolation;
 pub mod panels;
 pub mod runs;
+pub mod scripts;
 pub mod settings;
 pub mod tree;
 

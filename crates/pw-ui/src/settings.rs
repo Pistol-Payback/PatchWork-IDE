@@ -71,29 +71,29 @@ pub fn standalone(title: &str, body: &str) -> String {
     )
 }
 
-fn code(s: &str) -> String {
+pub(crate) fn code(s: &str) -> String {
     format!("<code>{}</code>", esc(s))
 }
 
-fn pill(tone: &str, text: &str) -> String {
+pub(crate) fn pill(tone: &str, text: &str) -> String {
     format!(
         r#"<span class="pill" data-tone="{tone}">{}</span>"#,
         esc(text)
     )
 }
 
-fn notice(html: &str) -> String {
+pub(crate) fn notice(html: &str) -> String {
     format!(r#"<div class="panel-notice">{html}</div>"#)
 }
 
-fn error(text: &str) -> String {
+pub(crate) fn error(text: &str) -> String {
     format!(
         r#"<p class="settings-error" role="alert">{}</p>"#,
         esc(text)
     )
 }
 
-fn more(left_out: usize) -> String {
+pub(crate) fn more(left_out: usize) -> String {
     if left_out == 0 {
         String::new()
     } else {
@@ -471,7 +471,7 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
-fn list_or_dash(items: &[String]) -> String {
+pub(crate) fn list_or_dash(items: &[String]) -> String {
     if items.is_empty() {
         "—".into()
     } else {
@@ -807,301 +807,6 @@ pub fn plugins(v: &PluginsView) -> String {
     )
 }
 
-// ---- Scripts ---------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default)]
-pub struct ScriptRow {
-    /// The function name (`patchwork:rebuild`).
-    pub reference: String,
-    pub plugin: String,
-    pub description: String,
-    /// A loaded plugin registers it.
-    pub available: bool,
-    /// Categories holding it.
-    pub memberships: usize,
-    pub selected: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CategoryView {
-    pub id: String,
-    pub title: String,
-    pub open: bool,
-    /// Its scripts that pass the filters.
-    pub rows: Vec<ScriptRow>,
-    /// Its scripts in all.
-    pub total: usize,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ParamView {
-    pub name: String,
-    pub ty: String,
-    pub required: bool,
-    pub description: String,
-    /// The value typed so far.
-    pub value: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ScriptConfig {
-    pub reference: String,
-    pub plugin: String,
-    pub description: String,
-    /// `read` or `write`.
-    pub effects: String,
-    pub returns: String,
-    pub params: Vec<ParamView>,
-    /// Right-click actions: (label, the block types it applies to).
-    pub actions: Vec<(String, Vec<String>)>,
-    /// Every category: (id, title, holds this script).
-    pub membership: Vec<(String, String, bool)>,
-    pub available: bool,
-    /// It is running now.
-    pub running: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ScriptsView {
-    pub categories: Vec<CategoryView>,
-    pub uncategorized: Vec<ScriptRow>,
-    /// Plugin sources to filter by: (plugin, checked). None checked means all.
-    pub sources: Vec<(String, bool)>,
-    pub query: String,
-    /// The category name typed so far (New category, Rename).
-    pub draft: String,
-    pub selected: Option<ScriptConfig>,
-    /// Why the categories could not be read or saved.
-    pub error: Option<String>,
-    pub store_file: String,
-    /// Registered functions in all, and how many pass the filters.
-    pub total: usize,
-    pub shown: usize,
-}
-
-fn script_row(r: &ScriptRow, category: Option<&str>) -> String {
-    let remove = category
-        .map(|c| {
-            format!(
-                r#"<button type="button" class="btn icon" title="Remove from this category" aria-label="Remove {} from this category" {}>×</button>"#,
-                esc(&r.reference),
-                cmd(
-                    "script_membership",
-                    json!({ "reference": r.reference, "category": c, "member": false })
-                )
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        r#"<li class="script-row{sel}{off}" title="{desc}"><button type="button" class="script-name" {select}>{name}</button>{shared}{missing}{remove}</li>"#,
-        sel = if r.selected { " selected" } else { "" },
-        off = if r.available { "" } else { " unavailable" },
-        desc = esc(&format!("{} · {}", r.plugin, r.description)),
-        select = cmd("script_select", json!({ "reference": r.reference })),
-        name = esc(&r.reference),
-        shared = if r.memberships > 1 {
-            format!(
-                r#"<span class="dim" title="In {0} categories">×{0}</span>"#,
-                r.memberships
-            )
-        } else {
-            String::new()
-        },
-        missing = if r.available {
-            String::new()
-        } else {
-            pill("warn", "unavailable")
-        },
-    )
-}
-
-/// The script list (Nif Kit's script browser): user categories, then Uncategorized. Its own
-/// element (`script-list`) so typing in the filter never replaces the filter.
-pub fn script_list(v: &ScriptsView) -> String {
-    let n = v.categories.len();
-    let cats: String = v
-        .categories
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let rows: String = c
-                .rows
-                .iter()
-                .take(MAX_ROWS)
-                .map(|r| script_row(r, Some(&c.id)))
-                .collect();
-            format!(
-                r#"<li class="script-category" data-script-category="{id}"><div class="script-category-head"><button type="button" class="disclosure" aria-expanded="{open}" {toggle}>{arrow}</button><b>{title}</b><span class="dim">{count}</span><span class="spacer"></span><button type="button" class="btn icon" title="Earlier" aria-label="Move {title} earlier"{up_off} {up}>↑</button><button type="button" class="btn icon" title="Later" aria-label="Move {title} later"{down_off} {down}>↓</button><button type="button" class="btn" title="Rename to the name typed above" {rename}>Rename</button><button type="button" class="btn danger" {delete}>Delete</button></div>{body}</li>"#,
-                id = esc(&c.id),
-                open = c.open,
-                toggle = cmd("script_category_toggle", json!({ "id": c.id })),
-                arrow = if c.open { "▾" } else { "▸" },
-                title = esc(&c.title),
-                count = if c.rows.len() == c.total {
-                    c.total.to_string()
-                } else {
-                    format!("{} of {}", c.rows.len(), c.total)
-                },
-                up_off = if i == 0 { " disabled" } else { "" },
-                down_off = if i + 1 == n { " disabled" } else { "" },
-                up = cmd("script_category_move", json!({ "id": c.id, "delta": -1 })),
-                down = cmd("script_category_move", json!({ "id": c.id, "delta": 1 })),
-                rename = cmd("script_category_rename", json!({ "id": c.id })),
-                delete = cmd("script_category_delete", json!({ "id": c.id })),
-                body = if c.open {
-                    format!(
-                        r#"<ul class="script-rows">{}</ul>{}"#,
-                        if rows.is_empty() {
-                            r#"<li class="dim">Empty</li>"#.to_owned()
-                        } else {
-                            rows
-                        },
-                        more(c.rows.len().saturating_sub(MAX_ROWS))
-                    )
-                } else {
-                    String::new()
-                },
-            )
-        })
-        .collect();
-    let uncategorized: String = v
-        .uncategorized
-        .iter()
-        .take(MAX_ROWS)
-        .map(|r| script_row(r, None))
-        .collect();
-    format!(
-        r#"<p class="dim">{shown} of {total} scripts</p><ul class="script-categories">{cats}<li class="script-category"><div class="script-category-head"><b>Uncategorized</b><span class="dim">{un}</span></div><ul class="script-rows">{uncategorized}</ul>{more}</li></ul>"#,
-        shown = v.shown,
-        total = v.total,
-        un = v.uncategorized.len(),
-        more = more(v.uncategorized.len().saturating_sub(MAX_ROWS)),
-    )
-}
-
-/// The selected script's configuration (Nif Kit's Script configuration companion): only its
-/// real arguments, its effects and actions, and its category memberships.
-pub fn script_config(c: Option<&ScriptConfig>) -> String {
-    let Some(c) = c else {
-        return r#"<div class="import-zone"><div class="import-title">Choose a script</div><div class="import-text">Its arguments, effects and categories show here.</div></div>"#.into();
-    };
-    let params: String = c
-        .params
-        .iter()
-        .map(|p| {
-            format!(
-                r#"<div class="field"><label class="field-label" for="arg-{name}">{name}{req} <span class="dim">{ty}</span></label><input class="input" id="arg-{name}" value="{value}" spellcheck="false" autocomplete="off" data-input-cmd="script_arg" data-args="{args}"><p class="hint">{desc}</p></div>"#,
-                name = esc(&p.name),
-                req = if p.required { " *" } else { "" },
-                ty = esc(&p.ty),
-                value = esc(&p.value),
-                args = esc(&json!({ "name": p.name }).to_string()),
-                desc = esc(&p.description),
-            )
-        })
-        .collect();
-    let actions: String = c
-        .actions
-        .iter()
-        .map(|(label, on)| format!("<li><b>{}</b> on {}</li>", esc(label), list_or_dash(on)))
-        .collect();
-    let membership: String = c
-        .membership
-        .iter()
-        .map(|(id, title, member)| {
-            format!(
-                r#"<button type="button" class="chip" role="checkbox" aria-checked="{member}" {}>{}</button>"#,
-                cmd(
-                    "script_membership",
-                    json!({ "reference": c.reference, "category": id, "member": !member })
-                ),
-                esc(title)
-            )
-        })
-        .collect();
-    let write = c.effects == "write";
-    format!(
-        r#"<h3>{name}</h3><p>{desc}</p><dl class="facts"><dt>Plugin</dt><dd>{plugin}</dd><dt>Effects</dt><dd>{effects}</dd><dt>Returns</dt><dd>{returns}</dd></dl>{unavailable}
-<h4>Arguments</h4>{params}
-<div class="settings-actions"><button type="button" class="btn primary"{run_off} {run}>{run_label}</button></div><p class="hint">Runs like <code>patchwork call {name}</code>; output goes to the console.{write_note}</p>
-{actions_block}<h4>Categories</h4>{membership}"#,
-        name = esc(&c.reference),
-        desc = esc(&c.description),
-        plugin = code(&c.plugin),
-        effects = if write {
-            pill("warn", "Writes")
-        } else {
-            pill("ok", "Reads only")
-        },
-        returns = code(&c.returns),
-        unavailable = if c.available {
-            String::new()
-        } else {
-            error("No loaded plugin registers this function: it is kept in its categories until you remove it.")
-        },
-        params = if params.is_empty() {
-            r#"<p class="dim">No arguments.</p>"#.to_owned()
-        } else {
-            params
-        },
-        run_off = if c.available && !c.running {
-            ""
-        } else {
-            " disabled"
-        },
-        run = cmd("script_run", json!({ "reference": c.reference })),
-        run_label = if c.running { "Running…" } else { "Run" },
-        write_note = if write {
-            " It changes files or settings."
-        } else {
-            ""
-        },
-        actions_block = if actions.is_empty() {
-            String::new()
-        } else {
-            format!(r#"<h4>Right-click actions</h4><ul class="rows">{actions}</ul>"#)
-        },
-        membership = if membership.is_empty() {
-            r#"<p class="dim">No categories yet: create one on the left.</p>"#.to_owned()
-        } else {
-            format!(r#"<div class="chips">{membership}</div>"#)
-        },
-    )
-}
-
-/// The Scripts page: the browser (filters, categories) beside the configuration.
-pub fn scripts(v: &ScriptsView) -> String {
-    let sources: String = v
-        .sources
-        .iter()
-        .map(|(p, on)| {
-            format!(
-                r#"<button type="button" class="chip" role="checkbox" aria-checked="{on}" {}>{}</button>"#,
-                cmd("script_filter", json!({ "plugin": p })),
-                esc(p)
-            )
-        })
-        .collect();
-    format!(
-        r#"<p class="hint">Scripts are the functions plugins register (ADR 0017), the same ones the CLI and agents call. PatchScript actions join them here once <code>pw-script</code> lands. Categories are yours: they never change what a script does.</p>{err}
-<div class="scripts"><div class="script-browser">
-<input class="input" type="search" placeholder="Filter scripts" aria-label="Filter scripts" value="{query}" spellcheck="false" autocomplete="off" data-input-cmd="script_query" data-args="{{}}">
-<div class="chips" role="group" aria-label="Plugins">{sources}</div>
-<div class="script-new"><input class="input" placeholder="Category name" aria-label="Category name" value="{draft}" spellcheck="false" autocomplete="off" data-input-cmd="script_draft" data-args="{{}}"><button type="button" class="btn" {create}>New category</button><button type="button" class="btn" title="One category per plugin, once" {seed}>Categories from plugins</button></div>
-<div id="script-list">{list}</div></div>
-<div class="script-config" id="script-config">{config}</div></div>
-<p class="dim">Categories: {file}</p>"#,
-        err = v.error.as_deref().map(error).unwrap_or_default(),
-        query = esc(&v.query),
-        draft = esc(&v.draft),
-        create = cmd("script_category_new", json!({})),
-        seed = cmd("script_seed", json!({ "plugin": null })),
-        list = script_list(v),
-        config = script_config(v.selected.as_ref()),
-        file = code(&v.store_file),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1301,74 +1006,4 @@ mod tests {
         assert!(html.contains("default_view_choose"));
     }
 
-    #[test]
-    fn scripts_show_categories_uncategorized_and_configuration() {
-        let row = |r: &str, sel: bool| ScriptRow {
-            reference: r.into(),
-            plugin: "patchwork".into(),
-            available: r != "gone:x",
-            memberships: if r == "patchwork:rebuild" { 2 } else { 1 },
-            selected: sel,
-            ..Default::default()
-        };
-        let v = ScriptsView {
-            categories: vec![
-                CategoryView {
-                    id: "cat-1".into(),
-                    title: "Build".into(),
-                    open: true,
-                    rows: vec![row("patchwork:rebuild", true), row("gone:x", false)],
-                    total: 2,
-                },
-                CategoryView {
-                    id: "cat-2".into(),
-                    title: "Closed".into(),
-                    open: false,
-                    rows: vec![row("patchwork:rebuild", false)],
-                    total: 1,
-                },
-            ],
-            uncategorized: vec![row("patchwork:search", false)],
-            sources: vec![("patchwork".into(), true)],
-            selected: Some(ScriptConfig {
-                reference: "patchwork:rebuild".into(),
-                effects: "write".into(),
-                params: vec![ParamView {
-                    name: "repos".into(),
-                    ty: "list".into(),
-                    value: "a<b".into(),
-                    ..Default::default()
-                }],
-                membership: vec![("cat-1".into(), "Build".into(), true)],
-                available: true,
-                ..Default::default()
-            }),
-            total: 3,
-            shown: 3,
-            ..Default::default()
-        };
-        let html = scripts(&v);
-        for want in [
-            r#"id="script-list""#,
-            "Uncategorized",
-            "×2",
-            "unavailable",
-            r#"aria-expanded="false""#,
-            "Writes",
-            r#"value="a&lt;b""#,
-            "script_run",
-            "script_category_new",
-            r#"aria-label="Move Build earlier" disabled"#,
-        ] {
-            assert!(html.contains(want), "{want}: {html}");
-        }
-        // A closed category lists no rows; the open one has a remove per row.
-        assert_eq!(
-            html.matches("Remove from this category\" aria-label")
-                .count(),
-            2,
-            "{html}"
-        );
-        assert!(script_config(None).contains("Choose a script"));
-    }
 }

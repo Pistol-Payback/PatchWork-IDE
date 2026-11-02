@@ -1,14 +1,12 @@
 //! The Settings tab and its management pages (Nif Kit's Settings: Preferences, Manage Work
-//! Spaces, Plugin Manager with the Load Order, and the script browser with its configuration).
-//! This builds each page's view from the session, the preferences (`pw_store::prefs`), the
-//! script categories (`pw_store::script_categories`) and the plugin host; `pw_ui::settings`
+//! Spaces, Plugin Manager with the Load Order); the Scripts tab is `scripts.rs`. This builds
+//! each page's view from the session, the preferences (`pw_store::prefs`) and the plugin host; `pw_ui::settings`
 //! turns the views into HTML. Every change is saved at once in this copy's data folder.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pw_store::prefs::{self, Density, Preferences};
-use pw_store::script_categories::{self as cats, Categories};
 use pw_ui::settings::{self as ui, Section};
 use pw_ui::Patch;
 use serde_json::{json, Value};
@@ -21,84 +19,18 @@ pub struct SettingsUi {
     pub section: Section,
     /// The plugin whose native code is being reviewed before Allow.
     pub review: Option<String>,
-    /// The selected script (a function name) and the arguments typed for it.
-    pub script: Option<String>,
-    pub args: BTreeMap<String, String>,
-    /// The script filter text and the plugins it is narrowed to (none: all).
-    pub query: String,
-    pub sources: BTreeSet<String>,
-    /// Collapsed categories, by id.
-    pub closed: HashSet<String>,
-    /// The category name typed so far.
-    pub draft: String,
-}
-
-/// The value typed for a parameter, as its type wants it; `None` when it does not parse.
-fn arg_value(ty: pw_host::ParamType, text: &str) -> Option<Value> {
-    use pw_host::ParamType as T;
-    Some(match ty {
-        T::Int => Value::from(text.trim().parse::<i64>().ok()?),
-        T::Bool => match text.trim() {
-            "true" | "yes" | "1" => Value::Bool(true),
-            "false" | "no" | "0" => Value::Bool(false),
-            _ => return None,
-        },
-        T::List => Value::Array(
-            text.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| Value::String(s.to_owned()))
-                .collect(),
-        ),
-        T::Text | T::Path | T::Block => Value::String(text.to_owned()),
-    })
-}
-
-fn type_name(ty: pw_host::ParamType) -> &'static str {
-    use pw_host::ParamType as T;
-    match ty {
-        T::Text => "text",
-        T::Path => "path",
-        T::Block => "block",
-        T::Int => "integer",
-        T::Bool => "true / false",
-        T::List => "list, comma-separated",
-    }
-}
-
-/// The scripts a filter shows: a function passes when its plugin is among `sources` (or none
-/// are checked) and its name or description holds every word of `query` (case-insensitive).
-pub fn passes(query: &str, sources: &BTreeSet<String>, f: &pw_host::FunctionInfo) -> bool {
-    if !sources.is_empty() && !sources.contains(&f.plugin) {
-        return false;
-    }
-    let hay = format!("{} {}", f.decl.name, f.decl.description).to_lowercase();
-    query
-        .split_whitespace()
-        .all(|w| hay.contains(&w.to_lowercase()))
+    /// The Scripts tab (`scripts.rs`).
+    pub scripts: crate::scripts::ScriptsUi,
 }
 
 impl Session {
-    /// The registered functions, one per name (the newest version), in name order.
-    fn scripts(&self) -> Vec<pw_host::FunctionInfo> {
-        let mut seen = BTreeSet::new();
-        let mut out: Vec<_> = self
-            .host
-            .functions()
-            .into_iter()
-            .filter(|f| seen.insert(f.decl.name.clone()))
-            .collect();
-        out.sort_by(|a, b| a.decl.name.cmp(&b.decl.name));
-        out
-    }
-
     /// The Settings tab: its navigation and the active section.
     pub fn settings_page(&self) -> String {
         let body = match self.settings.section {
             Section::General => ui::general(&self.general_view()),
             Section::Workspace => ui::workspace(&self.workspace_view()),
             Section::Plugins => ui::plugins(&self.plugins_view()),
-            Section::Scripts => ui::scripts(&self.scripts_view()),
+            Section::Scripts => self.scripts_organization(),
         };
         ui::page(self.settings.section, &body)
     }
@@ -106,11 +38,6 @@ impl Session {
     /// The Plugins tab: Settings → Plugins on a page of its own.
     pub fn plugins_page(&self) -> String {
         ui::standalone("Plugins", &ui::plugins(&self.plugins_view()))
-    }
-
-    /// The Scripts tab: Settings → Scripts on a page of its own.
-    pub fn scripts_page(&self) -> String {
-        ui::standalone("Scripts", &ui::scripts(&self.scripts_view()))
     }
 
     fn general_view(&self) -> ui::General {
@@ -359,133 +286,6 @@ impl Session {
         }
     }
 
-    fn scripts_view(&self) -> ui::ScriptsView {
-        let (record, error) = match cats::load() {
-            Ok(c) => (c, None),
-            Err(e) => (Categories::default(), Some(e)),
-        };
-        let scripts = self.scripts();
-        let st = &self.settings;
-        let find = |r: &str| scripts.iter().find(|f| f.decl.name == r);
-        let row = |r: &str| {
-            let f = find(r);
-            ui::ScriptRow {
-                reference: r.to_owned(),
-                plugin: f.map_or_else(
-                    || r.split(':').next().unwrap_or("").to_owned(),
-                    |f| f.plugin.clone(),
-                ),
-                description: f.map(|f| f.decl.description.clone()).unwrap_or_default(),
-                available: f.is_some(),
-                memberships: record.memberships(r),
-                selected: st.script.as_deref() == Some(r),
-            }
-        };
-        // An unavailable reference passes the filters on its name and plugin alone.
-        let shows = |r: &str| match find(r) {
-            Some(f) => passes(&st.query, &st.sources, f),
-            None => {
-                let plugin = r.split(':').next().unwrap_or("");
-                (st.sources.is_empty() || st.sources.contains(plugin))
-                    && st
-                        .query
-                        .split_whitespace()
-                        .all(|w| r.to_lowercase().contains(&w.to_lowercase()))
-            }
-        };
-        let categories = record
-            .categories
-            .iter()
-            .map(|c| ui::CategoryView {
-                id: c.id.clone(),
-                title: c.title.clone(),
-                open: !st.closed.contains(&c.id),
-                rows: c
-                    .scripts
-                    .iter()
-                    .filter(|r| shows(r))
-                    .map(|r| row(r))
-                    .collect(),
-                total: c.scripts.len(),
-            })
-            .collect();
-        let uncategorized: Vec<ui::ScriptRow> = record
-            .uncategorized(scripts.iter().map(|f| f.decl.name.as_str()))
-            .into_iter()
-            .filter(|r| shows(r))
-            .map(row)
-            .collect();
-        let sources: BTreeSet<&str> = scripts.iter().map(|f| f.plugin.as_str()).collect();
-        let selected = st.script.as_deref().map(|r| {
-            let f = find(r);
-            ui::ScriptConfig {
-                reference: r.to_owned(),
-                plugin: f.map(|f| f.plugin.clone()).unwrap_or_default(),
-                description: f.map(|f| f.decl.description.clone()).unwrap_or_default(),
-                effects: match f.map(|f| f.decl.effects) {
-                    Some(pw_host::Effects::Write) => "write".into(),
-                    _ => "read".into(),
-                },
-                returns: f.map(|f| f.decl.returns.clone()).unwrap_or_default(),
-                params: f
-                    .map(|f| {
-                        f.decl
-                            .params
-                            .iter()
-                            .map(|p| ui::ParamView {
-                                name: p.name.clone(),
-                                ty: type_name(p.ty).into(),
-                                required: p.required,
-                                description: p.description.clone(),
-                                value: st.args.get(&p.name).cloned().unwrap_or_default(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                actions: f
-                    .map(|f| {
-                        f.decl
-                            .actions
-                            .iter()
-                            .map(|a| (a.label.clone(), a.applies_to.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                membership: record
-                    .categories
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.id.clone(),
-                            c.title.clone(),
-                            c.scripts.iter().any(|s| s == r),
-                        )
-                    })
-                    .collect(),
-                available: f.is_some(),
-                running: self.jobs.iter().any(|j| j.label == r),
-            }
-        });
-        ui::ScriptsView {
-            shown: scripts
-                .iter()
-                .filter(|f| passes(&st.query, &st.sources, f))
-                .count(),
-            total: scripts.len(),
-            categories,
-            uncategorized,
-            sources: sources
-                .into_iter()
-                .map(|p| (p.to_owned(), st.sources.contains(p)))
-                .collect(),
-            query: st.query.clone(),
-            draft: st.draft.clone(),
-            selected,
-            error,
-            store_file: prefs::data_dir().join(cats::FILE).display().to_string(),
-        }
-    }
-
     /// The page as it stands and the status line, after a change.
     pub fn repage(&self) -> Patch {
         let mut p = Patch::new();
@@ -636,171 +436,6 @@ impl Session {
         p
     }
 
-    // ---- Scripts -----------------------------------------------------------------------------
-
-    /// Commit a change to the script categories (refused when another window changed them).
-    fn edit_categories(
-        &mut self,
-        f: impl FnOnce(&Categories) -> Result<Categories, String>,
-    ) -> Patch {
-        let r = cats::load()
-            .and_then(|c| f(&c))
-            .and_then(|n| cats::commit(&n));
-        if let Err(e) = r {
-            self.last_error = Some(e);
-        }
-        self.repage()
-    }
-
-    pub fn script_select(&mut self, reference: &str) -> Patch {
-        if self.settings.script.as_deref() != Some(reference) {
-            self.settings.args.clear();
-        }
-        self.settings.script = Some(reference.to_owned());
-        self.repage()
-    }
-
-    /// The filter text: only the list is replaced, so the filter keeps focus.
-    pub fn script_query(&mut self, query: &str) -> Patch {
-        self.settings.query = query.chars().take(256).collect();
-        let mut p = Patch::new();
-        p.insert(
-            "@fragment",
-            json!({ "id": "script-list", "html": ui::script_list(&self.scripts_view()) })
-                .to_string(),
-        );
-        p
-    }
-
-    pub fn script_filter(&mut self, plugin: &str) -> Patch {
-        if !self.settings.sources.remove(plugin) {
-            self.settings.sources.insert(plugin.to_owned());
-        }
-        self.repage()
-    }
-
-    /// Text typed into a field the page keeps (nothing is replaced while typing).
-    pub fn script_draft(&mut self, name: &str) -> Patch {
-        self.settings.draft = name.chars().take(cats::MAX_TITLE).collect();
-        Patch::new()
-    }
-
-    pub fn script_arg(&mut self, name: &str, value: &str) -> Patch {
-        if self.settings.args.len() < 64 || self.settings.args.contains_key(name) {
-            self.settings
-                .args
-                .insert(name.to_owned(), value.chars().take(4096).collect());
-        }
-        Patch::new()
-    }
-
-    pub fn script_category_new(&mut self) -> Patch {
-        let title = std::mem::take(&mut self.settings.draft);
-        self.edit_categories(|c| c.create(&title).map(|(n, _)| n))
-    }
-
-    pub fn script_category_rename(&mut self, id: &str) -> Patch {
-        let title = self.settings.draft.clone();
-        if title.trim().is_empty() {
-            self.last_error = Some("type the new name in the category name field first".into());
-            return self.repage();
-        }
-        self.settings.draft.clear();
-        self.edit_categories(|c| c.rename(id, &title))
-    }
-
-    pub fn script_category_delete(&mut self, id: &str) -> Patch {
-        self.edit_categories(|c| Ok(c.delete(&[id])))
-    }
-
-    pub fn script_category_move(&mut self, id: &str, delta: i64) -> Patch {
-        self.edit_categories(|c| Ok(c.shift(id, delta)))
-    }
-
-    pub fn script_category_toggle(&mut self, id: &str) -> Patch {
-        if !self.settings.closed.remove(id) {
-            self.settings.closed.insert(id.to_owned());
-        }
-        self.repage()
-    }
-
-    /// Add `reference` to category `category`, or take it out.
-    pub fn script_membership(&mut self, reference: &str, category: &str, member: bool) -> Patch {
-        self.edit_categories(|c| {
-            if member {
-                c.transfer(&[reference], None, category, false)
-            } else {
-                Ok(c.remove(category, &[reference]))
-            }
-        })
-    }
-
-    /// A category per plugin holding its functions (`plugin`: one; `None`: every plugin).
-    pub fn script_seed(&mut self, plugin: Option<&str>) -> Patch {
-        let scripts = self.scripts();
-        let mut plugins: Vec<String> = scripts.iter().map(|f| f.plugin.clone()).collect();
-        plugins.dedup();
-        let groups: Vec<(String, Vec<String>)> = plugins
-            .into_iter()
-            .filter(|p| plugin.is_none_or(|x| x == p))
-            .map(|p| {
-                let title = self
-                    .loaded
-                    .plugins
-                    .iter()
-                    .find(|lp| lp.manifest.id == p)
-                    .map_or_else(|| p.clone(), |lp| lp.manifest.title.clone());
-                let refs = scripts
-                    .iter()
-                    .filter(|f| f.plugin == p)
-                    .map(|f| f.decl.name.clone())
-                    .collect();
-                (title, refs)
-            })
-            .collect();
-        self.edit_categories(|c| c.seed(&groups, false))
-    }
-
-    /// Run the selected script with the arguments typed, like `patchwork call` (a job whose
-    /// output goes to the console).
-    pub fn script_run(&mut self, reference: &str) -> Patch {
-        let Some(f) = self
-            .scripts()
-            .into_iter()
-            .find(|f| f.decl.name == reference)
-        else {
-            self.last_error = Some(format!("no loaded plugin registers `{reference}`"));
-            return self.repage();
-        };
-        let mut args = serde_json::Map::new();
-        for p in &f.decl.params {
-            let text = self.settings.args.get(&p.name).map_or("", String::as_str);
-            if text.trim().is_empty() {
-                if p.required {
-                    self.last_error = Some(format!("`{}` needs a value", p.name));
-                    return self.repage();
-                }
-                continue;
-            }
-            match arg_value(p.ty, text) {
-                Some(v) => {
-                    args.insert(p.name.clone(), v);
-                }
-                None => {
-                    self.last_error = Some(format!(
-                        "`{}` takes {}, not `{text}`",
-                        p.name,
-                        type_name(p.ty)
-                    ));
-                    return self.repage();
-                }
-            }
-        }
-        let mut p = self.run_action(reference, Value::Object(args));
-        p.extend(self.repage());
-        p
-    }
-
     // ---- Autosave ----------------------------------------------------------------------------
 
     /// The code tabs with unsaved changes, for the glue to send their drafts (`@backup`).
@@ -838,50 +473,5 @@ impl Session {
         let mut p = Patch::new();
         p.insert("status", self.status_html());
         p
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn function(plugin: &str, name: &str, description: &str) -> pw_host::FunctionInfo {
-        pw_host::FunctionInfo {
-            plugin: plugin.into(),
-            decl: pw_host::FunctionDecl {
-                name: name.into(),
-                version: 1,
-                description: description.into(),
-                params: vec![],
-                returns: String::new(),
-                effects: pw_host::Effects::Read,
-                actions: vec![],
-            },
-        }
-    }
-
-    // Nif Kit script organization: checked sources match by union (none checked: all); text
-    // narrows by intersection.
-    #[test]
-    fn filters_combine_sources_and_text() {
-        let f = function("acf", "acf:set", "Set a block field");
-        let none = BTreeSet::new();
-        let acf: BTreeSet<String> = ["acf".to_owned()].into();
-        let other: BTreeSet<String> = ["patchwork".to_owned()].into();
-        assert!(passes("", &none, &f));
-        assert!(passes("BLOCK set", &acf, &f));
-        assert!(!passes("block", &other, &f));
-        assert!(!passes("block missing", &none, &f));
-    }
-
-    #[test]
-    fn arguments_parse_by_their_type() {
-        use pw_host::ParamType as T;
-        assert_eq!(arg_value(T::Int, " 42 "), Some(json!(42)));
-        assert_eq!(arg_value(T::Int, "x"), None);
-        assert_eq!(arg_value(T::Bool, "yes"), Some(json!(true)));
-        assert_eq!(arg_value(T::Bool, "maybe"), None);
-        assert_eq!(arg_value(T::List, "a, b,,c"), Some(json!(["a", "b", "c"])));
-        assert_eq!(arg_value(T::Path, "a b"), Some(json!("a b")));
     }
 }
