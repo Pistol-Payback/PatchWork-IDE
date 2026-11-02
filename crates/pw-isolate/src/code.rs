@@ -435,6 +435,14 @@ pub struct Membership {
     pub unbound: Vec<(String, String)>,
     /// Item selectors that bind to several items (with a pack).
     pub multi_bound: Vec<MultiBound>,
+    /// Crossing ends (Systems) placed under another crossing end by a forward link but owned by
+    /// nothing: (orphan, placed under). Placement never brings them into an island
+    /// (`island.owner-missing`).
+    pub orphans: Vec<(String, String)>,
+    /// Crossing ends that claim no code at all (no code-role value, not external, not planned,
+    /// not owning code through sub-Systems): reported, not a violation, since a conceptual System
+    /// may legitimately own nothing.
+    pub unclaimed: Vec<String>,
     /// Qualified paths the pack gives to several items (with a pack).
     pub duplicate_paths: Vec<DuplicatePath>,
     /// Per Stitch and resolved Endpoint, whether the other side's code uses it (with a pack).
@@ -732,6 +740,39 @@ pub fn membership(
                 .push(f.rel.clone());
         }
     }
+    // Orphans: crossing ends placed under another crossing end that nobody owns.
+    let owners = pw_core::acf::owners(reg, acf);
+    for b in acf.blocks.iter().filter(|b| reg.is_crossing_side(&b.ty)) {
+        for (label, targets) in &b.links {
+            if !reg
+                .link(&b.ty, label)
+                .is_some_and(|l| l.role == pw_core::registry::Role::Forward)
+            {
+                continue;
+            }
+            for t in targets {
+                let placed = acf.blocks.iter().find(|x| &x.id == t);
+                if placed.is_some_and(|x| reg.is_crossing_side(&x.ty))
+                    && !owners.contains_key(t.as_str())
+                {
+                    m.orphans.push((t.clone(), b.id.clone()));
+                }
+            }
+        }
+    }
+    // Unclaimed: crossing ends with no code claim of their own.
+    m.unclaimed = acf
+        .blocks
+        .iter()
+        .filter(|b| reg.is_crossing_side(&b.ty) && !reg.planned(b))
+        .filter(|b| !m.external_systems.contains(&b.id))
+        .filter(|b| {
+            !globs.iter().any(|(x, gs)| *x == b.id && !gs.is_empty())
+                && !selectors.iter().any(|(x, _, _)| *x == b.id)
+        })
+        .map(|b| b.id.clone())
+        .collect();
+
     // A planned System's globs name code that does not exist yet: not reported as empty.
     let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
     for (block, gs) in &globs {
@@ -2127,6 +2168,13 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             _ => {}
         }
     }
+    for (orphan, under) in &m.orphans {
+        out.push(d(
+            "island.owner-missing",
+            orphan,
+            format!("`{orphan}` is placed under `{under}` but nothing owns it: give it an owner (placement alone never brings it into an island)"),
+        ));
+    }
     for x in m.dangling.iter().filter(|x| x.status == "broken") {
         out.push(d(
             "code.dangling",
@@ -2565,8 +2613,8 @@ mod tests {
             }
             serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
                 { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
-                { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
-                { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "endpoints": ["ep.b.write"] } },
+                { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] }, "links": { "owner": ["sys.root"] } },
+                { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } },
                 { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
                 { "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
             ] })).unwrap()
@@ -3158,6 +3206,33 @@ mod tests {
             .find(|d| d.path == "b::S::go")
             .unwrap_or_else(|| panic!("{:#?}", m.duplicate_paths));
         assert_eq!(dup.sites.len(), 2);
+    }
+
+    #[test]
+    fn an_orphan_placed_under_a_system_is_flagged_and_never_enters_its_island() {
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+        let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
+            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.orphan"] } },
+            { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["a/**"] }, "links": { "owner": ["sys.root"] } },
+            { "id": "sys.orphan", "type": "fx.system", "name": "Orphan", "fields": { "kind": "crate" } }
+        ] })).unwrap();
+        let island = crate::island(&acf, &reg, &["sys.root"]);
+        assert!(island.contains("sys.a"), "owned: in");
+        assert!(!island.contains("sys.orphan"), "placed but unowned: out");
+        let m = membership(&acf, &reg, &[], false, None, &BTreeMap::new());
+        assert_eq!(
+            m.orphans,
+            [("sys.orphan".to_owned(), "sys.root".to_owned())]
+        );
+        assert!(diagnostics(&m)
+            .iter()
+            .any(|d| d.rule == "island.owner-missing" && d.subject == "sys.orphan"));
+        assert!(
+            m.unclaimed.contains(&"sys.orphan".to_owned()),
+            "{:?}",
+            m.unclaimed
+        );
+        assert!(!m.unclaimed.contains(&"sys.a".to_owned()));
     }
 
     #[test]

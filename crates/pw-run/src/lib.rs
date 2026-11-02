@@ -296,6 +296,14 @@ impl Context {
             facts.as_ref(),
             &pw_index::load_bindings(&opts.root),
         );
+        // A Run remembers bindings as `check` does, so a rename it sees first is reported lost
+        // with candidates next time, not as missing with none. Only with the pack's facts.
+        if facts.is_some() {
+            let lost: Vec<String> = membership.lost.iter().map(|l| l.key.clone()).collect();
+            if let Err(e) = pw_index::save_bindings(&opts.root, &membership.bindings, &lost) {
+                eprintln!("[run] bindings not saved: {e}");
+            }
+        }
         let entities: Vec<(String, u32, u32, String)> = facts
             .iter()
             .flat_map(|f| &f.entities)
@@ -779,6 +787,66 @@ pub fn latest(runs_dir: &Path) -> Option<Run> {
 #[cfg(test)]
 mod tests_lib {
     use super::*;
+
+    #[test]
+    fn a_run_remembers_bindings_as_check_does() {
+        let root = std::env::temp_dir().join(format!("pw-run-bindings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |rel: &str, body: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        w(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+        );
+        w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
+        w("crates/a/src/lib.rs", "pub fn run() { b::write(1); }\n");
+        w(
+            "crates/b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        w(
+            "crates/b/src/lib.rs",
+            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+        );
+        w(
+            "architecture.acf",
+            &serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
+                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+                { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] }, "links": { "owner": ["sys.root"] } },
+                { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } },
+                { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
+                { "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }
+            ] })
+            .to_string(),
+        );
+        let root = root.canonicalize().unwrap();
+        let opts = Options {
+            root: root.clone(),
+            acf_path: root.join("architecture.acf"),
+            plugin_dirs: vec![
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+            ],
+            systems: vec![],
+            suites: vec![],
+            repeat: 1,
+            fuzz_seconds: 0.0,
+            zap_minutes: 0,
+            zap: None,
+            target_dir: root.join("target"),
+            runs_dir: root.join(".patchwork/runs"),
+        };
+        let ws = pw_store::workspace::Workspace::discover(&root);
+        assert!(!pw_index::bindings_path(&root).exists());
+        Context::load(&opts, &ws).unwrap();
+        let saved = pw_index::load_bindings(&root);
+        assert!(
+            saved.contains_key("symbol:ep.b.write"),
+            "the Endpoint's binding is remembered: {saved:#?}"
+        );
+    }
 
     #[test]
     fn system_digests_follow_their_files_and_old_runs_are_never_assumed_stale() {

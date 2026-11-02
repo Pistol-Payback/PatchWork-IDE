@@ -1150,11 +1150,20 @@ fn run(
                     "planned": m.symbols.iter().filter(|s| s.status == pw_isolate::code::SymbolStatus::Planned).count(),
                     "emptyGlobs": m.empty_globs,
                     "truncated": m.truncated,
+                    "orphans": m.orphans,
+                    "unclaimedSystems": m.unclaimed,
                 }))
             } else {
                 None
             };
+            // Say why there is no code report rather than leaving it silently absent.
+            let code_mapping = if code.is_some() {
+                Value::Null
+            } else {
+                json!("none: no block type of this ACF declares a `code` role, so no code is mapped to it")
+            };
             let data = json!({ "blocks": types, "contracts": known.len(), "code": code,
+                               "codeMapping": code_mapping,
                                "workspace": ws_check.summary,
                                "violations": violations });
             Ok((violations.is_empty(), data))

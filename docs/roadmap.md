@@ -80,8 +80,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   that saw less never turns it stale), and writing it cannot grow it silently. ✅ Dangling
   references (broken only in a crate indexed completely), references outside functions and into
   unowned files kept, and `check --require-pack` in the gate. ✅ Selectors binding several items and shared paths reported, unresolvable
-  `pub use` unresolved, the baseline's notes in the desktop's Warnings. Next in C0: owners in
-  island closure, unclaimed Systems, Runs writing bindings, the envelope schema.
+  `pub use` unresolved, the baseline's notes in the desktop's Warnings. ✅ Owners required in island closure (with
+  its Lean theorem), unclaimed Systems, Runs remembering bindings, the envelope schema validated
+  against real envelopes. Next in C0: `path` / `macro` references as violations or not,
+  structured pack limits, one fixture through `check`, `session plan` and `session run`.
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).

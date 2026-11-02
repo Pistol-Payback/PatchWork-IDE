@@ -318,13 +318,6 @@
     },
     {
       "consumer": "sys.isolate",
-      "caller": "pw_isolate::code::repo_crossings",
-      "provider": "sys.core",
-      "target": "pw_core::acf::owners",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.isolate",
       "caller": "pw_isolate::code::tests::changes_are_attributed_to_their_systems_and_stitches",
       "provider": "sys.index",
       "target": "pw_index::diff",
@@ -335,20 +328,6 @@
       "caller": "pw_isolate::code::tests::changes_are_attributed_to_their_systems_and_stitches",
       "provider": "sys.index",
       "target": "pw_index::rust_facts_update",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.isolate",
-      "caller": "pw_isolate::crossings",
-      "provider": "sys.core",
-      "target": "pw_core::acf::owners",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.isolate",
-      "caller": "pw_isolate::island",
-      "provider": "sys.core",
-      "target": "pw_core::acf::owners",
       "kind": "call"
     },
     {
@@ -622,13 +601,6 @@
       "caller": "pw_run::stats::group_rollups",
       "provider": "sys.isolate",
       "target": "pw_isolate::is_group",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
-      "caller": "pw_run::tests_lib::context_maps_files_and_selects_subtrees",
-      "provider": "sys.workspace",
-      "target": "pw_store::workspace::Workspace::discover",
       "kind": "call"
     },
     {

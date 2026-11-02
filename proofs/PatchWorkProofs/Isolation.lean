@@ -99,6 +99,14 @@ theorem selected_in_island (g : SystemGraph) (sel : SystemId → Bool) (n : Nat)
     (h : sel x = true) : inIsland g sel n x = true := by
   cases n <;> simp [inIsland, h]
 
+/-- An orphan (no owner) enters an island only if it is selected: placement under another System
+brings it in nowhere. The Rust closure (`pw_isolate::island`) matches this over Systems: it
+follows ownership, never a forward link to a crossing end nobody owns, and reports such an orphan
+(`island.owner-missing`). -/
+theorem orphan_not_in_island (g : SystemGraph) (sel : SystemId → Bool) (n : Nat) (x : SystemId)
+    (hp : g.parent x = none) (hs : sel x = false) : inIsland g sel n x = false := by
+  cases n <;> simp [inIsland, hp, hs]
+
 /-- More fuel never removes a member. -/
 theorem island_mono_fuel (g : SystemGraph) (sel : SystemId → Bool) :
     ∀ (n : Nat) (x : SystemId), inIsland g sel n x = true → inIsland g sel (n + 1) x = true := by

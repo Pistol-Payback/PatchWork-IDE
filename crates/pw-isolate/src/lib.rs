@@ -123,11 +123,15 @@ pub struct Plan {
 /// The island of `roots`: closed under **ownership** (ADR 0014; Lean `Isolation.inIsland`
 /// over `parent`), bounded by the number of blocks. From each member it takes
 /// - the blocks it owns (`acf::owners`: owner slots, owned links such as `endpoints`);
-/// - the blocks it links to forwards that nobody owns (its Stitches, its `members`);
+/// - the blocks it links to forwards that nobody owns and that are not crossing ends
+///   themselves (its Stitches, its `members`): a System nobody owns, placed under another, is an
+///   orphan (`island.owner-missing`), and placement alone never brings it in;
 /// - and, for a group (not a crossing end, ADR 0011), everything it includes: a group owns
 ///   nothing, so what it places is what it stands for.
 ///
-/// A System placing a System it does not own does not bring it in: placement is for people.
+/// A System placing a System it does not own does not bring it in: placement is for people. Over
+/// Systems this is exactly Lean's `Isolation.inIsland` (ownership only; an orphan enters only if
+/// selected: `orphan_not_in_island`).
 pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let owners = pw_core::acf::owners(reg, acf);
@@ -158,7 +162,10 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
                         .iter()
                         .map(String::as_str)
                         .filter(|t| by_id.contains_key(t))
-                        .filter(|t| group || !owners.contains_key(t)),
+                        .filter(|t| {
+                            group
+                                || (!owners.contains_key(t) && !reg.is_crossing_side(&by_id[t].ty))
+                        }),
                 );
             }
         }

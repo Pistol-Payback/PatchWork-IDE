@@ -5,30 +5,298 @@
   "description": "Exactly one per `patchwork` invocation, on stdout. See docs/contracts/cli.md.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["patchwork", "status", "data"],
+  "required": [
+    "patchwork",
+    "status",
+    "data"
+  ],
   "properties": {
-    "patchwork": { "type": "string", "description": "CLI version." },
-    "status": { "enum": ["ok", "violations", "error"] },
+    "patchwork": {
+      "type": "string",
+      "description": "CLI version."
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "violations",
+        "error"
+      ]
+    },
     "data": {
       "type": "object",
       "description": "Command-specific payload. On `error`: { message }. Graph-derived payloads add `revision` and `analysis`; limited payloads add `truncated` and `limit`.",
       "properties": {
-        "message": { "type": "string" },
-        "revision": { "type": "integer", "minimum": 0 },
-        "analysis": { "enum": ["syntax", "semantic", "deep"] },
-        "truncated": { "type": "boolean" },
-        "limit": { "type": "object" },
+        "message": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "analysis": {
+          "enum": [
+            "syntax",
+            "semantic",
+            "deep",
+            "syntax (language pack)"
+          ],
+          "description": "The analysis tier; `syntax (language pack)` when a language pack's facts refined the syntax tier."
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "object"
+        },
         "violations": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["rule", "subject", "message"],
+            "required": [
+              "rule",
+              "subject",
+              "message"
+            ],
             "properties": {
-              "rule": { "type": "string" },
-              "subject": { "type": "string" },
-              "message": { "type": "string" }
+              "rule": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
             }
           }
+        },
+        "code": {
+          "description": "`check`: the code report (null when no block type declares a `code` role; `codeMapping` says so). `session plan`: one entry per island.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "description": "`check`'s code report. Its unknowns are required: an absence is never implied by a missing field (hard rule 5).",
+              "required": [
+                "analysis",
+                "files",
+                "unowned",
+                "undeclared",
+                "truncated",
+                "orphans",
+                "unclaimedSystems"
+              ],
+              "properties": {
+                "analysis": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "unresolved": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "systems"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "systems": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "unattributed": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "systems"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "systems": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "dangling": {
+                  "type": "object",
+                  "required": [
+                    "broken",
+                    "unknown",
+                    "first"
+                  ],
+                  "properties": {
+                    "broken": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unknown": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "first": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "packLimits": {
+                  "type": "object",
+                  "required": [
+                    "unsupported",
+                    "problems",
+                    "first"
+                  ],
+                  "properties": {
+                    "unsupported": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "problems": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "first": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "endpointMissing": {
+                  "type": "array"
+                },
+                "endpointFindings": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "baseline": {
+                  "type": "object",
+                  "required": [
+                    "present",
+                    "staleSuppressed"
+                  ],
+                  "properties": {
+                    "present": {
+                      "type": "boolean"
+                    },
+                    "skipped": {
+                      "type": "string"
+                    },
+                    "staleSuppressed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "suppressedBecause": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "memberRefs": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "multiBound": {
+                  "type": "array"
+                },
+                "duplicatePaths": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "first"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "first": {
+                      "type": "array"
+                    }
+                  }
+                },
+                "orphans": {
+                  "type": "array"
+                },
+                "unclaimedSystems": {
+                  "type": "array"
+                }
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "`session plan`'s code per island; every list of unknowns is required.",
+                "required": [
+                  "files",
+                  "crates",
+                  "undeclared",
+                  "unmapped",
+                  "externals",
+                  "unresolved",
+                  "undeclaredOutbound",
+                  "outsideCallers",
+                  "packLimits",
+                  "dangling",
+                  "unattributed"
+                ],
+                "properties": {
+                  "files": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "crates": {
+                    "type": "array"
+                  },
+                  "undeclared": {
+                    "type": "array"
+                  },
+                  "unmapped": {
+                    "type": "array"
+                  },
+                  "externals": {
+                    "type": "array"
+                  },
+                  "unresolved": {
+                    "type": "array"
+                  },
+                  "undeclaredOutbound": {
+                    "type": "array"
+                  },
+                  "outsideCallers": {
+                    "type": "array"
+                  },
+                  "packLimits": {
+                    "type": "array"
+                  },
+                  "dangling": {
+                    "type": "array"
+                  },
+                  "unattributed": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "codeMapping": {
+          "description": "`check`: why there is no code report, when there is none.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         }
       }
     }

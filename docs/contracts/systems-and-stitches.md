@@ -130,7 +130,8 @@ architecture pack's fields with those roles.
   to an existing baseline unless `--allow-new`; it reports what it added and removed. With
   `--require-pack` (the gate uses it) a skipped baseline is a violation (`baseline.skipped`), so
   Endpoint enforcement cannot silently stop on a machine without the pack. PatchWork's
-  own baseline holds 239 calls to distinct functions across 34 System pairs; each is reviewed by
+  own baseline holds 232 calls across 34 System pairs (from 241: Endpoints were declared for
+  new calls and some existing ones instead of baselining them); each is reviewed by
   target (some deserve an Endpoint, others should call through an existing one). A baselined call
   still appears in island planning and evidence.
 - **On islands** an architecture finding is not a build prediction: `undeclaredOutbound` lists
@@ -145,6 +146,18 @@ architecture pack's fields with those roles.
   the islands holding that file or crate; an inventory-wide one reaches every island, whose
   coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
   blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.
+- **Orphans and unclaimed Systems.** A crossing end (a System) placed under another by a forward
+  link but owned by nothing is an orphan: `island.owner-missing` (a violation), and placement
+  alone never brings it into an island (island closure follows ownership; it takes forward
+  targets nobody owns only when they are not crossing ends themselves, such as a System's
+  Stitches, or when the placing block is a group). Lean: `Isolation.orphan_not_in_island`. A
+  crossing end that claims no code at all (not external, not planned) is listed as
+  `unclaimedSystems` (not a violation: a conceptual System may own nothing). An ACF with no
+  block type declaring a `code` role gets `code: null` and `codeMapping` saying why, never a
+  silently missing report.
+- **Bindings** are remembered by `check`, the desktop and **Runs** alike (`.patchwork/index/
+  bindings.json`, only with the pack's facts), so a rename a Run sees first is reported lost with
+  candidates next time.
 - **Ambiguous identities** (with a language pack): an item selector that binds to several items
   (`glob#helper` matching every `helper` in its files) carves all of them but remembers only the
   first as its binding, so it is reported (`multiBound`: System, selector, count, first items) to
