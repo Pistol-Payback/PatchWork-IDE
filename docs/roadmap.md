@@ -64,7 +64,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
   (S3), compact blocks and selective reads with the binary cutover (S4), islands as a run step
   whose ACF records the mapping (S5, S6), versioned resources, regions and capabilities (S7).
-  The ACF functions move from the `acf` plugin into the IDE (same `acf:*` names).
+  The ACF functions move from the `acf` plugin into the IDE (same `acf:*` names). Binary is for
+  speed and size; a whole Work Space in one ACF, with expandable externals, AI semantic groups
+  and render plugins that choose their traversal (§14, shape pending).
   Cross-plugin interactions by an accept whitelist, undeclared ones reported as conflicts (§13).
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
   model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are

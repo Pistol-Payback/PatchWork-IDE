@@ -484,10 +484,10 @@ requires one), islanding is one more step before the run:
    reverse it, since any encoder change (compaction, canonical order) then makes every existing
    binary file unmountable until a coordinated reconvert. Proposed: a semantic round-trip plus
    byte-exact frozen records, with an encoder revision in the header.
-8. **Why binary.** Fable would measure before deciding the cutover: fix the model (S4a) on JSON
-   first, then decide whether binary is needed for speed or only for size. The owner's direction
-   is binary (Nif Kit's path); proposed: keep it, with S4a and the fixed-width indexes before
-   the cutover, so the cutover delivers what it promises.
+8. ~~Why binary~~ (resolved by the owner, 2026-11-02): **for speed and size.** A dense code
+   mapping format that is small and opens quickly even when Work Spaces become massive. The
+   order stays: S4a (model costs), the fixed-width indexes, the S4 prototype measured against
+   the budgets, then the cutover, so the binary format delivers both.
 
 ## 11. Code mapping: claims in the ACF, facts outside, packs by file
 
@@ -786,3 +786,65 @@ input), and evidence that relied on a local acceptance is provisional.
 block-model (`accepts`, the three rules, namespaced roles),
 `schemas/block-pack.schema.json`, plugins (Settings → Plugins conflict review), and a Lean note:
 acceptance is a graph-wide rule over the composed registry, like `block.link-target-type`.
+
+## 14. One ACF for the whole Work Space (owner direction, 2026-11-02; shape proposed)
+
+**Direction (owner).** Binary is for **speed and size**: a dense code-mapping format that is
+small and opens quickly even for massive Work Spaces. A whole Work Space is **encapsulated in one
+ACF**, so every System connection and interaction across it is visible at once. The user may
+expand external dependencies when they want them. AI creates **semantic groups** so people can
+understand and traverse the whole code base visually. Render plugins use the traversal that suits
+the code base: a 3D view may suit one Work Space, a schema-like view a backend one.
+
+**How it fits what is decided.** Each repository keeps its authored architecture ACF (ADR 0019
+decision 7: separate histories, ownership, clones, forks and read-only reference roots), and the
+Work Space definition stays a config file (ADR 0018 amendment 1). The **Work Space ACF** is one
+binary file that composes them (proposed shape; owner to confirm):
+
+- **Contents:** every primary and reference root's authored blocks (keys qualified by root), the
+  Stitches between repositories (`architecture/workspace.acf`), each root's derived code facts at
+  the depth asked for, collapsed external dependencies, and semantic groups. One type table,
+  string table and block directory for all of it: descriptors are paid once per Work Space, not
+  once per small file (the small-file cost both reviewers measured).
+- **Where it lives:** under the Work Space's `.patchwork/` (git-ignored), rebuilt incrementally
+  per changed root and published as complete generations, like the derived code ACF.
+- **Edits route home.** An edit to a block is admitted through the session of the repository that
+  owns it (its key names its root), so history, review and merge stay per repository; a reference
+  root's blocks are read-only. The Work Space ACF is then refreshed for that root.
+- **One graph for scripts and renderers.** `Scope File` on the Work Space ACF sees the whole Work
+  Space; traversal, coverage (§2) and islands work across repositories without hopping mounts.
+
+**External dependencies, expandable.** Externals start collapsed: one block per external System
+(`packages`), with its crossings. Expanding one asks its pack to map the dependency's code (at
+the tier available) into the Work Space ACF as read-only blocks under that external System;
+collapsing removes them. Expansion is per Work Space and recorded in its config, so everyone sees
+the same depth.
+
+**AI semantic groups.** An agent proposes Groups (ADR 0011: they place and own nothing), so they
+change what people see, never ownership, islands or evidence. Proposed groups arrive as a
+reviewable change to the owning repository's ACF (or to the Work Space's Stitches ACF for groups
+spanning repositories), with the reasoning in each group's description; the user accepts, edits or
+discards them. Several groupings can coexist as views ("by domain", "by layer", "by team").
+
+**Render plugins choose their traversal.** A render plugin already owns the canvas and rail for
+the files it opens (ADR 0017); it also chooses how it walks the graph, through the IDE's one
+traversal (`pw_core::traversal`: which link kinds, which depth, which groups, collapsed or
+expanded externals). The Work Space chooses its default view (`defaultViews`), so a code-heavy
+Work Space can open in a 3D force view and a backend Work Space in a schema view, and the user can
+switch with Open with.
+
+**Scale this implies.** One Work Space ACF can reach hundreds of thousands of blocks, so the §5
+requirements stop being optional: the bounded seek path, selective reads, a generation-bound
+reverse index, dense slot arrays, the shared base plus overlay, and budgets on Fable's fixture C
+(a 200k-block graph) before cutover. Renderers draw what is in view (groups collapsed, externals
+collapsed), never the whole graph at once.
+
+**Open (owner):**
+
+1. Is the Work Space ACF the **composed, rebuildable** file above (each repository still authors
+   its own ACF), or should it be the **single authored file** for every repository in the Work
+   Space? The second makes one file the source of truth, but repositories then share one history
+   and one merge, a reference root can no longer stay read-only in its own repository, and a clone
+   of one System has to split that file.
+2. Where accepted AI groups live when they span repositories: the Work Space's Stitches ACF
+   (proposed), or the Work Space ACF itself (which would then hold authored data).
