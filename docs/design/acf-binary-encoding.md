@@ -203,6 +203,10 @@ NVSE and Plugins Plus expose a register API, PatchWork's surface is the master r
 call <plugin>:<fn>` invokes one, and PatchScript calls the same functions. No new capability gets
 a hand-written subcommand; today's subcommands move onto registered functions over time.
 
+*Amended 2026-11-02 (owner): the functions below are the IDE's, auto-registered with the same
+`acf:*` names; the `acf` plugin keeps the tree view and the renderer
+([patchscript-acf-runtime §1](patchscript-acf-runtime.md)).*
+
 **ACF files are the `acf` plugin's** (a first-party plugin in PatchWork-Plugins, with a native
 crate like the others):
 

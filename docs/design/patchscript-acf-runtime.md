@@ -57,8 +57,21 @@
 | Code system: claims by role, membership, crossings, **islands**, clone, merge, impact | IDE: `pw-isolate`, `pw-impact`, the VCS adapter | Reads fields by role, never by name (C6 ✅) |
 | PatchScript engine (parser, compiler, VM, forms, catalogue) | IDE: `pw-script` (sys.script) ✅ | Depends on `pw-core` only |
 | Delivering a document to a run, apply, undo | IDE: `pw-host::scripts` ✅ (to be moved onto sessions, §2) | |
-| Drawing ACFs, the Concept Tree and Block Details, `acf:*` | `acf` plugin | The visualizer; scripts do not call through it |
+| The ACF functions (`acf:info/get/find/walk/links/pull/push/set/remove/convert`, later `diff/merge/rekey`) | IDE, auto-registered (owner, 2026-11-02) | Names unchanged; today they are registered by the `acf` plugin's native library and move into the IDE |
+| Drawing ACFs, the Concept Tree and Block Details, view functions (`acf:highlight/mark/unmark/layers`) | `acf` plugin | The visualizer; it may register more functions but need not |
 | Types, roles, profiles, functions with real logic | Each plugin | e.g. `patchwork-architecture` |
+
+**ACF functions are the IDE's (owner, 2026-11-02).** The IDE owns the script language and the
+ACF foundation, so it auto-registers the ACF functions itself: `acf:info`, `get`, `find`, `walk`,
+`links`, `pull`, `push`, `set`, `remove`, `convert`, later `diff`, `merge`, `rekey`, implemented
+over `pw_core` and `pw_store` (one traversal, sessions, validated edits). Their names stay
+`acf:*`, so scripts, agents and docs do not change; the IDE reserves those names. The `acf`
+plugin is the visualizer: its renderers, profiles, panel content and view functions
+(`acf:highlight`, `mark`, `unmark`, `layers`). As a plugin it *could* register more functions, but
+it does not have to, and the foundation ones are not its. Consequences: architecture edits
+(AGENTS rule 4) work with no native plugin loaded, so the hand-written `patchwork acf set / remove
+/ convert` subcommands become thin forwards to the IDE's functions; scripts reach every ACF
+function without the plugin.
 
 **The derived code ACF is a cache.** It lives under `.patchwork/index/`, git-ignored, rebuilt
 from bindings and the packs; it is never merged, never the identity of anything, and is outside

@@ -1,6 +1,11 @@
 # The IDE, its canvas, and the `acf` plugin (design, owner direction 2026-11-02)
 
-Status: accepted direction; phases C1–C6 built. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
+Status: accepted direction; phases C1–C6 built. **Amended 2026-11-02 (owner):** the ACF
+functions (`acf:info/get/find/walk/links/pull/push/set/remove/convert`) are the IDE's, auto-registered
+because it owns the script language and the ACF foundation; the `acf` plugin keeps the graph
+engine, profiles, panel content and its view functions
+([patchscript-acf-runtime §1](patchscript-acf-runtime.md)). The §1 table's `acf:*` entry reads
+accordingly. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
 (E2b) and [master-registry](master-registry.md) §3 (the render plugin core). ADR 0017 applies:
 plugins own their code; types are plugin data.
 
