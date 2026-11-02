@@ -56,8 +56,8 @@ pub enum Component {
     },
     /// Native code (ADR 0017): a library the host loads — only after the user allowed its exact
     /// bytes — which registers functions and render plugins. `library` is the path inside the
-    /// plugin without the platform's prefix and extension (`bin/block_graph_native` →
-    /// `bin/block_graph_native.dll`, `bin/libblock_graph_native.so`).
+    /// plugin without the platform's prefix and extension (`bin/acf_native` →
+    /// `bin/acf_native.dll`, `bin/libacf_native.so`).
     Native {
         id: String,
         title: String,
@@ -105,8 +105,8 @@ pub struct NativeComponent {
     pub library: PathBuf,
 }
 
-/// `rel` (`bin/block_graph_native`) as this platform names a library
-/// (`bin/block_graph_native.dll`).
+/// `rel` (`bin/acf_native`) as this platform names a library
+/// (`bin/acf_native.dll`).
 pub fn library_file(rel: &str) -> PathBuf {
     let p = Path::new(rel);
     let name = p
@@ -132,7 +132,7 @@ pub struct RegisteredProfile {
 
 /// Plugins found in `dirs` (each a folder of plugin folders), the registry their packs build
 /// and their valid render profiles: those naming the types they admit first, those that admit
-/// any ACF (`admits` empty, e.g. `block-graph:block-graph`) last.
+/// any ACF (`admits` empty, e.g. `acf:block-graph`) last.
 pub struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
     pub registry: Registry,

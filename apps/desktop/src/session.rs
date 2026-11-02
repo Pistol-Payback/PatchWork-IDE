@@ -4759,7 +4759,7 @@ mod tests {
         let ws = root.join("patchwork.workspace.acf");
         s.open(&ws).unwrap();
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "block-graph:workspace");
+        assert_eq!(d.profile, "acf:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
         let ids = |s: &Session| -> Vec<String> {
             let mut v: Vec<String> = s

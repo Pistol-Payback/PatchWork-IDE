@@ -261,7 +261,7 @@ its evidence (rule 5).
 | **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text projection instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
 | **E1 Codec + dual reader** | generic codec, effective descriptors, frozen records, JSON ⇄ binary; readers accept both until cutover |
 | **E2 Sessions + the `acf` plugin** | read-only views, editable mounts, handles, save tokens in the host; the `acf` plugin (PatchWork-Plugins) registering `acf:info/get/find/walk/links/pull/push/set/remove/convert`, reached by `patchwork call` (the hand-written `acf` subcommands retire); one PatchScript candidate-write test |
-| **E2b Tree and renderer into `acf`** | the concept tree view and block-graph (with the Work Space profile) move into the `acf` plugin |
+| **E2b Tree and renderer into `acf`** | refined as phases C1–C6 of [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md): C1 ✅ (the graph renderers and the generic and Work Space profiles are the `acf` plugin's); then the canvas protocol, the panel API (block tree, Block Details), the text viewer API and `acf`'s graph API |
 | **E3 Diff, merge, drivers** | typed diff, three-way merge with previews and conflicts, git and jj drivers on Windows and Linux |
 | **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
 | **E5 PatchScript** | the full Nif Script port over mounted ACFs |

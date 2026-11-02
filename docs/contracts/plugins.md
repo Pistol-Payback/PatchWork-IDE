@@ -43,9 +43,10 @@ Script and block plugins run no host code, so they need no enable step.
 
 PatchWork's default plugins live in their own repository, `J:\PatchWork-Plugins` next to
 PatchWork (ADR 0016), mounted as a primary root under the Work Space's **Plugins** group. Its
-`block-graph` plugin holds the generic render profile `block-graph:block-graph`, the Work Space
-profile `block-graph:workspace` (groups, repositories, ACF references and the Stitches between
-repositories, ADR 0018) and its render plugin. They are **real plugins**: PatchWork neither compiles nor tests them. That repository
+`acf` plugin holds the graph renderers (`block-graph@1`, `knowledge-graph@1`), the generic render
+profile `acf:block-graph` and the Work Space profile `acf:workspace` (groups, repositories, ACF
+references and the Stitches between repositories, ADR 0018); other plugins' profiles name its
+renderers ([design](../design/ide-canvas-and-acf-plugin.md), phase C1). They are **real plugins**: PatchWork neither compiles nor tests them. That repository
 builds against the PatchWork checkout next to it and has its own gate (`check.ps1` /
 `check.sh`: fmt, clippy, its tests against PatchWork's master registry, the release build, and
 PatchWork's CLI loading the built libraries from a gate-only store). PatchWork's tests of
@@ -55,8 +56,8 @@ stand-ins for their render plugins, as no plugin code runs in PatchWork's tests 
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
-| `acf` | — | No block types: ACF files' registered functions (`acf:info`, `acf:get`, `acf:find`, `acf:walk`, `acf:links`, `acf:pull`, `acf:push`, `acf:set`, `acf:remove`, `acf:convert`) over the host's mounted sessions, reached by `patchwork call` and PatchScript (ADR 0019 E2); later the concept tree view and the generic ACF render plugin |
-| `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; `knowledge-graph` render profile |
+| `acf` | — | No block types: the ACF system. Its graph renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf:block-graph` and `acf:workspace` profiles, and ACF files' registered functions (`acf:info`, `acf:get`, `acf:find`, `acf:walk`, `acf:links`, `acf:pull`, `acf:push`, `acf:set`, `acf:remove`, `acf:convert`) over the host's mounted sessions, reached by `patchwork call` and PatchScript (ADR 0019 E2). Next: its graph engine behind the IDE's canvas, the block tree and Block Details content ([design](../design/ide-canvas-and-acf-plugin.md)) |
+| `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; the `knowledge-graph` render profile (drawn by `acf`'s `knowledge-graph@1`) and `patchwork-architecture:*` functions |
 | `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
 | `patchwork-evidence` | `evidence` | `contract`, `record`, `workload`, `observation`, `criticality` — verification and statistics |
@@ -112,15 +113,15 @@ type; a render profile naming one this host has not registered is left out
 **Built in** is only PatchWork's own plugin, `patchwork`: the text viewer `text@1` and
 `patchwork:validate`, `patchwork:block`, `patchwork:block_types`, `patchwork:search`,
 `patchwork:render_profiles`. **Everything else is plugins' own code** (ADR 0017 phase 3b): the
-PatchWork-Plugins repository's `block-graph` plugin (`block-graph/native`: `block-graph@1`) and
-`patchwork-architecture` plugin (`patchwork-architecture/native`: `knowledge-graph@1` and
+PatchWork-Plugins repository's `acf` plugin (`acf/native`: `block-graph@1`, `knowledge-graph@1`
+and the `acf:*` functions) and `patchwork-architecture` plugin (`patchwork-architecture/native`:
 `patchwork-architecture:crossings`, `:island`, `:systems`) are crates there, built by its
 `build.ps1` / `build.sh` into each plugin's `bin/`, and loaded as libraries once the user allows
 them (feature `export`, on only in those builds). PatchWork never links them.
 
 **Native code** (ADR 0017 phase 3a — built): a plugin's `native` component names a library
-(`{ "kind": "native", "id", "title", "library": "bin/block_graph_native" }`, resolved per
-platform: `block_graph_native.dll`, `libblock_graph_native.so`). PatchWork loads it only once **the user allowed its
+(`{ "kind": "native", "id", "title", "library": "bin/acf_native" }`, resolved per
+platform: `acf_native.dll`, `libacf_native.so`). PatchWork loads it only once **the user allowed its
 exact bytes**: decisions (SHA-256 and length, allow or deny) live in the user's data
 (`plugin-admission.json` in the copy's data folder — `data` beside the executable, else `%LOCALAPPDATA%\PatchWork` / `~/.local/share/patchwork` ([workspace-store](workspace-store.md)); `PW_DATA_DIR`
 overrides), never in the plugin folder; changed bytes are undecided again. An allowed library is
@@ -134,7 +135,7 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
 the end-to-end test plugin.
 
-Profiles are plugin data: the generic `block-graph:block-graph` admits any ACF and
+Profiles are plugin data: the generic `acf:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 plain text (ADR 0016).
 

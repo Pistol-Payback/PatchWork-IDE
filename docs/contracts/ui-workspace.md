@@ -317,7 +317,7 @@ repositories drawn between the groups and repositories that hold their Systems.
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the
 profiles that admit the open ACF (shown only when two or more do); the default is the first
-admitting profile, else the generic `block-graph:block-graph`.
+admitting profile, else the generic `acf:block-graph`.
 
 With the default `patchwork-architecture:knowledge-graph` profile:
 

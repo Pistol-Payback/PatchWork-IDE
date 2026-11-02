@@ -89,6 +89,13 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   import/export, typed diff and three-way merge by key, CLI exploration; one ACF per repository;
   one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec, dual reader), E2 (mounted sessions, the `acf` plugin's registered functions).
 
+- [The IDE, its canvas, and the `acf` plugin](design/ide-canvas-and-acf-plugin.md) (accepted
+  direction): PatchWork is the IDE (layout, canvas slot, text viewer, code system); the ACF
+  system is the `acf` plugin's (graph engine, block tree and details content, functions, a graph
+  API for other plugins). ✅ C1 (the graph renderers and generic profiles moved into `acf`;
+  `block-graph` retired); C2 canvas protocol, C3 panel API, C4 text viewer API, C5 graph API, C6
+  code-system roles.
+
 - [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
   provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,

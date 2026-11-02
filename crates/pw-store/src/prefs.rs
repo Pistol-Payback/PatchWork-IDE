@@ -223,7 +223,7 @@ mod tests {
             1
         );
         p.plugin_dirs = vec!["plugins".into()];
-        p.plugin_order = vec!["acf".into(), "block-graph".into()];
+        p.plugin_order = vec!["acf".into(), "patchwork-architecture".into()];
         p.default_views
             .insert("*.acf".into(), "block-graph@1".into());
         assert_eq!(p.default_view(Path::new("a/B.ACF")), Some("block-graph@1"));

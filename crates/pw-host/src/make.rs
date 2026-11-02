@@ -403,11 +403,28 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
         .filter_map(|k| k.as_str().map(str::to_owned))
         .collect();
     let seeded = l.new.join("build.json").is_file();
+    // The installed build's record: what each repository produced. The repositories rebuilt now
+    // produce theirs again, so their old outputs are not carried over (a plugin a repository no
+    // longer builds must not linger); the others' entries carry forward.
+    let previous: Vec<Value> = std::fs::read_to_string(l.new.join("build.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|b| b["repos"].as_array().cloned())
+        .unwrap_or_default();
+    let rebuilt = |r: &Value| roots.iter().any(|x| r["repo"] == json!(x.id));
+    let stale: Vec<PathBuf> = previous
+        .iter()
+        .filter(|r| rebuilt(r))
+        .flat_map(|r| r["outputs"].as_array().cloned().unwrap_or_default())
+        .filter_map(|o| o.as_str().map(|s| l.new.join(s)))
+        .collect();
     let mut count = 0;
     if seeded {
         let skip = |p: &Path| {
             let n = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            matches!(n, "logs" | "build.json") || keep.iter().any(|k| k == n)
+            matches!(n, "logs" | "build.json")
+                || keep.iter().any(|k| k == n)
+                || stale.iter().any(|q| q == p)
         };
         copy_dir(&l.new, &staging, &skip, &mut count)?;
     }
@@ -434,7 +451,9 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
             }
         }
     }
-    let info = json!({ "version": v, "repos": built, "seeded": seeded });
+    let mut repos_record = built.clone();
+    repos_record.extend(previous.into_iter().filter(|r| !rebuilt(r)));
+    let info = json!({ "version": v, "repos": repos_record, "seeded": seeded });
     std::fs::write(
         staging.join("build.json"),
         serde_json::to_string_pretty(&info).unwrap_or_default(),
