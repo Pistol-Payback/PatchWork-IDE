@@ -54,10 +54,15 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   `architecture` entry (`<root>.architecture`, `.2`, …) and per reference manifest
   (`<group>.manifest`, `format: reference-manifest`), plus the Stitches ACF's blocks. The
   render window opens `patchwork.workspace.json` as this view (Open with → Text edits the
-  file); writes into the view are refused. `patchwork check` validates it. Every ACF reader
-  goes through `workspace::read_document`, so a definition path reads as its view everywhere
-  (`mount::View`, the `acf` plugin's functions, `patchwork scene` / `validate`); `mount::Mount`
-  and `patchwork acf set` / `remove` refuse it (`workspace::refuse_view_write`).
+  file); the desktop refuses writes into it (Save session). `patchwork check` validates it.
+- **ACF stays independent of the Work Space.** No ACF reader knows the definition's format:
+  `mount::View` / `Mount`, the `acf` plugin (its functions and graph engine), `patchwork scene`,
+  `validate` and `acf set` / `remove` read only ACF files, and a definition is not one. To be
+  read as an ACF the Work Space **writes its view** (`Workspace::write_view`, `patchwork
+  workspace --view`) as a plain ACF of the existing `core.*` block types to
+  `.patchwork/workspace.view.acf` beside the definition (derived, ignored by version control,
+  root paths absolute, rewritten only when it changes). The desktop writes it when the
+  definition is opened and again when the definition changes, and opens that ACF.
 - **Retired form.** A folder with no `patchwork.workspace.json` still loads its
   `patchwork.workspace.acf` (ADR 0018 W1a: an ACF of the `core.*` types, groups placing roots,
   Stitches owned by `core.workspace`), reported as `workspace.definition` until it is converted

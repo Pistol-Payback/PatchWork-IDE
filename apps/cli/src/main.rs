@@ -323,6 +323,10 @@ enum Command {
         /// Stitches ACF (`architecture/workspace.acf`); never overwrites either.
         #[arg(long)]
         migrate: bool,
+        /// Write the Work Space view (an ACF of `core.*` blocks built from the definition) to
+        /// `.patchwork/workspace.view.acf` beside it, for the ACF tools (`scene`, `acf:*`).
+        #[arg(long, conflicts_with = "migrate")]
+        view: bool,
     },
     /// Search file paths and contents across the Work Space's roots — the project and its
     /// reference material in one query. Smart case; bounded; reports truncation.
@@ -483,7 +487,6 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
-    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(missing) = ids
@@ -519,7 +522,6 @@ fn edit_acf(
     blocks: &[pw_core::acf::Block],
     roots: &[String],
 ) -> Result<Value, String> {
-    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let out = pw_core::edit::upsert(&text, blocks, roots)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
@@ -576,8 +578,8 @@ fn emit(status: &str, data: Value) {
 
 /// An ACF in either encoding (ADR 0019's dual reader, until the cutover).
 fn load_acf(path: &Path) -> Result<ConceptFile, String> {
-    // A Work Space definition loads as its view (ADR 0018 amendment 1).
-    pw_store::workspace::read_document(path).map(|(acf, _)| acf)
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `patchwork acf convert`: JSON ⇄ binary ACF (ADR 0019), or a round-trip check of many files.
@@ -1394,8 +1396,16 @@ fn run(
                 None => Ok((true, json!({ "runs": pw_run::list(&dir) }))),
             }
         }
-        Command::Workspace { migrate: true } => migrate_workspace(ws_arg),
-        Command::Workspace { migrate: false } => {
+        Command::Workspace { migrate: true, .. } => migrate_workspace(ws_arg),
+        Command::Workspace { view: true, .. } => {
+            let ws = workspace(ws_arg)?;
+            let (file, unread) = ws.write_view()?;
+            Ok((
+                unread.is_empty(),
+                json!({ "view": file, "violations": unread }),
+            ))
+        }
+        Command::Workspace { .. } => {
             let ws = workspace(ws_arg)?;
             let ok = ws.problems.is_empty();
             let data = json!({

@@ -57,6 +57,10 @@ pub struct Doc {
     pub canvas: Canvas,
     /// The file as last read, to notice edits made elsewhere (hot reload).
     pub stamp: Stamp,
+    /// The Work Space definition this view was written from (`path` is then its view ACF,
+    /// read-only, rewritten when the definition changes), and the definition as last seen.
+    pub source: Option<PathBuf>,
+    pub source_seen: Option<FileMeta>,
     /// Where Back returns to: the places (level and selection) this document was at before each
     /// jump, newest last, at most [`MAX_BACK`].
     pub back: Vec<Place>,
@@ -1103,9 +1107,19 @@ impl Session {
         view: Option<&str>,
         strict: bool,
     ) -> Result<Patch, String> {
+        // A Work Space definition shows as its view (ADR 0018 amendment 1), which the Work Space
+        // writes as a plain ACF beside it: the ACF tools and renderers read only ACF files.
+        let (source, path, unread) = if pw_store::workspace::is_definition(path) {
+            let ws = Workspace::load(path)?;
+            let (view, unread) = ws.write_view()?;
+            (Some(path.to_path_buf()), view, unread)
+        } else {
+            (None, path.to_path_buf(), vec![])
+        };
+        let path = path.as_path();
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // A Work Space definition shows as its view (ADR 0018 amendment 1).
-        let (acf, unread) = pw_store::workspace::read_document(path)?;
+        let acf: ConceptFile =
+            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let name = path
@@ -1151,6 +1165,8 @@ impl Session {
             hash: text_hash(&text),
         };
         let mut doc = Doc {
+            source_seen: source.as_deref().and_then(file_meta),
+            source,
             stamp,
             path: path.to_path_buf(),
             acf,
@@ -1387,6 +1403,18 @@ impl Session {
     /// so. Returns the patch to apply, or `None` when nothing changed.
     pub fn poll_acf(&mut self) -> Option<Patch> {
         let d = self.doc.as_mut()?;
+        // A Work Space view follows its definition: rewritten when it changes, then reloaded
+        // like any ACF that changed on disk.
+        if let Some(src) = d.source.clone() {
+            let seen = file_meta(&src);
+            if seen != d.source_seen {
+                d.source_seen = seen;
+                if let Err(e) = Workspace::load(&src).and_then(|ws| ws.write_view()) {
+                    self.last_error = Some(e);
+                }
+            }
+        }
+        let d = self.doc.as_mut()?;
         let meta = file_meta(&d.path)?;
         if d.stamp.seen == Some(meta) {
             d.stamp.pending = None;
@@ -1410,8 +1438,8 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_store::workspace::read_document(&path) {
-            Ok((acf, _)) => {
+        match pw_core::encoding::read_acf(&bytes) {
+            Ok(acf) => {
                 self.adopt(acf);
                 self.last_error = None;
                 self.notice = Some(format!("Reloaded {name}"));
@@ -1738,7 +1766,7 @@ impl Session {
         use pw_isolate::session::{policy_blocks, session_block};
         let selects = self.run_scope();
         let d = self.doc.as_ref().ok_or("no ACF is open")?;
-        if pw_store::workspace::is_definition(&d.path) {
+        if d.source.is_some() {
             return Err("the Work Space view is read-only: edit patchwork.workspace.json, or the Stitches ACF it names".into());
         }
         if selects.is_empty() {
@@ -1829,7 +1857,11 @@ impl Session {
     pub fn enter(&mut self, id: &str) -> Patch {
         // A node that names a file opens it (a Work Space's ACF reference); Back returns here.
         if let Some(path) = self.open_target(id) {
-            let here = self.doc.as_ref().map(|d| d.path.clone());
+            // What the user opened: a Work Space view returns to its definition.
+            let here = self
+                .doc
+                .as_ref()
+                .map(|d| d.source.clone().unwrap_or_else(|| d.path.clone()));
             let Some(view) = self
                 .view_for(&path)
                 .filter(|v| v.accepts == pw_host::Accepts::Profiles)
@@ -4998,10 +5030,17 @@ mod tests {
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
         // Back at its top returns to the Work Space (reopened at its top level).
         s.back();
-        assert_eq!(
-            s.doc.as_ref().unwrap().path,
-            ws.canonicalize().unwrap_or(ws.clone())
+        let d = s.doc.as_ref().unwrap();
+        assert!(
+            d.path.ends_with(".patchwork/workspace.view.acf"),
+            "{}",
+            d.path.display()
         );
+        let source = d
+            .source
+            .as_ref()
+            .map(|p| p.canonicalize().unwrap_or(p.clone()));
+        assert_eq!(source, Some(ws.canonicalize().unwrap_or(ws.clone())));
     }
 
     #[test]

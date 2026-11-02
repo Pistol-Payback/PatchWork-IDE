@@ -797,33 +797,44 @@ impl Workspace {
     }
 }
 
-/// What a document path reads as (ADR 0018 amendment 1): a Work Space definition as its view,
-/// built in memory and read-only, with what loading it reported; any other path as the ACF it
-/// holds, in either encoding (bounded). The desktop, the CLI and `mount::View` read through this,
-/// so the Work Space opens like an ACF everywhere.
-pub fn read_document(path: &Path) -> Result<(ConceptFile, Vec<String>), String> {
-    if is_definition(path) {
-        let ws = Workspace::load(path)?;
-        let (acf, unread) = ws.view();
-        let mut problems = ws.problems;
-        problems.extend(unread);
-        return Ok((acf, problems));
-    }
-    let bytes = crate::mount::read_bounded(path)?;
-    pw_core::encoding::read_acf(&bytes)
-        .map(|acf| (acf, Vec::new()))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
+/// Where a Work Space writes its view for ACF tools, beside its definition: derived, rewritten
+/// from the definition whenever it is opened, and ignored by version control (`.patchwork/`).
+pub const VIEW_FILE: &str = ".patchwork/workspace.view.acf";
 
-/// Refuse to write ACF blocks into a Work Space definition: its view is read-only.
-pub fn refuse_view_write(path: &Path) -> Result<(), String> {
-    if is_definition(path) {
-        return Err(format!(
-            "{}: the Work Space view is read-only: edit {FILE_NAME} itself, or the Stitches ACF it names",
-            path.display()
-        ));
+impl Workspace {
+    /// Write the Work Space view ([`Workspace::view`]) as a plain ACF of `core.*` blocks at
+    /// [`VIEW_FILE`] beside the definition, so the ACF tools (the `acf` plugin, `patchwork scene`,
+    /// `acf:*` functions) read it like any ACF and never the definition's own format. Root paths
+    /// are written absolute (the view lives one folder down); everything else is as the view
+    /// builds it. Returns the file and what building the view could not read.
+    pub fn write_view(&self) -> Result<(PathBuf, Vec<String>), String> {
+        let file = self
+            .file
+            .as_deref()
+            .ok_or("this Work Space has no definition file to write a view beside")?;
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let (mut acf, mut unread) = self.view();
+        unread.extend(self.problems.iter().cloned());
+        for b in &mut acf.blocks {
+            if b.ty != ROOT && b.ty != REPO {
+                continue;
+            }
+            if let Some(serde_json::Value::String(p)) = b.fields.get_mut("path") {
+                let abs = resolve(dir, p);
+                *p = abs.to_string_lossy().replace('\\', "/");
+            }
+        }
+        let out = dir.join(VIEW_FILE);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text = serde_json::to_string_pretty(&acf).map_err(|e| e.to_string())?;
+        // Rewrite only when it changed, so a reader watching it reloads only on real changes.
+        if std::fs::read_to_string(&out).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&out, text + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+        }
+        Ok((out, unread))
     }
-    Ok(())
 }
 
 /// A retired Work Space ACF converted (`patchwork workspace --migrate`): the definition, and the
@@ -1271,16 +1282,25 @@ mod tests {
     }
 
     #[test]
-    fn a_definition_reads_as_its_view_and_refuses_writes() {
-        let file = repo().join(FILE_NAME);
-        let (acf, problems) = read_document(&file).unwrap();
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(acf.roots, ["ws"]);
+    fn the_view_is_written_as_a_plain_acf_and_acf_readers_never_read_the_definition() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let def = r#"{ "workspaceVersion": 1, "name": "T", "groups": [{ "id": "grp.a", "name": "A", "roots": [{ "id": "a", "path": "a", "role": "primary", "vcs": "git" }] }] }"#;
+        std::fs::write(dir.join(FILE_NAME), def).unwrap();
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        let ws = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        let (file, _) = ws.write_view().unwrap();
+        assert!(file.ends_with(VIEW_FILE));
+        // An ACF of core.* blocks, read by the ACF tools like any ACF; root paths absolute.
         let view = crate::mount::View::open(&file).unwrap();
-        assert!(view.acf.blocks.iter().any(|b| b.id == "grp.plugins"));
-        let reg = pw_core::registry::Registry::with_core();
-        assert!(crate::mount::Mount::open(&file, &reg, &BTreeMap::new())
-            .is_err_and(|e| e.contains("read-only")));
+        let repo = view.acf.blocks.iter().find(|b| b.id == "a").unwrap();
+        assert_eq!(repo.ty, REPO);
+        let path = repo.fields["path"].as_str().unwrap();
+        assert!(Path::new(path).is_absolute(), "{path}");
+        // The definition itself is not an ACF to the ACF tools.
+        assert!(crate::mount::View::open(&dir.join(FILE_NAME)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
