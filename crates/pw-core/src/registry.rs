@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use schemars::JsonSchema;
+
+use crate::acf::Block;
 use serde::{Deserialize, Serialize};
 
 /// Namespace reserved for the built-in base types.
@@ -77,6 +79,48 @@ pub struct FieldDecl {
     pub required: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// What the code system reads this field as (phase C6 of `ide-canvas-and-acf-plugin.md`):
+    /// core code finds claims, symbols, packages, lifecycle and contracts by role, never by
+    /// field name. At most one field per role on a type (inherited included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<FieldRole>,
+}
+
+/// A field's role for the code system (mapping, membership, crossings, islands, isolation
+/// builds, impact, contracts), declared by the block pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldRole {
+    /// Globs of the code the block claims (`stringList`): code membership.
+    Code,
+    /// The code symbol the block names (`string`), e.g. an endpoint's function.
+    Symbol,
+    /// Ecosystem-qualified packages outside the Work Space the block stands for
+    /// (`stringList`, e.g. `cargo:serde`): an external system.
+    Packages,
+    /// Lifecycle (`string`): the value `planned` means it is not built yet, so its code and
+    /// symbol are not expected to exist.
+    Lifecycle,
+    /// Ids of architecture contracts on the block (`stringList`).
+    Contracts,
+}
+
+impl FieldRole {
+    pub const ALL: [FieldRole; 5] = [
+        FieldRole::Code,
+        FieldRole::Symbol,
+        FieldRole::Packages,
+        FieldRole::Lifecycle,
+        FieldRole::Contracts,
+    ];
+
+    /// The field type a field of this role must have.
+    pub fn field_type(self) -> FieldType {
+        match self {
+            FieldRole::Symbol | FieldRole::Lifecycle => FieldType::String,
+            FieldRole::Code | FieldRole::Packages | FieldRole::Contracts => FieldType::StringList,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -335,6 +379,51 @@ impl Registry {
             .collect()
     }
 
+    /// The field of type `ty` (or an ancestor) that has `role`, if one declares it.
+    pub fn field_for(&self, ty: &str, role: FieldRole) -> Option<&str> {
+        self.fields(ty)
+            .into_iter()
+            .find(|f| f.role == Some(role))
+            .map(|f| f.name.as_str())
+    }
+
+    /// Whether any registered type declares a field with `role`.
+    pub fn has_role(&self, role: FieldRole) -> bool {
+        self.types
+            .iter()
+            .any(|(_, t)| t.decl.fields.iter().any(|f| f.role == Some(role)))
+    }
+
+    /// Block `b`'s value for the field its type gives `role`.
+    pub fn role_value<'a>(&self, b: &'a Block, role: FieldRole) -> Option<&'a serde_json::Value> {
+        b.fields.get(self.field_for(&b.ty, role)?)
+    }
+
+    /// Block `b`'s string value for `role` (a symbol, a lifecycle).
+    pub fn role_str<'a>(&self, b: &'a Block, role: FieldRole) -> Option<&'a str> {
+        self.role_value(b, role)?.as_str()
+    }
+
+    /// Block `b`'s string-list value for `role` (code globs, packages, contracts); empty when
+    /// unset.
+    pub fn role_strings(&self, b: &Block, role: FieldRole) -> Vec<String> {
+        self.role_value(b, role)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether `b` is planned (its lifecycle field says `planned`): its code and symbol are not
+    /// expected to exist yet.
+    pub fn planned(&self, b: &Block) -> bool {
+        self.role_str(b, FieldRole::Lifecycle) == Some("planned")
+    }
+
     /// Fields declared on `id` and its ancestors.
     pub fn fields(&self, id: &str) -> Vec<&FieldDecl> {
         let mut chain = self.ancestry(id);
@@ -554,6 +643,36 @@ impl Registry {
                 }
             }
         }
+        // Roles (C6): one field per role per type, of the role's field type.
+        for role in FieldRole::ALL {
+            let with: Vec<&FieldDecl> = self
+                .fields(id)
+                .into_iter()
+                .filter(|f| f.role == Some(role))
+                .collect();
+            if with.len() > 1 {
+                d.push(diag(
+                    "type.field-role-unique",
+                    plugin,
+                    format!(
+                        "`{id}` gives role `{role:?}` to more than one field (incl. inherited)"
+                    ),
+                ));
+            }
+            for f in with {
+                if f.ty != role.field_type() {
+                    d.push(diag(
+                        "field.role-type",
+                        plugin,
+                        format!(
+                            "`{id}.{}` has role `{role:?}`, which needs type `{:?}`",
+                            f.name,
+                            role.field_type()
+                        ),
+                    ));
+                }
+            }
+        }
         let mut names = HashSet::new();
         for f in self.fields(id) {
             if !names.insert(f.name.as_str()) {
@@ -704,5 +823,50 @@ mod tests {
         );
         let (_, diags) = Registry::build([("p".into(), shadow)]);
         assert_eq!(diags[0].rule, "type.link-label-unique");
+    }
+
+    #[test]
+    fn fields_are_found_by_role_never_by_name() {
+        let pack: BlockPack = serde_json::from_str(
+            r#"{"namespace":"r","types":[
+                {"id":"sys","title":"S","fields":[
+                  {"name":"globs","type":"stringList","role":"code"},
+                  {"name":"phase","type":"string","role":"lifecycle"}]},
+                {"id":"sub","title":"Sub","extends":"r.sys","fields":[
+                  {"name":"fn","type":"string","role":"symbol"}]}]}"#,
+        )
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".into(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(
+            reg.field_for("r.sub", FieldRole::Code),
+            Some("globs"),
+            "inherited"
+        );
+        assert_eq!(reg.field_for("r.sys", FieldRole::Symbol), None);
+        let b: Block = serde_json::from_str(
+            r#"{"id":"x","type":"r.sub","fields":{"globs":["a/**"],"phase":"planned","fn":"a::run","paths":["ignored"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(reg.role_strings(&b, FieldRole::Code), ["a/**"]);
+        assert_eq!(reg.role_str(&b, FieldRole::Symbol), Some("a::run"));
+        assert!(reg.planned(&b));
+        assert!(reg.has_role(FieldRole::Code) && !reg.has_role(FieldRole::Packages));
+    }
+
+    #[test]
+    fn a_role_is_given_once_per_type_and_to_a_field_of_its_type() {
+        let pack: BlockPack = serde_json::from_str(
+            r#"{"namespace":"r","types":[
+                {"id":"a","title":"A","fields":[
+                  {"name":"x","type":"stringList","role":"code"},
+                  {"name":"y","type":"stringList","role":"code"},
+                  {"name":"z","type":"int","role":"symbol"}]}]}"#,
+        )
+        .unwrap();
+        let (_, diags) = Registry::build([("p".into(), pack)]);
+        let rules: Vec<&str> = diags.iter().map(|d| d.rule).collect();
+        assert!(rules.contains(&"type.field-role-unique"), "{rules:?}");
+        assert!(rules.contains(&"field.role-type"), "{rules:?}");
     }
 }

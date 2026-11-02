@@ -134,7 +134,10 @@ pub fn map_code(
     acf: &ConceptFile,
     facts: Option<&pw_index::Facts>,
 ) -> Option<(pw_isolate::code::Membership, Option<pw_index::Facts>)> {
-    if !acf.blocks.iter().any(|b| b.fields.contains_key("paths")) {
+    if !acf.blocks.iter().any(|b| {
+        reg.role_value(b, pw_core::registry::FieldRole::Code)
+            .is_some()
+    }) {
         return None;
     }
     let (files, truncated) = primary_files(ws);
@@ -625,11 +628,14 @@ impl Session {
     /// Block Details for an Endpoint: its definition, as the function row that opens it, and
     /// where that is.
     fn definition_html(&self, acf: &ConceptFile, id: &str) -> String {
-        let Some(b) = acf
-            .blocks
-            .iter()
-            .find(|b| b.id == id && b.fields.contains_key("symbol"))
-        else {
+        let Some(b) = acf.blocks.iter().find(|b| {
+            b.id == id
+                && self
+                    .loaded
+                    .registry
+                    .role_value(b, pw_core::registry::FieldRole::Symbol)
+                    .is_some()
+        }) else {
             return String::new();
         };
         let Some(root) = self.roots.first() else {
@@ -679,10 +685,9 @@ impl Session {
                         .iter()
                         .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
                         .map(|e| {
-                            let planned =
-                                e.fields.get("status").and_then(|v| v.as_str()) == Some("planned");
+                            let planned = reg.planned(e);
                             let (sites, truncated) =
-                                match e.fields.get("symbol").and_then(|v| v.as_str()) {
+                                match reg.role_str(e, pw_core::registry::FieldRole::Symbol) {
                                     Some(sym) if !planned => self.call_sites(acf, sym, c),
                                     _ => (vec![], false),
                                 };
@@ -702,7 +707,7 @@ impl Session {
                 .collect();
             return Some(pw_ui::code_nav::stitch_calls(&root, &directions));
         }
-        if let Some(symbol) = b.fields.get("symbol").and_then(|v| v.as_str()) {
+        if let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) {
             // An Endpoint: every place it is called (its Stitches are in Connections).
             let root = pw_run::plain(self.roots.first()?);
             let used: Vec<(&String, &String, &String)> = dirs
@@ -710,7 +715,7 @@ impl Session {
                 .filter(|(_, _, _, via)| via.iter().any(|e| e == id))
                 .map(|(s, p, c, _)| (s, p, c))
                 .collect();
-            let planned = b.fields.get("status").and_then(|v| v.as_str()) == Some("planned");
+            let planned = reg.planned(b);
             let callers: Vec<(String, Vec<pw_isolate::code::Reference>, bool)> = used
                 .iter()
                 .filter(|_| !planned)
@@ -1736,7 +1741,11 @@ impl Session {
         d.selected = Some(id.to_owned());
         // A Stitch or an Endpoint opens on its Calls (its functions in code).
         if d.acf.blocks.iter().any(|b| {
-            b.id == id && (b.fields.contains_key("symbol") || reg.crossing(&b.ty).is_some())
+            b.id == id
+                && (reg
+                    .role_value(b, pw_core::registry::FieldRole::Symbol)
+                    .is_some()
+                    || reg.crossing(&b.ty).is_some())
         }) {
             self.details_tab = Tab::Calls;
         }
@@ -2652,10 +2661,10 @@ impl Session {
             Some(SymbolStatus::Missing) => (None, "missing"),
             _ => (None, "unknown"),
         };
-        let symbol = e
-            .fields
-            .get("symbol")
-            .and_then(|v| v.as_str())
+        let symbol = self
+            .loaded
+            .registry
+            .role_str(e, pw_core::registry::FieldRole::Symbol)
             .unwrap_or("")
             .to_owned();
         pw_ui::code_nav::EndpointRow {
@@ -2684,7 +2693,12 @@ impl Session {
         let root = pw_run::plain(root);
         acf.blocks
             .iter()
-            .filter(|b| b.fields.contains_key("symbol"))
+            .filter(|b| {
+                self.loaded
+                    .registry
+                    .role_value(b, pw_core::registry::FieldRole::Symbol)
+                    .is_some()
+            })
             .map(|b| {
                 (
                     b.id.clone(),
@@ -4323,6 +4337,7 @@ impl Session {
                     .unwrap_or_default();
                 pw_ui::isolation::render(
                     self.doc.as_ref().map(|d| &d.acf),
+                    &self.loaded.registry,
                     self.island_plan.as_ref(),
                     self.iso_mode,
                     &self.island_code,

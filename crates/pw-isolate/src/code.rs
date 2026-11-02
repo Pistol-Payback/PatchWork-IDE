@@ -16,7 +16,6 @@ use pw_core::acf::ConceptFile;
 use pw_core::registry::{Diagnostic, Registry};
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::{crossings, island};
 
@@ -119,13 +118,18 @@ fn crate_path(package: &str) -> Option<String> {
 
 /// For a Stitch owned by an external System: the claimed package its symbol's first segment
 /// names.
-fn external_symbol(acf: &ConceptFile, provider: &str, symbol: &str) -> SymbolStatus {
+fn external_symbol(
+    acf: &ConceptFile,
+    reg: &Registry,
+    provider: &str,
+    symbol: &str,
+) -> SymbolStatus {
     let head = symbol.split("::").next().unwrap_or(symbol);
     acf.blocks
         .iter()
         .find(|b| b.id == provider)
         .into_iter()
-        .flat_map(|b| strings(b.fields.get("packages")))
+        .flat_map(|b| reg.role_strings(b, pw_core::registry::FieldRole::Packages))
         .find(|p| crate_path(p).as_deref() == Some(head))
         .map_or(SymbolStatus::Unclaimed, |package| SymbolStatus::Package {
             package,
@@ -296,19 +300,13 @@ fn specificity(pattern: &str) -> usize {
 
 /// Whether `id` is an External System: one that claims `packages` from outside the Work
 /// Space. Isolated builds never substitute those packages (E1): Stitches to it stay real.
-pub fn is_external_system(acf: &ConceptFile, id: &str) -> bool {
-    acf.blocks
-        .iter()
-        .any(|b| b.id == id && !strings(b.fields.get("packages")).is_empty())
-}
-
-fn strings(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
+pub fn is_external_system(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
+    acf.blocks.iter().any(|b| {
+        b.id == id
+            && !reg
+                .role_strings(b, pw_core::registry::FieldRole::Packages)
+                .is_empty()
+    })
 }
 
 fn read(f: &SourceFile) -> Option<String> {
@@ -444,7 +442,12 @@ pub fn membership(
     let all_paths: Vec<(&str, Vec<String>)> = acf
         .blocks
         .iter()
-        .map(|b| (b.id.as_str(), strings(b.fields.get("paths"))))
+        .map(|b| {
+            (
+                b.id.as_str(),
+                reg.role_strings(b, pw_core::registry::FieldRole::Code),
+            )
+        })
         .filter(|(_, g)| !g.is_empty())
         .collect();
     let globs: Vec<(&str, Vec<String>)> = all_paths
@@ -484,7 +487,7 @@ pub fn membership(
     let mut claims: BTreeMap<String, String> = BTreeMap::new();
     for b in &acf.blocks {
         // The same rule as `is_external_system`.
-        for p in strings(b.fields.get("packages")) {
+        for p in reg.role_strings(b, pw_core::registry::FieldRole::Packages) {
             claims.entry(p).or_insert_with(|| b.id.clone());
             m.external_systems.insert(b.id.clone());
         }
@@ -531,11 +534,7 @@ pub fn membership(
         }
     }
     // A planned System's globs name code that does not exist yet: not reported as empty.
-    let planned = |id: &str| {
-        acf.blocks.iter().any(|b| {
-            b.id == id && b.fields.get("status").and_then(Value::as_str) == Some("planned")
-        })
-    };
+    let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
     for (block, gs) in &globs {
         if planned(block) {
             m.planned_systems.push((*block).to_owned());
@@ -679,13 +678,13 @@ pub fn membership(
         let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
             continue;
         };
-        let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
+        let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
-        let status = if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
+        let status = if reg.planned(b) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
-            external_symbol(acf, provider, symbol)
+            external_symbol(acf, reg, provider, symbol)
         } else {
             let name = symbol.rsplit("::").next().unwrap_or(symbol);
             let mine = subtree(provider);
@@ -848,14 +847,14 @@ fn items(
         let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
             continue;
         };
-        let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
+        let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
         let key = format!("symbol:{block}");
-        let status = if b.fields.get("status").and_then(Value::as_str) == Some("planned") {
+        let status = if reg.planned(b) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
-            external_symbol(acf, provider, symbol)
+            external_symbol(acf, reg, provider, symbol)
         } else {
             match f.entity(symbol) {
                 Some(e) => {
@@ -953,11 +952,7 @@ fn items(
     // merely imported) by a function the Stitch's other side owns. Methods are matched by name
     // only: the syntax tier does not resolve receivers.
     const SITES: usize = 3;
-    let planned = |id: &str| {
-        acf.blocks.iter().any(|b| {
-            b.id == id && b.fields.get("status").and_then(Value::as_str) == Some("planned")
-        })
-    };
+    let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
     let mut uses = Vec::new();
     for (e, stitch, _, consumer) in channels {
         let Some(s) = m
@@ -1033,7 +1028,7 @@ fn items(
             .blocks
             .iter()
             .filter(|b| &b.id == provider)
-            .flat_map(|b| strings(b.fields.get("packages")))
+            .flat_map(|b| reg.role_strings(b, pw_core::registry::FieldRole::Packages))
             .filter_map(|p| crate_path(&p))
             .collect();
         let callers: BTreeSet<String> = subtree(consumer);
@@ -1517,7 +1512,7 @@ pub fn attribute(
         .map(|b| {
             (
                 b.id.as_str(),
-                strings(b.fields.get("packages"))
+                reg.role_strings(b, pw_core::registry::FieldRole::Packages)
                     .iter()
                     .filter_map(|p| crate_path(p))
                     .collect(),

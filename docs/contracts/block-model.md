@@ -50,7 +50,15 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 ```
 
 - Type ids are qualified `<namespace>.<id>`; `extends` defaults to `core.abstract`.
-- Fields: `string | int | float | bool | stringList | json`, optional `required`.
+- Fields: `string | int | float | bool | stringList | json`, optional `required`, optional
+  `role` — what the code system reads the field as (phase C6 of
+  [ide-canvas-and-acf-plugin](../design/ide-canvas-and-acf-plugin.md)): `code` (globs of code
+  the block claims, `stringList`), `symbol` (the code symbol it names, `string`), `packages`
+  (ecosystem packages outside the Work Space it stands for, `stringList`), `lifecycle`
+  (`string`; `planned`: not built yet), `contracts` (contract ids, `stringList`). Core code
+  finds these by role (`Registry::field_for`, `role_value`, `planned`), never by field name;
+  crossings likewise by their links' `crossing` role. One field per role per type
+  (`type.field-role-unique`), of the role's type (`field.role-type`).
   Fields and links are inherited. `openFields` accepts undeclared fields (not inherited).
 - Link fields (Nif Kit `LinkField`): `label`; `kind` (edge class for UI/walks: `child`,
   `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
@@ -100,6 +108,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `type.one-owner-slot` | A type has at most one owner slot, including inherited ones. |
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
+| `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.

@@ -78,9 +78,13 @@ Systems encapsulate real code; isolation is only as honest as that mapping. `pat
 Isolation panel) map the ACF onto the **primary root that holds it** (ADR 0007, ADR 0018: a
 repository's own ACF describes that repository; an ACF outside every primary root maps onto the
 first one — `Workspace::code_root`, `pw_store::search::code_files_in`). Implementation:
-`pw_isolate::code` — generic over types: a block owns code through its `paths` field, an item a
-crossing goes through (an Endpoint) names its implementation in `symbol`, and either may be
-`status: "planned"`.
+`pw_isolate::code` — generic over types and field names (phase C6): a block owns code through the
+field its type gives the `code` role (the architecture pack's `paths`), an item a crossing goes
+through (an Endpoint) names its implementation in its `symbol`-role field, a block stands for
+outside packages through its `packages`-role field, and any of them may be planned (its
+`lifecycle`-role field says `planned`). Block packs declare the roles
+([block model](block-model.md)); below, `paths`, `symbol`, `packages` and `status` name the
+architecture pack's fields with those roles.
 
 | Rule id | Statement |
 |---|---|

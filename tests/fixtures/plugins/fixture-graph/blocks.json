@@ -17,17 +17,17 @@
         },
         {
           "name": "paths", "number": 3,
-          "type": "stringList",
+          "type": "stringList", "role": "code",
           "description": "Globs of code that belongs to this System."
         },
         {
           "name": "packages", "number": 4,
-          "type": "stringList",
+          "type": "stringList", "role": "packages",
           "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
         },
         {
           "name": "status", "number": 5,
-          "type": "string",
+          "type": "string", "role": "lifecycle",
           "description": "built (default) | planned. A planned System's code does not exist yet; its paths are not checked."
         }
       ],
@@ -135,12 +135,12 @@
         },
         {
           "name": "contracts", "number": 2,
-          "type": "stringList",
+          "type": "stringList", "role": "contracts",
           "description": "Ids of architecture contracts on this Stitch."
         },
         {
           "name": "status", "number": 3,
-          "type": "string",
+          "type": "string", "role": "lifecycle",
           "description": "built (default) | planned. A planned Stitch's Endpoints are not expected to exist yet."
         }
       ],
@@ -178,7 +178,7 @@
       "fields": [
         {
           "name": "symbol", "number": 1,
-          "type": "string",
+          "type": "string", "role": "symbol",
           "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
         },
         {
@@ -187,12 +187,12 @@
         },
         {
           "name": "contracts", "number": 3,
-          "type": "stringList",
+          "type": "stringList", "role": "contracts",
           "description": "Ids of architecture contracts on this Endpoint."
         },
         {
           "name": "status", "number": 4,
-          "type": "string",
+          "type": "string", "role": "lifecycle",
           "description": "built (default) | planned. A planned Endpoint's symbol is not expected to exist yet."
         }
       ],

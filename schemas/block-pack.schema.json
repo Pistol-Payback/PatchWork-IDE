@@ -122,6 +122,17 @@
         "required": {
           "type": "boolean"
         },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FieldRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the code system reads this field as (phase C6 of `ide-canvas-and-acf-plugin.md`): core code finds claims, symbols, packages, lifecycle and contracts by role, never by field name. At most one field per role on a type (inherited included)."
+        },
         "type": {
           "$ref": "#/definitions/FieldType"
         }
@@ -131,6 +142,46 @@
         "type"
       ],
       "type": "object"
+    },
+    "FieldRole": {
+      "description": "A field's role for the code system (mapping, membership, crossings, islands, isolation builds, impact, contracts), declared by the block pack.",
+      "oneOf": [
+        {
+          "description": "Globs of the code the block claims (`stringList`): code membership.",
+          "enum": [
+            "code"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The code symbol the block names (`string`), e.g. an endpoint's function.",
+          "enum": [
+            "symbol"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Ecosystem-qualified packages outside the Work Space the block stands for (`stringList`, e.g. `cargo:serde`): an external system.",
+          "enum": [
+            "packages"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Lifecycle (`string`): the value `planned` means it is not built yet, so its code and symbol are not expected to exist.",
+          "enum": [
+            "lifecycle"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Ids of architecture contracts on the block (`stringList`).",
+          "enum": [
+            "contracts"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "FieldType": {
       "enum": [

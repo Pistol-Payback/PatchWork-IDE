@@ -244,7 +244,7 @@ pub fn called(acf: &ConceptFile, reg: &Registry, stitch: &str, from: &str) -> Op
 pub fn external_direction(acf: &ConceptFile, reg: &Registry, key: &str) -> bool {
     parse_key(key)
         .and_then(|(stitch, from, _)| called(acf, reg, stitch, from))
-        .is_some_and(|to| crate::code::is_external_system(acf, &to))
+        .is_some_and(|to| crate::code::is_external_system(acf, reg, &to))
 }
 
 /// The blocks that set the policy under `key` ([`Policy::key`]: a Stitch direction, or one

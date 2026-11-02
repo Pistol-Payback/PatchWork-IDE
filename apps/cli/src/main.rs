@@ -1004,7 +1004,10 @@ fn run(
             let contracts_dir = path.parent().unwrap_or(Path::new(".")).join("contracts");
             let known = contract_ids(&contracts_dir)?;
             for b in &file.blocks {
-                let ids = b.fields.get("contracts").and_then(Value::as_array);
+                let ids = loaded
+                    .registry
+                    .role_value(b, pw_core::registry::FieldRole::Contracts)
+                    .and_then(Value::as_array);
                 for c in ids.into_iter().flatten().filter_map(Value::as_str) {
                     if !known.contains(c) {
                         violations.push(Diagnostic {
@@ -1028,7 +1031,12 @@ fn run(
                 *types.entry(b.ty.as_str()).or_default() += 1;
             }
             // Code membership, when the ACF maps blocks to code (`paths`).
-            let code = if file.blocks.iter().any(|b| b.fields.contains_key("paths")) {
+            let code = if file.blocks.iter().any(|b| {
+                loaded
+                    .registry
+                    .role_value(b, pw_core::registry::FieldRole::Code)
+                    .is_some()
+            }) {
                 let mut m = code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
                 // Crates of the Work Space's other repositories are crossings between
                 // repositories (checked above), not externals.

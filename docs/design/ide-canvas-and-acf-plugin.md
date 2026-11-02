@@ -1,6 +1,6 @@
 # The IDE, its canvas, and the `acf` plugin (design, owner direction 2026-11-02)
 
-Status: accepted direction; phases C1–C5 built; C6 proposed as its own change. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
+Status: accepted direction; phases C1–C6 built. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
 (E2b) and [master-registry](master-registry.md) §3 (the render plugin core). ADR 0017 applies:
 plugins own their code; types are plugin data.
 
@@ -153,8 +153,16 @@ Mapping ACF claims to real code, membership, crossings, islands, isolation build
 merge, and impact are one engine in the IDE, exposed as registered functions. It works on generic
 claims and crossings: block packs declare which fields claim code (`paths`) and name symbols
 (`symbol`) and which links are crossings, by role, so the engine never reads a field by name
-(today `pw_isolate::code` reads `paths` and `symbol` by name — a known gap). The `acf` plugin draws
-what it returns; `patchwork-architecture` supplies the vocabulary.
+The `acf` plugin draws what it returns; `patchwork-architecture` supplies the vocabulary.
+
+As built (C6): block packs give fields a `role` (`code`, `symbol`, `packages`, `lifecycle`,
+`contracts`; [block model](../contracts/block-model.md)); the registry answers by role
+(`field_for`, `role_value`, `role_strings`, `planned`), and `pw_isolate`, `pw_run`, the CLI's
+check and the desktop read claims, symbols, packages, the planned state and contracts through
+it; crossings were already declared by role (`crossing: sides | via`). The architecture pack
+declares its roles (`paths`, `symbol`, `packages`, `status`, `contracts`). Left: isolation
+sessions (`pw_isolate::session`) still name the testing plugin's session and policy types and
+their members; they need type roles of their own.
 
 ## 7. Phases
 
@@ -165,6 +173,6 @@ what it returns; `patchwork-architecture` supplies the vocabulary.
 | **C3 Panel API** ✅ | rail, tree and details surfaces filled by the active renderer; the Concept Tree and Block Details are `acf` content |
 | **C4 Text viewer API** ✅ (highlighters) | highlighters from plugins (`acf:highlight`); decorations, code actions and language-pack highlighters next |
 | **C5 `acf` graph API** ✅ (marks) | `acf:mark` / `unmark` / `layers` over overlay layers; ZAP as the model client next |
-| **C6 Code system contract** | field and link roles for claims, symbols and crossings; `pw_isolate` type-agnostic |
+| **C6 Code system contract** ✅ | field roles for claims, symbols, packages, lifecycle and contracts; crossings by link role; `pw_isolate` reads no field by name (sessions next) |
 
 C1 moved ownership of the renderers and profiles; C2 moved their machinery (§2, "As built").

@@ -129,9 +129,10 @@ pub fn run(
     let mut facades: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut skipped = Vec::new();
     let planned = |id: &str| {
-        ctx.acf.blocks.iter().any(|b| {
-            b.id == id && b.fields.get("status").and_then(Value::as_str) == Some("planned")
-        })
+        ctx.acf
+            .blocks
+            .iter()
+            .any(|b| b.id == id && ctx.registry.planned(b))
     };
     for c in &island.outbound {
         // A Stitch to a System inside the session's island stays real.
@@ -145,7 +146,10 @@ pub fn run(
             if planned(e) {
                 continue;
             }
-            let Some(symbol) = b.fields.get("symbol").and_then(Value::as_str) else {
+            let Some(symbol) = ctx
+                .registry
+                .role_str(b, pw_core::registry::FieldRole::Symbol)
+            else {
                 continue;
             };
             let key = pw_isolate::item_key(&c.block, &c.consumer, e);

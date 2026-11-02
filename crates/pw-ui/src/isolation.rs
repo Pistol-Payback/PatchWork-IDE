@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use pw_core::acf::ConceptFile;
+use pw_core::registry::Registry;
 use pw_isolate::code::IslandCode;
 use pw_isolate::session::{Session, POLICIES};
 use pw_isolate::{Crossing, IslandPlan, Mode, Plan};
@@ -83,6 +84,7 @@ fn policy_control(stitch: &str, current: &str) -> String {
 
 fn crossing_rows(
     acf: &ConceptFile,
+    reg: &Registry,
     cs: &[Crossing],
     policies: Option<&BTreeMap<String, String>>,
 ) -> String {
@@ -101,7 +103,7 @@ fn crossing_rows(
                 esc(name(acf, &c.provider)),
                 match policies {
                     // External packages are never substituted (E1): no policy to choose.
-                    Some(_) if pw_isolate::code::is_external_system(acf, &c.provider) =>
+                    Some(_) if pw_isolate::code::is_external_system(acf, reg, &c.provider) =>
                         r#"<span class="end iso-real">External: stays real</span>"#.to_owned(),
                     // The policy is on this direction of the Stitch (ADR 0013).
                     Some(p) => policy_control(
@@ -187,6 +189,7 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
 
 fn island(
     acf: &ConceptFile,
+    reg: &Registry,
     i: &IslandPlan,
     code: Option<&IslandCode>,
     policies: &BTreeMap<String, String>,
@@ -202,19 +205,19 @@ fn island(
             "Inbound · entry points",
             "iso-in",
             i.inbound.len(),
-            &crossing_rows(acf, &i.inbound, Some(policies))
+            &crossing_rows(acf, reg, &i.inbound, Some(policies))
         ),
         section(
             "Outbound · dependencies",
             "iso-out",
             i.outbound.len(),
-            &crossing_rows(acf, &i.outbound, Some(policies))
+            &crossing_rows(acf, reg, &i.outbound, Some(policies))
         ),
         section(
             "Internal",
             "",
             i.internal.len(),
-            &crossing_rows(acf, &i.internal, None)
+            &crossing_rows(acf, reg, &i.internal, None)
         ),
     )
 }
@@ -246,6 +249,7 @@ fn session_actions(s: &SessionPanel) -> String {
 /// `code`: per island of `plan`, what it stands for in code (empty when the ACF maps no code).
 pub fn render(
     acf: Option<&ConceptFile>,
+    reg: &Registry,
     plan: Option<&Plan>,
     mode: Mode,
     code: &[IslandCode],
@@ -260,7 +264,7 @@ pub fn render(
         return html;
     };
     for (n, i) in plan.islands.iter().enumerate() {
-        html.push_str(&island(acf, i, code.get(n), sessions.policies));
+        html.push_str(&island(acf, reg, i, code.get(n), sessions.policies));
     }
     html.push_str(&session_actions(sessions));
     if !plan.ignored.is_empty() {
@@ -299,7 +303,15 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert!(render(Some(&acf), None, Mode::Together, &[], &none()).contains("Select a System"));
+        assert!(render(
+            Some(&acf),
+            &Registry::with_core(),
+            None,
+            Mode::Together,
+            &[],
+            &none()
+        )
+        .contains("Select a System"));
         let c = Crossing {
             block: "s".into(),
             provider: "a".into(),
@@ -320,7 +332,14 @@ mod tests {
                 external: 0,
             }],
         };
-        let html = render(Some(&acf), Some(&plan), Mode::Together, &[], &none());
+        let html = render(
+            Some(&acf),
+            &Registry::with_core(),
+            Some(&plan),
+            Mode::Together,
+            &[],
+            &none(),
+        );
         assert!(html.contains("Inbound · entry points") && html.contains("Stitch_S"));
         assert!(
             !html.contains("Code · "),
@@ -346,7 +365,14 @@ mod tests {
                 declared_by: vec![],
             }],
         };
-        let html = render(Some(&acf), Some(&plan), Mode::Together, &[code], &none());
+        let html = render(
+            Some(&acf),
+            &Registry::with_core(),
+            Some(&plan),
+            Mode::Together,
+            &[code],
+            &none(),
+        );
         assert!(
             html.contains("3 files · pw-a · syntax tier")
                 && html.contains("Undeclared: <code>pw-a</code>")
@@ -371,7 +397,14 @@ mod tests {
             policies: &policies,
             running: true,
         };
-        let html = render(Some(&acf), Some(&plan), Mode::Together, &[], &panel);
+        let html = render(
+            Some(&acf),
+            &Registry::with_core(),
+            Some(&plan),
+            Mode::Together,
+            &[],
+            &panel,
+        );
         assert!(html.contains(r#"seg active" title="stub""#));
         assert!(html.contains("iso-active") && html.contains("A alone"));
         assert!(html.contains("Session <code>session.a</code>") && html.contains("Running…"));

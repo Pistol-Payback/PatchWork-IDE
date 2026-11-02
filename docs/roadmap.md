@@ -95,8 +95,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   API for other plugins). ✅ C1 (the graph renderers and generic profiles moved into `acf`;
   `block-graph` retired); ✅ C2 (canvas protocol: retained display lists, the graph engine in
   `acf`); ✅ C3 (panel API: the Concept Tree and Block Details are `acf` content); ✅ C4
-  highlighters (`acf:highlight`); ✅ C5 marks (`acf:mark` over overlay layers); C6 code-system
-  roles next. ACF readers stay independent of the Work Space: it writes its view as an ACF
+  highlighters (`acf:highlight`); ✅ C5 marks (`acf:mark` over overlay layers); ✅ C6 code-system
+  field roles (`code`, `symbol`, `packages`, `lifecycle`, `contracts`). ACF readers stay independent of the Work Space: it writes its view as an ACF
   (`.patchwork/workspace.view.acf`).
 
 - [Console and process logs](contracts/console.md) (planned contract): every process run through
@@ -150,6 +150,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Known gaps
 
+- Field roles (C6): `type.field-role-unique` and `field.role-type` are Rust checks only (no
+  Lean model of the registry). Isolation sessions (`pw_isolate::session`) still name the
+  testing plugin's `testing.session` / `testing.stitch-policy` types and their members by name
+  (AGENTS rule 2); they need type and member roles of their own.
 - Canvas protocol (design `ide-canvas-and-acf-plugin.md`, C2): no Lean model. Its bounds
   (refused whole past `MAX_ANCHORS` / `MAX_ITEMS` / `MAX_GROUPS` / `MAX_TEXT_BYTES`), the wire
   format and picking are checked by `pw_render::canvas`'s tests and the native probe's round
@@ -158,8 +162,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   desktop still reads the open ACF for its own sections (calls, runs, changes), context menus
   and Back, and what the view shows from `ViewInfo`; the panel API, highlighters (C4) and
   overlay layers (C5) have no Lean model either (bounded and tested in Rust); the core's overlays (run status, stale evidence, blocked
-  crossings, missing data, the island, activity) are ACF-agnostic per-id data, but the island
-  and blocked keys come from `pw_isolate` reading `paths` and `symbol` by name (C6). A plugin
+  crossings, missing data, the island, activity) are ACF-agnostic per-id data, computed by the
+  IDE's code system, which reads fields by role (C6). A plugin
   that exceeds a frame budget is not yet reported (only a refused update is).
 
 - Permanent numbers and allocation ledgers (ADR 0019, E0) have no Lean model; the rules are
