@@ -736,9 +736,18 @@ types.
     scripts that would create one are refused (`script.scope-violation`'s sibling for graph rules).
   - `plugin.types-isolated` (warning): a loaded plugin's types neither accept nor are accepted by
     any other loaded plugin, while blocks of them share a document with other plugins' blocks.
-- **The user resolves a conflict** in Settings → Plugins: accept the pairing locally (recorded in
-  PatchWork's preferences, never in a plugin's folder, as consent is), remove a plugin, or leave it
-  reported. A local acceptance is shown as the user's, not the plugin's.
+- **The user resolves a conflict** in Settings → Plugins: accept the pairing, remove a plugin, or
+  leave it reported. Where an acceptance lives (owner, 2026-11-02):
+  - **Shared:** an acceptance that changes what a graph means goes in the Work Space config
+    (`patchwork.workspace.json`, a plain versioned file), under `acceptances`:
+    `[{ "plugin": "architecture", "accepts": ["db.schema"], "note": "…" }]`. Everyone who opens
+    the Work Space, and every agent or CI run, sees the same graph and the same conflicts.
+  - **Local, for trying things out:** a provisional acceptance in PatchWork's preferences, shown
+    as *local* on every diagnostic and result it affects. It never satisfies a check that
+    authorizes a change (a merge preview, an Apply, a qualification), and never enters evidence
+    as anything but provisional. "Make shared" moves it into the Work Space config.
+  - Never in a plugin's folder (copying a plugin cannot widen what others accept).
+  A Work Space acceptance is shown as the Work Space's, not the plugin's.
 - **Registry and descriptor:** `accepts` is part of the pack, so it enters the pack's identity;
   the acceptance a document relied on is part of its analysis input (§2, read dependencies), so
   removing an acceptance marks the evidence that relied on it stale.
@@ -751,6 +760,7 @@ The database case: the database plugin adds `db.schema` with an owner slot to
 the schema into the System's islands; without the acceptance, the user sees
 `pack.interaction-unaccepted` naming both plugins.
 
-**Contracts this changes when accepted:** block-model (`accepts`, the three rules),
+**Contracts this changes when accepted:** workspace-store (`acceptances` in
+`patchwork.workspace.json`), block-model (`accepts`, the three rules),
 `schemas/block-pack.schema.json`, plugins (Settings → Plugins conflict review), and a Lean note:
 acceptance is a graph-wide rule over the composed registry, like `block.link-target-type`.
