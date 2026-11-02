@@ -243,34 +243,10 @@ pub struct Job {
 /// Stdout a job keeps for its envelope.
 const MAX_JOB_STDOUT: usize = 4 * 1024 * 1024;
 
-/// A console line as words: whitespace separates, double or single quotes group (a JSON
-/// argument: `--args '{"copy": "new"}'`).
-pub fn split_words(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut any = false;
-    for ch in line.chars() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, '"' | '\'') => {
-                quote = Some(ch);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                any = false;
-            }
-            (None, c) => cur.push(c),
-        }
-    }
-    if any || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+/// What a job runs: the CLI beside this app with arguments, or a line in the system shell.
+enum Run {
+    Cli(Vec<String>),
+    Shell(String),
 }
 
 /// Which pane the bottom panel shows.
@@ -3025,32 +3001,30 @@ impl Session {
                 "--args".to_owned(),
                 args.to_string(),
             ];
-            self.start_job(function, cli, false)
+            self.start_job(function, Run::Cli(cli), false)
         };
         self.after_start(started)
     }
 
-    /// A line typed in the console: `patchwork` arguments (the leading `patchwork` optional;
-    /// quotes group words), run like any job with all of its output shown; `clear` empties it.
+    /// A line typed in the console, run in the system shell (PowerShell on Windows, `sh`
+    /// elsewhere) from the Work Space folder, with this copy's own `patchwork` CLI first on
+    /// `PATH`: `patchwork call patchwork:rebuild` and `.\scripts\promote.ps1` alike. `clear`
+    /// empties the console.
     pub fn console_run(&mut self, line: &str) -> Patch {
-        let words = split_words(line);
-        let words: Vec<String> = match words.first().map(String::as_str) {
-            Some("patchwork") => words[1..].to_vec(),
-            _ => words,
-        };
-        if words.is_empty() {
+        let line = line.trim();
+        if line.is_empty() {
             return Patch::new();
         }
-        if words.len() == 1 && matches!(words[0].as_str(), "clear" | "cls") {
+        if matches!(line, "clear" | "cls") {
             self.console.clear();
             return self.patch_console();
         }
         self.console.push(
             pw_ui::console::Level::Command,
             "console",
-            &format!("$ patchwork {}", words.join(" ")),
+            &format!("> {line}"),
         );
-        let started = self.start_job("console", words, true);
+        let started = self.start_job("console", Run::Shell(line.to_owned()), true);
         self.after_start(started)
     }
 
@@ -3068,14 +3042,14 @@ impl Session {
         p
     }
 
-    fn start_job(&mut self, label: &str, cli: Vec<String>, echo: bool) -> Result<(), String> {
+    fn start_job(&mut self, label: &str, run: Run, echo: bool) -> Result<(), String> {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
         // The CLI built beside this app (a test copy has both; so does a cargo build).
         let exe = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name(format!("patchwork{}", std::env::consts::EXE_SUFFIX));
-        if !exe.is_file() {
+        if matches!(run, Run::Cli(_)) && !exe.is_file() {
             return Err(format!(
                 "{} is missing: build patchwork-cli beside the app",
                 exe.display()
@@ -3089,9 +3063,42 @@ impl Session {
             .map(Path::to_path_buf)
             .or_else(|| self.roots.first().cloned())
             .ok_or("no Work Space folder")?;
-        let mut c = Command::new(&exe);
-        c.args(&cli)
-            .current_dir(&dir)
+        let mut c = match &run {
+            Run::Cli(args) => {
+                let mut c = Command::new(&exe);
+                c.args(args);
+                c
+            }
+            Run::Shell(line) if cfg!(windows) => {
+                let mut c = Command::new("powershell");
+                // UTF-8 out, so the console reads what the shell prints.
+                c.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                ])
+                .arg("-Command")
+                .arg(format!(
+                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; {line}"
+                ));
+                c
+            }
+            Run::Shell(line) => {
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(line);
+                c
+            }
+        };
+        // `patchwork` in a shell line is this copy's own CLI.
+        if let Some(bin) = exe.parent() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                c.env("PATH", joined);
+            }
+        }
+        c.current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3101,7 +3108,7 @@ impl Session {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             c.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        let mut child = c.spawn().map_err(|e| format!("{label}: {e}"))?;
         let (tx, lines) = std::sync::mpsc::channel();
         let readers: [(bool, Option<Box<dyn std::io::Read + Send>>); 2] = [
             (true, child.stdout.take().map(|o| Box::new(o) as _)),
@@ -4683,26 +4690,15 @@ mod tests {
     }
 
     #[test]
-    fn the_console_runs_patchwork_commands_and_shows_why_one_could_not_start() {
-        assert_eq!(
-            split_words(r#"patchwork call patchwork:launch --args '{"copy": "new"}'"#),
-            [
-                "patchwork",
-                "call",
-                "patchwork:launch",
-                "--args",
-                r#"{"copy": "new"}"#
-            ]
-        );
-        assert_eq!(split_words(r#"  a  "" b "#), ["a", "", "b"]);
+    fn the_console_runs_lines_in_the_shell_with_this_copys_cli_on_path() {
         let mut s = session();
         assert!(s.console_run("   ").is_empty());
-        // A real command: its output streams in and its outcome closes it. (When no CLI is
-        // built beside the binary, the console says so instead.)
+        // `patchwork` in a shell line is the CLI beside the app: its output streams in and its
+        // outcome closes it.
         let p = s.console_run("patchwork functions");
         assert_eq!(s.bottom, Bottom::Console);
         assert_eq!(p["@bottom"], "console");
-        assert!(p["@console"].contains("$ patchwork functions"));
+        assert!(p["@console"].contains("&gt; patchwork functions"));
         let mut shown = p["@console"].clone();
         for _ in 0..1200 {
             if s.jobs.is_empty() {
@@ -4715,14 +4711,28 @@ mod tests {
         }
         assert!(s.jobs.is_empty(), "the job ended");
         // Finished or failed (`functions` exits 1 while plugins wait for consent), its stdout
-        // (the envelope) shown; or no CLI at all.
-        if !shown.contains("is missing") {
-            assert!(
-                shown.contains("console finished") || shown.contains("console failed"),
-                "{shown}"
-            );
-            assert!(shown.contains("&quot;data&quot;"), "stdout shown: {shown}");
+        // (the envelope) shown.
+        assert!(
+            shown.contains("console finished") || shown.contains("console failed"),
+            "{shown}"
+        );
+        assert!(shown.contains("&quot;data&quot;"), "stdout shown: {shown}");
+        // Any shell line: a script, an echo.
+        let p = s.console_run("echo pw-console-ok");
+        let mut out = p["@console"].clone();
+        for _ in 0..1200 {
+            if s.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(p) = s.poll_jobs() {
+                out.push_str(p.get("@console").map_or("", String::as_str));
+            }
         }
+        assert!(
+            out.contains("pw-console-ok") && out.contains("console finished"),
+            "{out}"
+        );
         let p = s.console_run("clear");
         assert!(p["@console"].contains("No output."));
         assert!(s.console.is_empty() && s.poll_jobs().is_none());

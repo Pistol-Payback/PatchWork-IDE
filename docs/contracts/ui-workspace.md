@@ -423,11 +423,13 @@ Nothing is stacked above the tab row: actions live in Details, changes in their 
 Under the render window (and under code tabs), resizable by its top edge (the height is
 remembered per viewer): **Information** (selection summary) and **Console** (built:
 `pw_ui::console`, Nif Kit's Program console). The console shows build and command output as it
-comes: a background job (a context-menu action such as Rebuild, or a line typed at its
-`patchwork>` prompt — the leading `patchwork` optional, quotes group words, `clear` empties it,
-Up/Down walk the window's history) streams its stderr line by line, its stdout too when typed,
-and ends with its outcome (finished, or failed with the envelope's message); notices are
-recorded as well. Compiler and test errors and warnings are coloured; errors badge the tab. Rust
+comes: a background job (a context-menu action such as Rebuild, or a line typed at its prompt)
+streams its stderr line by line, its stdout too when typed, and ends with its outcome
+(finished, or failed with the envelope's message); notices are recorded as well. A typed line
+runs in the system shell (PowerShell on Windows, `sh` elsewhere; no input, so not interactive)
+from the Work Space folder, with this copy's own `patchwork` CLI first on `PATH`:
+`patchwork call patchwork:rebuild`, a script such as `.\scripts\promote.ps1`, any command;
+`clear` empties the console and Up/Down walk the window's history. Compiler and test errors and warnings are coloured; errors badge the tab. Rust
 keeps the rows, bounded (5,000 rows, 2 MiB, 16 KiB per row; discarded rows counted), and the
 page only appends new rows and drops old ones (`@console`). A job starting brings the console
 forward; Ctrl+` does too. Not yet: **Impact** (`patchwork impact` for the selection, unknowns
