@@ -13,7 +13,7 @@ use crate::{
 
 /// The built-in plugins, in load order.
 pub fn plugins() -> Vec<Box<dyn Plugin>> {
-    vec![Box::new(Patchwork)]
+    vec![Box::new(Patchwork), Box::new(crate::console::Console)]
 }
 
 fn info(id: &str) -> PluginInfo {
