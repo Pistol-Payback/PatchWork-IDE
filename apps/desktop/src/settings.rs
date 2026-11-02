@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::session::{MainTab, Session};
 
 /// What the Settings, Plugins and Scripts pages remember while the window is open.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SettingsUi {
     pub section: Section,
     /// The plugin whose native code is being reviewed before Allow.
@@ -134,7 +134,14 @@ impl Session {
         let p = prefs::load();
         let loaded = self.loaded_ids();
         let order = p.full_order(loaded.iter().copied());
-        let functions = self.scripts();
+        // Registered functions, one per name (the newest version).
+        let mut seen = BTreeSet::new();
+        let functions: Vec<_> = self
+            .host
+            .functions()
+            .into_iter()
+            .filter(|f| seen.insert(f.decl.name.clone()))
+            .collect();
         let renderers = self.host.render_plugins();
         let of = |plugin: &str| -> (Vec<String>, Vec<String>) {
             (

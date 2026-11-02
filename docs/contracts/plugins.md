@@ -23,7 +23,8 @@ concept tree with their own.
     { "kind": "scripts", "id": "core",  "title": "Architecture scripts",
       "functions": ["scripts/lib.pws"],
       "actions": [{ "id": "undeclared-stitches", "title": "Undeclared stitches",
-                    "source": "scripts/undeclared-stitches.pws", "scope": "architecture.system" }] }
+                    "source": "scripts/undeclared-stitches.pws", "form": "scripts/undeclared-stitches.form.html",
+                    "scope": "block", "blockTypes": ["architecture.system"] }] }
   ]
 }
 ```
@@ -32,7 +33,7 @@ concept tree with their own.
 |---|---|---|
 | `blocks` | A block pack (see [block-model](block-model.md)) | ✅ loaded and validated |
 | `renderer` | A render profile for ACF files (see [renderer](renderer.md)) | ✅ validated; admission via `patchwork render-profiles` |
-| `scripts` | PatchScript functions and actions; `scope` is a block type | parsed; runs once `pw-script` exists |
+| `scripts` | PatchScript (`.pws`) actions and `Scope Function` functions ([patchscript](patchscript.md)): an action has `id` (1–64 lowercase letters, digits, `-`, `_`; its id is `<plugin>:<id>`), `title`, optional `description`, `source`, optional `form` (`*.form.html`), `scope` (`block`, `file` or `run`, matching its script's `Scope`) and `blockTypes` (`All` and/or block types: discovery tags, never authority) | ✅ read and validated (`pw_script::catalogue`): an action whose script does not validate, whose `scope` differs, or that tags an unknown type is reported and left out |
 
 Rules: `id` equals the folder name; component paths are relative and stay inside the plugin
 (`plugin.paths-contained`); files ≤ 64 KiB; ≤ 512 plugins per folder; `context` files are what

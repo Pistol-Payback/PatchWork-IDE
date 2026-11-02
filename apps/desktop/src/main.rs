@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod render;
+mod scripts;
 mod session;
 mod settings;
 mod transfer;
@@ -291,6 +292,14 @@ fn tree_search(app: Cmd, query: String) -> Out {
 /// back as an `@menu` patch at the pointer.
 #[tauri::command]
 fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
+    if ["script", "category", "scripts"]
+        .iter()
+        .any(|k| target.get(k).is_some())
+    {
+        return Ok(with(&app, |s| {
+            session::Session::menu_patch(&s.script_menu(&target), x, y, "page")
+        }));
+    }
     let t = match target.get("function").and_then(|v| v.as_str()) {
         Some(id) => session::MenuTarget::Function {
             id: id.to_owned(),
@@ -620,9 +629,32 @@ fn consent_review(app: Cmd, plugin: Option<String>) -> Out {
     Ok(with(&app, |s| s.consent_review(plugin.as_deref())))
 }
 
+// The Scripts tab (`scripts.rs`): PatchScript scripts, their configuration, runs and saved
+// copies. Inputs arrive as `query` (the glue's `data-input-cmd`).
+
 #[tauri::command]
 fn script_select(app: Cmd, reference: String) -> Out {
     Ok(with(&app, |s| s.script_select(&reference)))
+}
+
+#[tauri::command]
+fn script_view(app: Cmd, reference: String) -> Out {
+    Ok(with(&app, |s| s.script_view(&reference)))
+}
+
+#[tauri::command]
+fn script_pane(app: Cmd, pane: String) -> Out {
+    Ok(with(&app, |s| s.script_pane(&pane)))
+}
+
+#[tauri::command]
+fn script_part(app: Cmd, part: String) -> Out {
+    Ok(with(&app, |s| s.script_part(&part)))
+}
+
+#[tauri::command]
+fn script_close(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_close()))
 }
 
 #[tauri::command]
@@ -631,8 +663,117 @@ fn script_query(app: Cmd, query: String) -> Out {
 }
 
 #[tauri::command]
-fn script_filter(app: Cmd, plugin: String) -> Out {
-    Ok(with(&app, |s| s.script_filter(&plugin)))
+fn script_filters_toggle(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_filters_toggle()))
+}
+
+/// Toggle a plugin (`plugin`) or block-type (`type`) filter; neither clears them.
+#[tauri::command]
+fn script_filter(app: Cmd, plugin: Option<String>, r#type: Option<String>) -> Out {
+    Ok(with(&app, |s| {
+        s.script_filter(plugin.as_deref(), r#type.as_deref())
+    }))
+}
+
+#[tauri::command]
+fn script_arg(
+    app: Cmd,
+    name: String,
+    query: String,
+    index: Option<usize>,
+    field: Option<String>,
+) -> Out {
+    Ok(with(&app, |s| {
+        s.script_arg(&name, &query, index, field.as_deref())
+    }))
+}
+
+#[tauri::command]
+fn script_arg_toggle(app: Cmd, name: String, index: Option<usize>, field: Option<String>) -> Out {
+    Ok(with(&app, |s| {
+        s.script_arg_toggle(&name, index, field.as_deref())
+    }))
+}
+
+#[tauri::command]
+fn script_arg_bit(app: Cmd, name: String, bit: u32) -> Out {
+    Ok(with(&app, |s| s.script_arg_bit(&name, bit)))
+}
+
+#[tauri::command]
+fn script_list(app: Cmd, name: String, op: String, index: Option<usize>) -> Out {
+    Ok(with(&app, |s| s.script_list(&name, &op, index)))
+}
+
+#[tauri::command]
+fn script_reset(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_reset()))
+}
+
+#[tauri::command]
+fn script_validate(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_validate()))
+}
+
+#[tauri::command]
+fn script_run(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_run()))
+}
+
+#[tauri::command]
+fn script_apply(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_apply()))
+}
+
+#[tauri::command]
+fn script_discard(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_discard()))
+}
+
+#[tauri::command]
+fn script_undo(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_undo()))
+}
+
+#[tauri::command]
+fn script_new(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_new()))
+}
+
+#[tauri::command]
+fn script_edit_copy(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_edit_copy()))
+}
+
+/// Import a `.pws` or `.form.html` into the chosen saved copy's editor.
+#[tauri::command]
+fn script_import(app: Cmd) -> Out {
+    let Some(file) = rfd::FileDialog::new()
+        .set_title("Import a script or its form")
+        .add_filter("PatchScript", &["pws", "html"])
+        .pick_file()
+    else {
+        return Ok(Patch::new());
+    };
+    Ok(with(&app, |s| s.script_import(&file)))
+}
+
+/// Export the chosen script (and its form beside it).
+#[tauri::command]
+fn script_export(app: Cmd) -> Out {
+    let Some(file) = rfd::FileDialog::new()
+        .set_title("Export the script")
+        .add_filter("PatchScript", &["pws"])
+        .save_file()
+    else {
+        return Ok(Patch::new());
+    };
+    Ok(with(&app, |s| s.script_export(&file)))
+}
+
+#[tauri::command]
+fn script_name_start(app: Cmd, rename: Option<String>) -> Out {
+    Ok(with(&app, |s| s.script_name_start(rename.as_deref())))
 }
 
 #[tauri::command]
@@ -641,18 +782,13 @@ fn script_draft(app: Cmd, query: String) -> Out {
 }
 
 #[tauri::command]
-fn script_arg(app: Cmd, name: String, query: String) -> Out {
-    Ok(with(&app, |s| s.script_arg(&name, &query)))
+fn script_name_apply(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_name_apply()))
 }
 
 #[tauri::command]
-fn script_category_new(app: Cmd) -> Out {
-    Ok(with(&app, |s| s.script_category_new()))
-}
-
-#[tauri::command]
-fn script_category_rename(app: Cmd, id: String) -> Out {
-    Ok(with(&app, |s| s.script_category_rename(&id)))
+fn script_name_cancel(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_name_cancel()))
 }
 
 #[tauri::command]
@@ -678,13 +814,8 @@ fn script_membership(app: Cmd, reference: String, category: String, member: bool
 }
 
 #[tauri::command]
-fn script_seed(app: Cmd, plugin: Option<String>) -> Out {
-    Ok(with(&app, |s| s.script_seed(plugin.as_deref())))
-}
-
-#[tauri::command]
-fn script_run(app: Cmd, reference: String) -> Out {
-    Ok(with(&app, |s| s.script_run(&reference)))
+fn script_seed(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_seed()))
 }
 
 /// The autosave interval passed: the dirty code tabs, whose drafts the glue sends back.
@@ -854,18 +985,36 @@ fn main() {
             default_view_choose,
             consent_review,
             script_select,
+            script_view,
+            script_pane,
+            script_part,
+            script_close,
             script_query,
+            script_filters_toggle,
             script_filter,
-            script_draft,
             script_arg,
-            script_category_new,
-            script_category_rename,
+            script_arg_toggle,
+            script_arg_bit,
+            script_list,
+            script_reset,
+            script_validate,
+            script_run,
+            script_apply,
+            script_discard,
+            script_undo,
+            script_new,
+            script_edit_copy,
+            script_import,
+            script_export,
+            script_name_start,
+            script_draft,
+            script_name_apply,
+            script_name_cancel,
             script_category_delete,
             script_category_move,
             script_category_toggle,
             script_membership,
             script_seed,
-            script_run,
             autosave_due,
             autosave_write,
             fit_view,

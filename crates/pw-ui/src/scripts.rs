@@ -2,22 +2,23 @@
 //! `scriptBrowser.ts`, `scriptConfiguration.ts`, `sourceScriptWorkspace.ts`,
 //! `scriptConsole.ts`) without NIF specifics.
 //!
-//! Its own lanes, kept in the page (`#scripts-main`), so the shared text editor and the console
-//! can sit in them without being rebuilt: on the left the script browser (search, Filters,
-//! Recommended Scripts, All Scripts by category, Uncategorized) over the Program console; on the
-//! right two tabs, **Batch Configuration** (the chosen script's scope and arguments, Run) and
-//! **Scripts** (its source, read-only, in the shared editor). Scripts are the functions plugins
-//! register (ADR 0017); PatchScript sources join them once `pw-script` lands.
+//! Scripts are PatchScript (`.pws`) actions that plugins ship in `scripts` components, and the
+//! user's saved copies (`docs/contracts/patchscript.md`). The tab has its own lanes, kept in the
+//! page (`#scripts-main`) so the shared text editor and the console can sit in them without
+//! being rebuilt: on the left the script browser (Search, Filters, Recommended Scripts, All
+//! Scripts by category, Uncategorized) over the Program console; on the right **Batch
+//! Configuration** (scope, inputs, Validate, Reset inputs, Run, the run's changes) and
+//! **Scripts** (the source and its form in the shared editor).
 
 use serde_json::json;
 
-use crate::settings::{code, error, list_or_dash, more, pill, MAX_ROWS};
+use crate::settings::{error, more, notice, pill, MAX_ROWS};
 use crate::{cmd, esc};
 
 /// The right lane's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Pane {
-    /// Batch Configuration: scope, arguments, Run.
+    /// Batch Configuration.
     #[default]
     Form,
     /// Scripts: the source in the shared editor.
@@ -41,15 +42,25 @@ impl Pane {
     }
 }
 
+/// Which part of a script the editor shows (Nif Kit's Script / Form toggle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Part {
+    #[default]
+    Script,
+    Form,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRow {
-    /// The function name (`patchwork:rebuild`).
+    /// `<plugin>:<action>` or `saved:<id>`.
     pub reference: String,
-    /// What the list shows (`Rebuild`), with the plugin when two would read alike.
     pub title: String,
-    pub plugin: String,
+    /// The plugin's script pack, or `Saved copies`.
+    pub pack: String,
     pub description: String,
-    /// A loaded plugin registers it.
+    /// `block`, `file` or `run`.
+    pub scope: String,
+    /// A plugin or saved copy provides it now; categories keep references that went away.
     pub available: bool,
     /// Categories holding it.
     pub memberships: usize,
@@ -61,76 +72,47 @@ pub struct CategoryView {
     pub id: String,
     pub title: String,
     pub open: bool,
-    /// Its scripts that pass the filters.
+    /// Its scripts that pass the filters and are not recommended.
     pub rows: Vec<ScriptRow>,
     /// Its scripts in all.
     pub total: usize,
 }
 
+/// The Filters panel: plugins (and Saved copies) and affected block types. Checked plugins
+/// match by union, types by union, and the two with the search by intersection.
 #[derive(Debug, Clone, Default)]
-pub struct ParamView {
-    pub name: String,
-    pub ty: String,
-    pub required: bool,
-    pub description: String,
-    /// The value typed so far.
-    pub value: String,
+pub struct Filters {
+    /// (key, label, checked).
+    pub plugins: Vec<(String, String, bool)>,
+    pub types: Vec<(String, bool)>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ScriptConfig {
-    pub reference: String,
-    pub title: String,
-    pub plugin: String,
-    pub description: String,
-    /// `read` or `write`.
-    pub effects: String,
-    pub returns: String,
-    pub params: Vec<ParamView>,
-    /// Right-click actions: (label, the block types it applies to).
-    pub actions: Vec<(String, Vec<String>)>,
-    /// Every category: (id, title, holds this script).
-    pub membership: Vec<(String, String, bool)>,
-    pub available: bool,
-    /// It is running now.
-    pub running: bool,
-}
-
-/// Where a script's source was found.
-#[derive(Debug, Clone, Default)]
-pub struct SourceView {
-    /// Root-relative path and line of its registration, when found in the Work Space.
-    pub location: Option<(String, usize)>,
-    /// The file, for Open in code tab.
-    pub file: Option<String>,
-    /// The text shown, for Copy (left out when too large).
-    pub copy: Option<String>,
+impl Filters {
+    fn checked(&self) -> usize {
+        self.plugins.iter().filter(|p| p.2).count() + self.types.iter().filter(|t| t.1).count()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ScriptsView {
-    /// Scripts for what is selected in the Workspace (or offered on blocks when nothing is).
+    /// Scripts tagged for the selection's block types, or `All`.
     pub recommended: Vec<ScriptRow>,
-    /// What Recommended is for (`2 selected blocks`, `right-click actions`).
+    /// What Recommended is for (`2 selected blocks`, `nothing selected`).
     pub recommended_for: String,
     pub categories: Vec<CategoryView>,
     pub uncategorized: Vec<ScriptRow>,
-    /// Collapsed sections: `@recommended`, `@all`, `@uncategorized`.
+    /// Collapsed sections: `@recommended`, `@all`, `@uncategorized`, or a category id.
     pub closed: Vec<String>,
-    /// Plugin sources to filter by: (plugin, checked). None checked means all.
-    pub sources: Vec<(String, bool)>,
+    pub filters: Filters,
     pub filters_open: bool,
-    /// A category being named: what the row says (`New category`, `Rename Build`) and the name
-    /// typed so far.
+    /// A category being named: the row's label and the name typed so far.
     pub naming: Option<(String, String)>,
     pub query: String,
-    pub pane: Pane,
-    pub selected: Option<ScriptConfig>,
-    /// The scope the chosen script runs on: the open ACF and its selection.
-    pub scope: String,
+    /// (plugin, message) for plugin scripts that could not be used.
+    pub problems: Vec<(String, String)>,
     /// Why the categories could not be read or saved.
     pub error: Option<String>,
-    /// Registered functions in all, and how many pass the filters.
+    /// Scripts in all, and how many pass the filters.
     pub total: usize,
     pub shown: usize,
 }
@@ -141,7 +123,88 @@ impl ScriptsView {
     }
 }
 
-/// A `data-menu` attribute: right-click on a row or heading (`script_menu`).
+/// How an input is edited.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum InputKind {
+    #[default]
+    Text,
+    Int,
+    Float,
+    Bool,
+    /// A list of scalars: one entry per row.
+    List(Box<InputKind>),
+    /// A list of struct entries: one row per entry, one control per field.
+    Records(Vec<(String, InputKind)>),
+}
+
+/// One input, as Batch Configuration edits it.
+#[derive(Debug, Clone, Default)]
+pub struct InputView {
+    pub name: String,
+    /// As declared (`int`, `array<string>`, `array<Rename, 1..200>`).
+    pub ty: String,
+    pub kind: InputKind,
+    pub required: bool,
+    /// The value: a string or bool for scalars, an array for lists.
+    pub value: serde_json::Value,
+    /// `choices(...)` from the Configure handler: (value, label).
+    pub choices: Vec<(String, String)>,
+    /// The user changed it (a Configure handler leaves it alone).
+    pub edited: bool,
+}
+
+/// What a run changed, waiting for Apply or Discard.
+#[derive(Debug, Clone, Default)]
+pub struct PendingView {
+    /// (document path, what changed: `3 blocks changed, 1 added`).
+    pub documents: Vec<(String, String)>,
+    /// (document path, error) for documents that failed and were left unchanged.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Batch Configuration for the chosen script.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigView {
+    pub reference: String,
+    pub title: String,
+    pub pack: String,
+    pub description: String,
+    /// `block`, `file` or `run`.
+    pub scope: String,
+    pub saved: bool,
+    /// Validation and argument diagnostics (empty: valid).
+    pub diagnostics: Vec<String>,
+    pub inputs: Vec<InputView>,
+    /// The script's HTML form, sanitized and bound to the inputs' values; inputs it does not
+    /// bind are `other` (shown under "Other inputs").
+    pub form_html: Option<String>,
+    pub other: Vec<String>,
+    /// The scope Run will capture, in words (`2 selected blocks in patchwork.acf`).
+    pub target: String,
+    /// The Run button's label (`Run on 2 selected blocks`, `Run`).
+    pub run_label: String,
+    pub can_run: bool,
+    pub pending: Option<PendingView>,
+    /// Documents whose last applied run can be undone.
+    pub undo: Vec<String>,
+    /// `report` lines from the Configure handler.
+    pub configure_reports: Vec<String>,
+}
+
+/// The editor bar of the Scripts tab (Nif Kit's source toolbar).
+#[derive(Debug, Clone, Default)]
+pub struct SourceBar {
+    pub reference: String,
+    pub title: String,
+    pub part: Part,
+    pub read_only: bool,
+    pub dirty: bool,
+    pub has_form: bool,
+    /// The file shown.
+    pub path: String,
+}
+
+/// A `data-menu` attribute: right-click on a row or heading (`context_menu`).
 fn menu(target: serde_json::Value) -> String {
     format!(r#"data-menu="{}""#, esc(&target.to_string()))
 }
@@ -151,7 +214,17 @@ fn row(r: &ScriptRow, category: Option<&str>) -> String {
         r#"<li class="script-row{sel}{off}" title="{tip}" {menu}><button type="button" class="script-name" {select}>{title}</button>{shared}{missing}</li>"#,
         sel = if r.selected { " selected" } else { "" },
         off = if r.available { "" } else { " unavailable" },
-        tip = esc(&format!("{} · {}", r.reference, r.description)),
+        tip = esc(&format!(
+            "{} · {} · Scope {}{}",
+            r.pack,
+            r.reference,
+            r.scope,
+            if r.description.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", r.description)
+            }
+        )),
         menu = menu(json!({ "script": r.reference, "category": category })),
         select = cmd("script_select", json!({ "reference": r.reference })),
         title = esc(&r.title),
@@ -197,8 +270,8 @@ fn rows(list: &[ScriptRow], category: Option<&str>, empty: &str) -> String {
     )
 }
 
-/// The script list (Nif Kit's script browser tree): Recommended Scripts, All Scripts with the
-/// user's categories, Uncategorized. Its own element (`script-list`) so typing in the search
+/// The script list (Nif Kit's grouped browser): Recommended Scripts, All Scripts with the
+/// user's categories, Uncategorized. Its own element (`script-list`), so typing in the search
 /// never replaces the search box.
 pub fn list(v: &ScriptsView) -> String {
     let rec_open = v.open("@recommended");
@@ -217,7 +290,7 @@ pub fn list(v: &ScriptsView) -> String {
             format!(
                 r#"<p class="script-for">For {}</p>{}"#,
                 esc(&v.recommended_for),
-                rows(&v.recommended, None, "No script applies to it.")
+                rows(&v.recommended, None, "No script is tagged for it.")
             )
         } else {
             String::new()
@@ -259,14 +332,12 @@ pub fn list(v: &ScriptsView) -> String {
             "",
             json!({ "scripts": "all" })
         ),
-        if all_open {
-            if categories.is_empty() {
-                r#"<p class="script-empty">No categories yet: right-click here for New category.</p>"#.to_owned()
-            } else {
-                format!(r#"<div class="script-categories">{categories}</div>"#)
-            }
-        } else {
+        if !all_open {
             String::new()
+        } else if categories.is_empty() {
+            r#"<p class="script-empty">No categories yet: right-click All Scripts for New category, or Categories from plugins.</p>"#.to_owned()
+        } else {
+            format!(r#"<div class="script-categories">{categories}</div>"#)
         }
     );
     let uncategorized = format!(
@@ -289,38 +360,75 @@ pub fn list(v: &ScriptsView) -> String {
             r#"<p class="script-for">{} of {} scripts match.</p>"#,
             v.shown, v.total
         )
+    } else if v.total == 0 {
+        r#"<p class="script-empty">No scripts yet: plugins ship them in <code>scripts</code> components, and New script saves your own.</p>"#.to_owned()
     } else {
         String::new()
     };
     format!("{filtered}{recommended}{all}{uncategorized}")
 }
 
-/// The left lane's top: Search scripts, Filters, the list.
-pub fn browser(v: &ScriptsView) -> String {
-    let checked = v.sources.iter().filter(|(_, on)| *on).count();
-    let filters = if v.filters_open {
-        let chips: String = v
-            .sources
-            .iter()
-            .map(|(p, on)| {
-                format!(
-                    r#"<label class="filter-option"><input type="checkbox"{} {}> {}</label>"#,
-                    if *on { " checked" } else { "" },
-                    cmd("script_filter", json!({ "plugin": p })),
-                    esc(p)
-                )
-            })
-            .collect();
+fn filters_panel(f: &Filters) -> String {
+    let check = |checked: bool, cmd_attr: String, label: &str| {
         format!(
-            r#"<div class="script-filters" role="group" aria-label="Script filters"><p class="hint">Show scripts from these plugins (none checked: all). Filters never change what a script runs on.</p>{chips}<div class="settings-actions"><button type="button" class="btn" {clear}>Clear filters</button><button type="button" class="btn" {done}>Done</button></div></div>"#,
-            clear = cmd("script_filter", json!({ "plugin": null })),
-            done = cmd("script_filters_toggle", json!({})),
+            r#"<label class="filter-option"><input type="checkbox"{} {cmd_attr}> {}</label>"#,
+            if checked { " checked" } else { "" },
+            esc(label)
         )
-    } else {
-        String::new()
     };
+    let plugins: String = f
+        .plugins
+        .iter()
+        .map(|(key, label, on)| check(*on, cmd("script_filter", json!({ "plugin": key })), label))
+        .collect();
+    let types: String = f
+        .types
+        .iter()
+        .take(MAX_ROWS)
+        .map(|(t, on)| check(*on, cmd("script_filter", json!({ "type": t })), t))
+        .collect();
     format!(
-        r#"<div class="script-toolbar"><input class="input" type="search" placeholder="Search scripts" aria-label="Search scripts" aria-controls="script-list" maxlength="256" value="{query}" spellcheck="false" autocomplete="off" data-input-cmd="script_query" data-args="{{}}"><button type="button" class="btn" aria-expanded="{open}" {toggle}>Filters{count}</button></div>{filters}{naming}{err}<div class="script-list" id="script-list">{list}</div>"#,
+        r#"<div class="script-filters" role="group" aria-label="Script filters"><p class="hint">Filters narrow the list; they never change what a script runs on.</p><fieldset><legend>Plugins</legend>{plugins}</fieldset>{types_block}<div class="settings-actions"><button type="button" class="btn" {clear}>Clear filters</button><button type="button" class="btn" {done}>Done</button></div></div>"#,
+        types_block = if types.is_empty() {
+            String::new()
+        } else {
+            format!("<fieldset><legend>Affected block types</legend>{types}</fieldset>")
+        },
+        clear = cmd("script_filter", json!({})),
+        done = cmd("script_filters_toggle", json!({})),
+    )
+}
+
+/// The left lane's top: Search scripts, Filters, the naming row, problems, the list.
+pub fn browser(v: &ScriptsView) -> String {
+    let checked = v.filters.checked();
+    let naming = v
+        .naming
+        .as_ref()
+        .map(|(label, draft)| {
+            format!(
+                r#"<div class="script-naming"><label class="field-label" for="script-name">{}</label><div class="script-toolbar"><input class="input" id="script-name" maxlength="256" value="{}" spellcheck="false" autocomplete="off" data-input-cmd="script_draft" data-args="{{}}"><button type="button" class="btn primary" {}>Save</button><button type="button" class="btn" {}>Cancel</button></div></div>"#,
+                esc(label),
+                esc(draft),
+                cmd("script_name_apply", json!({})),
+                cmd("script_name_cancel", json!({})),
+            )
+        })
+        .unwrap_or_default();
+    let problems: String = v
+        .problems
+        .iter()
+        .take(64)
+        .map(|(p, m)| {
+            format!(
+                r#"<p class="settings-error"><code>{}</code> {}</p>"#,
+                esc(p),
+                esc(m)
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="script-toolbar"><input class="input" type="search" placeholder="Search scripts" aria-label="Search scripts" aria-controls="script-list" maxlength="256" value="{query}" spellcheck="false" autocomplete="off" data-input-cmd="script_query" data-args="{{}}"><button type="button" class="btn" aria-expanded="{open}" {toggle}>Filters{count}</button><button type="button" class="btn" title="A new script of your own" {new}>New</button></div>{filters}{naming}{err}{problems}<div class="script-list" id="script-list">{list}</div>"#,
         query = esc(&v.query),
         open = v.filters_open,
         toggle = cmd("script_filters_toggle", json!({})),
@@ -329,13 +437,12 @@ pub fn browser(v: &ScriptsView) -> String {
         } else {
             String::new()
         },
-        naming = v.naming.as_ref().map(|(label, draft)| format!(
-            r#"<div class="script-naming"><label class="field-label" for="script-name">{}</label><div class="script-toolbar"><input class="input" id="script-name" maxlength="256" value="{}" spellcheck="false" autocomplete="off" data-input-cmd="script_draft" data-args="{{}}"><button type="button" class="btn primary" {}>Save</button><button type="button" class="btn" {}>Cancel</button></div></div>"#,
-            esc(label),
-            esc(draft),
-            cmd("script_name_apply", json!({})),
-            cmd("script_name_cancel", json!({})),
-        )).unwrap_or_default(),
+        new = cmd("script_new", json!({})),
+        filters = if v.filters_open {
+            filters_panel(&v.filters)
+        } else {
+            String::new()
+        },
         err = v.error.as_deref().map(error).unwrap_or_default(),
         list = list(v),
     )
@@ -356,189 +463,338 @@ pub fn tabs(pane: Pane) -> String {
         .collect()
 }
 
-/// Batch Configuration (Nif Kit's configuration companion): the chosen script's scope and only
-/// its real arguments, Run, its right-click actions and categories.
-pub fn form(c: Option<&ScriptConfig>, scope: &str) -> String {
-    let scope_html = format!(
-        r#"<h4>Scope</h4><p>Scope: {}</p><div class="settings-actions"><button type="button" class="btn" {}>Show selection</button></div>"#,
-        esc(scope),
-        cmd("main_tab", json!({ "tab": "workspace" }))
-    );
-    let Some(c) = c else {
-        return format!(
-            r#"<header class="script-head"><h2>Batch Configuration</h2><p class="dim">No script chosen</p></header><div class="script-body">{scope_html}<p class="dim">Choose a script in the list to configure it.</p></div>"#
-        );
+fn scalar_control(
+    id: &str,
+    kind: &InputKind,
+    value: &serde_json::Value,
+    args: serde_json::Value,
+    choices: &[(String, String)],
+) -> String {
+    let text = match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
     };
-    let params: String = c
-        .params
-        .iter()
-        .map(|p| {
+    if !choices.is_empty() {
+        let mut options: String = choices
+            .iter()
+            .map(|(v, l)| {
+                format!(
+                    r#"<option value="{}"{}>{}</option>"#,
+                    esc(v),
+                    if *v == text { " selected" } else { "" },
+                    esc(l)
+                )
+            })
+            .collect();
+        if !text.is_empty() && !choices.iter().any(|(v, _)| *v == text) {
+            options.push_str(&format!(
+                r#"<option value="{0}" selected>{0}</option>"#,
+                esc(&text)
+            ));
+        }
+        return format!(
+            r#"<select class="input" id="{id}" data-input-cmd="script_arg" data-args="{}">{options}</select>"#,
+            esc(&args.to_string())
+        );
+    }
+    match kind {
+        InputKind::Bool => format!(
+            r#"<input type="checkbox" id="{id}"{} {}>"#,
+            if value.as_bool().unwrap_or(false) || text == "true" {
+                " checked"
+            } else {
+                ""
+            },
+            cmd("script_arg_toggle", args)
+        ),
+        _ => format!(
+            r#"<input class="input{}" id="{id}" value="{}" inputmode="{}" spellcheck="false" autocomplete="off" data-input-cmd="script_arg" data-args="{}">"#,
+            if matches!(kind, InputKind::Int | InputKind::Float) {
+                " mono"
+            } else {
+                ""
+            },
+            esc(&text),
+            match kind {
+                InputKind::Int => "numeric",
+                InputKind::Float => "decimal",
+                _ => "text",
+            },
+            esc(&args.to_string())
+        ),
+    }
+}
+
+/// The control for one input, generated from its declared type (Nif Kit's generated form).
+/// Lists edit one entry per row with Add, Remove and ↑ / ↓.
+pub fn input_control(i: &InputView) -> String {
+    let id = format!("arg-{}", i.name);
+    let label = format!(
+        r#"<label class="field-label" for="{id}">{name}{req} <span class="dim">{ty}</span></label>"#,
+        id = esc(&id),
+        name = esc(&i.name),
+        req = if i.required { " *" } else { "" },
+        ty = esc(&i.ty),
+    );
+    let control = match &i.kind {
+        InputKind::List(_) | InputKind::Records(_) => {
+            let entry = match &i.kind {
+                InputKind::List(e) => e.as_ref(),
+                _ => &InputKind::Text,
+            };
+            let items = i.value.as_array().cloned().unwrap_or_default();
+            let n = items.len();
+            let rows: String = items
+                .iter()
+                .enumerate()
+                .take(1000)
+                .map(|(k, item)| {
+                    let cells = match &i.kind {
+                        InputKind::Records(fields) => fields
+                            .iter()
+                            .map(|(f, fk)| {
+                                format!(
+                                    r#"<label class="list-cell"><span class="dim">{}</span>{}</label>"#,
+                                    esc(f),
+                                    scalar_control(
+                                        &format!("{id}-{k}-{f}"),
+                                        fk,
+                                        item.get(f).unwrap_or(&serde_json::Value::Null),
+                                        json!({ "name": i.name, "index": k, "field": f }),
+                                        &[]
+                                    )
+                                )
+                            })
+                            .collect::<String>(),
+                        _ => scalar_control(
+                            &format!("{id}-{k}"),
+                            entry,
+                            item,
+                            json!({ "name": i.name, "index": k }),
+                            &i.choices,
+                        ),
+                    };
+                    format!(
+                        r#"<li class="list-row">{cells}<button type="button" class="btn icon" aria-label="Move entry {p} up"{up_off} {up}>↑</button><button type="button" class="btn icon" aria-label="Move entry {p} down"{down_off} {down}>↓</button><button type="button" class="btn icon" aria-label="Remove entry {p}" {remove}>×</button></li>"#,
+                        p = k + 1,
+                        up_off = if k == 0 { " disabled" } else { "" },
+                        down_off = if k + 1 == n { " disabled" } else { "" },
+                        up = cmd("script_list", json!({ "name": i.name, "op": "up", "index": k })),
+                        down = cmd("script_list", json!({ "name": i.name, "op": "down", "index": k })),
+                        remove = cmd("script_list", json!({ "name": i.name, "op": "remove", "index": k })),
+                    )
+                })
+                .collect();
             format!(
-                r#"<div class="field"><label class="field-label" for="arg-{name}">{name}{req} <span class="dim">{ty}</span></label><input class="input" id="arg-{name}" value="{value}" spellcheck="false" autocomplete="off" data-input-cmd="script_arg" data-args="{args}"><p class="hint">{desc}</p></div>"#,
-                name = esc(&p.name),
-                req = if p.required { " *" } else { "" },
-                ty = esc(&p.ty),
-                value = esc(&p.value),
-                args = esc(&json!({ "name": p.name }).to_string()),
-                desc = esc(&p.description),
+                r#"<ul class="list-field" id="{id}">{rows}</ul><button type="button" class="btn" {add}>Add</button>"#,
+                id = esc(&id),
+                add = cmd("script_list", json!({ "name": i.name, "op": "add" })),
             )
-        })
-        .collect();
-    let actions: String = c
-        .actions
-        .iter()
-        .map(|(label, on)| format!("<li><b>{}</b> on {}</li>", esc(label), list_or_dash(on)))
-        .collect();
-    let membership: String = c
-        .membership
-        .iter()
-        .map(|(id, title, member)| {
-            format!(
-                r#"<button type="button" class="chip" role="checkbox" aria-checked="{member}" {}>{}</button>"#,
-                cmd(
-                    "script_membership",
-                    json!({ "reference": c.reference, "category": id, "member": !member })
-                ),
-                esc(title)
-            )
-        })
-        .collect();
-    let write = c.effects == "write";
+        }
+        kind => scalar_control(
+            &esc(&id),
+            kind,
+            &i.value,
+            json!({ "name": i.name }),
+            &i.choices,
+        ),
+    };
     format!(
-        r#"<header class="script-head"><h2>{title}</h2><p class="dim">{name} · {plugin}</p></header><div class="script-body"><p>{desc}</p>{unavailable}
-{scope_html}
-<h4>Arguments</h4>{params}
-<div class="settings-actions"><button type="button" class="btn primary"{run_off} {run}>{run_label}</button><button type="button" class="btn" {source}>View script</button></div><p class="hint">{effects} Runs like <code>patchwork call {name}</code>; output goes to the Program console. Returns {returns}.</p>
-{actions_block}<h4>Categories</h4>{membership}</div>"#,
-        title = esc(&c.title),
-        name = esc(&c.reference),
-        plugin = esc(&c.plugin),
-        desc = esc(&c.description),
-        unavailable = if c.available {
-            String::new()
-        } else {
-            error("No loaded plugin registers this function: it is kept in its categories until you remove it.")
-        },
-        params = if params.is_empty() {
-            r#"<p class="dim">No arguments.</p>"#.to_owned()
-        } else {
-            params
-        },
-        run_off = if c.available && !c.running {
-            ""
-        } else {
-            " disabled"
-        },
-        run = cmd("script_run", json!({ "reference": c.reference })),
-        run_label = if c.running { "Running…" } else { "Run" },
-        source = cmd("script_pane", json!({ "pane": "source" })),
-        effects = if write {
-            pill("warn", "Writes")
-        } else {
-            pill("ok", "Reads only")
-        },
-        returns = code(&c.returns),
-        actions_block = if actions.is_empty() {
-            String::new()
-        } else {
-            format!(r#"<h4>Right-click actions</h4><ul class="rows">{actions}</ul>"#)
-        },
-        membership = if membership.is_empty() {
-            r#"<p class="dim">No categories yet: right-click All Scripts for New category.</p>"#
-                .to_owned()
-        } else {
-            format!(r#"<div class="chips">{membership}</div>"#)
-        },
+        r#"<div class="field" data-input="{}">{label}{control}</div>"#,
+        esc(&i.name)
     )
 }
 
-/// The Scripts tab's editor bar (Nif Kit's source toolbar, the commands that work here): the
-/// script read-only, Form, Find, Copy, Open in code tab, Close. Find goes to the shared editor.
-pub fn source_bar(c: Option<&ScriptConfig>, s: &SourceView) -> String {
+/// Batch Configuration (Nif Kit's configuration companion): the scope Run captures, the
+/// script's form (its HTML form, else generated controls), Validate, Reset inputs and Run, and
+/// what a run changed (Apply / Discard), with Undo.
+pub fn form(c: Option<&ConfigView>, target: &str) -> String {
+    let scope_html = |t: &str| {
+        format!(
+            r#"<h4>Scope</h4><p>Scope: {}</p><div class="settings-actions"><button type="button" class="btn" {}>Show selection</button></div>"#,
+            esc(t),
+            cmd("main_tab", json!({ "tab": "workspace" }))
+        )
+    };
     let Some(c) = c else {
+        return format!(
+            r#"<header class="script-head"><h2>Batch Configuration</h2><p class="dim">No script chosen</p></header><div class="script-body">{}<p class="dim">Choose a script in the list to configure it.</p></div>"#,
+            scope_html(target)
+        );
+    };
+    let diagnostics: String = c.diagnostics.iter().take(64).map(|d| error(d)).collect();
+    let controls = match &c.form_html {
+        Some(html) => {
+            let other: String = c
+                .inputs
+                .iter()
+                .filter(|i| c.other.contains(&i.name))
+                .map(input_control)
+                .collect();
+            format!(
+                r#"<div class="script-form-html">{html}</div>{}"#,
+                if other.is_empty() {
+                    String::new()
+                } else {
+                    format!("<h4>Other inputs</h4>{other}")
+                }
+            )
+        }
+        None if c.inputs.is_empty() => r#"<p class="dim">No inputs.</p>"#.to_owned(),
+        None => c.inputs.iter().map(input_control).collect(),
+    };
+    let pending = c
+        .pending
+        .as_ref()
+        .map(|p| {
+            let docs: String = p
+                .documents
+                .iter()
+                .map(|(path, what)| format!("<li><code>{}</code> {}</li>", esc(path), esc(what)))
+                .collect();
+            let failed: String = p
+                .failed
+                .iter()
+                .map(|(path, e)| {
+                    format!(
+                        r#"<li><code>{}</code> <span class="settings-error">{}</span></li>"#,
+                        esc(path),
+                        esc(e)
+                    )
+                })
+                .collect();
+            notice(&format!(
+                r#"<b>The run changed {n} document{s}.</b> Nothing is written until you apply it; the files must be unchanged since the run read them.<ul class="rows">{docs}</ul>{failed_block}<div class="settings-actions"><button type="button" class="btn primary"{apply_off} {apply}>Apply</button><button type="button" class="btn" {discard}>Discard</button></div>"#,
+                n = p.documents.len(),
+                s = if p.documents.len() == 1 { "" } else { "s" },
+                failed_block = if failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#"<p>Left unchanged:</p><ul class="rows">{failed}</ul>"#)
+                },
+                apply_off = if p.documents.is_empty() { " disabled" } else { "" },
+                apply = cmd("script_apply", json!({})),
+                discard = cmd("script_discard", json!({})),
+            ))
+        })
+        .unwrap_or_default();
+    let undo = if c.undo.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="hint">The last applied run changed {}. <button type="button" class="btn" {}>Undo run</button></p>"#,
+            esc(&c.undo.join(", ")),
+            cmd("script_undo", json!({}))
+        )
+    };
+    let reports: String = c
+        .configure_reports
+        .iter()
+        .take(200)
+        .map(|r| format!("<li>{}</li>", esc(r)))
+        .collect();
+    format!(
+        r#"<header class="script-head"><h2>{title}</h2><p class="dim">{pack} · Scope {scope}{saved}</p></header><div class="script-body">{desc}{diagnostics}
+{scope_html}
+<h4>Inputs</h4>{controls}{reports_block}
+<div class="settings-actions"><button type="button" class="btn primary"{run_off} {run}>{run_label}</button><button type="button" class="btn" {validate}>Validate</button><button type="button" class="btn" {reset}>Reset inputs</button><button type="button" class="btn" {source}>View script</button></div>
+{pending}{undo}</div>"#,
+        title = esc(&c.title),
+        pack = esc(&c.pack),
+        scope = esc(&c.scope),
+        saved = if c.saved { " · saved copy" } else { "" },
+        desc = if c.description.is_empty() {
+            String::new()
+        } else {
+            format!("<p>{}</p>", esc(&c.description))
+        },
+        scope_html = scope_html(&c.target),
+        reports_block = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<ul class="rows dim">{reports}</ul>"#)
+        },
+        run_off = if c.can_run { "" } else { " disabled" },
+        run = cmd("script_run", json!({})),
+        run_label = esc(&c.run_label),
+        validate = cmd("script_validate", json!({})),
+        reset = cmd("script_reset", json!({})),
+        source = cmd("script_pane", json!({ "pane": "source" })),
+    )
+}
+
+/// The Scripts tab's editor bar: the script's title, Script / Form, Edit copy (packaged) or
+/// Save (a saved copy), Validate, Find, Undo, Redo, Import, Export, Close. Find, Undo and Redo
+/// go to the shared editor; the rest are Rust commands.
+pub fn source_bar(b: Option<&SourceBar>) -> String {
+    let Some(b) = b else {
         return r#"<span class="editor-path dim">No script chosen: choose one in the list.</span>"#
             .into();
     };
-    let location = s.location.as_ref().map_or_else(
-        || "declaration (no source in the Work Space)".to_owned(),
-        |(p, l)| format!("{p}:{l}"),
-    );
-    let copy = s
-        .copy
-        .as_deref()
-        .map(|t| {
-            format!(
-                r#"<button class="btn" data-copy="{}" title="Copy the text shown">Copy</button>"#,
-                esc(t)
+    let toggle = |part: Part, label: &str| {
+        format!(
+            r#"<button class="btn{}" aria-pressed="{}" {}>{label}</button>"#,
+            if b.part == part { " pressed" } else { "" },
+            b.part == part,
+            cmd(
+                "script_part",
+                json!({ "part": if part == Part::Script { "script" } else { "form" } })
             )
-        })
-        .unwrap_or_default();
-    let open = s
-        .file
-        .as_deref()
-        .map(|f| {
-            format!(
-                r#"<button class="btn" title="Open the file in a code tab in the Workspace" {}>Open in code tab</button>"#,
-                cmd(
-                    "script_open_source",
-                    json!({ "path": f, "line": s.location.as_ref().map(|l| l.1) })
-                )
-            )
-        })
-        .unwrap_or_default();
+        )
+    };
+    let edit = if b.read_only {
+        format!(
+            r#"<button class="btn" title="A copy of your own you can change" {}>Edit copy</button>"#,
+            cmd("script_edit_copy", json!({}))
+        )
+    } else {
+        format!(
+            r#"<button class="btn{}" data-editor-save title="Save (Ctrl+S)"{}>Save</button>"#,
+            if b.dirty { " primary" } else { "" },
+            if b.dirty { "" } else { " disabled" }
+        )
+    };
     format!(
-        r#"<span class="editor-path" title="{name}"><b>{title}</b> (read-only)</span><span class="editor-actions"><span class="dim script-where">{plugin} · {loc}</span><button class="btn pressed" aria-pressed="true">Script</button><button class="btn" {form}>Form</button><button class="btn" data-text-editor-command="find" title="Find (Ctrl+F)">Find</button>{copy}{open}<button class="btn" {close}>Close</button></span><span class="editor-pos" id="editor-pos"></span>"#,
-        name = esc(&c.reference),
-        title = esc(&c.title),
-        plugin = esc(&c.plugin),
-        loc = esc(&location),
-        form = cmd("script_pane", json!({ "pane": "form" })),
+        r#"<span class="editor-path" title="{path}"><b>{title}</b>{ro}</span><span class="editor-actions">{script}{form}{edit}<button class="btn" {validate}>Validate</button><button class="btn" data-text-editor-command="find" title="Find (Ctrl+F)">Find</button><button class="btn" data-text-editor-command="undo" title="Undo (Ctrl+Z)">Undo</button><button class="btn" data-text-editor-command="redo" title="Redo (Ctrl+Y)">Redo</button>{import}<button class="btn" {export}>Export</button><button class="btn" {close}>Close</button></span><span class="editor-pos" id="editor-pos"></span>"#,
+        path = esc(&b.path),
+        title = esc(&b.title),
+        ro = if b.read_only { " (read-only)" } else { "" },
+        script = toggle(Part::Script, "Script"),
+        form = toggle(Part::Form, if b.has_form { "Form" } else { "Form (none)" }),
+        validate = cmd("script_validate", json!({})),
+        import = if b.read_only {
+            String::new()
+        } else {
+            format!(
+                r#"<button class="btn" title="Replace the script or its form with a .pws or .form.html file" {}>Import</button>"#,
+                cmd("script_import", json!({}))
+            )
+        },
+        export = cmd("script_export", json!({})),
         close = cmd("script_close", json!({})),
     )
 }
 
-/// What the Scripts tab shows when no source file holds a script: its declaration, in the
-/// shape of a script header (Nif Kit's `Name` / `Input` lines).
-pub fn declaration(c: &ScriptConfig) -> String {
-    let mut out = format!("Name \"{}\"\n", c.reference);
-    for line in c.description.lines() {
-        out.push_str(&format!("// {line}\n"));
-    }
-    for p in &c.params {
-        out.push_str(&format!(
-            "Input {} {}{}  // {}\n",
-            p.ty,
-            p.name,
-            if p.required { "" } else { " (optional)" },
-            p.description
-        ));
-    }
-    out.push_str(&format!(
-        "Effects {}\nReturns {}\n",
-        if c.effects == "write" { "Write" } else { "Read" },
-        c.returns
-    ));
-    for (label, on) in &c.actions {
-        out.push_str(&format!("Action \"{label}\" on {}\n", on.join(", ")));
-    }
-    out.push_str(&format!(
-        "\n// Registered by the `{}` plugin. Its implementation is native code outside this Work Space.\n",
-        c.plugin
-    ));
-    out
-}
-
-/// Settings → Scripts: where the organization is kept and how to manage it.
-pub fn organization(categories: usize, memberships: usize, file: &str, err: Option<&str>) -> String {
+/// Settings → Scripts: where scripts and the organization are kept.
+pub fn organization(
+    scripts: usize,
+    saved: usize,
+    categories: usize,
+    folder: &str,
+    categories_file: &str,
+    err: Option<&str>,
+) -> String {
     format!(
-        r#"<h3>Scripts</h3>{err}<p class="hint">Scripts are the functions plugins register (ADR 0017), the same ones the CLI and agents call. The Scripts tab browses, configures and runs them; your categories never change what a script does.</p>
-<p>{categories} categories · {memberships} memberships</p>
-<div class="settings-actions"><button type="button" class="btn primary" {open}>Open the Scripts tab</button><button type="button" class="btn" title="One category per plugin, unless one already holds its functions" {seed}>Categories from plugins</button></div>
-<p class="dim">Categories: {file}</p>"#,
+        r#"<h3>Scripts</h3>{err}<p class="hint">Scripts are PatchScript (<code>.pws</code>): plugins ship them in <code>scripts</code> components, and your own copies are saved in the data folder. They call the functions plugins register, the same ones the CLI and agents call. Your categories never change what a script does.</p>
+<p>{scripts} scripts · {saved} saved copies · {categories} categories</p>
+<div class="settings-actions"><button type="button" class="btn primary" {open}>Open the Scripts tab</button><button type="button" class="btn" title="One category per plugin script pack, unless one already holds its scripts" {seed}>Categories from plugins</button></div>
+<p class="dim">Saved copies: <code>{folder}</code><br>Categories: <code>{categories_file}</code></p>"#,
         err = err.map(error).unwrap_or_default(),
         open = cmd("main_tab", json!({ "tab": "scripts" })),
-        seed = cmd("script_seed", json!({ "plugin": null })),
-        file = code(file),
+        seed = cmd("script_seed", json!({})),
+        folder = esc(folder),
+        categories_file = esc(categories_file),
     )
 }
 
@@ -550,29 +806,11 @@ mod tests {
         ScriptRow {
             reference: reference.into(),
             title: reference.split(':').nth(1).unwrap_or("").into(),
-            plugin: "patchwork".into(),
+            pack: "Core scripts".into(),
+            scope: "block".into(),
             available: reference != "gone:x",
-            memberships: if reference == "patchwork:rebuild" { 2 } else { 1 },
+            memberships: if reference == "core:undeclared" { 2 } else { 1 },
             selected,
-            ..Default::default()
-        }
-    }
-
-    fn config() -> ScriptConfig {
-        ScriptConfig {
-            reference: "patchwork:rebuild".into(),
-            title: "Rebuild".into(),
-            plugin: "patchwork".into(),
-            effects: "write".into(),
-            params: vec![ParamView {
-                name: "repos".into(),
-                ty: "list".into(),
-                value: "a<b".into(),
-                ..Default::default()
-            }],
-            actions: vec![("Rebuild".into(), vec!["core.repo".into()])],
-            membership: vec![("cat-1".into(), "Build".into(), true)],
-            available: true,
             ..Default::default()
         }
     }
@@ -582,102 +820,169 @@ mod tests {
     #[test]
     fn the_browser_lists_recommended_categories_and_uncategorized() {
         let mut v = ScriptsView {
-            recommended: vec![r("patchwork:rebuild", false)],
-            recommended_for: "right-click actions".into(),
+            recommended: vec![r("core:claim", false)],
+            recommended_for: "2 selected blocks".into(),
             categories: vec![
                 CategoryView {
                     id: "cat-1".into(),
                     title: "Build".into(),
                     open: true,
-                    rows: vec![r("patchwork:rebuild", true), r("gone:x", false)],
+                    rows: vec![r("core:undeclared", true), r("gone:x", false)],
                     total: 2,
                 },
                 CategoryView {
                     id: "cat-2".into(),
                     title: "Closed".into(),
                     open: false,
-                    rows: vec![r("patchwork:search", false)],
+                    rows: vec![r("core:hidden", false)],
                     total: 1,
                 },
             ],
-            uncategorized: vec![r("patchwork:search", false)],
-            sources: vec![("patchwork".into(), true)],
-            total: 3,
-            shown: 3,
+            uncategorized: vec![r("core:other", false)],
+            filters: Filters {
+                plugins: vec![("core".into(), "Core".into(), true)],
+                types: vec![("architecture.system".into(), false)],
+            },
+            problems: vec![("bad".into(), "scripts `x`: broken".into())],
+            total: 4,
+            shown: 4,
             ..Default::default()
         };
         let html = browser(&v);
         for want in [
             "Recommended Scripts",
+            "For 2 selected blocks",
             "All Scripts",
             "Uncategorized",
             r#"id="script-list""#,
             "Search scripts",
             "Filters (1)",
+            "script_new",
             "×2",
             "unavailable",
-            r#"script-row selected"#,
-            &esc(r#"{"category":"cat-1","script":"patchwork:rebuild"}"#),
+            "script-row selected",
+            "scripts `x`: broken",
+            &esc(r#"{"category":"cat-1","script":"core:undeclared"}"#),
         ] {
             assert!(html.contains(want), "{want}: {html}");
         }
-        assert!(!html.contains(">search<") || html.matches(">search<").count() == 1, "the closed category lists nothing");
+        assert!(
+            !html.contains(">hidden<"),
+            "a closed category lists nothing"
+        );
         assert!(!html.contains("Clear filters"), "filters are closed");
         v.filters_open = true;
         v.closed = vec!["@all".into(), "@recommended".into()];
+        v.naming = Some(("New category".into(), "Mine".into()));
         let html = browser(&v);
-        assert!(html.contains("Clear filters") && html.contains(" checked"));
-        assert!(!html.contains("Build"), "All Scripts is collapsed: {html}");
-        assert!(!html.contains("For right-click actions"));
+        assert!(html.contains("Clear filters") && html.contains("Affected block types"));
+        assert!(!html.contains(">Build<"), "All Scripts is collapsed");
+        assert!(html.contains(r#"value="Mine""#) && html.contains("script_name_apply"));
+        let empty = list(&ScriptsView::default());
+        assert!(empty.contains("No scripts yet"));
     }
 
     #[test]
-    fn the_form_shows_scope_arguments_and_run() {
-        let html = form(None, "no ACF open");
-        assert!(html.contains("No script chosen") && html.contains("Scope: no ACF open"));
-        let c = config();
-        let html = form(Some(&c), "2 selected blocks in patchwork.acf");
+    fn the_form_shows_scope_inputs_run_and_pending_changes() {
+        assert!(form(None, "no ACF open").contains("No script chosen"));
+        let mut c = ConfigView {
+            reference: "core:claim".into(),
+            title: "Claim modules".into(),
+            pack: "Core scripts".into(),
+            scope: "block".into(),
+            inputs: vec![
+                InputView {
+                    name: "Prefix".into(),
+                    ty: "string".into(),
+                    kind: InputKind::Text,
+                    value: json!("a<b"),
+                    ..Default::default()
+                },
+                InputView {
+                    name: "Dry".into(),
+                    ty: "bool".into(),
+                    kind: InputKind::Bool,
+                    value: json!(true),
+                    ..Default::default()
+                },
+                InputView {
+                    name: "Tags".into(),
+                    ty: "array<string>".into(),
+                    kind: InputKind::List(Box::new(InputKind::Text)),
+                    value: json!(["x", "y"]),
+                    ..Default::default()
+                },
+                InputView {
+                    name: "Pick".into(),
+                    ty: "string".into(),
+                    kind: InputKind::Text,
+                    value: json!("b"),
+                    choices: vec![("a".into(), "A".into())],
+                    ..Default::default()
+                },
+            ],
+            target: "2 selected blocks in patchwork.acf".into(),
+            run_label: "Run on 2 selected blocks".into(),
+            can_run: true,
+            ..Default::default()
+        };
+        let html = form(Some(&c), "");
         for want in [
-            "<h2>Rebuild</h2>",
-            "Writes",
+            "<h2>Claim modules</h2>",
+            "Scope: 2 selected blocks in patchwork.acf",
             r#"value="a&lt;b""#,
-            "script_run",
-            "View script",
-            "core.repo",
-            r#"aria-checked="true""#,
-            "Show selection",
+            r#"type="checkbox" id="arg-Dry" checked"#,
+            "Move entry 2 down\" disabled",
+            "script_list",
+            r#"<option value="b" selected>b</option>"#,
+            "Run on 2 selected blocks",
+            "script_validate",
+            "Reset inputs",
         ] {
             assert!(html.contains(want), "{want}: {html}");
         }
-        assert!(tabs(Pane::Source).contains(r#"script-tab active" role="tab" aria-selected="true" data-cmd="script_pane" data-args="{&quot;pane&quot;:&quot;source&quot;}""#));
+        c.form_html = Some(r#"<p class="pw-sf-note">Bound</p>"#.into());
+        c.other = vec!["Dry".into()];
+        c.pending = Some(PendingView {
+            documents: vec![("a.acf".into(), "1 block changed".into())],
+            failed: vec![("b.acf".into(), "boom".into())],
+        });
+        c.undo = vec!["c.acf".into()];
+        let html = form(Some(&c), "");
+        assert!(html.contains("Other inputs") && html.contains("pw-sf-note"));
+        assert!(!html.contains("arg-Prefix"), "the form binds it");
+        assert!(
+            html.contains("script_apply") && html.contains("boom") && html.contains("Undo run")
+        );
+        assert!(
+            tabs(Pane::Source).contains(r#"script-tab active" role="tab" aria-selected="true""#)
+        );
     }
 
     #[test]
-    fn the_source_bar_and_declaration() {
-        assert!(source_bar(None, &SourceView::default()).contains("No script chosen"));
-        let c = config();
-        let found = SourceView {
-            location: Some(("crates/pw-host/src/builtin.rs".into(), 170)),
-            file: Some("J:/PatchWork/crates/pw-host/src/builtin.rs".into()),
-            copy: Some("fn x() {}".into()),
+    fn the_source_bar_offers_edit_copy_or_save() {
+        assert!(source_bar(None).contains("No script chosen"));
+        let mut b = SourceBar {
+            reference: "core:claim".into(),
+            title: "Claim modules".into(),
+            read_only: true,
+            has_form: true,
+            path: "plugins/core/scripts/claim.pws".into(),
+            ..Default::default()
         };
-        let bar = source_bar(Some(&c), &found);
-        for want in [
-            "(read-only)",
-            "builtin.rs:170",
-            r#"data-text-editor-command="find""#,
-            r#"data-copy="fn x() {}""#,
-            "script_open_source",
-            "script_close",
-        ] {
-            assert!(bar.contains(want), "{want}: {bar}");
-        }
-        let bar = source_bar(Some(&c), &SourceView::default());
-        assert!(bar.contains("declaration") && !bar.contains("Open in code tab"));
-        let d = declaration(&c);
-        assert!(d.starts_with("Name \"patchwork:rebuild\"\n"));
-        assert!(d.contains("Input list repos (optional)"));
-        assert!(d.contains("Effects Write") && d.contains("Action \"Rebuild\" on core.repo"));
-        assert!(organization(2, 5, "f.json", None).contains("Open the Scripts tab"));
+        let html = source_bar(Some(&b));
+        assert!(html.contains("(read-only)") && html.contains("script_edit_copy"));
+        assert!(!html.contains("data-editor-save") && !html.contains("script_import"));
+        assert!(html.contains(r#"btn pressed" aria-pressed="true""#));
+        b.read_only = false;
+        b.dirty = true;
+        b.part = Part::Form;
+        let html = source_bar(Some(&b));
+        assert!(
+            html.contains(r#"btn primary" data-editor-save"#) && html.contains("script_import")
+        );
+        assert!(
+            organization(3, 1, 2, "data/scripts", "c.json", None).contains("Open the Scripts tab")
+        );
     }
 }

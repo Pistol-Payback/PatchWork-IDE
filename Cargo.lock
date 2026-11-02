@@ -2962,6 +2962,7 @@ dependencies = [
  "pw-plugins",
  "pw-render",
  "pw-run",
+ "pw-script",
  "pw-store",
  "pw-ui",
  "raw-window-handle",
@@ -3265,6 +3266,7 @@ dependencies = [
  "pw-plugin-abi",
  "pw-plugins",
  "pw-render",
+ "pw-script",
  "pw-store",
  "serde",
  "serde_json",
@@ -3387,6 +3389,15 @@ dependencies = [
  "pw-serve",
  "pw-store",
  "schemars 0.8.22",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pw-script"
+version = "0.1.0"
+dependencies = [
+ "pw-core",
  "serde",
  "serde_json",
 ]

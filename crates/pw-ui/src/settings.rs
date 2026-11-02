@@ -501,12 +501,6 @@ fn plugin_row(p: &PluginRow, review: bool) -> String {
             cmd("admit_plugin", json!({ "plugin": p.id, "allow": false }))
         ));
     }
-    if !p.functions.is_empty() {
-        actions.push(format!(
-            r#"<button type="button" class="btn" title="A script category holding this plugin's functions" {}>Create script category</button>"#,
-            cmd("script_seed", json!({ "plugin": p.id }))
-        ));
-    }
     let natives: String = p
         .natives
         .iter()
@@ -937,7 +931,7 @@ mod tests {
         assert!(!html.contains("Allow native code</button>"), "{html}");
         assert!(html.contains("1 plugin is waiting"));
         assert!(html.contains("sha256 0123456789ab"));
-        assert!(html.contains("script_seed"));
+
         v.review = Some("acf".into());
         let html = plugins(&v);
         assert!(html.contains("Allow native code</button>"));
@@ -1005,5 +999,4 @@ mod tests {
         assert_eq!(html.matches(">Clear<").count(), 2);
         assert!(html.contains("default_view_choose"));
     }
-
 }

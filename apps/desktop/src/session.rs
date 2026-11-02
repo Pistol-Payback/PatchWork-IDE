@@ -1047,6 +1047,8 @@ impl Session {
         self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
         self.text_view = self.host.render_plugin("text@1");
         self.loaded = self.host.load_plugins(&self.plugin_dirs);
+        // Scripts come from the plugins: read them again when next needed.
+        self.settings.scripts.scripts = None;
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
@@ -3669,6 +3671,9 @@ impl Session {
 
     /// The editor's text changed relative to the last load or save (or changed back).
     pub fn editor_dirty(&mut self, path: &Path, dirty: bool) -> Patch {
+        if crate::scripts::is_script_doc(path) {
+            return self.script_doc_dirty(path, dirty);
+        }
         match self.code_tabs.iter_mut().find(|t| t.path == path) {
             Some(t) if t.dirty != dirty => {
                 t.dirty = dirty;
@@ -3680,6 +3685,9 @@ impl Session {
 
     /// Save a code tab's text (the shared editor's `getSource()`, line endings preserved).
     pub fn save_file(&mut self, path: &Path, source: &str) -> Patch {
+        if crate::scripts::is_script_doc(path) {
+            return self.script_doc_save(path, source);
+        }
         let Some(i) = self.code_tabs.iter().position(|t| t.path == path) else {
             self.last_error = Some(format!("{} is not open", path.display()));
             let mut p = Patch::new();
@@ -3712,7 +3720,7 @@ impl Session {
     }
 
     /// Tab strip, editor bar and center mode, plus editor messages for the DOM glue.
-    fn patch_center(&self, editor: Vec<serde_json::Value>) -> Patch {
+    pub(crate) fn patch_center(&self, editor: Vec<serde_json::Value>) -> Patch {
         let mut p = Patch::new();
         let views: Vec<_> = self.code_tabs.iter().map(|t| t.view(&self.ws)).collect();
         let render = self
@@ -3753,19 +3761,30 @@ impl Session {
     }
 
     pub fn set_tab(&mut self, tab: MainTab) -> Patch {
+        let leaving = self.tab == MainTab::Scripts && tab != MainTab::Scripts;
         self.tab = tab;
         let mut p = Patch::new();
+        // The Scripts tab lends itself the shared editor: give it back to the code tabs.
+        if leaving {
+            let msgs = self.scripts_leave();
+            p.extend(self.patch_center(msgs));
+        }
         p.insert("tabs", self.tabs_html());
         p.insert("tab-page", self.tab_page());
-        p.insert(
-            "@tab",
-            if tab == MainTab::Workspace {
-                "workspace".into()
-            } else {
-                "page".into()
-            },
-        );
+        p.insert("@tab", self.tab_kind().into());
+        if tab == MainTab::Scripts {
+            p.extend(self.scripts_enter());
+        }
         p
+    }
+
+    /// What the page shows for the active tab: the Workspace lanes, the Scripts lanes or a page.
+    fn tab_kind(&self) -> &'static str {
+        match self.tab {
+            MainTab::Workspace => "workspace",
+            MainTab::Scripts => "scripts",
+            _ => "page",
+        }
     }
 
     /// Render-window click (already hit-tested).
@@ -3842,15 +3861,11 @@ impl Session {
             pw_ui::tree::header(&self.tree_query, self.tree_full),
         );
         p.insert("tab-page", self.tab_page());
-        p.insert(
-            "@tab",
-            if self.tab == MainTab::Workspace {
-                "workspace".into()
-            } else {
-                "page".into()
-            },
-        );
+        p.insert("@tab", self.tab_kind().into());
         p.extend(self.patch_prefs());
+        if self.tab == MainTab::Scripts {
+            p.extend(self.patch_scripts());
+        }
         p
     }
 
@@ -4047,7 +4062,8 @@ impl Session {
         match self.tab {
             MainTab::Workspace => String::new(),
             MainTab::Plugins => self.plugins_page(),
-            MainTab::Scripts => self.scripts_page(),
+            // The Scripts tab has its own lanes (`patch_scripts`).
+            MainTab::Scripts => String::new(),
             MainTab::Settings => self.settings_page(),
         }
     }
