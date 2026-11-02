@@ -190,11 +190,33 @@ merge(base, origin, clone, selectionManifest):
 - **Version control:** a git diff text converter and merge driver and a jj merge tool, qualified
   on Windows and Linux; a jj conflict with more sides than the adapter supports stays unresolved.
 
-## 5. Exploring from the CLI
+## 5. The `acf` plugin and its registered functions (owner, 2026-11-01)
 
-`patchwork acf info | get <key> | find <query> | walk <key> [--edges <kinds>] [--depth] | links
-<key> | pull [<key> [--subtree]] | push | diff | merge | convert | rekey`. Bounded, one JSON
-envelope (rule 7), wire indices shown with their snapshot revision.
+**The CLI is registered functions.** As in Nif Kit (`crates/nif-workspace/src/commands.rs`: one
+registry of commands, each with a name, whether it mutates, and typed arguments and result,
+exposed by the CLI's `Commands` (schemas) and `Live` (invoke) and by Nif Script by name), and as
+NVSE and Plugins Plus expose a register API, PatchWork's surface is the master registry
+(ADR 0017): `patchwork functions` lists every registered function with its schema, `patchwork
+call <plugin>:<fn>` invokes one, and PatchScript calls the same functions. No new capability gets
+a hand-written subcommand; today's subcommands move onto registered functions over time.
+
+**ACF files are the `acf` plugin's** (a first-party plugin in PatchWork-Plugins, with a native
+crate like the others):
+
+- **Functions** it registers, each typed and marked read or mutating (`Effects`), bounded, one
+  JSON envelope (rule 7), wire indices shown with their snapshot revision:
+  `acf:info`, `acf:get` (a block by key), `acf:find`, `acf:walk` (link kinds, depth, budgets),
+  `acf:links` (outgoing and incoming), `acf:pull` (a file, block or subtree as JSON, bound to its
+  base), `acf:push`, `acf:set`, `acf:remove`, `acf:convert`, and later `acf:diff`, `acf:merge`,
+  `acf:rekey`. They replace `patchwork acf set / remove / convert`.
+- **The concept tree view** (today `pw-ui`'s tree) and **the generic ACF render plugin**
+  (block-graph moves into it, with the Work Space profile): it owns the render window and the
+  right rail for ACFs like any render plugin.
+- **What stays in PatchWork's core:** what must work before any plugin loads or that every plugin
+  shares: the codec (`pw_core::encoding`), the Work Space loader, the block model's validation, and
+  the **session machinery** (read-only views, editable mounts, handles, save tokens) that the host
+  exposes to plugins through the registry (as the render plugin core is exposed to render
+  plugins). Without the `acf` plugin, an ACF still opens as text (ADR 0016).
 
 ## 6. PatchScript over ACF (master-registry phase 4)
 
@@ -232,7 +254,8 @@ its evidence (rule 5).
 |---|---|
 | **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text projection instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
 | **E1 Codec + dual reader** | generic codec, effective descriptors, frozen records, JSON ⇄ binary; readers accept both until cutover |
-| **E2 Sessions + minimum CLI** | read-only views, editable mounts, handles, save tokens; `acf info/get/find/walk/links/pull/push`; one PatchScript candidate-write test |
+| **E2 Sessions + the `acf` plugin** | read-only views, editable mounts, handles, save tokens in the host; the `acf` plugin (PatchWork-Plugins) registering `acf:info/get/find/walk/links/pull/push/set/remove/convert`, reached by `patchwork call` (the hand-written `acf` subcommands retire); one PatchScript candidate-write test |
+| **E2b Tree and renderer into `acf`** | the concept tree view and block-graph (with the Work Space profile) move into the `acf` plugin |
 | **E3 Diff, merge, drivers** | typed diff, three-way merge with previews and conflicts, git and jj drivers on Windows and Linux |
 | **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
 | **E5 PatchScript** | the full Nif Script port over mounted ACFs |
@@ -253,7 +276,7 @@ are not measured yet (E2's gate).
    order; exact no-op binary saves; frozen-record preservation; mixed pack versions; malformed
    input refused; stale writers refused; failed saves recovered; historical JSON bases merged
    against two binary descendants.
-2. **Agent and desktop parity:** using only the CLI, an agent finds a System, traces an incoming
+2. **Agent and desktop parity:** using only registered functions (`patchwork call acf:…`), an agent finds a System, traces an incoming
    Stitch to its Endpoint in another repository, creates a branch, links it, validates it and
    reads it back; the desktop keeps its selection across another block's deletion; a missing
    plugin gives a readable view; the Work Space loads before plugin discovery.
