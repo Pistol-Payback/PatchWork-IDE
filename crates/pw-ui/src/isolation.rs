@@ -163,25 +163,39 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             esc(&kinds.join(", ")),
         ));
     }
-    for c in &c.undeclared_calls {
-        let why = if c.declared_by.is_empty() {
+    let why = |c: &pw_isolate::code::CallCrossing| {
+        if c.declared_by.is_empty() {
             "no Stitch".to_owned()
         } else {
             format!("not an Endpoint of {}", esc(&c.declared_by.join(", ")))
-        };
-        body.push_str(&format!(
-            r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">Withheld call: <code>{}</code> → <code>{}</code> ({} → <b>{}</b>), {why}</span></div>"#,
-            icon(Icon::Warning, 14),
-            esc(&c.from),
-            esc(&c.to),
-            esc(name(acf, &c.consumer)),
-            esc(name(acf, &c.provider)),
-        ));
+        }
+    };
+    for (list, label) in [
+        (&c.undeclared_outbound, "Undeclared outbound"),
+        (&c.outside_callers, "Outside caller"),
+    ] {
+        for x in list {
+            body.push_str(&format!(
+                r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">{label} {}: <code>{}</code> → <code>{}</code> ({} → <b>{}</b>), {}</span></div>"#,
+                icon(Icon::Warning, 14),
+                esc(&x.kind),
+                esc(&x.from),
+                esc(&x.to),
+                esc(name(acf, &x.consumer)),
+                esc(name(acf, &x.provider)),
+                why(x),
+            ));
+        }
     }
     for l in &c.pack_limits {
+        let scope = match &l.scope {
+            pw_isolate::code::LimitScope::Inventory => " (whole inventory)",
+            _ => "",
+        };
         body.push_str(&format!(
-            r#"<div class="rel-row iso-unknown"><span class="end">Pack limit: {}</span></div>"#,
-            esc(l)
+            r#"<div class="rel-row iso-unknown"><span class="end">Pack {}{scope}: {}</span></div>"#,
+            if l.problem { "problem" } else { "limit" },
+            esc(&l.text)
         ));
     }
     // External crossings, grouped by consumer and external System: a boundary an isolated
@@ -399,7 +413,8 @@ mod tests {
                 kinds: [("method".to_owned(), 2)].into(),
                 sites: vec![],
             }],
-            undeclared_calls: vec![pw_isolate::code::CallCrossing {
+            outside_callers: vec![],
+            undeclared_outbound: vec![pw_isolate::code::CallCrossing {
                 from: "a::run".into(),
                 to: "b::secret".into(),
                 consumer: "a".into(),
@@ -407,11 +422,16 @@ mod tests {
                 file: "a.rs".into(),
                 line: 1,
                 kind: "call".into(),
+                kinds: vec!["call".into()],
                 declared_by: vec!["s".into()],
                 endpoint: None,
                 stitch: None,
             }],
-            pack_limits: vec!["a.rs: syntax errors; items around them may be missing".into()],
+            pack_limits: vec![pw_isolate::code::PackLimit {
+                scope: pw_isolate::code::LimitScope::File("a.rs".into()),
+                problem: false,
+                text: "a.rs: syntax errors; items around them may be missing".into(),
+            }],
             externals: vec![pw_isolate::code::ExternalCrossing {
                 consumer: "a".into(),
                 from_crate: "pw-a".into(),
@@ -439,7 +459,7 @@ mod tests {
             "unresolved references are the island's unknowns"
         );
         assert!(html.contains(
-            "Withheld call: <code>a::run</code> → <code>b::secret</code> (A → <b>B</b>), not an Endpoint of s"
+            "Undeclared outbound call: <code>a::run</code> → <code>b::secret</code> (A → <b>B</b>), not an Endpoint of s"
         ));
         assert!(html.contains("Pack limit: a.rs: syntax errors"));
         assert!(html.contains(">B → A<"), "consumer → provider");

@@ -172,9 +172,13 @@ enum PluginsAction {
 enum Command {
     /// Validate an architecture ACF (PatchWork's own by default): every block rule, plus each
     /// `contracts` field id resolving to a file in the sibling `contracts/` folder.
+    /// `--write-baseline` records today's `stitch.endpoint-missing` findings beside the ACF
+    /// (`<name>.endpoint-baseline.json`); review its diff like any other change.
     Check {
         #[arg(default_value = DEFAULT_ARCHITECTURE)]
         path: PathBuf,
+        #[arg(long)]
+        write_baseline: bool,
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
@@ -989,7 +993,10 @@ fn run(
             let result = host.call(&name, &a, &ctx)?;
             Ok((true, json!({ "function": name, "result": result })))
         }
-        Command::Check { path } => {
+        Command::Check {
+            path,
+            write_baseline,
+        } => {
             let file: ConceptFile = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             // Whether a profile's render plugin is loaded depends on what the user allowed (ADR
@@ -1052,6 +1059,14 @@ fn run(
                     .collect();
                 pw_isolate::code::take_workspace_crates(&mut m, &others);
                 violations.extend(pw_isolate::code::diagnostics(&m));
+                if write_baseline {
+                    let b = pw_isolate::code::current_baseline(&m);
+                    let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())? + "\n";
+                    let out = pw_isolate::code::baseline_path(&path);
+                    std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+                    eprintln!("wrote {} ({} findings)", out.display(), b.findings.len());
+                }
+                violations.extend(pw_isolate::code::baseline_diagnostics(&m, &path));
                 Some(json!({
                     "analysis": m.analysis,
                     "pack": m.pack,
@@ -1060,6 +1075,7 @@ fn run(
                     "calls": m.calls.len(),
                     "callsReachingEndpoints": m.calls.iter().filter(|c| c.endpoint.is_some()).count(),
                     "endpointMissing": pw_isolate::code::endpoint_missing(&m),
+                    "endpointFindings": pw_isolate::code::endpoint_findings(&m).len(),
                     "endpointUse": {
                         "called": m.endpoint_use.iter().filter(|u| u.status == "called").count(),
                         "unverified": m.endpoint_use.iter().filter(|u| u.status == "unverified").map(|u| &u.block).collect::<Vec<_>>(),
@@ -1072,8 +1088,7 @@ fn run(
                     "packLimits": {
                         "unsupported": m.pack_limit_counts.0,
                         "problems": m.pack_limit_counts.1,
-                        "unsupportedFirst": m.pack_unsupported,
-                        "problemsFirst": m.pack_problems,
+                        "first": m.pack_limits,
                     },
                     "lost": m.lost,
                     "plannedSystems": m.planned_systems,

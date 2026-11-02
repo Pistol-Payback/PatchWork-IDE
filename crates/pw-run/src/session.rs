@@ -51,13 +51,16 @@ pub struct IslandEvidence {
     /// destination may lie outside it), as `session plan` reports them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unresolved: Vec<pw_isolate::code::Unresolved>,
-    /// Calls across the island's boundary that no declared Stitch's Endpoint names: the E1
-    /// facade withholds them (listed from the plan, before the build).
+    /// References from the island out to items no declared Stitch's Endpoint names (from the
+    /// plan; the crates' results above say what the isolated build actually did).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub undeclared_calls: Vec<pw_isolate::code::CallCrossing>,
+    pub undeclared_outbound: Vec<pw_isolate::code::CallCrossing>,
+    /// References from outside into the island's items that no Endpoint names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_callers: Vec<pw_isolate::code::CallCrossing>,
     /// The language pack's limits touching the island's files or crates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pack_limits: Vec<String>,
+    pub pack_limits: Vec<pw_isolate::code::PackLimit>,
 }
 
 /// The blocks an island stands for: its members and every Stitch crossing its boundary or
@@ -221,7 +224,8 @@ pub fn tests(
             boundary,
             crates,
             unresolved: code.unresolved,
-            undeclared_calls: code.undeclared_calls,
+            undeclared_outbound: code.undeclared_outbound,
+            outside_callers: code.outside_callers,
             pack_limits: code.pack_limits,
         });
     }

@@ -73,7 +73,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   `session plan` and session runs; by-name method matches are `unverified`. ✅ C0 second slice:
   calls a Stitch covers without an Endpoint are reported (`endpointMissing`), islands list the
   boundary calls an E1 facade withholds (`undeclaredCalls`), and pack limits reach `check` and
-  islands (`packLimits`). Next in C0: dangling calls (a resolved path with no item) as broken or
+  islands (`packLimits`). ✅ C0 third slice: `stitch.endpoint-missing` is a violation for calls,
+  against a shrink-only identity baseline beside the ACF (PatchWork: 241 calls to 108 functions);
+  islands distinguish undeclared outbound references from outside callers; pack limits carry a
+  file, crate or inventory scope. Next in C0: dangling calls (a resolved path with no item) as broken or
   unknown. Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).

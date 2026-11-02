@@ -1149,6 +1149,7 @@ impl Session {
         self.membership = self.code_membership(&acf);
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
+            problems.extend(pw_isolate::code::baseline_diagnostics(m, path));
         }
         let (admissions, best) = self.loaded.admissions(&acf);
         let of_view = view.and_then(|v| {
@@ -1587,6 +1588,9 @@ impl Session {
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         if let Some(m) = &membership {
             problems.extend(pw_isolate::code::diagnostics(m));
+            if let Some(d) = &self.doc {
+                problems.extend(pw_isolate::code::baseline_diagnostics(m, &d.path));
+            }
         }
         let Some(d) = self.doc.as_mut() else { return };
         let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id);
@@ -1645,6 +1649,7 @@ impl Session {
         if let (Some(m), Some(d)) = (&membership, self.doc.as_mut()) {
             let mut problems = d.acf.validate_mounted(&self.loaded.registry, &mounts);
             problems.extend(pw_isolate::code::diagnostics(m));
+            problems.extend(pw_isolate::code::baseline_diagnostics(m, &d.path));
             d.problems = problems;
         }
         if membership.is_some() {

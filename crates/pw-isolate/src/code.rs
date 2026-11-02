@@ -10,7 +10,7 @@
 //! the Rust language pack (ADR 0006) supplies `cut` facts; results say `analysis: "syntax"`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pw_core::acf::ConceptFile;
 use pw_core::registry::{Diagnostic, Registry};
@@ -161,8 +161,13 @@ pub struct CallCrossing {
     pub provider: String,
     pub file: String,
     pub line: u32,
-    /// `call`, `macro`, `type`, `path` or `use`.
+    /// The strongest kind seen between this caller and target (`call` over `macro` over `path`
+    /// over `type` over `use`); `file` and `line` are its first site.
     pub kind: String,
+    /// Every kind seen between this caller and target: a function that both names `b::secret`
+    /// and calls it is a call, whichever reference the pack emitted first.
+    #[serde(default)]
+    pub kinds: Vec<String>,
     /// Crossing blocks (Stitches) declared between the two Systems; empty = undeclared.
     pub declared_by: Vec<String>,
     /// The Endpoint (referenced by a declared Stitch) whose symbol is exactly this item, if any.
@@ -187,6 +192,42 @@ pub struct Unresolved {
     pub kinds: BTreeMap<String, usize>,
     /// The first few: (file, line, text).
     pub sites: Vec<(String, u32, String)>,
+}
+
+/// What a pack limit is about. The pack reports limits as text; the host scopes each one to a
+/// file or crate it names, and anything it cannot place to the whole inventory, which then makes
+/// every island's coverage incomplete instead of silently dropping out of their reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", tag = "scope", content = "name")]
+pub enum LimitScope {
+    File(String),
+    Crate(String),
+    Inventory,
+}
+
+/// One entry of the pack's `unsupported` (`problem: false`) or `problems` (`problem: true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PackLimit {
+    pub scope: LimitScope,
+    pub problem: bool,
+    pub text: String,
+}
+
+/// Scope a pack limit's text: `<file>: …` (root-relative or absolute) or `<crate>: …`, else the
+/// whole inventory.
+fn limit_scope(text: &str, files: &BTreeSet<&str>, crates: &BTreeSet<&str>) -> LimitScope {
+    let head = text.split(": ").next().unwrap_or("").replace('\\', "/");
+    if files.contains(head.as_str()) {
+        return LimitScope::File(head);
+    }
+    if let Some(f) = files.iter().find(|f| head.ends_with(&format!("/{f}"))) {
+        return LimitScope::File((*f).to_owned());
+    }
+    if crates.contains(head.as_str()) {
+        return LimitScope::Crate(head);
+    }
+    LimitScope::Inventory
 }
 
 /// Whether an Endpoint a Stitch references is used by code on the Stitch's other side (rule
@@ -258,8 +299,7 @@ pub struct Membership {
     /// cap, constructs it does not model) and failed outright (`problems`: e.g. `cargo metadata`),
     /// the first `PACK_LIMITS` of each. A selector that binds to nothing may be the pack's limit,
     /// not the ACF's mistake.
-    pub pack_unsupported: Vec<String>,
-    pub pack_problems: Vec<String>,
+    pub pack_limits: Vec<PackLimit>,
     /// How many of each there were in all (the lists above are cut).
     pub pack_limit_counts: (usize, usize),
     /// Current bindings of item selectors (`selector:<system>:<selector>`) and Endpoint
@@ -694,8 +734,21 @@ pub fn membership(
 
     if let Some(f) = facts {
         m.pack_limit_counts = (f.unsupported.len(), f.problems.len());
-        m.pack_unsupported = f.unsupported.iter().take(PACK_LIMITS).cloned().collect();
-        m.pack_problems = f.problems.iter().take(PACK_LIMITS).cloned().collect();
+        let files: BTreeSet<&str> = owner_of.keys().copied().collect();
+        let crates: BTreeSet<&str> = m.crates.iter().map(|c| c.name.as_str()).collect();
+        let limits = |list: &[String], problem: bool| -> Vec<PackLimit> {
+            list.iter()
+                .take(PACK_LIMITS)
+                .map(|t| PackLimit {
+                    scope: limit_scope(t, &files, &crates),
+                    problem,
+                    text: t.clone(),
+                })
+                .collect()
+        };
+        let mut all = limits(&f.unsupported, false);
+        all.extend(limits(&f.problems, true));
+        m.pack_limits = all;
         items(
             &mut m, acf, reg, f, &selectors, &owner_of, &declared, &channels, previous,
         );
@@ -937,7 +990,17 @@ fn items(
                 .push(s.block.as_str());
         }
     }
-    let mut seen = BTreeSet::new();
+    // One crossing per (caller, target), keeping every kind seen and the strongest one.
+    let strength = |k: &str| match k {
+        "call" => 0,
+        "macro" => 1,
+        "path" => 2,
+        "type" => 3,
+        "use" => 4,
+        _ => 5,
+    };
+    let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut contained: BTreeSet<(String, String)> = BTreeSet::new();
     for r in &f.references {
         let (Some(from), Some(to)) = (&r.from, &r.resolved) else {
             continue;
@@ -947,11 +1010,28 @@ fn items(
         else {
             continue;
         };
-        if a == b || !seen.insert((from.clone(), target.path.clone())) {
+        if a == b {
+            continue;
+        }
+        if let Some(&i) = seen.get(&(from.clone(), target.path.clone())) {
+            let c = &mut m.calls[i];
+            if !c.kinds.contains(&r.kind) {
+                c.kinds.push(r.kind.clone());
+                c.kinds.sort_by_key(|k| strength(k));
+            }
+            if strength(&r.kind) < strength(&c.kind) {
+                c.kind = r.kind.clone();
+                c.file = r.file.clone();
+                c.line = r.line;
+            }
+            continue;
+        }
+        if contained.contains(&(a.clone(), b.clone())) {
             continue;
         }
         let (consumers, providers) = (subtree(a), subtree(b));
         if consumers.contains(b) || providers.contains(a) {
+            contained.insert((a.clone(), b.clone()));
             continue; // containment, not a crossing
         }
         let declared_by: Vec<String> = declared
@@ -968,6 +1048,7 @@ fn items(
             })
             .map(|(e, s, _, _)| (Some(e.clone()), Some(s.clone())))
             .unwrap_or_default();
+        seen.insert((from.clone(), target.path.clone()), m.calls.len());
         m.calls.push(CallCrossing {
             from: from.clone(),
             to: target.path.clone(),
@@ -976,6 +1057,7 @@ fn items(
             file: r.file.clone(),
             line: r.line,
             kind: r.kind.clone(),
+            kinds: vec![r.kind.clone()],
             declared_by,
             endpoint,
             stitch,
@@ -1395,6 +1477,117 @@ pub fn endpoint_missing(m: &Membership) -> Vec<EndpointMissing> {
     groups.into_values().collect()
 }
 
+/// The identity of a `stitch.endpoint-missing` finding: a call (its strongest kind) from a
+/// function one System owns to another System's item that a Stitch between them covers but none
+/// of its Endpoints names. No file or line: moving code keeps it; a new caller of the same item
+/// is a new finding.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointFinding {
+    pub consumer: String,
+    pub caller: String,
+    pub provider: String,
+    pub target: String,
+    pub kind: String,
+}
+
+/// Today's accepted `stitch.endpoint-missing` findings, beside the ACF
+/// (`<name>.endpoint-baseline.json`). It may only shrink: a finding not in it is a violation,
+/// and an entry no longer found must be removed (`baseline.stale`), so fixing one finding never
+/// buys room for another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointBaseline {
+    pub version: u32,
+    pub findings: Vec<EndpointFinding>,
+}
+
+/// The baseline file beside `acf_path`.
+pub fn baseline_path(acf_path: &Path) -> std::path::PathBuf {
+    let stem = acf_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    acf_path.with_file_name(format!("{stem}.endpoint-baseline.json"))
+}
+
+/// Every `stitch.endpoint-missing` finding for calls, sorted.
+pub fn endpoint_findings(m: &Membership) -> Vec<EndpointFinding> {
+    let mut out: Vec<EndpointFinding> = m
+        .calls
+        .iter()
+        .filter(|c| c.kind == "call" && !c.declared_by.is_empty() && c.endpoint.is_none())
+        .map(|c| EndpointFinding {
+            consumer: c.consumer.clone(),
+            caller: c.from.clone(),
+            provider: c.provider.clone(),
+            target: c.to.clone(),
+            kind: c.kind.clone(),
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The current findings as a baseline, to write beside the ACF.
+pub fn current_baseline(m: &Membership) -> EndpointBaseline {
+    EndpointBaseline {
+        version: 1,
+        findings: endpoint_findings(m),
+    }
+}
+
+/// `stitch.endpoint-missing` for calls not in the ACF's baseline, `baseline.stale` for entries no
+/// longer found, `baseline.invalid` for an unreadable baseline. With no baseline file every
+/// finding is a violation. Only with a pack's facts (the syntax tier finds no calls).
+pub fn baseline_diagnostics(m: &Membership, acf_path: &Path) -> Vec<Diagnostic> {
+    let path = baseline_path(acf_path);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let baseline: EndpointBaseline = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(b) => b,
+            Err(e) => {
+                out.push(Diagnostic {
+                    rule: "baseline.invalid",
+                    subject: name,
+                    message: format!("{e}"),
+                });
+                return out;
+            }
+        },
+        Err(_) => EndpointBaseline::default(),
+    };
+    let known: BTreeSet<&EndpointFinding> = baseline.findings.iter().collect();
+    let found = endpoint_findings(m);
+    let current: BTreeSet<&EndpointFinding> = found.iter().collect();
+    for f in found.iter().filter(|f| !known.contains(f)) {
+        out.push(Diagnostic {
+            rule: "stitch.endpoint-missing",
+            subject: f.consumer.clone(),
+            message: format!(
+                "`{}` calls `{}` ({}), which no Endpoint of the Stitch joining {} to {} names: add an Endpoint for it, or call through one that exists",
+                f.caller, f.target, f.provider, f.consumer, f.provider
+            ),
+        });
+    }
+    for f in baseline.findings.iter().filter(|f| !current.contains(f)) {
+        out.push(Diagnostic {
+            rule: "baseline.stale",
+            subject: name.clone(),
+            message: format!(
+                "`{}` → `{}` is no longer found; remove it from the baseline (it may only shrink)",
+                f.caller, f.target
+            ),
+        });
+    }
+    out
+}
+
 /// Violations for `patchwork check`.
 pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     let d = |rule: &'static str, subject: &str, message: String| Diagnostic {
@@ -1744,13 +1937,19 @@ pub struct IslandCode {
     /// References inside the island the pack could not resolve: their destination may lie
     /// outside, so the island cannot be called closed while any remain. Unknowns, never hidden.
     pub unresolved: Vec<Unresolved>,
-    /// Calls crossing the island's boundary that no declared Stitch's Endpoint names (no Stitch
-    /// at all, or a Stitch whose Endpoints do not include the callee): an E1 facade withholds
-    /// those functions, so the isolated build refuses them. Listed before the build, not after.
-    pub undeclared_calls: Vec<CallCrossing>,
-    /// The pack's `unsupported` and `problems` entries naming one of the island's files or
-    /// crates: where its picture of the island is incomplete.
-    pub pack_limits: Vec<String>,
+    /// References from the island's code out to another System's item that no declared Stitch's
+    /// Endpoint names (no Stitch, or a Stitch whose Endpoints do not include it): calls, and
+    /// type and path references too (methods of re-exported types stay reachable). An
+    /// architecture finding; whether an isolated build withholds one depends on the E1 plan and
+    /// is said by the run, not here.
+    pub undeclared_outbound: Vec<CallCrossing>,
+    /// References from code outside the island into it that no declared Stitch's Endpoint names:
+    /// callers that removing or changing the island's items would affect (origin impact, merge
+    /// review), not something the island's build sees.
+    pub outside_callers: Vec<CallCrossing>,
+    /// The pack's limits on the island: those scoped to its files or crates, and every
+    /// inventory-wide one (which leaves the island's coverage incomplete).
+    pub pack_limits: Vec<PackLimit>,
     /// External crossings with exactly one end in the island: dependencies of island code on
     /// packages outside it, or (for a selected external System) its users outside.
     pub externals: Vec<ExternalCrossing>,
@@ -1795,39 +1994,46 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
             .filter(|u| u.system.as_deref().is_some_and(|s| inside.contains(s)))
             .cloned()
             .collect(),
-        undeclared_calls: m
+        undeclared_outbound: m
             .calls
             .iter()
             .filter(|c| {
-                c.kind == "call"
-                    && (c.declared_by.is_empty() || c.endpoint.is_none())
-                    && inside.contains(c.consumer.as_str()) != inside.contains(c.provider.as_str())
+                c.endpoint.is_none()
+                    && inside.contains(c.consumer.as_str())
+                    && !inside.contains(c.provider.as_str())
+            })
+            .cloned()
+            .collect(),
+        outside_callers: m
+            .calls
+            .iter()
+            .filter(|c| {
+                c.endpoint.is_none()
+                    && !inside.contains(c.consumer.as_str())
+                    && inside.contains(c.provider.as_str())
             })
             .cloned()
             .collect(),
         pack_limits: {
-            let files: Vec<&str> = members
+            let files: BTreeSet<&str> = members
                 .iter()
                 .filter_map(|b| m.files.get(b))
                 .flatten()
                 .map(String::as_str)
                 .collect();
-            let crates: Vec<&str> = m
+            let crates: BTreeSet<&str> = m
                 .crates
                 .iter()
                 .filter(|c| inside.contains(c.owner.as_str()))
                 .map(|c| c.name.as_str())
                 .collect();
-            let names = |l: &&String| {
-                files
-                    .iter()
-                    .chain(&crates)
-                    .any(|x| l.starts_with(&format!("{x}:")) || l.contains(&format!("/{x}:")))
-            };
-            m.pack_unsupported
+            m.pack_limits
                 .iter()
-                .chain(&m.pack_problems)
-                .filter(names)
+                .filter(|l| match &l.scope {
+                    LimitScope::File(f) => files.contains(f.as_str()),
+                    LimitScope::Crate(c) => crates.contains(c.as_str()),
+                    LimitScope::Inventory => true,
+                })
                 .cloned()
                 .collect()
         },
@@ -2018,21 +2224,27 @@ mod tests {
         assert_eq!(missing[0].stitches, ["stitch.a.b"]);
         assert!(missing[0].items.iter().any(|(i, _, _)| i == "b::secret"));
         assert!(!missing[0].items.iter().any(|(i, _, _)| i == "b::write"));
-        // On A's island, the call an E1 facade would withhold is listed before any build.
+        // On A's island, the outbound call outside the Stitch's Endpoints is listed; on B's
+        // island the same call is an outside caller, a different finding.
         let code = island_code(&m, &["sys.a".to_owned()]);
-        let calls: Vec<&str> = code
-            .undeclared_calls
+        let out: Vec<&str> = code
+            .undeclared_outbound
             .iter()
             .map(|c| c.to.as_str())
             .collect();
         assert_eq!(
-            calls,
+            out,
             ["b::secret"],
             "only the call outside the Stitch's Endpoints"
         );
+        assert!(code.outside_callers.is_empty());
+        let b = island_code(&m, &["sys.b".to_owned()]);
+        assert!(b.undeclared_outbound.is_empty());
+        let callers: Vec<&str> = b.outside_callers.iter().map(|c| c.from.as_str()).collect();
+        assert_eq!(callers, ["a::run"]);
         let both = island_code(&m, &["sys.a".to_owned(), "sys.b".to_owned()]);
         assert!(
-            both.undeclared_calls.is_empty(),
+            both.undeclared_outbound.is_empty() && both.outside_callers.is_empty(),
             "inside the island, not on its boundary"
         );
     }
@@ -2200,15 +2412,113 @@ mod tests {
             "pub fn write(x: u8) -> u8 { x + 1 }\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
-        assert!(m.pack_limit_counts.0 >= 1, "{:#?}", m.pack_unsupported);
-        assert!(m
-            .pack_unsupported
-            .iter()
-            .any(|l| l.starts_with("crates/a/src/lib.rs:")));
+        assert!(m.pack_limit_counts.0 >= 1, "{:#?}", m.pack_limits);
+        assert!(
+            m.pack_limits.iter().any(
+                |l| l.scope == LimitScope::File("crates/a/src/lib.rs".into())
+                    && l.text.contains("syntax")
+            ),
+            "{:#?}",
+            m.pack_limits
+        );
         let a = island_code(&m, &["sys.a".to_owned()]);
-        assert!(a.pack_limits.iter().any(|l| l.contains("syntax")), "{a:#?}");
+        assert!(
+            a.pack_limits.iter().any(|l| l.text.contains("syntax")),
+            "{a:#?}"
+        );
         let b = island_code(&m, &["sys.b".to_owned()]);
         assert!(b.pack_limits.is_empty(), "{b:#?}");
+    }
+
+    #[test]
+    fn calls_outside_a_stitchs_endpoints_are_violations_unless_baselined() {
+        let fx = Fixture::new(
+            "baseline",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
+        let acf = fx.dir.join("architecture.acf");
+        let rules = |d: Vec<Diagnostic>| d.into_iter().map(|d| d.rule).collect::<Vec<_>>();
+        // No baseline: the call to `b::secret` is a violation; `b::write` goes through an Endpoint.
+        assert_eq!(
+            rules(baseline_diagnostics(&m, &acf)),
+            ["stitch.endpoint-missing"]
+        );
+        let found = endpoint_findings(&m);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].caller.as_str(), found[0].target.as_str()),
+            ("a::run", "b::secret")
+        );
+        // Baselined: no violation.
+        let write = |b: &EndpointBaseline| {
+            std::fs::write(baseline_path(&acf), serde_json::to_string(b).unwrap()).unwrap()
+        };
+        write(&current_baseline(&m));
+        assert!(baseline_diagnostics(&m, &acf).is_empty());
+        // A stale entry must be removed: the baseline only shrinks.
+        let mut extra = current_baseline(&m);
+        extra.findings.push(EndpointFinding {
+            caller: "a::gone".into(),
+            ..found[0].clone()
+        });
+        write(&extra);
+        assert_eq!(rules(baseline_diagnostics(&m, &acf)), ["baseline.stale"]);
+        // A new caller of the same item is a new finding, not covered by the old entry.
+        let mut other = m.clone();
+        let mut c = other
+            .calls
+            .iter()
+            .find(|c| c.to == "b::secret")
+            .unwrap()
+            .clone();
+        c.from = "a::helper".into();
+        other.calls.push(c);
+        write(&current_baseline(&m));
+        assert_eq!(
+            rules(baseline_diagnostics(&other, &acf)),
+            ["stitch.endpoint-missing"]
+        );
+        // A type reference is reported, never a violation.
+        let mut typed = m.clone();
+        for c in &mut typed.calls {
+            if c.to == "b::secret" {
+                c.kind = "type".into();
+            }
+        }
+        std::fs::remove_file(baseline_path(&acf)).unwrap();
+        assert!(baseline_diagnostics(&typed, &acf).is_empty());
+    }
+
+    #[test]
+    fn a_pack_limit_naming_nothing_known_is_inventory_wide_and_reaches_every_island() {
+        let files: BTreeSet<&str> = ["crates/a/src/lib.rs"].into();
+        let crates: BTreeSet<&str> = ["a"].into();
+        let scope = |t: &str| limit_scope(t, &files, &crates);
+        assert_eq!(
+            scope("crates/a/src/lib.rs: syntax errors"),
+            LimitScope::File("crates/a/src/lib.rs".into())
+        );
+        assert_eq!(
+            scope("J:/w/crates/a/src/lib.rs: unreadable"),
+            LimitScope::File("crates/a/src/lib.rs".into())
+        );
+        assert_eq!(
+            scope("a: module walk stopped"),
+            LimitScope::Crate("a".into())
+        );
+        assert_eq!(scope("cargo metadata: failed"), LimitScope::Inventory);
+        let m = Membership {
+            pack_limits: vec![PackLimit {
+                scope: LimitScope::Inventory,
+                problem: true,
+                text: "cargo metadata: failed".into(),
+            }],
+            ..Default::default()
+        };
+        for island in [vec!["sys.a".to_owned()], vec!["sys.b".to_owned()]] {
+            assert_eq!(island_code(&m, &island).pack_limits.len(), 1);
+        }
     }
 
     #[test]

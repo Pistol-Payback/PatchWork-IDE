@@ -106,19 +106,35 @@ architecture pack's fields with those roles.
   choice); E1 builds keep them real (E0).
 
 - **Calls outside a Stitch's Endpoints** (with a language pack): a Stitch between two Systems
-  declares the dependency, but a call is checked against the Stitch's **Endpoints**: a reference
-  to an item none of them names is reported as `endpointMissing` (rule id reserved:
-  `stitch.endpoint-missing`), never counted as "declared" through the Stitch alone. An E1 facade
-  withholds such functions, so an island lists the boundary *calls* among them as
-  `undeclaredCalls` before any build (types are re-exported by the facade and are not listed
-  there). It is reported, not yet a violation: on PatchWork itself 727 references across 43
-  System pairs (234 calls, 373 type references, 120 paths) go through a Stitch without an
-  Endpoint, so enforcing it is an owner decision with the Endpoints it needs.
+  declares the dependency, but a call is checked against the Stitch's **Endpoints** on a
+  correctly directed Stitch. Every reference between a caller and a target keeps all the kinds
+  seen (`kinds`) and the strongest (`kind`: call over macro over path over type over use), so a
+  function that both names and calls an item is a call. A **call** to an item none of the
+  Endpoints names is `stitch.endpoint-missing`; type and path references are reported
+  (`endpointMissing`) but are not violations (E1 facades re-export types; methods of re-exported
+  types stay reachable, so they stay visible).
+- **The baseline.** Today's accepted findings live beside the ACF (`<name>.endpoint-baseline.json`,
+  written by `patchwork check --write-baseline`, reviewed like any diff). A finding's identity is
+  consumer System, caller, provider System, target and kind: no file or line, so moving code
+  keeps it, and a new caller of the same item is a new finding. A finding not in the baseline is
+  a violation; an entry no longer found is `baseline.stale` (remove it: the baseline only
+  shrinks, so fixing one finding never buys room for another); an unreadable baseline is
+  `baseline.invalid`. Without a baseline file every finding is a violation. PatchWork's own
+  baseline holds 241 calls to 108 distinct functions across 34 System pairs; each is reviewed by
+  target (some deserve an Endpoint, others should call through an existing one). A baselined call
+  still appears in island planning and evidence.
+- **On islands** an architecture finding is not a build prediction: `undeclaredOutbound` lists
+  references from the island's code to items no declared Stitch's Endpoint names (any kind),
+  `outsideCallers` the references from outside into the island's items (origin impact and merge
+  review). Whether an isolated build withholds a function depends on its E1 plan and is said by
+  the run's crate results, never by the plan.
 - **Pack limits** (with a language pack): what the pack reports it could not do (`unsupported`:
   syntax errors, unreadable files, the walk cap, constructs it does not model) or failed at
-  (`problems`: e.g. `cargo metadata`) reaches `check` (`packLimits`) and every island whose files
-  or crates an entry names (`packLimits`), so a selector that binds to nothing because the pack
-  failed is not blamed on the ACF silently.
+  (`problems`: e.g. `cargo metadata`) reaches `check` (`packLimits`) with a **scope**: the file or
+  crate the entry names, or the whole **inventory** when it names neither. A scoped limit reaches
+  the islands holding that file or crate; an inventory-wide one reaches every island, whose
+  coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
+  blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.
 - **Unresolved references** (with a language pack): a reference the pack cannot resolve (a
   method call whose receiver is unknown, a glob import, a macro-generated item) is kept as an
   **unknown at the System it starts in** (the System owning the calling function, or the file

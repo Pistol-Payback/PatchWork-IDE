@@ -585,7 +585,8 @@ mod tests {
                 note: String::new(),
             }],
             unresolved: vec![],
-            undeclared_calls: vec![],
+            undeclared_outbound: vec![],
+            outside_callers: vec![],
             pack_limits: vec![],
         }];
         s.proofs = vec![pw_run::proofs::ProofResult {
