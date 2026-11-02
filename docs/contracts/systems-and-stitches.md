@@ -69,7 +69,7 @@ Every invariant is plain pack data enforced by the generic ACF rules
 | Adding an Endpoint never breaks a Stitch | — (operation rule) | — | Lean `addEndpoint_wellFormed` |
 | Each direction runs between a Stitch's two Systems | — (derived) | — | Lean `Stitch.crossing_joins` |
 | Mounting repositories keeps each one's graph valid, and their union is valid | — (composition, ADR 0018) | `acf.mount-known`, the rules above on the composition | Lean `rename_wellFormed`, `union_wellFormed` |
-| A dependency of one repository on another's crate is declared | Work Space ACF: a crossing block between qualified Systems | `workspace.crossing-declared` (`patchwork check`) | |
+| A dependency of one repository on another's crate is declared | the Work Space's Stitches ACF: a crossing block between qualified Systems | `workspace.crossing-declared` (`patchwork check`) | |
 
 ## Code membership
 
@@ -91,7 +91,7 @@ crossing goes through (an Endpoint) names its implementation in `symbol`, and ei
 | `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
 | `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch between A (or a sub-System) and B (or a sub-System) referencing Endpoints A owns. |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. A crate another primary root of the Work Space provides is not outside it: that dependency is a crossing between repositories (`workspace.crossing-declared`). |
-| `workspace.crossing-declared` | Each dependency of a repository's crate on a crate another repository of the Work Space provides is declared by a Stitch in the Work Space ACF whose two sides are the depending System and the providing System (or Systems that own them), ids qualified by repository (`plugins/sys.block-graph` ↔ `patchwork/sys.plugins`). One violation per pair. `check` reports them as `workspace.repoCrossings`. |
+| `workspace.crossing-declared` | Each dependency of a repository's crate on a crate another repository of the Work Space provides is declared by a Stitch in the Work Space's Stitches ACF (the one `patchwork.workspace.json` names) whose two sides are the depending System and the providing System (or Systems that own them), ids qualified by repository (`plugins/sys.block-graph` ↔ `patchwork/sys.plugins`). One violation per pair. `check` reports them as `workspace.repoCrossings`. |
 | `external.crossing-declared` | A System using a package an external System claims needs a Stitch between the System (or a part of it) and that external System (or a part of it) referencing an Endpoint the external System owns. One violation per System and external System, naming the packages. |
 
 - **External Endpoints:** an Endpoint owned by an external System names a claimed package's

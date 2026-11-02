@@ -17,7 +17,7 @@ use pw_plugins::Manifest;
 use serde_json::{json, Value};
 
 const DEFAULT_ARCHITECTURE: &str = "architecture/patchwork.acf";
-const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile` or `plugin-manifest`";
+const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile`, `plugin-manifest` or `workspace`";
 
 #[derive(Parser)]
 #[command(
@@ -30,8 +30,8 @@ struct Cli {
     /// plugin folders, e.g. the Plugins group). Repeatable.
     #[arg(long = "plugins", global = true)]
     plugin_dirs: Vec<PathBuf>,
-    /// Work Space definition file, or a folder holding `patchwork.workspace.acf` (or `.json`)
-    /// (default: the current folder; without a definition it is one primary root).
+    /// Work Space definition file, or a folder holding `patchwork.workspace.json` (default: the
+    /// current folder; without a definition it is one primary root).
     #[arg(long, global = true)]
     workspace: Option<PathBuf>,
     #[command(subcommand)]
@@ -318,7 +318,12 @@ enum Command {
     Runs { id: Option<String> },
     /// The Work Space: its roots (primary: the code being built; reference: read-only material
     /// such as the reference library), with paths, roles and whether each exists.
-    Workspace,
+    Workspace {
+        /// Convert a retired `patchwork.workspace.acf` into `patchwork.workspace.json` and its
+        /// Stitches ACF (`architecture/workspace.acf`); never overwrites either.
+        #[arg(long)]
+        migrate: bool,
+    },
     /// Search file paths and contents across the Work Space's roots — the project and its
     /// reference material in one query. Smart case; bounded; reports truncation.
     Search {
@@ -453,7 +458,7 @@ fn parse_blocks(arg: &str) -> Result<Vec<pw_core::acf::Block>, String> {
 /// Remove `ids` from the ACF at `file`, line-preserving; refused when the result is invalid
 /// (e.g. another block still links to a removed one).
 /// The rules an edited ACF must keep: the block model, with the repository ACFs its links reach
-/// composed under their qualifiers when it names any (a Work Space ACF, ADR 0018).
+/// composed under their qualifiers when it names any (the Work Space's Stitches ACF, ADR 0018).
 fn edit_problems(
     acf: &ConceptFile,
     reg: &Registry,
@@ -478,6 +483,7 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
+    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(missing) = ids
@@ -513,6 +519,7 @@ fn edit_acf(
     blocks: &[pw_core::acf::Block],
     roots: &[String],
 ) -> Result<Value, String> {
+    pw_store::workspace::refuse_view_write(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let out = pw_core::edit::upsert(&text, blocks, roots)?;
     let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
@@ -569,8 +576,8 @@ fn emit(status: &str, data: Value) {
 
 /// An ACF in either encoding (ADR 0019's dual reader, until the cutover).
 fn load_acf(path: &Path) -> Result<ConceptFile, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    // A Work Space definition loads as its view (ADR 0018 amendment 1).
+    pw_store::workspace::read_document(path).map(|(acf, _)| acf)
 }
 
 /// `patchwork acf convert`: JSON ⇄ binary ACF (ADR 0019), or a round-trip check of many files.
@@ -722,7 +729,7 @@ fn ledger_command(
     Ok((ok, json!({ "plugin": plugin, "packs": packs })))
 }
 
-/// A root's own ACFs (its `architecture` in the Work Space ACF) as one file: what mounting the
+/// A root's own ACFs (its `architecture` in the Work Space definition) as one file: what mounting the
 /// root names `root/<id>` (ADR 0018). `None` when the root declares none.
 fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, String> {
     let mut out: Option<ConceptFile> = None;
@@ -739,6 +746,53 @@ fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, Str
     Ok(out)
 }
 
+/// `patchwork workspace --migrate`: a retired `patchwork.workspace.acf` (the `--workspace` file,
+/// or the one in the `--workspace` / current folder) written as `patchwork.workspace.json` beside
+/// it, with its Stitches in `architecture/workspace.acf`. Refuses to overwrite either file.
+fn migrate_workspace(ws_arg: &Option<PathBuf>) -> Result<(bool, Value), String> {
+    use pw_store::workspace::{migrate, FILE_NAME, RETIRED_ACF_NAME, STITCHES_FILE};
+    let at = match ws_arg {
+        Some(p) => p.clone(),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let acf = if at.is_dir() {
+        at.join(RETIRED_ACF_NAME)
+    } else {
+        at
+    };
+    if !acf.is_file() {
+        return Err(format!("{}: no Work Space ACF to migrate", acf.display()));
+    }
+    let dir = acf.parent().unwrap_or(Path::new("."));
+    let m = migrate(&acf)?;
+    let def_path = dir.join(FILE_NAME);
+    let st_path = dir.join(STITCHES_FILE);
+    for p in std::iter::once(&def_path).chain(m.stitches.as_ref().map(|_| &st_path)) {
+        if p.exists() {
+            return Err(format!("{} already exists; not overwritten", p.display()));
+        }
+    }
+    if let Some(st) = &m.stitches {
+        if let Some(parent) = st_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&st_path, pw_core::edit::canonical(st))
+            .map_err(|e| format!("{}: {e}", st_path.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&m.definition).map_err(|e| e.to_string())?;
+    std::fs::write(&def_path, format!("{text}\n"))
+        .map_err(|e| format!("{}: {e}", def_path.display()))?;
+    Ok((
+        m.problems.is_empty(),
+        json!({
+            "from": acf, "definition": def_path,
+            "stitches": m.stitches.as_ref().map(|_| &st_path),
+            "violations": m.problems,
+            "next": format!("check the result with `patchwork check`, then delete {RETIRED_ACF_NAME}"),
+        }),
+    ))
+}
+
 /// What checking the Work Space found: its violations, the crate names each primary root
 /// provides (so a repository's check knows which of its dependencies are crossings between
 /// repositories, not externals), and a summary for the envelope.
@@ -748,9 +802,10 @@ struct WorkspaceCheck {
     summary: Value,
 }
 
-/// The Work Space definition (ADR 0018): `patchwork.workspace.acf` checked against the block
-/// model with the repository ACFs its links reach composed under their qualifiers (loaded only
-/// when named: mounts are lazy), what its loader could not place (`workspace.definition`), and
+/// The Work Space (ADR 0018 amendment 1): its view, built from `patchwork.workspace.json` and the
+/// Stitches ACF it names, checked against the block model with the repository ACFs its links
+/// reach composed under their qualifiers (loaded only when named: mounts are lazy), what its
+/// loader could not place or read (`workspace.definition`), and
 /// every dependency of one repository on a crate of another declared by one of its Stitches
 /// (`workspace.crossing-declared`; repositories mapped onto their own files by `paths`).
 fn check_workspace(
@@ -791,19 +846,21 @@ fn check_workspace(
         .iter()
         .map(|(q, _, m)| (q.clone(), m.crates.iter().map(|c| c.name.clone()).collect()))
         .collect();
-    let Some(def) = file
-        .as_deref()
-        .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")))
-    else {
+    if file.is_none() {
         let summary = json!({ "file": file, "roots": ws.roots.len() });
         return Ok(WorkspaceCheck {
             violations,
             provided,
             summary,
         });
-    };
-    let acf: ConceptFile = load_acf(def)?;
-    // Lazy: only the mounts the Work Space ACF names are composed for its own rules.
+    }
+    let (acf, unread) = ws.view();
+    violations.extend(unread.into_iter().map(|p| Diagnostic {
+        rule: "workspace.definition",
+        subject: subject.clone(),
+        message: p,
+    }));
+    // Lazy: only the mounts the view names (its Stitches' qualifiers) are composed.
     let all: BTreeMap<String, ConceptFile> = repos
         .iter()
         .map(|(q, a, _)| (q.clone(), a.clone()))
@@ -836,7 +893,7 @@ fn check_workspace(
     let crossings = pw_isolate::code::repo_crossings(&inputs, &acf.compose(&all), reg);
     violations.extend(pw_isolate::code::repo_crossing_diagnostics(&crossings));
     let summary = json!({
-        "file": file, "roots": ws.roots.len(),
+        "file": file, "stitches": ws.stitches, "roots": ws.roots.len(),
         "mounts": named.keys().collect::<Vec<_>>(),
         "repoCrossings": crossings,
     });
@@ -1024,6 +1081,10 @@ fn run(
             "acf" => Ok((true, json!(schemars::schema_for!(ConceptFile)))),
             "plugin-manifest" => Ok((true, json!(schemars::schema_for!(Manifest)))),
             "render-profile" => Ok((true, json!(schemars::schema_for!(RenderProfile)))),
+            "workspace" => Ok((
+                true,
+                json!(schemars::schema_for!(pw_store::workspace::Definition)),
+            )),
             other => Err(format!("unknown schema `{other}` (expected {SCHEMAS})")),
         },
         Command::Plugins {
@@ -1333,7 +1394,8 @@ fn run(
                 None => Ok((true, json!({ "runs": pw_run::list(&dir) }))),
             }
         }
-        Command::Workspace => {
+        Command::Workspace { migrate: true } => migrate_workspace(ws_arg),
+        Command::Workspace { migrate: false } => {
             let ws = workspace(ws_arg)?;
             let ok = ws.problems.is_empty();
             let data = json!({

@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 
 pub mod admission;
 pub mod builtin;
+pub mod console;
 pub mod make;
 pub mod native;
 

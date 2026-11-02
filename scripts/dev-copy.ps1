@@ -1,9 +1,9 @@
 # PatchWork building itself: configure an installed build of PatchWork (New, or Base after a
 # promote) as a test copy. The `patchwork` repository's `install` step runs this after Rebuild
-# installs New (patchwork.workspace.acf); promote.ps1 runs it on Base. It works through the
+# installs New (patchwork.workspace.json); promote.ps1 runs it on Base. It works through the
 # copy's own CLI, so only the copy's data folder changes, never the user's.
 #
-#   dev-copy.ps1 -Copy <installed folder> [-Workspace <patchwork.workspace.acf>]
+#   dev-copy.ps1 -Copy <installed folder> [-Workspace <patchwork.workspace.json>]
 param(
     [Parameter(Mandatory = $true)][string]$Copy,
     [string]$Workspace = ''
@@ -14,10 +14,12 @@ if (-not (Test-Path $cli)) { throw "$cli is missing: this is not an installed Pa
 $plugins = Join-Path $Copy 'plugins'
 
 # Its own plugins, never the repositories' freshly built ones; the Work Space it opens is kept
-# once set (it is the user's choice), named here only for a new copy.
+# once set (it is the user's choice), named here only for a new copy, or when the copy still
+# names the retired patchwork.workspace.acf (ADR 0018 amendment 1).
 $prefs = (& $cli call patchwork:preferences | ConvertFrom-Json).data.result
 $set = @('--arg', "pluginDirs=$plugins")
-if (-not $prefs.workspace -and $Workspace) { $set += @('--arg', "workspace=$Workspace") }
+$retired = $prefs.workspace -and ((Split-Path -Leaf $prefs.workspace) -eq 'patchwork.workspace.acf')
+if ($Workspace -and (-not $prefs.workspace -or $retired)) { $set += @('--arg', "workspace=$Workspace") }
 & $cli call patchwork:preferences @set | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "setting the copy's preferences failed ($LASTEXITCODE)" }
 

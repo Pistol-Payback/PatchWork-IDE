@@ -1,7 +1,8 @@
 # Design (accepted direction): clone, merge, build and launch
 
 - **Status:** accepted direction ([ADR 0018](../decisions/0018-clone-merge-build-launch.md));
-  **W1a built** (`patchwork.workspace.acf`, `core.repo` / `core.group` / `core.acf`), **W1b
+  **W1a built** (`core.repo` / `core.group` / `core.acf`; the definition as an ACF, replaced by
+  `patchwork.workspace.json` in amendment 1, §3), **W1b
   built** (each repository's ACF maps onto its own files; `PatchWork-Plugins/architecture/plugins.acf`),
   **W1c built** (qualified references into mounted ACFs, the Work Space's six Stitches between
   repositories, `workspace.crossing-declared`, Lean `Mount.lean`), **W1d built** (the block-graph
@@ -63,75 +64,128 @@ v1 shells out to the `jj` CLI with bounded output and timeouts; a `jj-lib` bindi
 optimisation, not a dependency. A root without JJ is offered `jj git init --colocate` (the user
 confirms; Git keeps working beside it).
 
-## 3. The Work Space as an ACF (agreed 2026-11-01)
+## 3. The Work Space definition (amended 2026-11-01: a config file, viewed as an ACF)
 
-`patchwork.workspace.acf` next to the Work Space. Its types are **built in** (`core.*`, in
-`pw-core`), because the Work Space loads before any plugin folder is found. Everything in it is
-a block, and any block can be placed in a group.
+> **Amendment (accepted 2026-11-01).** W1a made the definition an ACF
+> (`patchwork.workspace.acf`). It goes back to a plain, versioned config file, as in Nif Kit
+> (Work Spaces are profiles in `<data>/profiles/profiles.json`). Reasons: ACF files are for
+> visuals and code mapping, not settings; ADR 0019 makes ACF a binary encoding with JSON only
+> as import/export, so a definition kept as ACF stops being hand-editable text; and a config
+> file is validated by a schema of its own instead of a block model plus a structural reader.
+> The ACF *view* of the Work Space stays: it is built from the config in memory.
 
-| Type | What it is | Fields | Links |
-|---|---|---|---|
-| `core.workspace` | The Work Space | `summary` | `roots` → `core.root` (owns them); `groups` → `core.group` |
-| `core.root` | A folder in the Work Space | `path` (relative to the Work Space file, or absolute), `role` (`primary` / `reference`), `exclude`, `summary` | `architecture` → `core.acf` (its own ACFs) |
-| `core.repo` | A repository: *is a* root (`extends: core.root`) with history | + `vcs` (`jj` / `git` / `none`), `remote` | as a root; later its build targets and settings (§6) |
-| `core.group` | Placement only, for any block type | `summary` | `includes` → any block (repos, roots, `core.acf`, other groups) |
-| `core.acf` | A reference to another ACF, **loaded lazily** | `path`, `format` (`acf`, or `reference-manifest` for `references/manifest.json`), `summary` | — |
+### 3.1 The file
+
+`patchwork.workspace.json` next to the Work Space: JSON, UTF-8, LF, hand-editable,
+`workspaceVersion: 1` (the loader's existing grouped form; the new fields are optional and
+additive, and an older PatchWork refuses them as unknown fields rather than misreading them).
+It is read before any plugin is found, so it is plain serde, never block data.
 
 ```json
 {
-  "schemaVersion": 1,
-  "roots": ["ws"],
-  "blocks": [
-    {"id": "ws", "type": "core.workspace", "name": "PatchWork",
-     "links": {"roots": ["patchwork", "plugins"], "groups": ["grp.patchwork", "grp.plugins", "grp.references"]}},
-    {"id": "grp.patchwork", "type": "core.group", "name": "Patchwork", "links": {"includes": ["patchwork"]}},
-    {"id": "grp.plugins", "type": "core.group", "name": "Plugins", "links": {"includes": ["plugins"]}},
-    {"id": "grp.references", "type": "core.group", "name": "References", "links": {"includes": ["refs"]}},
-    {"id": "patchwork", "type": "core.repo", "name": "PatchWork",
-     "fields": {"path": ".", "role": "primary", "vcs": "git", "exclude": ["references", "target", "node_modules", "tests/fixtures"]},
-     "links": {"architecture": ["patchwork.arch"]}},
-    {"id": "patchwork.arch", "type": "core.acf", "name": "PatchWork architecture", "fields": {"path": "architecture/patchwork.acf"}},
-    {"id": "plugins", "type": "core.repo", "name": "PatchWork Plugins",
-     "fields": {"path": "../PatchWork-Plugins", "role": "primary", "vcs": "git"}},
-    {"id": "refs", "type": "core.acf", "name": "Reference library",
-     "fields": {"path": "references/manifest.json", "format": "reference-manifest"}}
+  "workspaceVersion": 1,
+  "name": "PatchWork",
+  "description": "PatchWork, its default plugins and the reference library it is built from.",
+  "tests": "../PatchWork-Test",
+  "stitches": "architecture/workspace.acf",
+  "groups": [
+    { "name": "Patchwork", "description": "The PatchWork repository: crates, apps, proofs, docs.",
+      "roots": [{ "id": "patchwork", "name": "PatchWork", "path": ".", "role": "primary",
+                  "vcs": "git", "exclude": ["references", "target", "node_modules", "tests/fixtures", ".claude"],
+                  "architecture": ["architecture/patchwork.acf"],
+                  "build": { "steps": [], "outputs": [], "run": {}, "keep": ["data"], "install": [] } }] },
+    { "name": "Plugins", "roots": [{ "id": "plugins", "name": "PatchWork Plugins", "path": "../PatchWork-Plugins",
+                                     "role": "primary", "vcs": "git", "architecture": ["architecture/plugins.acf"],
+                                     "build": {} }] },
+    { "name": "References", "description": "Read-only reference material.",
+      "referenceManifest": { "path": "references/manifest.json", "clones": "references" } }
   ]
 }
 ```
 
-- **Ids.** A root's block id is its root id (`patchwork`, `plugins`), so search hits, code
-  membership and the CLI keep the ids they use today. Blocks of a mounted ACF are named with the
-  mount's repo: `patchwork/sys.host` (W1c).
-- **Ownership and placement.** The Work Space owns its roots; groups only place (ADR 0014:
-  placement is for humans, ownership is what tools read). A repo may be in several groups.
-- **Lazy loading.** A `core.acf` is read only when it is entered, or when a check needs it, and
-  every load is bounded and reports truncation. The reference library stays
-  `references/manifest.json` (clone scripts and `lock.json` keep working): a `core.acf` with
-  `format: "reference-manifest"` expands to one reference root per entry when opened.
-- **External.** In `architecture/patchwork.acf`, `sys.external` is a System (kind `external`)
-  that claims crates. In the Work Space it can later become an **External** group of repo blocks,
-  one per outside source; that waits until after W1d because it touches the external-crossing
-  rules.
-- **Cross-repo Stitches** (W1c) are declared in `patchwork.workspace.acf` between qualified ids;
-  `workspace.crossing-declared` flags a Cargo path dependency between repos without one.
-- **Build from the selection** (B1/B2): the generic render plugin draws the Work Space; select
-  repos, right-click, **Build** or **Build and Run** (when a target is runnable). Functions
-  declare the block types they apply to (`appliesTo: ["core.repo"]`), and any render plugin's
-  context menu lists the functions that apply to the selection, so nothing is hard-coded and
-  plugins can add their own actions. Per-repo build settings (scripts before or after a build,
-  environment, which target to run) are fields on the repo block, run only when the user builds.
-  **Built (first cut):** a `FunctionDecl` carries `actions` (label, `appliesTo` block types,
-  fixed args, and the `selection` parameter that receives the selected keys);
-  `Host::actions_for(type)` lists them and the desktop's context menu shows them on any node.
-  Clicking one runs `patchwork call <fn>` in the background from the Work Space folder, shown
-  as activity, its output streaming into the console. The built-in actions on `core.repo` are
-  Rebuild, Rebuild and Launch, and Launch, driven only by each repository's `build` recipe
-  (`steps`, `outputs`, `run`, `keep`, `install`;
-  [workspace-store](../contracts/workspace-store.md#work-space-definition-built)). PatchWork
+| Key | Meaning |
+|---|---|
+| `workspaceVersion` | `1`; any other value is refused. |
+| `name`, `description` | Shown in the title bar, Settings and the view's `core.workspace` block. |
+| `tests` | The test root (B1/L1): `builds/`, `New/`, `Base/`. Relative to the file, or absolute. |
+| `stitches` | Optional: the ACF holding the Stitches between repositories (§3.2). Relative to the file. |
+| `groups[]` | In Explorer order: `name` (any, unique), `description`, `roots[]`, `referenceManifest`. A group is placement only. |
+| `roots[]` | `id` (unique, the qualifier for mounted ACFs), `name`, `path` (relative to the file, or absolute), `role` (`primary` / `reference`), `description`, `exclude` (root-relative folders), `architecture` (the root's own ACFs, root-relative). A root with `vcs` (`jj` / `git` / `none`) is a **repository**: also `remote` and `build` (the recipe of [workspace-store](../contracts/workspace-store.md#work-space-definition-built), unchanged). |
+| `referenceManifest` | `path` (e.g. `references/manifest.json`) and `clones` (`PW_REFERENCES_DIR` overrides): one reference root per entry, expanded lazily as today. |
+
+The ungrouped older form (top-level `roots` / `referenceManifest`) keeps loading. Unknown keys
+are refused (`deny_unknown_fields`). **Bounds:** the file is at most 1 MiB; at most 256 groups,
+4096 declared roots and 64 `architecture` entries per root; every violation is a
+`workspace.definition` problem, never a silent truncation. A JSON Schema is published as
+`schemas/workspace.schema.json` (`patchwork schema workspace`).
+
+### 3.2 Where the cross-repository Stitches go
+
+Into **an ordinary ACF that the config names** (`stitches`), `architecture/workspace.acf` for
+PatchWork. Its root is a `core.workspace` block that links only `stitches`; the Stitch blocks
+are the architecture plugin's `architecture.stitch`, between ids qualified by root
+(`plugins/sys.acf` ↔ `patchwork/sys.workspace`), exactly the blocks W1c put in the Work Space
+ACF. It is edited with `patchwork acf set` / `acf remove` (and later in binary, like any ACF),
+validated against the mounts its qualifiers name (`acf.mount-known`, Lean `Mount.lean`
+unchanged), and `workspace.crossing-declared` reads its Stitches.
+
+*Considered and not chosen:* each repository's own ACF declaring the Stitches it depends on
+(`plugins.acf` holding `plugins/… → patchwork/…`). It would spread one Work Space-level fact
+across repositories, make a repository's ACF depend on how a particular Work Space names its
+siblings (the qualifier is a Work Space root id), and change the mount rule so an ACF can
+reach a sibling of the root that holds it. It can come later as a second source of Stitches.
+
+### 3.3 The Work Space view, synthesized
+
+`Workspace::view()` (pw-store) builds the ACF the `workspace` render profile and
+`patchwork check` read, in memory, with the built-in **view types** (`core.workspace`,
+`core.group`, `core.root`, `core.repo`, `core.acf`; they stay in `core-blocks.json`, with the
+same permanent numbers):
+
+| From the config | Block in the view |
+|---|---|
+| the Work Space | `core.workspace` with the Stitches file's root id (else `ws`): `summary`, `tests`; `roots` → each declared root; `groups` → each group; `stitches` → the Stitches file's |
+| a group | `core.group` `grp.<slug of name>` (unique; `grp.patchwork`): `summary`; `includes` → its roots and its manifest |
+| a root | `core.repo` when it has `vcs`, else `core.root`, id = root id: `path`, `role`, `exclude`, `summary`, `vcs`, `remote`, `build`; `architecture` → its ACFs |
+| an `architecture` entry | `core.acf` `<root>.architecture` (`.2`, `.3`, … for more): `path` |
+| a `referenceManifest` | `core.acf` `<group slug>.references`, `format: reference-manifest`, `path`, `clones` |
+| the Stitches file | its blocks as written |
+
+Roots expanded from a reference manifest are not blocks (they load when the manifest is
+entered, as in W1d). The view is **read-only**: opening `patchwork.workspace.json` in the
+render window shows it (Open with → Text edits the file itself), and edits in the view are
+refused with a pointer to the file (or, for a Stitch, to the Stitches ACF). Node ids are the
+ones W1 used, so search hits, the `core.repo` actions (Rebuild, Launch) and the profile keep
+working unchanged.
+
+### 3.4 Migration
+
+- PatchWork's own Work Space is converted in the same change: `patchwork.workspace.json` and
+  `architecture/workspace.acf` (the seven Stitches) replace `patchwork.workspace.acf`.
+- `patchwork workspace --migrate [--workspace <dir|file>]` converts any other one: it reads a
+  `patchwork.workspace.acf` with the W1a reader and writes the two files, refusing to overwrite
+  either.
+- Until then the loader still reads a `patchwork.workspace.acf` when a folder has no
+  `patchwork.workspace.json`, and reports `workspace.definition`: *retired form; run
+  `patchwork workspace --migrate`*. The fallback and the W1a reader are removed one release
+  later (roadmap).
+- A saved preference or `-Workspace` argument naming a missing `patchwork.workspace.acf` opens
+  the definition in that folder, so test copies installed before the change keep opening.
+
+### 3.5 What else stays
+
+- **Ownership and placement.** The Work Space owns its roots; groups only place (ADR 0014).
+- **Lazy loading.** A root's ACFs and the reference manifest are read only when entered or
+  when a check needs them; every load is bounded and reports truncation.
+- **External.** `sys.external` stays a System in `architecture/patchwork.acf`; an External
+  group of repositories waits, as before.
+- **Build from the selection** (B1/B2): unchanged. Functions declare `appliesTo: ["core.repo"]`;
+  the context menu on a `core.repo` node of the view lists Rebuild, Rebuild and Launch, and
+  Launch, driven by the root's `build` recipe
+  ([workspace-store](../contracts/workspace-store.md#work-space-definition-built)). PatchWork
   building itself adds nothing to the product: its recipe's `install` step and the
   `scripts/promote.*` New → Base copy are its own development tooling. Not yet: actions across
   the native plugin ABI, a Run per build, stopping a launched program, and pack-derived targets.
-- `patchwork.workspace.json` keeps loading when no `.acf` is present (an older form).
 
 ## 4. Clone
 
@@ -179,7 +233,7 @@ a block, and any block can be placed in a group.
   `manifestDigest` is the SHA-256 of the `[path, sha256, byteLength]` triples of the origin
   bytes in Modfolio's `snapshot-json-v1` canonical encoding, so a later Modfolio host can verify
   the base without PatchWork.
-- The new root joins the Work Space ACF with `clonedFrom` pointing at the origin root.
+- The new root joins `patchwork.workspace.json` with `clonedFrom` pointing at the origin root.
 - The first change of the clone is committed with a description naming the origin change id.
 - **Prove:** an E1 build and the selection's tests run as a Run on the clone. The clone shows as
   *unproven* until that Run passes.
@@ -297,7 +351,7 @@ never allows (`patchwork plugins allow` stays a user command).
 
 | Phase | Delivers | Exit criteria |
 |---|---|---|
-| **W1a Types and loader** ✅ | `core.repo`, `core.group`, `core.acf`; `core.file` hash → `sha256` + `byteLength`; `pw-store` loads `patchwork.workspace.acf` (the JSON still loads) | The Explorer, plugin discovery and reference roots behave exactly as before, from the ACF |
+| **W1a Types and loader** ✅ | `core.repo`, `core.group`, `core.acf`; `core.file` hash → `sha256` + `byteLength`; `pw-store` loads `patchwork.workspace.acf` (the JSON still loads; amendment 1 makes the JSON the definition and the ACF a view) | The Explorer, plugin discovery and reference roots behave exactly as before, from the ACF |
 | **W1b Plugins repo architecture** ✅ | `PatchWork-Plugins/architecture/plugins.acf`: one System per plugin, the native crates as their code | `patchwork check` passes on each repo against its own files |
 | **W1c Lazy mounts, cross-repo Stitches** ✅ | qualified cross-ACF references (block-model rule: contract, Rust, Lean); bounded lazy loading; `workspace.crossing-declared` | Removing the plugins → PatchWork Stitch makes `check` fail |
 | **W1d The Work Space in the render window** ✅ | Work Space profile; repos clickable at the top level; enter a repo → its Systems; enter References → loads lazily | Click from the Work Space into PatchWork's Systems and back |

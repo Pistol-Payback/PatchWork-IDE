@@ -2,7 +2,7 @@
 //! folders, installing the latest, and starting it. Nothing here knows what is being built:
 //! each repository's `build` recipe says how (`steps`, `outputs`), what to run (`run`), what an
 //! install keeps (`keep`) and what to do once installed (`install`). PatchWork building itself
-//! is one such recipe (`patchwork.workspace.acf`, and `scripts/dev-copy.*` for its install step).
+//! is one such recipe (`patchwork.workspace.json`, and `scripts/dev-copy.*` for its install step).
 //!
 //! Under the output root (`tests` on the Work Space):
 //! - `builds/<version>/`: each Rebuild, complete (unchanged parts carried over from the
@@ -37,7 +37,7 @@ pub struct Layout {
 
 pub fn layout(ws: &Workspace) -> Result<Layout, String> {
     let root = ws.tests.clone().ok_or(
-        "the Work Space has no test root: set `tests` on its `core.workspace` block (patchwork.workspace.acf)",
+        "the Work Space has no test root: set `tests` in its definition (patchwork.workspace.json)",
     )?;
     let root = normalize(&root);
     Ok(Layout {

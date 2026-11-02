@@ -20,7 +20,7 @@ export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
-step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/patchwork.acf patchwork.workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
+step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/patchwork.acf architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
 # Every plugin loads; the only reports allowed are about native code, which never runs here.
 step "patchwork plugins"
 { cargo run -q --locked -p patchwork-cli -- plugins --plugins examples/plugins || true; } | python3 -I -c '

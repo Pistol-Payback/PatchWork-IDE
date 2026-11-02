@@ -27,6 +27,11 @@ pub enum Level {
 }
 
 impl Level {
+    /// Its name: the page's class and the console record's `level`.
+    pub fn name(self) -> &'static str {
+        self.class()
+    }
+
     fn class(self) -> &'static str {
         match self {
             Level::Command => "command",

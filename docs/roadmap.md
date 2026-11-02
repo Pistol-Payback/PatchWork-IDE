@@ -99,16 +99,19 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - [Console and process logs](contracts/console.md) (planned contract): every process run through
   PatchWork (builds, scripts, dev servers) recorded under `.patchwork/console/` with redaction and
   bounds, and readable, followable and controllable through registered functions
-  (`console:list/read/follow/run/input/stop`). K1 logs on disk, K2 control, K3 interactive
-  terminal, K4 attribution.
+  (`console:list/read/follow/run/input/stop`). ✅ K1 logs on disk and the read functions; K2
+  control, K3 interactive terminal, K4 attribution.
 
 - [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
   provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,
   stale evidence), never rebase; multi-root builds and launch as Runs. History is Jujutsu now and
   Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1a–W1d
-  ✅ (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts,
-  Stitches between repositories, the Work Space in the render window), V1,
+  ✅ (repos, groups, lazily loaded ACF mounts, Stitches between repositories, the Work Space in
+  the render window; amendment 1 ✅: the definition is the config file
+  `patchwork.workspace.json`, the Stitches an ACF it names, the Work Space ACF a view built from
+  it; the retired `patchwork.workspace.acf` still loads, reported, and its reader is removed one
+  release later), V1,
   C1–C2, M1–M2, B1–B2, L1, R1. B1/B2/L1 first cut ✅: right-click Rebuild / Launch on repositories by
   their `build` recipes, versioned builds installed as New (PatchWork's own New/Base iteration
   is scripts, not product); known gaps: context-menu
@@ -157,8 +160,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 - Permanent numbers and allocation ledgers (ADR 0019, E0) have no Lean model; the rules are
   checked by `pw_core::ledger` and its tests. The binary encoding itself (E1) is a contract only.
-- `workspace.definition` (ADR 0018, W1a) has no Lean model: the Work Space ACF loader is
-  checked by Rust tests and `patchwork check` only. `workspace.crossing-declared` (W1c) works at
+- `workspace.definition` (ADR 0018 amendment 1) has no Lean model: the config loader, its bounds
+  and the synthesized view are checked by Rust tests and `patchwork check` only (the mount rule
+  the view's Stitches use is `Mount.lean`, unchanged). `workspace.crossing-declared` (W1c) works at
   crate level from Cargo manifests; which items cross is not checked across repositories (a
   cross-repository Stitch's Endpoints are not matched against the caller's calls, unlike
   `endpoint.symbol-called` inside one repository).

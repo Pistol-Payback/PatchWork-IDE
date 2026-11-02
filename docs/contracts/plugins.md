@@ -110,7 +110,9 @@ checked at every call; `patchwork functions` lists them and `patchwork call` run
 type; a render profile naming one this host has not registered is left out
 (`renderer.plugin-known`, `Host::load_plugins`).
 
-**Built in** is only PatchWork's own plugin, `patchwork`: the text viewer `text@1` and
+**Built in** are PatchWork's own plugins: `console` (`console:list`, `console:read`,
+`console:follow`: the record of processes PatchWork ran, [console](console.md)) and `patchwork`:
+the text viewer `text@1` and
 `patchwork:validate`, `patchwork:block`, `patchwork:block_types`, `patchwork:search`,
 `patchwork:render_profiles`. **Everything else is plugins' own code** (ADR 0017 phase 3b): the
 PatchWork-Plugins repository's `acf` plugin (`acf/native`: `block-graph@1`, `knowledge-graph@1`

@@ -230,6 +230,9 @@ pub struct Job {
     stdout: String,
     /// Show stdout in the console too (a typed command), not only its outcome.
     echo: bool,
+    /// Its record on disk, which the CLI and agents read (`console:read`; contract
+    /// `console.md`), when the Work Space has a folder to keep it in.
+    record: Option<pw_store::console::Recorder>,
 }
 
 /// Stdout a job keeps for its envelope.
@@ -277,7 +280,7 @@ pub struct Session {
     pub explorer_selected: Option<PathBuf>,
     /// Transient status-bar message (not an error).
     pub notice: Option<String>,
-    /// The documents opened from a node of another (a Work Space ACF's `core.acf` reference,
+    /// The documents opened from a node of another (a `core.acf` reference in the Work Space view,
     /// ADR 0018), newest last: Back at the top of the current one returns to the last.
     pub doc_back: Vec<PathBuf>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
@@ -1100,12 +1103,19 @@ impl Session {
         view: Option<&str>,
         strict: bool,
     ) -> Result<Patch, String> {
-        // Either encoding (ADR 0019's dual reader, until the cutover).
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf: ConceptFile =
-            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        // A Work Space definition shows as its view (ADR 0018 amendment 1).
+        let (acf, unread) = pw_store::workspace::read_document(path)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        problems.extend(unread.into_iter().map(|message| Diagnostic {
+            rule: "workspace.definition",
+            subject: name.clone(),
+            message,
+        }));
         self.membership = self.code_membership(&acf);
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
@@ -1400,8 +1410,8 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_core::encoding::read_acf(&bytes) {
-            Ok(acf) => {
+        match pw_store::workspace::read_document(&path) {
+            Ok((acf, _)) => {
                 self.adopt(acf);
                 self.last_error = None;
                 self.notice = Some(format!("Reloaded {name}"));
@@ -1728,6 +1738,9 @@ impl Session {
         use pw_isolate::session::{policy_blocks, session_block};
         let selects = self.run_scope();
         let d = self.doc.as_ref().ok_or("no ACF is open")?;
+        if pw_store::workspace::is_definition(&d.path) {
+            return Err("the Work Space view is read-only: edit patchwork.workspace.json, or the Stitches ACF it names".into());
+        }
         if selects.is_empty() {
             return Err("select one or more Systems to save a session".into());
         }
@@ -2986,7 +2999,27 @@ impl Session {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             c.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = c.spawn().map_err(|e| format!("{label}: {e}"))?;
+        // Recorded before it starts (`console.recorded`); a start that fails is recorded too.
+        let shown = match &run {
+            Run::Cli(args) => format!("patchwork {}", args.join(" ")),
+            Run::Shell(line) => line.clone(),
+        };
+        let mut record = pw_store::console::dir_for(&self.ws)
+            .and_then(|root| pw_store::console::Recorder::start(&root, label, &shown, &dir).ok());
+        let mut child = match c.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let e = format!("{label}: {e}");
+                if let Some(r) = record.as_mut() {
+                    r.line(true, "error", &e);
+                    r.finish("failed", None);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(r) = record.as_mut() {
+            r.set_pid(child.id());
+        }
         let (tx, lines) = std::sync::mpsc::channel();
         let readers: [(bool, Option<Box<dyn std::io::Read + Send>>); 2] = [
             (true, child.stdout.take().map(|o| Box::new(o) as _)),
@@ -3020,6 +3053,7 @@ impl Session {
             ended: false,
             stdout: String::new(),
             echo,
+            record,
         });
         Ok(())
     }
@@ -3034,6 +3068,9 @@ impl Session {
             loop {
                 match j.lines.try_recv() {
                     Ok((true, line)) => {
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(false, Level::Output.name(), &line);
+                        }
                         if j.stdout.len() + line.len() < MAX_JOB_STDOUT {
                             j.stdout.push_str(&line);
                             j.stdout.push('\n');
@@ -3043,7 +3080,11 @@ impl Session {
                         }
                     }
                     Ok((false, line)) => {
-                        self.console.push(Level::of_output(&line), &j.label, &line)
+                        let level = Level::of_output(&line);
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(true, level.name(), &line);
+                        }
+                        self.console.push(level, &j.label, &line)
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -3060,7 +3101,7 @@ impl Session {
         }
         let finished = !done.is_empty();
         for (i, status) in done.into_iter().rev() {
-            let j = self.jobs.remove(i);
+            let mut j = self.jobs.remove(i);
             self.work.remove(&j.key);
             let envelope: Option<serde_json::Value> = serde_json::from_str(j.stdout.trim()).ok();
             let message = envelope
@@ -3073,6 +3114,13 @@ impl Session {
                 (false, None) => (Level::Error, format!("{} failed ({status})", j.label)),
             };
             self.console.push(level, &j.label, &line);
+            if let Some(r) = j.record.as_mut() {
+                r.line(false, level.name(), &line);
+                r.finish(
+                    if status.success() { "exited" } else { "failed" },
+                    status.code(),
+                );
+            }
             self.notice = Some(line.clone());
             self.logged_notice = Some(line);
         }
@@ -3223,12 +3271,12 @@ impl Session {
         format!(
             r#"<div class="page"><h2>Settings</h2>
 <h3>Work Space · {name}</h3><p>Definition: {current}</p>
-<p><button class="btn" {open}>Open Work Space…</button> a <code>patchwork.workspace.acf</code> (opens in a new window, like a solution in an IDE)</p>
+<p><button class="btn" {open}>Open Work Space…</button> a <code>patchwork.workspace.json</code> (opens in a new window, like a solution in an IDE)</p>
 {recent_block}<h4>Roots</h4><ul>{roots}</ul>
 <h3>Plugin folders</h3><p>Loaded: {source}.</p><ul>{loaded}</ul>
 <h4>Load these instead of discovering</h4><ul>{chosen}</ul>
 <p><button class="btn" {add}>Add folder…</button> <button class="btn" {discover}>Use discovery</button></p>{pending}
-<div class="panel-notice">Saved in {data}. Repositories, groups and build recipes are edited in the Work Space ACF.</div></div>"#,
+<div class="panel-notice">Saved in {data}. Repositories, groups and build recipes are edited in the Work Space definition, <code>patchwork.workspace.json</code>.</div></div>"#,
             name = esc(&self.ws.name),
             open = cmd("open_workspace_dialog", json!({})),
             recent_block = if recent.is_empty() {
@@ -3409,6 +3457,21 @@ impl Session {
     /// Open a file from the Explorer or Concepts: ACF files render; anything else opens in a
     /// code tab (Nif Kit's shared text editor).
     pub fn open_path(&mut self, path: &Path) -> Patch {
+        // The Work Space definition opens as its view (ADR 0018 amendment 1) unless a default
+        // view is set for it (Open with → Text edits the file itself).
+        if pw_store::workspace::is_definition(path)
+            && pw_store::prefs::load().default_view(path).is_none()
+        {
+            self.explorer_selected = None;
+            self.notice = None;
+            return match self.open_in(path, None, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.last_error = Some(e);
+                    self.patch_selection()
+                }
+            };
+        }
         // The best view registered for the file's type: one drawing through render profiles
         // (ACFs) opens in the render window — as plain text when no profile admits it — and
         // anything else in the text viewer (ADR 0017).
@@ -4826,6 +4889,15 @@ mod tests {
             out.contains("pw-console-ok") && out.contains("console finished"),
             "{out}"
         );
+        // Recorded on disk for the CLI and agents (`console:read`).
+        let root = pw_store::console::dir_for(&s.ws).unwrap();
+        let rec = pw_store::console::list(&root)
+            .into_iter()
+            .find(|r| r.line == "echo pw-console-ok")
+            .expect("recorded");
+        assert_eq!((rec.state.as_str(), rec.exit_code), ("exited", Some(0)));
+        let read = pw_store::console::read(&root, &rec.id, &Default::default()).unwrap();
+        assert_eq!(read.lines[0].text, "pw-console-ok");
         let p = s.console_run("clear");
         assert!(p["@console"].contains("No output."));
         assert!(s.console.is_empty() && s.poll_jobs().is_none());
@@ -4859,11 +4931,16 @@ mod tests {
     fn the_workspace_opens_as_groups_and_repositories_down_to_their_acfs_and_back() {
         let mut s = session();
         let root = s.roots[0].clone();
-        let ws = root.join("patchwork.workspace.acf");
-        s.open(&ws).unwrap();
+        // The config file opens as its view, built in memory (ADR 0018 amendment 1).
+        let ws = root.join("patchwork.workspace.json");
+        let p = s.open_path(&ws);
+        assert!(s.last_error.is_none(), "{:?}", s.last_error);
+        drop(p);
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.profile, "acf:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
+        // Read-only: nothing is written into the config.
+        assert!(s.save_session().is_err_and(|e| e.contains("read-only")));
         // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
         // shows a level's `enter` targets.) A group shows its repository.
         s.set_focus(Some("grp.plugins".into()));
@@ -4893,12 +4970,13 @@ mod tests {
         }
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
-        let m = s.context_menu(&MenuTarget::File(ws.clone()));
+        let stitches = root.join("architecture/workspace.acf");
+        let m = s.context_menu(&MenuTarget::File(stitches.clone()));
         for want in ["Open with", "text@1", "Always open *.acf with"] {
             assert!(m.contains(want), "{want}: {m}");
         }
         assert_eq!(
-            s.view_for(&ws).map(|v| v.accepts),
+            s.view_for(&stitches).map(|v| v.accepts),
             Some(pw_host::Accepts::Profiles)
         );
         assert_eq!(

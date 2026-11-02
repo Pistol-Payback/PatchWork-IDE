@@ -97,3 +97,23 @@ Modfolio's Source system exists.
 - Version control semantics that Modfolio decides at its Source design gate (projected
   identities for partial views, hidden/public commits, tags, landing queues) are adopted from
   there, not invented here. PatchWork's clone is the local case of a Modfolio fork.
+
+## Amendment 1 (2026-11-01, accepted): the definition is a config file
+
+Decision 3 is narrowed. The Work Space is **defined** by `patchwork.workspace.json`, a plain,
+versioned, bounded config file (Nif Kit's profiles, the loader's existing grouped form plus
+`description`, `tests` and `stitches`), not by an ACF. ACF files are for visuals and code
+mapping, and ADR 0019 makes ACF binary with JSON only as import/export, so a definition kept as
+ACF would stop being hand-editable. What stays an ACF:
+
+- **The view.** The Work Space is still *shown and checked* as an ACF of the built-in `core.*`
+  view types (`core.workspace`, `core.group`, `core.root`, `core.repo`, `core.acf`), built from
+  the config in memory and read-only; node ids are unchanged.
+- **The Stitches between repositories** live in an ordinary ACF the config names
+  (`stitches`: `architecture/workspace.acf`), between ids qualified by root, so
+  `workspace.crossing-declared` and the mount rule (Lean `Mount.lean`) are unchanged.
+
+`patchwork.workspace.acf` becomes a retired form: still read when a folder has no
+`patchwork.workspace.json` (reported as `workspace.definition`), converted by
+`patchwork workspace --migrate`, and removed one release later. Design:
+[clone-merge-build §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf).

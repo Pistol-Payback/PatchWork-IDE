@@ -1,0 +1,107 @@
+{
+  "workspaceVersion": 1,
+  "name": "PatchWork",
+  "description": "PatchWork, its default plugins and the reference library it is built from (ADR 0018).",
+  "tests": "../PatchWork-Test",
+  "stitches": "architecture/workspace.acf",
+  "groups": [
+    {
+      "name": "Patchwork",
+      "description": "The PatchWork repository: crates, apps, proofs, docs.",
+      "roots": [
+        {
+          "id": "patchwork",
+          "name": "PatchWork",
+          "path": ".",
+          "role": "primary",
+          "description": "The PatchWork repository: crates, apps, proofs, docs.",
+          "exclude": ["references", "target", "node_modules", "tests/fixtures", ".claude"],
+          "vcs": "git",
+          "architecture": ["architecture/patchwork.acf"],
+          "build": {
+            "install": [
+              {
+                "run": ["sh", "scripts/dev-copy.sh", "{installed}", "{workspace}"],
+                "windows": [
+                  "powershell",
+                  "-NoProfile",
+                  "-ExecutionPolicy",
+                  "Bypass",
+                  "-File",
+                  "scripts/dev-copy.ps1",
+                  "-Copy",
+                  "{installed}",
+                  "-Workspace",
+                  "{workspace}"
+                ]
+              }
+            ],
+            "keep": ["data"],
+            "outputs": [
+              {
+                "from": "{target}/release/patchwork-desktop{exe}",
+                "to": "patchwork-desktop{exe}"
+              },
+              {"from": "{target}/release/patchwork{exe}", "to": "patchwork{exe}"}
+            ],
+            "run": {"args": ["{workspace}"], "program": "patchwork-desktop{exe}"},
+            "steps": [
+              {
+                "env": {"CARGO_TARGET_DIR": "{target}"},
+                "run": [
+                  "cargo",
+                  "build",
+                  "--release",
+                  "--locked",
+                  "-p",
+                  "patchwork-desktop",
+                  "-p",
+                  "patchwork-cli"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Plugins",
+      "description": "PatchWork's default plugins, a repository of their own (J:\\PatchWork-Plugins).",
+      "roots": [
+        {
+          "id": "plugins",
+          "name": "PatchWork Plugins",
+          "path": "../PatchWork-Plugins",
+          "role": "primary",
+          "description": "Default plugins: block-graph, architecture, code, distributed, evidence, flow, testing.",
+          "vcs": "git",
+          "architecture": ["architecture/plugins.acf"],
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ],
+            "steps": [
+              {
+                "env": {"PW_PLUGINS_TARGET": "{target}"},
+                "run": ["sh", "build.sh"],
+                "windows": [
+                  "powershell",
+                  "-NoProfile",
+                  "-ExecutionPolicy",
+                  "Bypass",
+                  "-File",
+                  "build.ps1"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "References",
+      "description": "Read-only reference material: researched projects (references/manifest.json).",
+      "referenceManifest": {"path": "references/manifest.json", "clones": "references"}
+    }
+  ]
+}

@@ -10,6 +10,7 @@
 //!
 //! The revisioned, content-addressed source store (Phase 1) builds on these.
 
+pub mod console;
 pub mod files;
 pub mod mount;
 pub mod prefs;
