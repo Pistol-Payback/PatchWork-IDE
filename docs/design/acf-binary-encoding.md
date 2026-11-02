@@ -55,9 +55,10 @@
    mounts, rejects cycles and reuse, migrates policy selectors through their parser, and never
    rewrites past evidence.
 7. **One ACF per repository; mounts only cross repositories (owner).** *(2026-11-02, owner:
-   a whole Work Space is also encapsulated in one ACF;
-   [patchscript-acf-runtime §14](patchscript-acf-runtime.md) proposes it as a composed file over
-   the repositories' ACFs, pending the owner's confirmation.)* Compact encoding makes
+   a whole Work Space is also encapsulated in one ACF, composed of the repositories' ACFs; any
+   ACF may compose others, composition nests, each file keeps its own plugins and renderer, and
+   reference conflicts between files are warnings:
+   [patchscript-acf-runtime §14](patchscript-acf-runtime.md).)* Compact encoding makes
    large ACFs practical, so a repository's architecture is one file (the derived code ACF is its
    own file). Mounts exist for repository boundaries: separate histories, ownership, clones and
    forks, read-only reference roots. They stay (built in W1c, proven in `Mount.lean`) on

@@ -799,7 +799,7 @@ the code base: a 3D view may suit one Work Space, a schema-like view a backend o
 **How it fits what is decided.** Each repository keeps its authored architecture ACF (ADR 0019
 decision 7: separate histories, ownership, clones, forks and read-only reference roots), and the
 Work Space definition stays a config file (ADR 0018 amendment 1). The **Work Space ACF** is one
-binary file that composes them (proposed shape; owner to confirm):
+binary file that composes them (owner, 2026-11-02: composed; see "ACFs composed of ACFs" below):
 
 - **Contents:** every primary and reference root's authored blocks (keys qualified by root), the
   Stitches between repositories (`architecture/workspace.acf`), each root's derived code facts at
@@ -839,12 +839,71 @@ reverse index, dense slot arrays, the shared base plus overlay, and budgets on F
 (a 200k-block graph) before cutover. Renderers draw what is in view (groups collapsed, externals
 collapsed), never the whole graph at once.
 
-**Open (owner):**
+### ACFs composed of ACFs (owner, 2026-11-02)
 
-1. Is the Work Space ACF the **composed, rebuildable** file above (each repository still authors
-   its own ACF), or should it be the **single authored file** for every repository in the Work
-   Space? The second makes one file the source of truth, but repositories then share one history
-   and one merge, a reference root can no longer stay read-only in its own repository, and a clone
-   of one System has to split that file.
-2. Where accepted AI groups live when they span repositories: the Work Space's Stitches ACF
-   (proposed), or the Work Space ACF itself (which would then hold authored data).
+**Direction (owner).** An ACF can be composed of many ACFs. That gives scope: one ACF can use
+different plugins, and a different renderer, than another. Clicking a reference opens the other
+ACF. This needs some orchestration between the files, and **reference conflicts are warnings**.
+
+**Composition generalizes mounts.** Mounts today (block-model "Mounted ACFs") let a file link to
+another file's blocks by qualifier (`patchwork/sys.host`), only across repositories, and "mounts
+do not nest". Composition lifts both limits:
+
+- **Any ACF may compose others**, inside a repository as well as across them, through `core.acf`
+  reference blocks (already a core type: `path`, loaded lazily). A composed ACF's blocks are
+  addressed by a qualifier path (`backend/db/orders.table`), so composition **nests**; the Work
+  Space ACF is the top of the tree (repositories, then whatever each repository composes).
+- **Each ACF keeps its own scope:** its own plugins (the packs its blocks use, recorded in its
+  plugin table), its own accept whitelist context, and its own default renderer (`defaultViews`
+  per file, or a per-file view choice). A backend schema ACF can use a database plugin and a schema
+  renderer while the architecture ACF above it uses `patchwork-architecture` and a 3D view.
+- **Navigation:** a `core.acf` block, or any link whose target is in another ACF, is a
+  reference. Clicking it opens that ACF in its own renderer (Back returns). A renderer may also
+  draw a composed ACF *inline*, collapsed or expanded, through the one traversal, when it knows
+  the other file's types; otherwise it draws the reference as a single node that opens the file.
+- **Authority stays per file.** Each ACF is authored, versioned and saved on its own (by the
+  repository that owns it); an edit is admitted through that file's session (edits route home);
+  a reference root's files are read-only. The Work Space ACF is the composed, rebuildable view
+  over them, kept under `.patchwork/`, never the source of truth for a repository's blocks.
+
+**Orchestration between files.** The IDE keeps composed files consistent:
+
+- **Sessions:** opening a composition mounts each file it reaches lazily, in its own session;
+  one writable file per invocation (§2) still holds, and a change in one file refreshes the views
+  that compose it.
+- **Keys and renames:** cross-file references use authored keys (ADR 0019 decision 5); a rekey
+  records an alias, so references from other files keep resolving and are reported for update.
+- **Deletes and moves:** deleting a block that other files reference is allowed in its own file;
+  the references become dangling and are reported (below).
+- **Plugins:** a composed file whose plugin is not loaded opens read-only with frozen records
+  (ADR 0019); references into it still navigate.
+
+**Reference conflicts are warnings.** Inside one file, the block model's rules stay errors. A
+problem with a reference **between files** is a **warning** on the referencing block, because
+the other file is edited, versioned and loaded independently:
+
+| Warning | When |
+|---|---|
+| `acf.reference-dangling` | the target key no longer exists in the referenced file |
+| `acf.reference-type` | the target exists but is not a type the link allows |
+| `acf.reference-unaccepted` | the interaction is not accepted (§13) by the files' plugins or the Work Space |
+| `acf.reference-unavailable` | the referenced file is missing, unreadable, or its plugin is not loaded |
+| `acf.reference-aliased` | the target was rekeyed; the reference resolves through an alias |
+
+A warning never blocks opening, editing or saving either file. It does affect what may be
+concluded across it: a result whose path crosses a warned reference reports incomplete coverage
+there (§2), and a check that authorizes a change (a merge preview, an Apply, a qualification)
+treats a warned reference on its path as unknown, not as absent.
+
+**Proofs.** `Mount.lean` proves that renaming keeps a graph well formed and that the union of
+well-formed graphs over disjoint Systems is well formed; nested composition is iterated union over
+disjoint qualifier paths, so the theorem extends by induction. Cross-file references are Stitches
+or links whose violations are now warnings, so the proof obligation becomes: every *error* rule
+holds within each file, and the composed graph's warnings are reported, never hidden.
+
+**Contracts this changes when accepted:** block-model ("Mounted ACFs": composition nests, any ACF
+may compose others, the warning table replacing `acf.mount-known` as an error), acf-encoding
+(qualifier paths in the mount table), plugins (per-file default views), ADR 0019 decision 7.
+
+**Open (owner):** where accepted AI groups live when they span files: the composing ACF (the one
+that references both, proposed), or the Work Space's Stitches ACF.
