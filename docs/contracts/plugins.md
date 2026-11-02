@@ -23,7 +23,8 @@ concept tree with their own.
     { "kind": "scripts", "id": "core",  "title": "Architecture scripts",
       "functions": ["scripts/lib.pws"],
       "actions": [{ "id": "undeclared-stitches", "title": "Undeclared stitches",
-                    "source": "scripts/undeclared-stitches.pws", "scope": "architecture.system" }] }
+                    "source": "scripts/undeclared-stitches.pws", "form": "scripts/undeclared-stitches.form.html",
+                    "scope": "block", "blockTypes": ["architecture.system"] }] }
   ]
 }
 ```
@@ -32,7 +33,7 @@ concept tree with their own.
 |---|---|---|
 | `blocks` | A block pack (see [block-model](block-model.md)) | ✅ loaded and validated |
 | `renderer` | A render profile for ACF files (see [renderer](renderer.md)) | ✅ validated; admission via `patchwork render-profiles` |
-| `scripts` | PatchScript functions and actions; `scope` is a block type | parsed; runs once `pw-script` exists |
+| `scripts` | PatchScript (`.pws`) actions and `Scope Function` functions ([patchscript](patchscript.md)): an action has `id` (1–64 lowercase letters, digits, `-`, `_`; its id is `<plugin>:<id>`), `title`, optional `description`, `source`, optional `form` (`*.form.html`), `scope` (`block`, `file` or `run`, matching its script's `Scope`) and `blockTypes` (`All` and/or block types: discovery tags, never authority) | ✅ read and validated (`pw_script::catalogue`): an action whose script does not validate, whose `scope` differs, or that tags an unknown type is reported and left out |
 
 Rules: `id` equals the folder name; component paths are relative and stay inside the plugin
 (`plugin.paths-contained`); files ≤ 64 KiB; ≤ 512 plugins per folder; `context` files are what
@@ -175,7 +176,7 @@ third-party delivery yet.
 | **Tool adapters** | A third-party tool run on an island, its invocation template and result parser (ZAP, cargo-test, cargo-fuzz, Lean, TLC, …) | `tool` component (data); custom parsers later as sandboxed WASM | Designed. Today: tests, structured fuzzing, ZAP and fault suites are built into `pw-run` | ADR 0005 §7, ADR 0008; [isolated-verification](../design/isolated-verification.md) | Test controllers, task providers |
 | **Evidence sources** | Imports external results (test reports, coverage, traces, scans) as evidence on Systems and Stitches | `evidenceSource` native adapter | Designed. Today: runs store their own evidence (`.patchwork/runs`) | ADR 0008; [evidence](evidence.md) | Test controllers, coverage providers |
 | **Stitch policy enforcers** | How pass / block / stub / fault / observe is enforced at a Stitch: E1 build (don't link), E2 in-process, E3 network proxy, E4 OS sandbox | Native adapter per mechanism (planned) | Partial: E1 build-time facades (Rust pack, ADR 0009) and in-process fault points (`pw-fault`) at `serve`'s Stitches; E3, E4 designed | ADR 0005 §5, ADR 0008 | Debug adapters (interposition) |
-| **PatchScript actions** | Nif Script–style functions and actions scoped to a block type; island layers in sessions | `scripts` component | Parsed; runs once `pw-script` exists | ADR 0002; [patchscript](patchscript.md) | Commands, context menus |
+| **PatchScript actions** | Nif Script–style actions (`block` / `file` / `run`) tagged with block types, and `Scope Function` functions; island layers in sessions | `scripts` component | ✅ validated, listed, configured and run (`pw-script`; the Scripts tab, `patchwork:script_run`) | ADR 0002; [patchscript](patchscript.md) | Commands, context menus, event handlers |
 | **Fuzz templates** | Structured-input layouts (fixed spans, holes, repeats, derived framing) attached to inbound Stitches | `blocks` component (types such as `fuzz.template`, `fuzz.hole`) | Engine built (`pw-fuzz`); template block types and attachment designed. Today: targets are Rust code in `pw-fuzz-targets` | ADR 0008; [verified-optimization](../design/verified-optimization.md) §5 | — |
 | **External System detectors** | Evidence tiers for code outside the Work Space: manifests, FFI and binary imports, dynamic loading, memory-level hooks | Part of language packs (`cut`) | Manifest tier for Cargo (from `cargo metadata` via the Rust pack, else manifest lines); other tiers designed | ADR 0007; [code identity and externals](../design/code-identity-and-externals.md) | — |
 | **Statistics kernels** | Parallel analytics over run data (Bend), each mirrored by a Rust implementation | Built-in kernels in `analysis/bend/` | Built-in only: `reach.bend`, `rollup.bend` | ADR 0001 (decision 6), ADR 0008 | — |

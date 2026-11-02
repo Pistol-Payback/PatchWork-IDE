@@ -22,6 +22,7 @@ pub mod builtin;
 pub mod console;
 pub mod make;
 pub mod native;
+pub mod scripts;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.

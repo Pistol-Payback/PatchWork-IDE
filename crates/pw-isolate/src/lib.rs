@@ -465,7 +465,11 @@ mod tests {
         );
         // PatchWork as a whole depends only on external Systems.
         let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];
-        assert_eq!(all.outbound.len(), 13);
+        assert_eq!(
+            all.outbound.len(),
+            14,
+            "PatchScript joined the Systems that use External"
+        );
         assert!(all.outbound.iter().all(|c| c.provider == "sys.external"));
     }
 }

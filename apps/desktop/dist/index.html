@@ -65,6 +65,23 @@
   </section>
 </main>
 
+<!-- The Scripts tab (Nif Kit's Batch workspace): kept, never rebuilt, so the shared editor and
+     the console can move into it (glue.js) while the tab is shown. -->
+<main class="scripts-main" id="scripts-main">
+  <section class="script-left">
+    <div class="script-browser" id="script-browser"></div>
+    <section class="script-console" aria-labelledby="script-console-title">
+      <div class="script-console-head"><h2 id="script-console-title">Program console</h2><button class="btn" data-cmd="console_run" data-args='{"line":"clear"}'>Clear output</button></div>
+      <div class="script-console-slot" id="script-console-slot"></div>
+    </section>
+  </section>
+  <section class="script-right">
+    <nav class="script-tabs" id="script-tabs" role="tablist" aria-label="Script"></nav>
+    <div class="script-form" id="script-form"></div>
+    <div class="script-source" id="script-source"></div>
+  </section>
+</main>
+
 <main class="tab-page" id="tab-page"></main>
 
 <footer class="status-bar"><span id="status"></span><span class="status-right">Desktop</span></footer>

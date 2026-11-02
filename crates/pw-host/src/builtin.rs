@@ -213,32 +213,299 @@ impl Plugin for Patchwork {
         r.function(
             write(
                 "patchwork:preferences",
-                "This PatchWork's preferences (its data folder, `pw_store::prefs`), changed when arguments are given: the Work Space it opens and the plugin folders it loads instead of discovering them (an empty list: discovery).",
+                "This PatchWork's preferences (its data folder, `pw_store::prefs`; the desktop's Settings tab), changed when arguments are given and checked before saving: the Work Space it opens, the plugin folders it loads instead of discovering them (an empty list: discovery), the load order, default views, and the General settings.",
                 vec![
                     Param::optional("workspace", ParamType::Text, "A Work Space definition or folder to open next time."),
+                    Param::optional("forget", ParamType::Text, "A Work Space to remove from the recent ones."),
                     Param::optional("pluginDirs", ParamType::List, "Plugin folders to load."),
+                    Param::optional("pluginOrder", ParamType::List, "The plugin load order, by id (later wins)."),
+                    Param::optional("defaultViews", ParamType::List, "`*.ext=view` entries to set; `*.ext=` clears one."),
+                    Param::optional("density", ParamType::Text, "`compact` or `comfortable`."),
+                    Param::optional("showDiagnostics", ParamType::Bool, "Show the header's Warnings summary."),
+                    Param::optional("autosaveMinutes", ParamType::Int, "Back up unsaved code tabs every 1 to 1440 minutes; 0 turns it off."),
                 ],
-                "{ file, workspace, recent, pluginDirs }",
+                "{ file, version, workspace, recent, pluginDirs, pluginOrder, defaultViews, density, showDiagnostics, autosaveMinutes }",
             ),
-            Box::new(|_: &Context, a: &Args| {
-                let mut prefs = pw_store::prefs::load();
-                if let Some(w) = text(a, "workspace") {
-                    prefs.opened(std::path::Path::new(w));
-                }
-                if a.contains_key("pluginDirs") {
-                    prefs.plugin_dirs = crate::list(a, "pluginDirs").into_iter().map(Into::into).collect();
-                }
-                if a.contains_key("workspace") || a.contains_key("pluginDirs") {
-                    pw_store::prefs::save(&prefs)?;
-                }
-                Ok(json!({
-                    "file": pw_store::prefs::data_dir().join(pw_store::prefs::FILE),
-                    "workspace": prefs.workspace,
-                    "recent": prefs.recent,
-                    "pluginDirs": prefs.plugin_dirs,
-                }))
+            Box::new(|_: &Context, a: &Args| preferences(a)),
+        )?;
+        r.function(
+            write(
+                "patchwork:script_categories",
+                "The user's script categories (the Scripts tab's organization, `pw_store::script_categories`): presentation only, never what a script does. With `create`, adds a category holding `scripts`; with `delete`, removes one by id.",
+                vec![
+                    Param::optional("create", ParamType::Text, "The title of a new category."),
+                    Param::optional("scripts", ParamType::List, "Script ids (`<plugin>:<action>`, `saved:<id>`) for the new category."),
+                    Param::optional("delete", ParamType::Text, "The id of a category to delete."),
+                ],
+                "{ file, revision, categories: List<{ id, title, scripts }> }",
+            ),
+            Box::new(|_: &Context, a: &Args| script_categories(a)),
+        )?;
+        // PatchScript (docs/contracts/patchscript.md): the scripts plugins ship and the user's
+        // saved copies, validated and run like the desktop's Scripts tab does.
+        r.function(
+            decl(
+                "patchwork:scripts",
+                "Every PatchScript script: the plugins' `scripts` actions and the user's saved copies, with scope, block-type tags, inputs and the problems of scripts that could not be used.",
+                vec![],
+                "{ scripts: List<{ id, title, pack, scope, blockTypes, readOnly, inputs }>, problems }",
+            ),
+            Box::new(|ctx: &Context, _: &Args| {
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                let scripts: Vec<Value> = s
+                    .catalogue
+                    .actions
+                    .iter()
+                    .map(|a| {
+                        json!({
+                            "id": a.id, "title": a.title, "pack": a.pack, "description": a.description,
+                            "scope": a.scope, "blockTypes": a.block_types, "readOnly": a.read_only,
+                            "source": a.source_path, "form": a.form_path,
+                            "inputs": s.metadata.get(&a.id).map(|m| &m.inputs),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "scripts": scripts, "problems": s.catalogue.problems }))
             }),
         )?;
+        r.function(
+            decl(
+                "patchwork:script_validate",
+                "Validate a PatchScript script (an action id or a `.pws` file) without running it: parse, type-check against the loaded block types and registered functions, and, with `args`, bind its inputs.",
+                vec![
+                    Param::required("script", ParamType::Text, "An action id (`<plugin>:<action>`, `saved:<id>`) or a .pws file."),
+                    Param::optional("args", ParamType::Text, "Input values as a JSON object (strings or booleans)."),
+                ],
+                "{ valid, diagnostics, metadata }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| {
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                let (source, _) = crate::scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+                let functions = crate::scripts::HostFunctions { host: &host, ctx: None };
+                let env = pw_script::Env { registry: &ctx.plugins.registry, functions: &functions, namespace: &s.namespace };
+                let v = match text(a, "args") {
+                    Some(args) => pw_script::check_inputs(&source, args, None, &env),
+                    None => pw_script::validate(&source, &env),
+                };
+                Ok(json!({ "valid": v.valid, "diagnostics": v.diagnostics, "metadata": v.metadata }))
+            }),
+        )?;
+        r.function(
+            write(
+                "patchwork:script_run",
+                "Run a PatchScript script on ACF files: a `Scope Block` script on each file's `select`ed blocks (all when none), a `Scope File` script once per file, a `Scope Run` script once on a scratch document. Each file runs on its own candidate; nothing is written unless `apply` is true, and then only through the file's mount (revision-checked, validated, saved only if the file is unchanged on disk).",
+                vec![
+                    Param::required("script", ParamType::Text, "An action id or a .pws file."),
+                    Param::optional("files", ParamType::List, "ACF files to run on."),
+                    Param::optional("select", ParamType::List, "Block ids to run on (with one file)."),
+                    Param::optional("args", ParamType::Text, "Input values as a JSON object (strings or booleans)."),
+                    Param::optional("apply", ParamType::Bool, "Admit and save each changed file."),
+                ],
+                "{ script, scope, documents: List<{ path, changed, summary, reports, reportsDropped, error, applied }> }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| script_run(ctx, a)),
+        )?;
         Ok(())
+    }
+}
+
+/// The data folder's saved scripts (Edit copy).
+fn saved_dir() -> std::path::PathBuf {
+    pw_store::prefs::data_dir().join("scripts")
+}
+
+/// `patchwork:script_run`: validate and bind once, then each file on its own candidate.
+fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
+    use crate::scripts::{self, RunOn};
+    let host = crate::Host::with_plugins(ctx.plugin_dirs);
+    let s = scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+    let (source, _) = scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+    let functions = scripts::HostFunctions {
+        host: &host,
+        ctx: Some(ctx),
+    };
+    let env = pw_script::Env {
+        registry: &ctx.plugins.registry,
+        functions: &functions,
+        namespace: &s.namespace,
+    };
+    let v = pw_script::validate(&source, &env);
+    let meta = v
+        .metadata
+        .filter(|_| v.valid)
+        .ok_or_else(|| scripts::first_error(&v.diagnostics))?;
+    let args = pw_script::bind_arguments(&source, text(a, "args").unwrap_or("{}"), &env)
+        .map_err(|d| scripts::first_error(&d))?;
+    let files: Vec<std::path::PathBuf> = crate::list(a, "files")
+        .iter()
+        .map(|f| ctx.path(f))
+        .collect();
+    let select = crate::list(a, "select");
+    if !select.is_empty() && files.len() != 1 {
+        return Err("`select` needs exactly one file".into());
+    }
+    let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let limits = pw_script::Limits::default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let scope = match meta.scope {
+        pw_script::ScopeKind::Block => "block",
+        pw_script::ScopeKind::File => "file",
+        pw_script::ScopeKind::Run => "run",
+        pw_script::ScopeKind::Function => {
+            return Err("a `Scope Function` script is called, never run".into())
+        }
+    };
+    let targets: Vec<Option<&std::path::Path>> = if scope == "run" {
+        vec![None]
+    } else if files.is_empty() {
+        return Err("name the ACF `files` to run on".into());
+    } else {
+        files.iter().map(|f| Some(f.as_path())).collect()
+    };
+    let mut documents = vec![];
+    for t in targets.into_iter().take(10_000) {
+        let on = match t {
+            None => RunOn::Scratch,
+            Some(p) if scope == "block" => RunOn::Blocks {
+                path: p,
+                selected: &select,
+            },
+            Some(p) => RunOn::File {
+                path: p,
+                selected: &select,
+            },
+        };
+        let path = t.map(|p| p.display().to_string()).unwrap_or_default();
+        let mut run = match scripts::run_document(
+            &source,
+            &args,
+            on,
+            &env,
+            ctx.plugins,
+            ctx.workspace,
+            &limits,
+            &cancel,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                documents.push(json!({ "path": path, "error": e }));
+                continue;
+            }
+        };
+        let r = &run.result;
+        let mut doc = json!({
+            "path": path, "changed": r.changed, "summary": run.summary(), "reports": r.reports,
+            "reportsDropped": r.reports_dropped, "error": r.error.as_ref().map(scripts::describe),
+            "applied": false,
+        });
+        if apply && r.changed && r.error.is_none() {
+            match scripts::apply(&mut run, ctx.workspace, ctx.plugins) {
+                Ok(_) => doc["applied"] = json!(true),
+                Err(e) => doc["error"] = json!(e),
+            }
+        }
+        documents.push(doc);
+    }
+    Ok(json!({ "script": text(a, "script"), "scope": scope, "documents": documents }))
+}
+
+/// `patchwork:preferences`: read, or change and save (all checked first; nothing is written
+/// when any change is refused).
+fn preferences(a: &Args) -> Result<Value, String> {
+    use pw_store::prefs;
+    let changes = [
+        "workspace",
+        "forget",
+        "pluginDirs",
+        "pluginOrder",
+        "defaultViews",
+        "density",
+        "showDiagnostics",
+        "autosaveMinutes",
+    ];
+    let p = if changes.iter().any(|k| a.contains_key(*k)) {
+        prefs::update(|p| {
+            if let Some(w) = text(a, "workspace") {
+                p.opened(std::path::Path::new(w));
+            }
+            if let Some(w) = text(a, "forget") {
+                p.forget(std::path::Path::new(w));
+            }
+            if a.contains_key("pluginDirs") {
+                p.plugin_dirs = crate::list(a, "pluginDirs")
+                    .into_iter()
+                    .map(Into::into)
+                    .collect();
+            }
+            if a.contains_key("pluginOrder") {
+                p.plugin_order = crate::list(a, "pluginOrder");
+            }
+            for entry in crate::list(a, "defaultViews") {
+                let (pattern, view) = entry
+                    .split_once('=')
+                    .ok_or_else(|| format!("`{entry}` is not `*.ext=view`"))?;
+                p.set_default_view(pattern.trim(), Some(view.trim()).filter(|v| !v.is_empty()))?;
+            }
+            if let Some(d) = text(a, "density") {
+                p.density =
+                    prefs::Density::parse(d).ok_or("density is `compact` or `comfortable`")?;
+            }
+            if let Some(b) = a.get("showDiagnostics").and_then(Value::as_bool) {
+                p.show_diagnostics = b;
+            }
+            if let Some(m) = a.get("autosaveMinutes").and_then(Value::as_i64) {
+                p.autosave_minutes =
+                    u32::try_from(m).map_err(|_| "autosaveMinutes is 0 to 1440")?;
+            }
+            Ok(())
+        })?
+    } else {
+        prefs::load()
+    };
+    let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+    v["file"] = json!(prefs::data_dir().join(prefs::FILE));
+    Ok(v)
+}
+
+/// `patchwork:script_categories`: read, create or delete (revision-checked commits).
+fn script_categories(a: &Args) -> Result<Value, String> {
+    use pw_store::script_categories as cats;
+    let mut c = cats::load()?;
+    if let Some(title) = text(a, "create") {
+        let (next, id) = c.create(title)?;
+        let scripts = crate::list(a, "scripts");
+        let refs: Vec<&str> = scripts.iter().map(String::as_str).collect();
+        let next = if refs.is_empty() {
+            next
+        } else {
+            next.transfer(&refs, None, &id, false)?
+        };
+        c = cats::commit(&next)?;
+    }
+    if let Some(id) = text(a, "delete") {
+        if !c.categories.iter().any(|x| x.id == id) {
+            return Err(format!("no category `{id}`"));
+        }
+        c = cats::commit(&c.delete(&[id]))?;
+    }
+    Ok(json!({
+        "file": pw_store::prefs::data_dir().join(cats::FILE),
+        "revision": c.revision,
+        "categories": c.categories,
+    }))
+}
+
+#[cfg(test)]
+mod settings_tests {
+    // The preference functions refuse a bad change before writing anything: no data folder is
+    // touched by these (both fail in `update`'s change step, before `save`).
+    #[test]
+    fn preferences_refuse_bad_changes_before_saving() {
+        let args = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        assert!(super::preferences(&args(serde_json::json!({ "density": "huge" }))).is_err());
+        assert!(super::preferences(&args(serde_json::json!({ "defaultViews": ["acf"] }))).is_err());
+        assert!(super::preferences(&args(serde_json::json!({ "autosaveMinutes": -1 }))).is_err());
     }
 }

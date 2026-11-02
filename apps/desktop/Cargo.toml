@@ -19,6 +19,7 @@ rfd = "0.15"
 pw-core.workspace = true
 pw-plugins.workspace = true
 pw-host.workspace = true
+pw-script.workspace = true
 pw-render = { workspace = true, features = ["gpu"] }
 pw-ui.workspace = true
 pw-isolate.workspace = true

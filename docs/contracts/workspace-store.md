@@ -98,15 +98,30 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   PatchWork keeps its data in a portable `data` folder beside its executable (`PW_DATA_DIR`
   names another, with no fallback; only when the portable folder is not writable does
   `%LOCALAPPDATA%\PatchWork` / `$XDG_DATA_HOME/patchwork` stand in). It holds the plugin
-  consent store and `preferences.json` (version 1, replaced whole): `workspace` — the Work
-  Space opened when none is named, like an IDE's solution — `recent` (at most 10) and
-  `pluginDirs` (at most 32; non-empty replaces discovery; `PW_PLUGIN_DIRS` overrides it),
-  `pluginOrder` (the load order, at most 512 ids, [plugins](plugins.md#load-order)) and
-  `defaultViews` (at most 128: a file pattern `*.ext` → the render plugin it opens in). The
-  desktop remembers each Work Space it opens; the Settings tab opens another (a file dialog or
-  a recent one, in a fresh window; refused while a code tab has unsaved changes) and edits the
-  plugin folders, which apply on restart. Repositories, groups and build recipes are edited in
-  `patchwork.workspace.json`.
+  consent store and `preferences.json` (version 2, replaced whole, at most 256 KiB):
+  `workspace` — the Work Space opened when none is named, like an IDE's solution — `recent`
+  (at most 10, no repeats) and `pluginDirs` (at most 32, no repeats; non-empty replaces
+  discovery; `PW_PLUGIN_DIRS` overrides it), `pluginOrder` (the load order, at most 512
+  distinct ids without spaces, [plugins](plugins.md#load-order)), `defaultViews` (at most 128:
+  a lowercase pattern `*.ext` → the render plugin it opens in), and the General settings:
+  `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary) and
+  `autosaveMinutes` (0 off, else 1 to 1440). Every field is checked on load and on save: a file
+  that breaks a rule is not used (defaults stand in, Settings reports why) and a change that
+  breaks one is not written. Version 1 is migrated on load (the General settings take their
+  defaults: compact, shown, 20 minutes); any other version is not used. Beside it:
+  `script-categories.json` (`pw_store::script_categories`, Nif Kit's script organization: the
+  user's flat, ordered categories of script ids, version 1, at most 256 categories, 20,000
+  memberships and 1 MiB; writes compare the committed revision, a malformed record is reported
+  and never replaced; presentation only) and `backups/` (`pw_store::backups`: autosave copies
+  of unsaved code tabs, the newest 10 per file, at most 16 MiB each, never over the file). The
+  desktop remembers each Work Space it opens; the Settings tab
+  ([ui-workspace](ui-workspace.md#settings-plugins-and-scripts-nif-kits-settings)) edits every
+  preference, opens another Work Space (a file dialog or a recent one, in a fresh window;
+  refused while a code tab has unsaved changes) and shows the definition's roots, groups and
+  repositories read-only: they, and build recipes, are edited in `patchwork.workspace.json`. Plugin
+  folders and the load order apply on restart. Agents and the CLI use `patchwork:preferences`
+  and `patchwork:script_categories` ([cli](cli.md)). Saved PatchScript copies live in
+  `scripts/` ([patchscript](patchscript.md#storage-and-forms)).
 - **Stitches between repositories** (W1c): in the ACF the definition names (`stitches`;
   PatchWork's is `architecture/workspace.acf`), whose root `core.workspace` block owns them
   (`stitches`). Their links name blocks of the repositories' ACFs by qualifier

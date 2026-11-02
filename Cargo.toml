@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pw-core", "crates/pw-plugins", "crates/pw-render", "crates/pw-ui", "crates/pw-isolate", "crates/pw-store", "crates/pw-fault", "crates/pw-serve", "crates/pw-fuzz", "crates/pw-fuzz-targets", "crates/pw-run", "crates/pw-index", "crates/pw-impact", "crates/pw-host", "crates/pw-plugin-abi", "crates/pw-plugin-sdk", "crates/pw-native-probe", "packs/rust", "apps/cli", "apps/desktop"]
+members = ["crates/pw-core", "crates/pw-plugins", "crates/pw-render", "crates/pw-ui", "crates/pw-isolate", "crates/pw-store", "crates/pw-fault", "crates/pw-serve", "crates/pw-fuzz", "crates/pw-fuzz-targets", "crates/pw-run", "crates/pw-index", "crates/pw-impact", "crates/pw-host", "crates/pw-plugin-abi", "crates/pw-plugin-sdk", "crates/pw-script", "crates/pw-native-probe", "packs/rust", "apps/cli", "apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,6 +24,7 @@ pw-impact = { path = "crates/pw-impact" }
 pw-host = { path = "crates/pw-host" }
 pw-plugin-abi = { path = "crates/pw-plugin-abi" }
 pw-plugin-sdk = { path = "crates/pw-plugin-sdk" }
+pw-script = { path = "crates/pw-script" }
 pw-pack-rust = { path = "packs/rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

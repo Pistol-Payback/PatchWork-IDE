@@ -381,6 +381,8 @@ pub struct Session {
     /// [`MAX_REPORTS`]), and the last one recorded.
     pub reports: std::cell::RefCell<Vec<(std::time::Instant, String)>>,
     pub last_reported: std::cell::RefCell<Option<String>>,
+    /// The Settings, Plugins and Scripts pages' state (`settings.rs`).
+    pub settings: crate::settings::SettingsUi,
 }
 
 /// Which view the render plugin core is talking to.
@@ -589,6 +591,7 @@ impl Session {
             dismissed_warnings: HashMap::new(),
             reports: Default::default(),
             last_reported: Default::default(),
+            settings: Default::default(),
         };
         let latest = s.runs_dir().and_then(|d| pw_run::latest(&d));
         s.set_run(latest);
@@ -1037,6 +1040,8 @@ impl Session {
         self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
         self.text_view = self.host.render_plugin("text@1");
         self.loaded = self.host.load_plugins(&self.plugin_dirs);
+        // Scripts come from the plugins: read them again when next needed.
+        self.settings.scripts.scripts = None;
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
@@ -2396,104 +2401,6 @@ impl Session {
             .cloned()
     }
 
-    /// Set (or clear, `None`) the view files like `pattern` (`*.acf`) open in.
-    pub fn set_default_view(&mut self, pattern: &str, view: Option<&str>) -> Patch {
-        let mut prefs = pw_store::prefs::load();
-        match view {
-            Some(v) => {
-                prefs.default_views.insert(pattern.to_owned(), v.to_owned());
-            }
-            None => {
-                prefs.default_views.remove(pattern);
-            }
-        }
-        self.notice = Some(match (pw_store::prefs::save(&prefs), view) {
-            (Err(e), _) => e,
-            (Ok(()), Some(v)) => format!("{pattern} files open in {v}"),
-            (Ok(()), None) => format!("{pattern} files open in the load order's view"),
-        });
-        let mut p = Patch::new();
-        p.insert("status", self.status_html());
-        p
-    }
-
-    /// Move plugin `id` by `delta` in the load order (saved; it applies on restart).
-    pub fn move_plugin(&mut self, id: &str, delta: i32) -> Patch {
-        let mut prefs = pw_store::prefs::load();
-        // The order as it stands: the saved one, then any loaded plugin it does not list.
-        let mut order = prefs.plugin_order.clone();
-        for p in &self.loaded.plugins {
-            if !order.contains(&p.manifest.id) {
-                order.push(p.manifest.id.clone());
-            }
-        }
-        if let Some(i) = order.iter().position(|o| o == id) {
-            let j = (i as i64 + i64::from(delta)).clamp(0, order.len() as i64 - 1) as usize;
-            let item = order.remove(i);
-            order.insert(j, item);
-        }
-        prefs.plugin_order = order;
-        if let Err(e) = pw_store::prefs::save(&prefs) {
-            self.notice = Some(e);
-        }
-        let mut p = Patch::new();
-        p.insert("tab-page", self.tab_page());
-        p.insert("status", self.status_html());
-        p
-    }
-
-    /// The Plugins page's load order: plugins as they will load next start, later ones winning,
-    /// each movable; a pending change offers a restart.
-    fn load_order_html(&self) -> String {
-        let prefs = pw_store::prefs::load();
-        let mut order = prefs.plugin_order.clone();
-        for p in &self.loaded.plugins {
-            if !order.contains(&p.manifest.id) {
-                order.push(p.manifest.id.clone());
-            }
-        }
-        let loaded: Vec<&str> = self
-            .loaded
-            .plugins
-            .iter()
-            .map(|p| p.manifest.id.as_str())
-            .collect();
-        let rows: String = order
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                let missing = if loaded.contains(&id.as_str()) {
-                    ""
-                } else {
-                    " · not found"
-                };
-                format!(
-                    r#"<li class="load-row"><span class="load-n">{}</span><b>{}</b>{missing} <button class="btn" title="Earlier: loses to more plugins" {}>↑</button><button class="btn" title="Later: wins over more plugins" {}>↓</button></li>"#,
-                    i + 1,
-                    esc(id),
-                    cmd("plugin_move", json!({ "id": id, "delta": -1 })),
-                    cmd("plugin_move", json!({ "id": id, "delta": 1 })),
-                )
-            })
-            .collect();
-        let pending: Vec<&str> = order
-            .iter()
-            .map(String::as_str)
-            .filter(|id| loaded.contains(id))
-            .collect();
-        let restart = if pending != loaded {
-            format!(
-                r#"<div class="panel-notice">The load order changed: it applies when PatchWork restarts. <button class="btn" {}>Restart</button></div>"#,
-                cmd("restart", json!({}))
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            r#"<h3>Load order</h3><p>Later plugins win where several offer the same thing: the view a file opens in (unless a default is set for its type) and the render profile an ACF is drawn with.</p><ol class="load-order">{rows}</ol>{restart}"#
-        )
-    }
-
     /// The context menu on a file: open it, with each view that can (the default marked), and
     /// make one the default for its type.
     fn file_menu(&self, path: &Path) -> String {
@@ -3358,113 +3265,6 @@ impl Session {
         p
     }
 
-    /// The Settings page (Nif Kit's preferences): the Work Space this copy opens and the recent
-    /// ones, its roots, and the plugin folders it loads. Saved in the copy's own data folder
-    /// (`pw_store::prefs`); a Work Space opens in a fresh window, plugin folders apply on restart.
-    fn settings_page(&self) -> String {
-        let prefs = pw_store::prefs::load();
-        let path = |p: &Path| format!("<code>{}</code>", esc(&p.to_string_lossy()));
-        let current = self.ws.file.as_deref().map_or(
-            "none: one folder as an implicit primary root".to_owned(),
-            path,
-        );
-        let recent: String = prefs
-            .recent
-            .iter()
-            .filter(|r| Some(r.as_path()) != self.ws.file.as_deref())
-            .map(|r| {
-                format!(
-                    r#"<li><button class="btn" {}>Open</button> {}{}</li>"#,
-                    cmd("switch_workspace", json!({ "path": r })),
-                    path(r),
-                    if r.exists() { "" } else { " · missing" }
-                )
-            })
-            .collect();
-        let roots: String = self
-            .ws
-            .roots
-            .iter()
-            .map(|r| {
-                format!(
-                    "<li><b>{}</b> · {:?}{}{} {}</li>",
-                    esc(&r.name),
-                    r.role,
-                    if r.read_only { " · read-only" } else { "" },
-                    if r.exists { "" } else { " · missing" },
-                    path(&r.path)
-                )
-            })
-            .collect();
-        let named = !prefs.plugin_dirs.is_empty();
-        let source = if std::env::var_os("PW_PLUGIN_DIRS").is_some_and(|d| !d.is_empty()) {
-            "from <code>PW_PLUGIN_DIRS</code>, which overrides these settings"
-        } else if named {
-            "the folders below, instead of discovery"
-        } else {
-            "discovered in the Work Space's primary roots"
-        };
-        let loaded: String = self
-            .plugin_dirs
-            .iter()
-            .map(|p| format!("<li>{}</li>", path(p)))
-            .collect();
-        let chosen: String = prefs
-            .plugin_dirs
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                format!(
-                    r#"<li><button class="btn" {}>Remove</button> {}</li>"#,
-                    cmd("plugin_dir_remove", json!({ "index": i })),
-                    path(p)
-                )
-            })
-            .collect();
-        let pending = if prefs.plugin_dirs != self.plugin_dirs && named {
-            format!(
-                r#"<div class="panel-notice">Plugin folders changed: they load when PatchWork restarts. <button class="btn" {}>Restart</button></div>"#,
-                cmd("restart", json!({}))
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            r#"<div class="page"><h2>Settings</h2>
-<h3>Work Space · {name}</h3><p>Definition: {current}</p>
-<p><button class="btn" {open}>Open Work Space…</button> a <code>patchwork.workspace.json</code> (opens in a new window, like a solution in an IDE)</p>
-{recent_block}<h4>Roots</h4><ul>{roots}</ul>
-<h3>Plugin folders</h3><p>Loaded: {source}.</p><ul>{loaded}</ul>
-<h4>Load these instead of discovering</h4><ul>{chosen}</ul>
-<p><button class="btn" {add}>Add folder…</button> <button class="btn" {discover}>Use discovery</button></p>{pending}
-<div class="panel-notice">Saved in {data}. Repositories, groups and build recipes are edited in the Work Space definition, <code>patchwork.workspace.json</code>.</div></div>"#,
-            name = esc(&self.ws.name),
-            open = cmd("open_workspace_dialog", json!({})),
-            recent_block = if recent.is_empty() {
-                String::new()
-            } else {
-                format!("<h4>Recent</h4><ul>{recent}</ul>")
-            },
-            add = cmd("plugin_dir_add", json!({})),
-            discover = cmd("plugin_dirs_discover", json!({})),
-            data = path(&pw_store::prefs::data_dir().join(pw_store::prefs::FILE)),
-        )
-    }
-
-    /// Change the plugin folders the preferences name (`None` clears them: discovery), and
-    /// show the Settings page again.
-    pub fn set_plugin_dirs(&mut self, f: impl FnOnce(&mut Vec<PathBuf>)) -> Patch {
-        let mut prefs = pw_store::prefs::load();
-        f(&mut prefs.plugin_dirs);
-        if let Err(e) = pw_store::prefs::save(&prefs) {
-            self.notice = Some(e);
-        }
-        let mut p = Patch::new();
-        p.insert("tab-page", self.tab_page());
-        p.insert("status", self.status_html());
-        p
-    }
-
     /// Whether a code tab holds unsaved changes (switching Work Space would lose them).
     pub fn unsaved(&self) -> Option<&Path> {
         self.code_tabs
@@ -3977,6 +3777,9 @@ impl Session {
 
     /// The editor's text changed relative to the last load or save (or changed back).
     pub fn editor_dirty(&mut self, path: &Path, dirty: bool) -> Patch {
+        if crate::scripts::is_script_doc(path) {
+            return self.script_doc_dirty(path, dirty);
+        }
         match self.code_tabs.iter_mut().find(|t| t.path == path) {
             Some(t) if t.dirty != dirty => {
                 t.dirty = dirty;
@@ -3988,6 +3791,9 @@ impl Session {
 
     /// Save a code tab's text (the shared editor's `getSource()`, line endings preserved).
     pub fn save_file(&mut self, path: &Path, source: &str) -> Patch {
+        if crate::scripts::is_script_doc(path) {
+            return self.script_doc_save(path, source);
+        }
         let Some(i) = self.code_tabs.iter().position(|t| t.path == path) else {
             self.last_error = Some(format!("{} is not open", path.display()));
             let mut p = Patch::new();
@@ -4024,7 +3830,7 @@ impl Session {
     }
 
     /// Tab strip, editor bar and center mode, plus editor messages for the DOM glue.
-    fn patch_center(&self, editor: Vec<serde_json::Value>) -> Patch {
+    pub(crate) fn patch_center(&self, editor: Vec<serde_json::Value>) -> Patch {
         let mut p = Patch::new();
         let views: Vec<_> = self.code_tabs.iter().map(|t| t.view(&self.ws)).collect();
         let render = self
@@ -4065,19 +3871,30 @@ impl Session {
     }
 
     pub fn set_tab(&mut self, tab: MainTab) -> Patch {
+        let leaving = self.tab == MainTab::Scripts && tab != MainTab::Scripts;
         self.tab = tab;
         let mut p = Patch::new();
+        // The Scripts tab lends itself the shared editor: give it back to the code tabs.
+        if leaving {
+            let msgs = self.scripts_leave();
+            p.extend(self.patch_center(msgs));
+        }
         p.insert("tabs", self.tabs_html());
         p.insert("tab-page", self.tab_page());
-        p.insert(
-            "@tab",
-            if tab == MainTab::Workspace {
-                "workspace".into()
-            } else {
-                "page".into()
-            },
-        );
+        p.insert("@tab", self.tab_kind().into());
+        if tab == MainTab::Scripts {
+            p.extend(self.scripts_enter());
+        }
         p
+    }
+
+    /// What the page shows for the active tab: the Workspace lanes, the Scripts lanes or a page.
+    fn tab_kind(&self) -> &'static str {
+        match self.tab {
+            MainTab::Workspace => "workspace",
+            MainTab::Scripts => "scripts",
+            _ => "page",
+        }
     }
 
     /// Render-window click (already hit-tested).
@@ -4166,14 +3983,11 @@ impl Session {
             pw_ui::tree::header(&self.tree_query, self.tree_full),
         );
         p.insert("tab-page", self.tab_page());
-        p.insert(
-            "@tab",
-            if self.tab == MainTab::Workspace {
-                "workspace".into()
-            } else {
-                "page".into()
-            },
-        );
+        p.insert("@tab", self.tab_kind().into());
+        p.extend(self.patch_prefs());
+        if self.tab == MainTab::Scripts {
+            p.extend(self.patch_scripts());
+        }
         p
     }
 
@@ -4366,11 +4180,13 @@ impl Session {
         }
     }
 
-    fn tab_page(&self) -> String {
+    /// The Plugins, Scripts and Settings pages (`settings.rs`).
+    pub(crate) fn tab_page(&self) -> String {
         match self.tab {
             MainTab::Workspace => String::new(),
-            MainTab::Plugins => format!(r#"<div class="page"><h2>Plugins</h2>{}{}</div>"#, self.load_order_html(), pw_ui::panels::plugins(&self.loaded)),
-            MainTab::Scripts => r#"<div class="page"><h2>Scripts</h2><div class="panel-notice">PatchScript (Nif Script for ACF block trees) runs here once <code>pw-script</code> lands: actions from plugins, scoped to block types, against a candidate revision.</div></div>"#.into(),
+            MainTab::Plugins => self.plugins_page(),
+            // The Scripts tab has its own lanes (`patch_scripts`).
+            MainTab::Scripts => String::new(),
             MainTab::Settings => self.settings_page(),
         }
     }
@@ -5260,16 +5076,63 @@ mod tests {
             m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
             "{m}"
         );
-        // Settings opens another Work Space and chooses the plugin folders.
+        // Settings opens another Work Space and shows its groups and repositories read-only;
+        // its Plugins section chooses the plugin folders, the load order and default views.
         s.tab = MainTab::Settings;
         let page = s.tab_page();
         for want in [
             "open_workspace_dialog",
-            "plugin_dir_add",
-            "plugin_dirs_discover",
+            "Edit the Work Space definition",
+            "Repositories",
+            r#"data-settings="workspace" aria-current="page""#,
         ] {
             assert!(page.contains(want), "{want}: {page}");
         }
+        s.set_settings_section("plugins");
+        let page = s.tab_page();
+        for want in [
+            "plugin_dir_add",
+            "plugin_dirs_discover",
+            "Load order",
+            "Default views",
+            "*.acf",
+            "Built-in",
+        ] {
+            assert!(page.contains(want), "{want}: {page}");
+        }
+        s.set_settings_section("general");
+        assert!(s.tab_page().contains("Autosave backups"));
+        s.set_settings_section("scripts");
+        assert!(s.tab_page().contains("Open the Scripts tab"));
+        // The Scripts tab has its own lanes: the browser and Batch Configuration, with the
+        // shared editor lent to it.
+        let p = s.set_tab(MainTab::Scripts);
+        assert_eq!(p["@tab"], "scripts");
+        for want in ["Recommended Scripts", "All Scripts", "Uncategorized"] {
+            assert!(
+                p["script-browser"].contains(want),
+                "{want}: {}",
+                p["script-browser"]
+            );
+        }
+        assert!(p["script-form"].contains("No script chosen"));
+        // With the plugins repository's core pack: a script with an HTML form configures.
+        if s.ensure_scripts_has("patchwork-core:replace-name-prefix") {
+            let p = s.script_select("patchwork-core:replace-name-prefix");
+            assert!(
+                p["script-form"].contains("Replace name prefix"),
+                "{}",
+                p["script-form"]
+            );
+            assert!(
+                p["script-form"].contains("data-pw-input"),
+                "the form is bound"
+            );
+            assert!(p["@editor"].contains("script:patchwork-core:replace-name-prefix"));
+        }
+        // Leaving gives the editor back to the code tabs.
+        let p = s.set_tab(MainTab::Workspace);
+        assert!(p["@editor"].contains("hide"), "{p:?}");
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
         let stitches = root.join("architecture/workspace.acf");

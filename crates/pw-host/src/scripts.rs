@@ -1,0 +1,504 @@
+//! PatchScript in the host (`docs/contracts/patchscript.md`, ADR 0017): the master registry's
+//! functions as a script's [`pw_script::Functions`], the plugins' script catalogue and
+//! namespace, and running a script on ACF files through their mounts, so a run's changes are
+//! admitted like any other edit — revision-checked, validated as a whole, saved only if the file
+//! on disk is still the one read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use pw_core::acf::ConceptFile;
+use pw_core::registry::Diagnostic;
+use pw_plugins::{Component, Loaded};
+use pw_script::catalogue::{self, Action, ActionScope, Catalogue, Problem};
+use pw_script::{Env, FunctionSig, Namespace, ParamKind, ScriptMetadata};
+use pw_store::mount::{Edit, Mount};
+use pw_store::workspace::Workspace;
+use serde_json::{Map, Value};
+
+use crate::{Context, Effects, Host, ParamType};
+
+/// The registry's functions as a script sees them: signatures for compiling, and calls through
+/// [`Host::call`] when a context is given (runs); without one (validation) a call is refused.
+pub struct HostFunctions<'a> {
+    pub host: &'a Host,
+    pub ctx: Option<&'a Context<'a>>,
+}
+
+impl pw_script::Functions for HostFunctions<'_> {
+    fn signature(&self, name: &str) -> Option<FunctionSig> {
+        // The newest version of the name (scripts compile against it).
+        let f = self
+            .host
+            .functions()
+            .into_iter()
+            .find(|f| f.decl.name == name)?;
+        Some(FunctionSig {
+            params: f
+                .decl
+                .params
+                .iter()
+                .map(|p| {
+                    let kind = match p.ty {
+                        ParamType::Text | ParamType::Path | ParamType::Block => ParamKind::Text,
+                        ParamType::Int => ParamKind::Int,
+                        ParamType::Bool => ParamKind::Bool,
+                        ParamType::List => ParamKind::List,
+                    };
+                    (p.name.clone(), kind, p.required)
+                })
+                .collect(),
+            write: f.decl.effects == Effects::Write,
+        })
+    }
+
+    fn call(&self, name: &str, args: Map<String, Value>) -> Result<Value, String> {
+        let ctx = self
+            .ctx
+            .ok_or_else(|| format!("`{name}` cannot be called while validating"))?;
+        self.host.call(name, &args, ctx)
+    }
+}
+
+/// The scripts PatchWork knows: the plugins' actions and the user's saved copies, the
+/// namespace every script compiles against, each action's metadata, and what could not be used.
+#[derive(Default)]
+pub struct Scripts {
+    pub catalogue: Catalogue,
+    pub namespace: Namespace,
+    /// By action id: what its validation reported (name, scope, inputs, form…).
+    pub metadata: BTreeMap<String, ScriptMetadata>,
+}
+
+/// The plugins' `scripts` components, as the catalogue reads them.
+fn components(loaded: &Loaded) -> Vec<catalogue::Component<'_>> {
+    loaded
+        .plugins
+        .iter()
+        .flat_map(|p| {
+            p.manifest.components.iter().filter_map(move |c| match c {
+                Component::Scripts {
+                    id,
+                    title,
+                    functions,
+                    actions,
+                } => Some(catalogue::Component {
+                    plugin: &p.manifest.id,
+                    folder: &p.path,
+                    id,
+                    title,
+                    functions,
+                    actions,
+                }),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// Read and validate every script: the plugins' (the namespace from their `Scope Function`
+/// sources) and, when `saved` names the data folder's `scripts/`, the user's copies. A script
+/// that does not validate is left out of the catalogue with a problem, except a saved copy,
+/// which stays so it can be fixed (its metadata is missing then).
+pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
+    let mut catalogue = catalogue::read(&components(loaded));
+    let (namespace, diags) = Namespace::new(&catalogue.functions);
+    catalogue
+        .problems
+        .extend(diags.into_iter().map(|d| Problem {
+            plugin: "namespace".into(),
+            message: d.message,
+        }));
+    let functions = HostFunctions { host, ctx: None };
+    let env = Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &namespace,
+    };
+    let mut metadata = BTreeMap::new();
+    let scope_word = |m: &ScriptMetadata| match m.scope {
+        pw_script::ScopeKind::Block => "block",
+        pw_script::ScopeKind::File => "file",
+        pw_script::ScopeKind::Run => "run",
+        pw_script::ScopeKind::Function => "function",
+    };
+    catalogue.check(
+        |a| {
+            let v = pw_script::validate(&a.source, &env);
+            match v.metadata {
+                Some(m) if v.valid => Ok(scope_word(&m).to_owned()),
+                _ => Err(first_error(&v.diagnostics)),
+            }
+        },
+        |t| loaded.registry.get(t).is_some(),
+    );
+    for a in &catalogue.actions {
+        if let Some(m) = pw_script::validate(&a.source, &env).metadata {
+            metadata.insert(a.id.clone(), m);
+        }
+    }
+    // An action whose form does not check against its inputs is left out too (Nif Kit).
+    let mut kept = vec![];
+    for a in std::mem::take(&mut catalogue.actions) {
+        let bad = match (&a.form, metadata.get(&a.id)) {
+            (Some(form), Some(m)) => pw_script::form_html::html_form(m, form).err(),
+            _ => None,
+        };
+        match bad {
+            Some(d) => catalogue.problems.push(Problem {
+                plugin: a.plugin.clone(),
+                message: format!("`{}`: form: {}", a.id, describe(&d)),
+            }),
+            None => kept.push(a),
+        }
+    }
+    catalogue.actions = kept;
+    if let Some(dir) = saved {
+        let (copies, problems) = catalogue::saved(dir);
+        catalogue.problems.extend(problems);
+        for mut a in copies {
+            let v = pw_script::validate(&a.source, &env);
+            if let Some(m) = v.metadata.filter(|_| v.valid) {
+                a.scope = match m.scope {
+                    pw_script::ScopeKind::Block => ActionScope::Block,
+                    pw_script::ScopeKind::Run => ActionScope::Run,
+                    _ => ActionScope::File,
+                };
+                metadata.insert(a.id.clone(), m);
+            }
+            catalogue.actions.push(a);
+        }
+    }
+    Scripts {
+        catalogue,
+        namespace,
+        metadata,
+    }
+}
+
+/// The first diagnostic as one line (`line 3:7: …`).
+pub fn first_error(d: &[pw_script::Diagnostic]) -> String {
+    d.first().map_or_else(|| "invalid".to_owned(), describe)
+}
+
+/// A diagnostic as one line, with its position or input when it has one.
+pub fn describe(d: &pw_script::Diagnostic) -> String {
+    match (d.line, d.column, &d.input) {
+        (Some(l), Some(c), _) => format!("line {l}:{c}: {}", d.message),
+        (Some(l), None, _) => format!("line {l}: {}", d.message),
+        (_, _, Some(i)) => format!("{i}: {}", d.message),
+        _ => d.message.clone(),
+    }
+}
+
+/// One document's run, waiting to be applied: the mount it was read from (at its revision and
+/// disk baseline) and what the script made of it.
+pub struct DocumentRun {
+    pub path: PathBuf,
+    /// `None` for a `Scope Run` script's scratch document.
+    pub mount: Option<Mount>,
+    pub result: pw_script::RunResult,
+}
+
+impl DocumentRun {
+    /// What changed, in words (`2 changed, 1 added, 1 removed`); empty when nothing did.
+    pub fn summary(&self) -> String {
+        let Some(m) = &self.mount else {
+            return String::new();
+        };
+        let (changed, added, removed) = diff_counts(&m.acf, &self.result.candidate);
+        let mut parts = vec![];
+        if changed > 0 {
+            parts.push(format!("{changed} changed"));
+        }
+        if added > 0 {
+            parts.push(format!("{added} added"));
+        }
+        if removed > 0 {
+            parts.push(format!("{removed} removed"));
+        }
+        if parts.is_empty() && self.result.changed {
+            parts.push("roots changed".into());
+        }
+        parts.join(", ")
+    }
+}
+
+fn diff_counts(before: &ConceptFile, after: &ConceptFile) -> (usize, usize, usize) {
+    let old: BTreeMap<&str, _> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let new: BTreeMap<&str, _> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let changed = new
+        .iter()
+        .filter(|(k, b)| old.get(*k).is_some_and(|o| o != *b))
+        .count();
+    let added = new.keys().filter(|k| !old.contains_key(*k)).count();
+    let removed = old.keys().filter(|k| !new.contains_key(*k)).count();
+    (changed, added, removed)
+}
+
+/// The edit that turns `before` into `after`: changed and new blocks upserted (with new roots),
+/// vanished blocks removed.
+pub fn edit_between(before: &ConceptFile, after: &ConceptFile) -> Vec<Edit> {
+    let old: BTreeMap<&str, _> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let new_keys: BTreeSet<&str> = after.blocks.iter().map(|b| b.id.as_str()).collect();
+    let upsert: Vec<_> = after
+        .blocks
+        .iter()
+        .filter(|b| old.get(b.id.as_str()) != Some(b))
+        .cloned()
+        .collect();
+    let roots: Vec<String> = after
+        .roots
+        .iter()
+        .filter(|r| !before.roots.contains(r))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = before
+        .blocks
+        .iter()
+        .filter(|b| !new_keys.contains(b.id.as_str()))
+        .map(|b| b.id.clone())
+        .collect();
+    let mut edits = vec![];
+    if !removed.is_empty() {
+        edits.push(Edit::Remove { keys: removed });
+    }
+    if !upsert.is_empty() || !roots.is_empty() {
+        edits.push(Edit::Upsert {
+            blocks: upsert,
+            roots,
+        });
+    }
+    edits
+}
+
+/// What a run may run on: one file's blocks, a whole file, or the scratch document.
+pub enum RunOn<'a> {
+    Blocks {
+        path: &'a Path,
+        selected: &'a [String],
+    },
+    /// A whole file; `selected` is its `SelectedBlocks` (every block when empty).
+    File {
+        path: &'a Path,
+        selected: &'a [String],
+    },
+    Scratch,
+}
+
+/// Run `source` (already bound to `arguments`) on one document: mount it, run on a copy, and
+/// keep the mount for [`apply`]. Nothing is written.
+#[allow(clippy::too_many_arguments)]
+pub fn run_document(
+    source: &str,
+    arguments: &pw_script::Arguments,
+    on: RunOn,
+    env: &Env,
+    loaded: &Loaded,
+    ws: &Workspace,
+    limits: &pw_script::Limits,
+    cancel: &AtomicBool,
+) -> Result<DocumentRun, String> {
+    let rel = |p: &Path| {
+        ws.roots
+            .iter()
+            .find_map(|r| p.strip_prefix(&r.path).ok().map(|x| (r, x)))
+            .map_or_else(
+                || p.display().to_string(),
+                |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
+            )
+    };
+    let packs = loaded.pack_identities();
+    let (path, mount, target) = match on {
+        RunOn::Scratch => (PathBuf::new(), None, pw_script::Target::Scratch),
+        RunOn::Blocks { path, selected } => {
+            let m = Mount::open(path, &loaded.registry, &packs)?;
+            // No selection is the whole file: every block is in scope.
+            let selected = if selected.is_empty() {
+                m.acf.blocks.iter().map(|b| b.id.clone()).collect()
+            } else {
+                selected.to_vec()
+            };
+            let t = pw_script::Target::Blocks {
+                acf: m.acf.clone(),
+                path: rel(path),
+                selected,
+            };
+            (path.to_path_buf(), Some(m), t)
+        }
+        RunOn::File { path, selected } => {
+            let m = Mount::open(path, &loaded.registry, &packs)?;
+            let t = pw_script::Target::File {
+                acf: m.acf.clone(),
+                path: rel(path),
+                selected: selected.to_vec(),
+            };
+            (path.to_path_buf(), Some(m), t)
+        }
+    };
+    let result = pw_script::run(source, arguments, target, env, limits, cancel);
+    Ok(DocumentRun {
+        path,
+        mount,
+        result,
+    })
+}
+
+/// Rule counts of a document's problems: a candidate may not break a rule more often than its
+/// base did (the VM's own rule, checked again where it is admitted).
+fn rule_counts(d: &[Diagnostic]) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for x in d {
+        *out.entry(x.rule).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Admit a run's candidate through its mount (the revision it was read at must be current, the
+/// candidate must break no rule more often than the base) and save it (the file on disk must
+/// still be the one read). All or nothing. Returns the document's prior bytes, for Undo.
+pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<Vec<u8>, String> {
+    let m = run
+        .mount
+        .as_mut()
+        .ok_or("a scratch document has nothing to apply")?;
+    if !run.result.changed {
+        return Err("nothing changed".into());
+    }
+    let prior = std::fs::read(&m.path).map_err(|e| format!("{}: {e}", m.path.display()))?;
+    let reg = &loaded.registry;
+    let base = rule_counts(
+        &m.acf
+            .validate_mounted(reg, &pw_store::mount::mounts_for(ws, &m.acf)),
+    )
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect::<BTreeMap<String, usize>>();
+    let check = |acf: &ConceptFile| -> Vec<Diagnostic> {
+        let d = acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
+        let counts = rule_counts(&d);
+        d.into_iter()
+            .filter(|x| counts[x.rule] > base.get(x.rule).copied().unwrap_or(0))
+            .collect()
+    };
+    let mut revision = m.revision;
+    for edit in edit_between(&m.acf.clone(), &run.result.candidate) {
+        revision = m.apply(revision, edit, check).map_err(|d| {
+            d.iter()
+                .take(5)
+                .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+    }
+    m.save(ws, reg, &loaded.pack_identities())?;
+    Ok(prior)
+}
+
+/// Undo an applied run: write `prior` back, only while the file is still exactly what the run
+/// wrote (`written`), so a later change is never lost.
+pub fn undo(path: &Path, prior: &[u8], written: &[u8]) -> Result<(), String> {
+    let now = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if now != written {
+        return Err(format!(
+            "{} changed after the run: Undo would lose that change",
+            path.display()
+        ));
+    }
+    let tmp = path.with_extension("patchwork-undo");
+    std::fs::write(&tmp, prior).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// An action by id, or a script file (`.pws`) read bounded, as source text.
+pub fn source_of(
+    scripts: &Scripts,
+    script: &str,
+    cwd: &Path,
+) -> Result<(String, Option<Action>), String> {
+    if let Some(a) = scripts.catalogue.get(script) {
+        return Ok((a.source.clone(), Some(a.clone())));
+    }
+    let p = if Path::new(script).is_absolute() {
+        PathBuf::from(script)
+    } else {
+        cwd.join(script)
+    };
+    let len = std::fs::metadata(&p)
+        .map_err(|_| format!("no script `{script}`: neither an action id nor a .pws file"))?
+        .len();
+    if len > catalogue::MAX_FILE_BYTES {
+        return Err(format!(
+            "{}: {len} bytes (at most {})",
+            p.display(),
+            catalogue::MAX_FILE_BYTES
+        ));
+    }
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok((text, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_core::acf::Block;
+
+    fn block(id: &str, name: &str) -> Block {
+        Block {
+            id: id.into(),
+            ty: "t".into(),
+            name: Some(name.into()),
+            fields: Default::default(),
+            links: Default::default(),
+        }
+    }
+
+    #[test]
+    fn edits_upsert_changes_and_remove_what_vanished() {
+        let before = ConceptFile {
+            schema_version: 1,
+            roots: vec!["a".into()],
+            blocks: vec![block("a", "A"), block("b", "B"), block("c", "C")],
+        };
+        let after = ConceptFile {
+            schema_version: 1,
+            roots: vec!["a".into(), "d".into()],
+            blocks: vec![block("a", "A"), block("b", "B2"), block("d", "D")],
+        };
+        let edits = edit_between(&before, &after);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(
+            edits[0],
+            Edit::Remove {
+                keys: vec!["c".into()]
+            }
+        );
+        match &edits[1] {
+            Edit::Upsert { blocks, roots } => {
+                let ids: Vec<&str> = blocks.iter().map(|b| b.id.as_str()).collect();
+                assert_eq!(ids, ["b", "d"]);
+                assert_eq!(roots, &["d".to_owned()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(diff_counts(&before, &after), (1, 1, 1));
+        assert!(edit_between(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn undo_restores_only_what_the_run_wrote() {
+        let dir = std::env::temp_dir().join(format!("pw-script-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.acf");
+        std::fs::write(&f, b"after").unwrap();
+        undo(&f, b"before", b"after").unwrap();
+        let restored = std::fs::read(&f).unwrap();
+        std::fs::write(&f, b"edited later").unwrap();
+        let refused = undo(&f, b"before", b"after");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(restored, b"before");
+        assert!(refused.unwrap_err().contains("changed after the run"));
+    }
+}

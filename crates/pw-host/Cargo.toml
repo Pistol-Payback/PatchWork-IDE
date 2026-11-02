@@ -11,6 +11,7 @@ pw-core.workspace = true
 pw-plugins.workspace = true
 pw-render.workspace = true
 pw-store.workspace = true
+pw-script.workspace = true
 pw-plugin-abi.workspace = true
 libloading = "0.8"
 sha2 = "0.10"

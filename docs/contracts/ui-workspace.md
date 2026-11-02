@@ -16,7 +16,7 @@ Isolation), Ctrl-click multi-selection with island boundary in the graph,
 render window (knowledge graph / block graph, enter, breadcrumb, zoom, pan, fit, hover),
 Concept Tree (occurrence rows, file row, Simple/Full, UniQuery search, reveal on select),
 Block Details (Details, Connections, Changes, Errors, Calls, Scripts),
-Plugins and Settings pages (Settings: Open Work Space… with a file dialog, recent Work Spaces, the plugin folders to load; saved in the copy's preferences, [workspace-store](workspace-store.md)), right-click actions registered functions declare (Rebuild on a repository), right-click on an Explorer file (**Open with** each view that can open it, the default marked; **Always open `*.ext` with …**), the Plugins page's load order (↑ / ↓, later wins), status bar, code tabs (shared text editor: open, edit, save with
+Settings tab (General, Work Space, Plugins, Scripts sections, [below](#settings-plugins-and-scripts-nif-kits-settings)), Plugins and Scripts tabs, right-click actions registered functions declare (Rebuild on a repository), right-click on an Explorer file (**Open with** each view that can open it, the default marked; **Always open `*.ext` with …**), the load order (drag or ↑ / ↓, later wins), status bar, code tabs (shared text editor: open, edit, save with
 conflict detection; references read-only). Windows only. Not yet: ACF editing, lane divider,
 custom window chrome, PatchScript, Linux/macOS surfaces, Rust/TypeScript highlighting. Self-test:
 `PW_DESKTOP_SELFTEST=<dir>` (scripted walkthrough with screenshots).
@@ -447,3 +447,86 @@ page only appends new rows and drops old ones (`@console`). A job starting bring
 forward; Ctrl+` does too. Not yet: **Impact** (`patchwork impact` for the selection, unknowns
 always shown), stopping a job, PatchScript as console input, and the record agents read through
 the CLI ([console](console.md), planned).
+
+## Settings, Plugins and Scripts (Nif Kit's Settings)
+
+Built: `apps/desktop/src/settings.rs` (views and commands), `crates/pw-ui/src/settings.rs`
+(HTML). Nif Kit's Settings (`settingsWorkspace.ts`, `workspaceChrome.ts` Preferences,
+`pluginManager.ts`, `loadOrderView.ts`, `scriptBrowser.ts`, `scriptConfiguration.ts`) without
+NIF specifics. Every change is saved at once in this copy's data folder
+([workspace-store](workspace-store.md#work-space-definition-built)); there is no Save button.
+
+The **Settings** tab is a left-edge section navigation (General, Work Space, Plugins, Scripts;
+Work Space first, as Nif Kit opens Manage Work Spaces) beside the active section's editor. The
+**Plugins** and **Scripts** header tabs show the same Plugins and Scripts sections on a page of
+their own.
+
+- **General** — Density (Compact / Comfortable, applied to the whole window at once), the
+  header's Warnings summary (shown / hidden; validation still runs), Autosave backups (off, or
+  every 1 to 1440 minutes: each code tab with unsaved changes is copied into the data folder's
+  `backups`, its newest 10 kept, never over the file and never marking it saved), and where the
+  data folder is (portable, or named by `PW_DATA_DIR`). A preferences file that cannot be used
+  is reported here; its defaults are shown and the next change replaces it.
+- **Work Space** — the definition (with **Edit the Work Space definition**, opening its
+  `patchwork.workspace.json` in a code
+  tab), Open Work Space… and New Window, the recent Work Spaces (Open; Forget; a missing one is
+  marked and cannot be opened), the output root (`tests`), the roots by group (role, read-only,
+  missing, build recipe, own ACFs) and the repositories (version control, remote, whether
+  Rebuild can build them). Roots, groups, repositories and recipes are read-only here: they are
+  edited in the Work Space definition.
+- **Plugins** (Nif Kit's Plugin Manager) — each installed plugin with its folder, block types,
+  render profiles, views, functions and native components (state, library, short sha256). Its
+  native-code consent shows as a pill (waiting, allowed, refused, not built, failed). **Allow…**
+  opens a review naming each library and its hash with the warning that PatchWork cannot verify
+  it; only **Allow native code** records an allow, for those exact bytes; Cancel changes
+  nothing. **Deny** records a refusal. Either reloads plugins. PatchWork's own built-in plugins
+  are listed read-only. Then the **load order** (drag a row, or ↑ / ↓; later wins; a pending
+  change offers Restart), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
+  `PW_PLUGIN_DIRS` overrides them) and **default views**: every file pattern a view declares,
+  plus any saved one, with a select of the views that open it (or the load order's winner) and
+  Clear. Load problems are listed last.
+- **Scripts** — where scripts are kept (saved copies, categories), with **Open the Scripts
+  tab** and **Categories from plugins**.
+
+The **Scripts** header tab is Nif Kit's Batch workspace (`apps/desktop/src/scripts.rs`,
+`crates/pw-ui/src/scripts.rs`) over PatchScript ([patchscript](patchscript.md)): the scripts
+plugins ship in `scripts` components and the user's saved copies. It has its own lanes, kept
+in the page (`#scripts-main`); the shared editor and the console move into them while the tab
+is shown and back after (`glue.js`), so open editors, undo history and console rows survive.
+
+- **Left: the browser** over the **Program console** (the console, with Clear output). Search
+  scripts; **Filters** (plugins and Saved copies by union, affected block types by union with
+  `All`, and the search, by intersection; filters never change what a script runs on); **New**
+  (a saved copy from a template). **Recommended Scripts**: scripts tagged for the block types of
+  the Workspace selection (subtypes match through the registry), or tagged `All` when nothing is
+  selected; they are left out of the sections below. **All Scripts**: the user's categories
+  (`pw_store::script_categories`; the plugins' packs are seeded once), then **Uncategorized**.
+  Sections and categories collapse; a script in several categories shows its count; a reference
+  that went away stays, marked unavailable. Right-click a script (Configure, View script, Add to
+  a category, Remove from this category, Copy id), a category (Rename…, Move up / down, New
+  category…, Delete category) or a section (New category…, Categories from plugins, New script).
+  Naming opens a row under the toolbar. Scripts that could not be used are listed with why.
+- **Right: Batch Configuration** — the script's title, pack and scope; **Scope**: what Run
+  captures (the selected blocks of the open ACF, else the open ACF, else every ACF of the
+  Concepts list; a `Scope Run` script runs once) and Show selection; **Inputs**: the script's
+  HTML form (sanitized, bound to the values; inputs it does not bind under Other inputs) or
+  controls generated from the declared types (text, numbers, checkboxes, choices from a
+  `Scope Configure` handler, lists with Add, Remove, ↑ / ↓); **Run** (named for its scope),
+  **Validate**, **Reset inputs** (defaults, then the Configure handler again), View script. A run
+  changes private candidates only: Batch Configuration lists each changed document with what
+  changed and the ones that failed, and **Apply** admits them through their mounts (revision- and
+  disk-checked, all or nothing per document) or **Discard** drops them; **Undo run** restores the
+  documents an applied run wrote while they are unchanged since. One run's changes wait at a time.
+- **Right: Scripts** — the script or its form (**Script** / **Form**) in the shared editor:
+  read-only for a plugin's script (**Edit copy** makes a saved copy), editable for a saved copy
+  (**Save**, refused when the copy changed on disk since it was read), **Validate**, **Find**,
+  **Undo**, **Redo**, **Import** (a `.pws` or `.form.html` into the editor, unsaved), **Export**
+  (the script and its form beside it), **Close** (refused while the copy has unsaved edits).
+
+Lists show at most 1,000 rows and say how many they left out. Typing in a text field never
+replaces the field (the script search replaces only `script-list`; other fields are kept by Rust
+until their button is pressed). Not yet: Nif Kit's script drag between categories, the reference
+clipboard and keyboard list navigation; Cancel during a run (runs are synchronous and bounded by
+the VM's budgets); the Block Details Scripts subtab; installing plugins from a folder;
+per-preference conflict checks across windows (preferences are replaced whole, last write wins;
+script categories compare revisions).
