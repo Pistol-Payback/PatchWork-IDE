@@ -125,7 +125,8 @@ fn section(title: &str, class: &str, n: usize, body: &str) -> String {
 }
 
 /// The island in code: files and crates, plus undeclared crossings (coupling the boundary
-/// cannot cut) and members with no code, both shown as unknowns.
+/// cannot cut), references the pack could not resolve, and members with no code, all shown as
+/// unknowns.
 fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
     let mut body = format!(
         r#"<div class="rel-row"><span class="end">{} file{}{} · syntax tier</span></div>"#,
@@ -145,6 +146,21 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
             esc(&u.to_crate),
             esc(name(acf, &u.consumer)),
             esc(name(acf, &u.provider)),
+        ));
+    }
+    for u in &c.unresolved {
+        let at = u
+            .system
+            .as_deref()
+            .map(|s| esc(name(acf, s)))
+            .unwrap_or_else(|| "no System".to_owned());
+        let kinds: Vec<String> = u.kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
+        body.push_str(&format!(
+            r#"<div class="rel-row iso-unknown"><span class="link-ic">{}</span><span class="end">Unresolved in <b>{at}</b>: {} reference{} ({}); destination unknown</span></div>"#,
+            icon(Icon::Warning, 14),
+            u.count,
+            if u.count == 1 { "" } else { "s" },
+            esc(&kinds.join(", ")),
         ));
     }
     // External crossings, grouped by consumer and external System: a boundary an isolated
@@ -356,6 +372,12 @@ mod tests {
                 declared_by: vec![],
             }],
             unmapped: vec![],
+            unresolved: vec![pw_isolate::code::Unresolved {
+                system: Some("a".into()),
+                count: 2,
+                kinds: [("method".to_owned(), 2)].into(),
+                sites: vec![],
+            }],
             externals: vec![pw_isolate::code::ExternalCrossing {
                 consumer: "a".into(),
                 from_crate: "pw-a".into(),
@@ -378,6 +400,10 @@ mod tests {
                 && html.contains("Undeclared: <code>pw-a</code>")
         );
         assert!(html.contains("External: A → <b>B</b> · <code>cargo:serde</code>"));
+        assert!(
+            html.contains("Unresolved in <b>A</b>: 2 references (2 method); destination unknown"),
+            "unresolved references are the island's unknowns"
+        );
         assert!(html.contains(">B → A<"), "consumer → provider");
         assert!(html.contains(r#"seg active" data-cmd="iso_mode""#));
         // Each boundary row carries its policy; the default is pass.
