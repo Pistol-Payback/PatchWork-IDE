@@ -45,6 +45,10 @@ pub struct NodeRule {
     /// Forward link whose targets become the nodes when this node is entered (double-click).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<String>,
+    /// A field naming a file: entering the node opens that file instead (a `core.acf` reference
+    /// opens the ACF it names; Back returns here). Relative to the root the block belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
     /// Links listed first in Block Details' Connections (e.g. a System's owned Stitches).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<String>,
@@ -154,6 +158,14 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 _ => {}
             }
         }
+        if let Some(field) = &n.open {
+            if !reg.fields(&n.ty).iter().any(|f| &f.name == field) {
+                err(
+                    "renderer.open-field",
+                    format!("`{}` has no field `{field}` naming a file to open", n.ty),
+                );
+            }
+        }
         for label in n.related.iter().filter(|l| link(&n.ty, l).is_none()) {
             err(
                 "renderer.link-declared",
@@ -205,10 +217,14 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 }
             }
             EdgeRule::Crossing { ty } if !unknown.contains(ty.as_str()) => {
-                if reg.crossing(ty).is_none() {
+                // The type, or a subtype of it, is a crossing (`core.abstract`: every crossing).
+                if !reg
+                    .types()
+                    .any(|t| reg.is_a(&t.id, ty) && reg.crossing(&t.id).is_some())
+                {
                     err(
                         "renderer.edge-crossing",
-                        format!("`{ty}` declares no `sides` and `via` crossing links"),
+                        format!("neither `{ty}` nor a subtype declares `sides` and `via` crossing links"),
                     );
                 }
             }

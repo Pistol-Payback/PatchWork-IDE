@@ -251,6 +251,9 @@ pub struct Session {
     pub explorer_selected: Option<PathBuf>,
     /// Transient status-bar message (not an error).
     pub notice: Option<String>,
+    /// The documents opened from a node of another (a Work Space ACF's `core.acf` reference,
+    /// ADR 0018), newest last: Back at the top of the current one returns to the last.
+    pub doc_back: Vec<PathBuf>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
     pub tree_query: String,
     pub tree_full: bool,
@@ -470,6 +473,7 @@ impl Session {
             explorer_query: String::new(),
             explorer_selected: None,
             notice: None,
+            doc_back: Vec::new(),
             doc: None,
             left: LeftPanel::Explorer,
             tab: MainTab::Workspace,
@@ -977,11 +981,71 @@ impl Session {
         self.patch_all()
     }
 
+    /// The repository ACFs `acf`'s links reach by qualifier (ADR 0018): each named root's own
+    /// ACFs as one file. Only those named are read (mounts are lazy); unreadable ones are left
+    /// out, so the links into them are reported (`acf.mount-known`).
+    fn mounts(&self, acf: &ConceptFile) -> BTreeMap<String, ConceptFile> {
+        let mut out = BTreeMap::new();
+        for q in acf.qualifiers() {
+            let Some(root) = self.ws.root(q) else {
+                continue;
+            };
+            let mut file: Option<ConceptFile> = None;
+            for path in &root.architecture {
+                let Some(part) = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<ConceptFile>(&t).ok())
+                else {
+                    continue;
+                };
+                match &mut file {
+                    None => file = Some(part),
+                    Some(f) => f.blocks.extend(part.blocks),
+                }
+            }
+            if let Some(f) = file {
+                out.insert(q.to_owned(), f);
+            }
+        }
+        out
+    }
+
+    /// The file node `id` opens when entered: its profile rule's `open` field (a `core.acf`
+    /// reference's `path`), relative to the root that links to it (a repository's
+    /// `architecture`), else to the open file's folder.
+    fn open_target(&self, id: &str) -> Option<PathBuf> {
+        let d = self.doc.as_ref()?;
+        let b = d.acf.blocks.iter().find(|b| b.id == id)?;
+        let reg = &self.loaded.registry;
+        let profile = &self
+            .loaded
+            .profiles
+            .iter()
+            .find(|p| p.id == d.profile)?
+            .profile;
+        let field = profile
+            .nodes
+            .iter()
+            .find(|r| reg.is_a(&b.ty, &r.ty))?
+            .open
+            .as_deref()?;
+        let rel = b.fields.get(field)?.as_str()?;
+        let base = d
+            .acf
+            .blocks
+            .iter()
+            .filter(|r| r.links.values().flatten().any(|t| t == id))
+            .find_map(|r| self.ws.root(&r.id))
+            .map(|r| r.path.clone())
+            .unwrap_or_else(|| d.path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        Some(base.join(rel))
+    }
+
     pub fn open(&mut self, path: &Path) -> Result<Patch, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let acf: ConceptFile =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut problems = acf.validate(&self.loaded.registry);
+        let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         self.membership = self.code_membership(&acf);
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
@@ -1126,7 +1190,7 @@ impl Session {
     /// place and the layout settles from there.
     fn adopt(&mut self, acf: ConceptFile) {
         let membership = self.code_membership_with(&acf, true);
-        let mut problems = acf.validate(&self.loaded.registry);
+        let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         if let Some(m) = &membership {
             problems.extend(pw_isolate::code::diagnostics(m));
         }
@@ -1397,8 +1461,13 @@ impl Session {
             self.blast.drain(..extra);
             self.blast_names = names;
         }
+        let mounts = self
+            .doc
+            .as_ref()
+            .map(|d| self.mounts(&d.acf))
+            .unwrap_or_default();
         if let (Some(m), Some(d)) = (&membership, self.doc.as_mut()) {
-            let mut problems = d.acf.validate(&self.loaded.registry);
+            let mut problems = d.acf.validate_mounted(&self.loaded.registry, &mounts);
             problems.extend(pw_isolate::code::diagnostics(m));
             d.problems = problems;
         }
@@ -1789,6 +1858,28 @@ impl Session {
     }
 
     pub fn enter(&mut self, id: &str) -> Patch {
+        // A node that names a file opens it (a Work Space's ACF reference); Back returns here.
+        if let Some(path) = self.open_target(id) {
+            let here = self.doc.as_ref().map(|d| d.path.clone());
+            let is_acf = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("acf"));
+            if !is_acf {
+                return self.open_code(&path);
+            }
+            return match self.open(&path) {
+                Ok(p) => {
+                    self.doc_back.extend(here);
+                    p
+                }
+                Err(e) => {
+                    self.notice = Some(e);
+                    let mut p = Patch::new();
+                    p.insert("status", self.status_html());
+                    p
+                }
+            };
+        }
         let enterable = self
             .doc
             .as_ref()
@@ -1939,9 +2030,21 @@ impl Session {
         let place = loop {
             match d.back.pop() {
                 Some(p) if p == here => continue,
-                Some(p) => break p,
-                None => return Patch::new(),
+                Some(p) => break Some(p),
+                None => break None,
             }
+        };
+        // At the top of a document opened from another: back to that one.
+        let Some(place) = place else {
+            return match self.doc_back.pop() {
+                Some(prev) => self.open(&prev).unwrap_or_else(|e| {
+                    self.notice = Some(e);
+                    let mut p = Patch::new();
+                    p.insert("status", self.status_html());
+                    p
+                }),
+                None => Patch::new(),
+            };
         };
         let exists = |id: &String| d.acf.blocks.iter().any(|b| &b.id == id);
         let focus = place.focus.filter(exists);
@@ -3900,6 +4003,68 @@ mod tests {
         let mut host = pw_host::Host::builtin();
         host.load(&StandIns);
         Session::with_host(Workspace::discover(&root), host)
+    }
+
+    #[test]
+    fn the_workspace_opens_as_groups_and_repositories_down_to_their_acfs_and_back() {
+        let mut s = session();
+        let root = s.roots[0].clone();
+        let ws = root.join("patchwork.workspace.acf");
+        s.open(&ws).unwrap();
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(d.profile, "block-graph:workspace");
+        assert!(d.problems.is_empty(), "{:?}", d.problems);
+        let ids = |s: &Session| -> Vec<String> {
+            let mut v: Vec<String> = s
+                .doc
+                .as_ref()
+                .unwrap()
+                .scene
+                .nodes
+                .iter()
+                .map(|n| n.id.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        let edges = |s: &Session| -> Vec<(String, String)> {
+            s.doc
+                .as_ref()
+                .unwrap()
+                .scene
+                .edges
+                .iter()
+                .map(|e| (e.from.clone(), e.to.clone()))
+                .collect()
+        };
+        // The Work Space's own block is hidden: its groups are the top level, and the
+        // repositories' Stitches lift onto them.
+        assert_eq!(ids(&s), ["grp.patchwork", "grp.plugins", "grp.references"]);
+        assert_eq!(
+            edges(&s),
+            [("grp.plugins".to_owned(), "grp.patchwork".to_owned())]
+        );
+        // A group shows its repository, the other one as context.
+        s.enter("grp.plugins");
+        assert_eq!(ids(&s), ["patchwork", "plugins"]);
+        assert_eq!(edges(&s), [("plugins".to_owned(), "patchwork".to_owned())]);
+        // A repository shows its ACFs; entering one opens it.
+        s.enter("plugins");
+        assert_eq!(ids(&s), ["plugins.architecture"]);
+        s.enter("plugins.architecture");
+        let d = s.doc.as_ref().unwrap();
+        assert!(
+            d.path.ends_with("architecture/plugins.acf"),
+            "{}",
+            d.path.display()
+        );
+        assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
+        // Back at its top returns to the Work Space (reopened at its top level).
+        s.back();
+        assert_eq!(
+            s.doc.as_ref().unwrap().path,
+            ws.canonicalize().unwrap_or(ws.clone())
+        );
     }
 
     #[test]

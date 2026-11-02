@@ -308,7 +308,11 @@ browser goes back: each selection that changes what is selected, each level chan
 breadcrumb, selecting a block drawn at another level) and each deselect is a jump; Ctrl-click
 is not, and a place is remembered once. Each open document keeps its own history (at most 100
 places); blocks removed since are dropped from a place when it is restored. Going up a level is
-the breadcrumb's job.
+the breadcrumb's job. Entering a node whose profile rule has `open` (a Work Space ACF's
+`core.acf` reference, ADR 0018) opens that file; Back at the top of the opened document returns
+to the one that opened it (reopened at its top level). The **Work Space** itself
+(`patchwork.workspace.acf`) opens like any ACF: its groups at the top level, the Stitches between
+repositories drawn between the groups and repositories that hold their Systems.
 
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the

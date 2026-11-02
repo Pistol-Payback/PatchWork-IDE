@@ -263,10 +263,12 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     };
     // A node of this level the user exploded gives way to what it contains (its `enter`
     // targets), drawn at this level; repeated for exploded nodes inside, bounded by the file.
+    // A hidden node always does (a Work Space's own block shows as its groups).
     let mut visible = visible;
     for _ in 0..acf.blocks.len() {
         let Some(at) = visible.iter().position(|b| {
-            input.exploded.iter().any(|x| x == &b.id)
+            (input.exploded.iter().any(|x| x == &b.id)
+                || rule_for(b).is_some_and(|r| r.shape == NodeShape::Hidden))
                 && rule_for(b)
                     .and_then(|r| r.enter.as_deref())
                     .is_some_and(|l| !targets(b, l).is_empty())
@@ -309,6 +311,13 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                 continue;
             }
             queue.extend(tree.parents.get(c).into_iter().flatten().copied());
+            // A block of a mounted ACF (`patchwork/sys.host`, ADR 0018) is drawn as the block
+            // its qualifier names (the repository), and lifts on from there.
+            if !tree.parents.contains_key(c) && !by_id.contains_key(c) {
+                if let Some(q) = pw_core::acf::qualifier(c) {
+                    queue.push_back(q);
+                }
+            }
         }
         out
     };
@@ -323,7 +332,10 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
             icon: rule.and_then(|r| r.icon),
             enterable: rule
                 .and_then(|r| r.enter.as_deref())
-                .is_some_and(|l| !targets(b, l).is_empty()),
+                .is_some_and(|l| !targets(b, l).is_empty())
+                || rule
+                    .and_then(|r| r.open.as_deref())
+                    .is_some_and(|f| b.fields.get(f).and_then(|v| v.as_str()).is_some()),
             outside,
         }
     };
@@ -363,6 +375,15 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
     let mut outside: Vec<String> = Vec::new();
     let mut outside_cut: Vec<String> = Vec::new();
     let mut ends = |a: Vec<String>, b: Vec<String>, a_id: &str, b_id: &str| {
+        // An end in a mounted ACF stands for the block its qualifier names (the repository).
+        let mount = |id: &str| -> String {
+            match pw_core::acf::qualifier(id) {
+                Some(q) if !by_id.contains_key(id) && by_id.contains_key(q) => q.to_owned(),
+                _ => id.to_owned(),
+            }
+        };
+        let (a_id, b_id) = (mount(a_id), mount(b_id));
+        let (a_id, b_id) = (a_id.as_str(), b_id.as_str());
         let mut out = |id: &str| -> Vec<String> {
             if outside.iter().any(|o| o == id) {
                 return vec![id.to_owned()];
@@ -433,12 +454,16 @@ pub fn project(input: &SceneInput) -> Result<Scene, SceneError> {
                 }
             }
             EdgeRule::Crossing { ty } => {
-                let Some((sides, via)) = reg.crossing(ty) else {
-                    continue;
-                };
                 // A side owns an item (`acf::owners`).
                 let owns = |side: &str, item: &str| tree.owner.get(item) == Some(&side);
-                for b in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, ty)) {
+                // Every crossing block of the rule's type or a subtype, each by its own type's
+                // sides and via (so `core.abstract` draws every crossing in the file).
+                for (b, (sides, via)) in acf
+                    .blocks
+                    .iter()
+                    .filter(|b| reg.is_a(&b.ty, ty))
+                    .filter_map(|b| Some((b, reg.crossing(&b.ty)?)))
+                {
                     let ends_of = targets(b, &sides.label);
                     let [x, y] = &ends_of[..] else {
                         continue;
@@ -620,6 +645,15 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// The Work Space's architecture profile, by id (other plugins' profiles may sort first).
+    fn knowledge_graph(loaded: &pw_plugins::Loaded) -> &pw_plugins::RegisteredProfile {
+        loaded
+            .profiles
+            .iter()
+            .find(|p| p.id == "patchwork-architecture:knowledge-graph")
+            .expect("the patchwork-architecture plugin's profile")
+    }
+
     fn fixture() -> (ConceptFile, pw_plugins::Loaded) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut dirs = pw_store::workspace::plugin_dirs_near(&root);
@@ -631,7 +665,7 @@ mod tests {
 
     fn scene(focus: Option<&str>) -> Scene {
         let (acf, loaded) = fixture();
-        let kg = &loaded.profiles[0];
+        let kg = knowledge_graph(&loaded);
         assert_eq!(kg.id, "patchwork-architecture:knowledge-graph");
         project(&SceneInput {
             acf: &acf,
@@ -673,7 +707,7 @@ mod tests {
             "{:?}",
             acf.validate(&loaded.registry)
         );
-        let kg = &loaded.profiles[0];
+        let kg = knowledge_graph(&loaded);
         let at = |focus: Option<&str>| {
             project(&SceneInput {
                 acf: &acf,
@@ -757,7 +791,7 @@ mod tests {
             .unwrap()
             .extend(["st.a.r".into(), "st.a.f".into()]);
         assert!(acf.validate(&loaded.registry).is_empty());
-        let kg = &loaded.profiles[0];
+        let kg = knowledge_graph(&loaded);
         let s = project(&SceneInput {
             acf: &acf,
             registry: &loaded.registry,
@@ -834,7 +868,7 @@ mod tests {
         let r = related(
             &acf,
             &loaded.registry,
-            &loaded.profiles[0].profile,
+            &knowledge_graph(&loaded).profile,
             "sys.fulfilment",
         )
         .unwrap();
@@ -848,7 +882,7 @@ mod tests {
         assert!(related(
             &acf,
             &loaded.registry,
-            &loaded.profiles[0].profile,
+            &knowledge_graph(&loaded).profile,
             "st.fulfilment-orders"
         )
         .is_none());

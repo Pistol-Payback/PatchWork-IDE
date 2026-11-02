@@ -4,7 +4,7 @@
 //! (`schemas/cli-envelope.schema.json`) to stdout; human-oriented logs go to stderr.
 //! Exit codes: 0 ok, 1 command ran and found violations, 2 usage or I/O error.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -427,7 +427,32 @@ fn parse_blocks(arg: &str) -> Result<Vec<pw_core::acf::Block>, String> {
 
 /// Remove `ids` from the ACF at `file`, line-preserving; refused when the result is invalid
 /// (e.g. another block still links to a removed one).
-fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Value, String> {
+/// The rules an edited ACF must keep: the block model, with the repository ACFs its links reach
+/// composed under their qualifiers when it names any (a Work Space ACF, ADR 0018).
+fn edit_problems(
+    acf: &ConceptFile,
+    reg: &Registry,
+    ws_arg: &Option<PathBuf>,
+) -> Result<Vec<Diagnostic>, String> {
+    if acf.qualifiers().is_empty() {
+        return Ok(acf.validate(reg));
+    }
+    let ws = workspace(ws_arg)?;
+    let mut mounts = BTreeMap::new();
+    for q in acf.qualifiers() {
+        if let Some(a) = ws.root(q).map(root_acf).transpose()?.flatten() {
+            mounts.insert(q.to_owned(), a);
+        }
+    }
+    Ok(acf.validate_mounted(reg, &mounts))
+}
+
+fn remove_acf(
+    file: &Path,
+    plugin_dirs: &[PathBuf],
+    ws_arg: &Option<PathBuf>,
+    ids: &[String],
+) -> Result<Value, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(missing) = ids
@@ -441,7 +466,7 @@ fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Va
     let reg = pw_host::Host::with_plugins(plugin_dirs)
         .load_plugins(plugin_dirs)
         .registry;
-    let problems = acf.validate(&reg);
+    let problems = edit_problems(&acf, &reg, ws_arg)?;
     if !problems.is_empty() {
         return Err(format!(
             "the removal would make the ACF invalid: {}",
@@ -459,6 +484,7 @@ fn remove_acf(file: &Path, plugin_dirs: &[PathBuf], ids: &[String]) -> Result<Va
 fn edit_acf(
     file: &Path,
     plugin_dirs: &[PathBuf],
+    ws_arg: &Option<PathBuf>,
     blocks: &[pw_core::acf::Block],
     roots: &[String],
 ) -> Result<Value, String> {
@@ -468,7 +494,7 @@ fn edit_acf(
     let reg = pw_host::Host::with_plugins(plugin_dirs)
         .load_plugins(plugin_dirs)
         .registry;
-    let problems = acf.validate(&reg);
+    let problems = edit_problems(&acf, &reg, ws_arg)?;
     if !problems.is_empty() {
         return Err(format!(
             "the edit would make the ACF invalid: {}",
@@ -519,6 +545,131 @@ fn emit(status: &str, data: Value) {
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A root's own ACFs (its `architecture` in the Work Space ACF) as one file: what mounting the
+/// root names `root/<id>` (ADR 0018). `None` when the root declares none.
+fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, String> {
+    let mut out: Option<ConceptFile> = None;
+    for path in &root.architecture {
+        let file: ConceptFile = load(path)?;
+        match &mut out {
+            None => out = Some(file),
+            Some(acc) => {
+                acc.roots.extend(file.roots);
+                acc.blocks.extend(file.blocks);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What checking the Work Space found: its violations, the crate names each primary root
+/// provides (so a repository's check knows which of its dependencies are crossings between
+/// repositories, not externals), and a summary for the envelope.
+struct WorkspaceCheck {
+    violations: Vec<Diagnostic>,
+    provided: BTreeMap<String, BTreeSet<String>>,
+    summary: Value,
+}
+
+/// The Work Space definition (ADR 0018): `patchwork.workspace.acf` checked against the block
+/// model with the repository ACFs its links reach composed under their qualifiers (loaded only
+/// when named: mounts are lazy), what its loader could not place (`workspace.definition`), and
+/// every dependency of one repository on a crate of another declared by one of its Stitches
+/// (`workspace.crossing-declared`; repositories mapped onto their own files by `paths`).
+fn check_workspace(
+    ws: &pw_store::workspace::Workspace,
+    reg: &Registry,
+) -> Result<WorkspaceCheck, String> {
+    let file = ws.file.clone();
+    let subject = file
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned());
+    let mut violations: Vec<Diagnostic> = ws
+        .problems
+        .iter()
+        .map(|p| Diagnostic {
+            rule: "workspace.definition",
+            subject: subject.clone(),
+            message: p.clone(),
+        })
+        .collect();
+    // Each primary root with an architecture, mapped onto its own files (globs; no facts).
+    let mut repos: Vec<(String, ConceptFile, pw_isolate::code::Membership)> = Vec::new();
+    for root in ws.primary() {
+        let Some(acf) = root_acf(root)? else { continue };
+        let (files, truncated) =
+            pw_store::search::code_files_in(ws, &root.id, pw_store::search::MAX_FILES_PER_ROOT);
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|f| pw_isolate::code::SourceFile {
+                rel: f.rel,
+                abs: f.abs,
+            })
+            .collect();
+        let m = pw_isolate::code::membership(&acf, reg, &files, truncated, None, &BTreeMap::new());
+        repos.push((root.id.clone(), acf, m));
+    }
+    let provided: BTreeMap<String, BTreeSet<String>> = repos
+        .iter()
+        .map(|(q, _, m)| (q.clone(), m.crates.iter().map(|c| c.name.clone()).collect()))
+        .collect();
+    let Some(def) = file
+        .as_deref()
+        .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")))
+    else {
+        let summary = json!({ "file": file, "roots": ws.roots.len() });
+        return Ok(WorkspaceCheck {
+            violations,
+            provided,
+            summary,
+        });
+    };
+    let acf: ConceptFile = load(def)?;
+    // Lazy: only the mounts the Work Space ACF names are composed for its own rules.
+    let all: BTreeMap<String, ConceptFile> = repos
+        .iter()
+        .map(|(q, a, _)| (q.clone(), a.clone()))
+        .collect();
+    let mut named = BTreeMap::new();
+    for q in acf.qualifiers() {
+        let mounted = match all.get(q) {
+            Some(a) => Some(a.clone()),
+            None => ws.root(q).map(root_acf).transpose()?.flatten(),
+        };
+        if let Some(a) = mounted {
+            named.insert(q.to_owned(), a);
+        }
+    }
+    violations.extend(acf.validate_mounted(reg, &named));
+    let mut taken = Vec::new();
+    for (q, _, m) in &mut repos {
+        let others: BTreeSet<String> = provided
+            .iter()
+            .filter(|(p, _)| *p != q)
+            .flat_map(|(_, c)| c.iter().cloned())
+            .collect();
+        taken.push(pw_isolate::code::take_workspace_crates(m, &others));
+    }
+    let inputs: Vec<_> = repos
+        .iter()
+        .zip(taken)
+        .map(|((q, _, m), t)| (q.clone(), m, t))
+        .collect();
+    let crossings = pw_isolate::code::repo_crossings(&inputs, &acf.compose(&all), reg);
+    violations.extend(pw_isolate::code::repo_crossing_diagnostics(&crossings));
+    let summary = json!({
+        "file": file, "roots": ws.roots.len(),
+        "mounts": named.keys().collect::<Vec<_>>(),
+        "repoCrossings": crossings,
+    });
+    Ok(WorkspaceCheck {
+        violations,
+        provided,
+        summary,
+    })
 }
 
 /// Ids of the architecture contracts in `dir` (`docs/contracts/evidence.md`). A missing
@@ -633,34 +784,31 @@ fn run(
                     }
                 }
             }
-            // The Work Space definition (ADR 0018): an ACF of built-in types, checked against
-            // the block model like any ACF; what its loader could not place is reported too.
+            // The Work Space it belongs to (ADR 0018): its ACF, mounts and the crossings between
+            // its repositories.
             let ws = workspace(ws_arg)?;
-            let ws_file = ws.file.clone();
-            if let Some(def) = ws_file
-                .as_deref()
-                .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")))
-            {
-                let acf: ConceptFile = load(def)?;
-                violations.extend(acf.validate(&Registry::with_core()));
-            }
-            violations.extend(ws.problems.iter().map(|p| {
-                Diagnostic {
-                    rule: "workspace.definition",
-                    subject: ws_file
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned()),
-                    message: p.clone(),
-                }
-            }));
+            let ws_check = check_workspace(&ws, &loaded.registry)?;
+            violations.extend(ws_check.violations.iter().cloned());
             let mut types: BTreeMap<&str, usize> = BTreeMap::new();
             for b in &file.blocks {
                 *types.entry(b.ty.as_str()).or_default() += 1;
             }
             // Code membership, when the ACF maps blocks to code (`paths`).
             let code = if file.blocks.iter().any(|b| b.fields.contains_key("paths")) {
-                let m = code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
+                let mut m = code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
+                // Crates of the Work Space's other repositories are crossings between
+                // repositories (checked above), not externals.
+                let own = ws
+                    .code_root(&path)
+                    .map(|r| r.id.clone())
+                    .unwrap_or_default();
+                let others: BTreeSet<String> = ws_check
+                    .provided
+                    .iter()
+                    .filter(|(q, _)| **q != own)
+                    .flat_map(|(_, c)| c.iter().cloned())
+                    .collect();
+                pw_isolate::code::take_workspace_crates(&mut m, &others);
                 violations.extend(pw_isolate::code::diagnostics(&m));
                 Some(json!({
                     "analysis": m.analysis,
@@ -692,7 +840,7 @@ fn run(
                 None
             };
             let data = json!({ "blocks": types, "contracts": known.len(), "code": code,
-                               "workspace": { "file": ws_file, "roots": ws.roots.len() },
+                               "workspace": ws_check.summary,
                                "violations": violations });
             Ok((violations.is_empty(), data))
         }
@@ -1045,11 +1193,11 @@ fn run(
             action: AcfCommand::Set { blocks, root, file },
         } => {
             let blocks = parse_blocks(&blocks)?;
-            Ok((true, edit_acf(&file, plugin_dirs, &blocks, &root)?))
+            Ok((true, edit_acf(&file, plugin_dirs, ws_arg, &blocks, &root)?))
         }
         Command::Acf {
             action: AcfCommand::Remove { ids, file },
-        } => Ok((true, remove_acf(&file, plugin_dirs, &ids)?)),
+        } => Ok((true, remove_acf(&file, plugin_dirs, ws_arg, &ids)?)),
         Command::Session {
             action: SessionCommand::List { file },
         } => {
@@ -1087,7 +1235,13 @@ fn run(
             )?;
             Ok((
                 true,
-                edit_acf(&file, plugin_dirs, &[block], std::slice::from_ref(&id))?,
+                edit_acf(
+                    &file,
+                    plugin_dirs,
+                    ws_arg,
+                    &[block],
+                    std::slice::from_ref(&id),
+                )?,
             ))
         }
         Command::Session {
@@ -1112,7 +1266,7 @@ fn run(
                 &policy,
                 fault.as_deref(),
             )?;
-            Ok((true, edit_acf(&file, plugin_dirs, &blocks, &[])?))
+            Ok((true, edit_acf(&file, plugin_dirs, ws_arg, &blocks, &[])?))
         }
         Command::Session {
             action: SessionCommand::Run { session, file },

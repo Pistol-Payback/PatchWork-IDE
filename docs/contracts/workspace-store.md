@@ -46,6 +46,9 @@ types, so it loads before any plugin is found
   places get a group of their own. What the loader cannot place (a missing block, a wrong
   type, an ACF the Explorer does not list yet) is a problem, and `patchwork check` reports it
   (`workspace.definition`) along with the block-model rules on the file.
+- **Stitches between repositories** (W1c): `core.workspace` owns them (`stitches`); their links
+  name blocks of the repositories' ACFs by qualifier (`patchwork/sys.plugins`), checked on the
+  composition ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)).
 
 - **Groups** (ADR 0016; in the ACF, `core.group` blocks): roots are arranged in named groups — any string (`Patchwork`,
   `Plugins`, `References`, `External Dependencies`) — which are the Explorer's top-level
@@ -82,6 +85,7 @@ types, so it loads before any plugin is found
 | `workspace.optimistic-concurrency` | A write names the revision it was based on; if the file changed since, the write is rejected with `conflict` (never silently merged). |
 | `workspace.snapshot-isolation` | Readers see one consistent revision for the whole query, even while a writer commits. |
 | `workspace.single-authority` | During a session the workspace store is the source of truth. External on-disk edits are *imported* as a revision by `patchwork sync`, never read implicitly. |
+| `workspace.crossing-declared` | A dependency of one repository on another's crate is declared by a Stitch of the Work Space ACF ([systems-and-stitches](systems-and-stitches.md#code-membership)). |
 | `workspace.definition` | The Work Space definition places every block it lists: each group is a `core.group`, each placed block exists, each root has a `path` and a known `role`. Problems are reported, never fatal (the Work Space still opens). |
 | `workspace.references-read-only` | Nothing writes to, builds in, or discovers plugins/ACFs from a `reference` root. |
 | `workspace.publish-explicit` | Projecting the workspace store back to the working tree (`patchwork publish`) is an explicit command. |

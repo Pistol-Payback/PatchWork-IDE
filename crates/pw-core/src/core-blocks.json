@@ -14,13 +14,14 @@
     {
       "id": "workspace",
       "title": "Workspace",
-      "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots; its groups only place blocks. Written in patchwork.workspace.acf.",
+      "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. Written in patchwork.workspace.acf.",
       "fields": [
         { "name": "summary", "type": "string" }
       ],
       "links": [
         { "label": "roots", "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
-        { "label": "groups", "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" }
+        { "label": "groups", "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
+        { "label": "stitches", "kind": "stitch", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Work Space" }
       ]
     },
     {

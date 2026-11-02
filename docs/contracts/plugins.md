@@ -42,8 +42,9 @@ Script and block plugins run no host code, so they need no enable step.
 
 PatchWork's default plugins live in their own repository, `J:\PatchWork-Plugins` next to
 PatchWork (ADR 0016), mounted as a primary root under the Work Space's **Plugins** group. Its
-`block-graph` plugin holds the generic render profile `block-graph:block-graph` and its render
-plugin. They are **real plugins**: PatchWork neither compiles nor tests them. That repository
+`block-graph` plugin holds the generic render profile `block-graph:block-graph`, the Work Space
+profile `block-graph:workspace` (groups, repositories, ACF references and the Stitches between
+repositories, ADR 0018) and its render plugin. They are **real plugins**: PatchWork neither compiles nor tests them. That repository
 builds against the PatchWork checkout next to it and has its own gate (`check.ps1` /
 `check.sh`: fmt, clippy, its tests against PatchWork's master registry, the release build, and
 PatchWork's CLI loading the built libraries from a gate-only store). PatchWork's tests of

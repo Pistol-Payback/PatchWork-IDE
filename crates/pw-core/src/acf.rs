@@ -389,9 +389,194 @@ fn find_cycle<'a>(
     None
 }
 
+/// Separates a mount's qualifier from a block id in another ACF: `patchwork/sys.host` is block
+/// `sys.host` of the ACF mounted as `patchwork` (ADR 0018, W1c).
+pub const QUALIFIER: char = '/';
+
+/// The mount a link target names, when it is qualified (`patchwork/sys.host` → `patchwork`).
+pub fn qualifier(target: &str) -> Option<&str> {
+    target.split_once(QUALIFIER).map(|(q, _)| q)
+}
+
+impl ConceptFile {
+    /// The mounts this file's links name, each once (in block, then link label order): the ACFs
+    /// a check must load, and only those, since mounts are loaded lazily.
+    pub fn qualifiers(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for b in &self.blocks {
+            for q in b.links.values().flatten().filter_map(|t| qualifier(t)) {
+                if !out.contains(&q) {
+                    out.push(q);
+                }
+            }
+        }
+        out
+    }
+
+    /// This file with the blocks of each mounted ACF added under its qualifier: block `id` of
+    /// the ACF mounted as `q` becomes `q/id`, and its links to blocks of its own file are
+    /// qualified the same way (the Lean `SystemGraph.rename`, then `union`:
+    /// `proofs/PatchWorkProofs/Mount.lean`). Roots are this file's. A mounted file's own
+    /// qualified links are left as they are (mounts do not nest).
+    pub fn compose(&self, mounts: &BTreeMap<String, ConceptFile>) -> ConceptFile {
+        let mut blocks = self.blocks.clone();
+        for (q, file) in mounts {
+            let local: HashSet<&str> = file.blocks.iter().map(|b| b.id.as_str()).collect();
+            let name = |id: &str| {
+                if local.contains(id) {
+                    format!("{q}{QUALIFIER}{id}")
+                } else {
+                    id.to_owned()
+                }
+            };
+            blocks.extend(file.blocks.iter().map(|b| {
+                Block {
+                    id: name(&b.id),
+                    links: b
+                        .links
+                        .iter()
+                        .map(|(l, ts)| (l.clone(), ts.iter().map(|t| name(t)).collect()))
+                        .collect(),
+                    ..b.clone()
+                }
+            }));
+        }
+        ConceptFile {
+            schema_version: self.schema_version,
+            roots: self.roots.clone(),
+            blocks,
+        }
+    }
+
+    /// [`validate`](Self::validate) for a file whose links reach into mounted ACFs: the rules run
+    /// on the composition, and report on this file's blocks only (each mounted ACF is checked on
+    /// its own, which `union_wellFormed` says is enough). A link into a mount that is not given
+    /// is `acf.mount-known`; local block ids may not contain the qualifier
+    /// (`block.id-unqualified`).
+    pub fn validate_mounted(
+        &self,
+        reg: &Registry,
+        mounts: &BTreeMap<String, ConceptFile>,
+    ) -> Vec<Diagnostic> {
+        let mut d = Vec::new();
+        for b in &self.blocks {
+            if b.id.contains(QUALIFIER) {
+                d.push(diag(
+                    "block.id-unqualified",
+                    &b.id,
+                    format!("a block id may not contain `{QUALIFIER}`, which names a mounted ACF"),
+                ));
+            }
+            for t in b.links.values().flatten() {
+                if let Some(q) = qualifier(t).filter(|q| !mounts.contains_key(*q)) {
+                    d.push(diag(
+                        "acf.mount-known",
+                        &b.id,
+                        format!(
+                            "`{t}` names the mount `{q}`, which this Work Space does not mount"
+                        ),
+                    ));
+                }
+            }
+        }
+        let unknown: HashSet<&str> = self
+            .qualifiers()
+            .into_iter()
+            .filter(|q| !mounts.contains_key(*q))
+            .collect();
+        let local: HashSet<&str> = self.blocks.iter().map(|b| b.id.as_str()).collect();
+        d.extend(
+            self.compose(mounts)
+                .validate(reg)
+                .into_iter()
+                .filter(|x| x.subject == "acf" || local.contains(x.subject.as_str()))
+                // A link into an unknown mount is reported once, as `acf.mount-known`.
+                .filter(|x| {
+                    !(x.rule == "block.link-target-exists"
+                        && unknown
+                            .iter()
+                            .any(|q| x.message.contains(&format!("`{q}{QUALIFIER}"))))
+                }),
+        );
+        d
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two Systems in each of two "repositories", and a Work Space file whose Stitch joins a
+    /// System of one to a System of the other through an Endpoint the second owns.
+    fn mounted() -> (Registry, BTreeMap<String, ConceptFile>) {
+        let pack: crate::registry::BlockPack = serde_json::from_str(
+            r#"{"namespace":"a","types":[
+                {"id":"sys","title":"S","links":[
+                  {"label":"endpoints","kind":"child","targets":["a.ep"],"role":"forward","delete":"owned"}]},
+                {"id":"ep","title":"E"},
+                {"id":"st","title":"T","links":[
+                  {"label":"systems","kind":"side","targets":["a.sys"],"role":"back","delete":"back","required":true,"crossing":"sides"},
+                  {"label":"endpoints","kind":"reference","targets":["a.ep"],"role":"back","delete":"back","crossing":"via"}]}]}"#,
+        )
+        .unwrap();
+        let (reg, diags) = Registry::build([("p".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        let file = |json: &str| -> ConceptFile { serde_json::from_str(json).unwrap() };
+        let mut mounts = BTreeMap::new();
+        mounts.insert(
+            "host".to_owned(),
+            file(r#"{"schemaVersion":1,"roots":["h"],"blocks":[
+                {"id":"h","type":"a.sys","links":{"endpoints":["h.api"]}},{"id":"h.api","type":"a.ep"}]}"#),
+        );
+        mounts.insert(
+            "plug".to_owned(),
+            file(r#"{"schemaVersion":1,"roots":["p"],"blocks":[{"id":"p","type":"a.sys"}]}"#),
+        );
+        (reg, mounts)
+    }
+
+    #[test]
+    fn a_stitch_between_mounted_acfs_is_checked_like_one_inside_a_file() {
+        let (reg, mounts) = mounted();
+        let ws = |blocks: &str| -> ConceptFile {
+            serde_json::from_str(&format!(r#"{{"schemaVersion":1,"blocks":[{blocks}]}}"#)).unwrap()
+        };
+        let good = ws(
+            r#"{"id":"x","type":"a.st","links":{"systems":["plug/p","host/h"],"endpoints":["host/h.api"]}}"#,
+        );
+        assert_eq!(good.qualifiers(), ["host", "plug"]);
+        let d = good.validate_mounted(&reg, &mounts);
+        assert!(d.is_empty(), "{d:?}");
+        let composed = good.compose(&mounts);
+        assert!(composed
+            .blocks
+            .iter()
+            .any(|b| b.id == "host/h" && b.links["endpoints"] == ["host/h.api"]));
+
+        // The Endpoint must belong to one of the Stitch's two Systems, across files too.
+        let wrong = ws(
+            r#"{"id":"x","type":"a.st","links":{"systems":["plug/p","plug/p2"],"endpoints":["host/h.api"]}}"#,
+        );
+        let rules: Vec<_> = wrong
+            .validate_mounted(&reg, &mounts)
+            .into_iter()
+            .map(|d| d.rule)
+            .collect();
+        assert!(rules.contains(&"block.link-target-exists"), "{rules:?}");
+        assert!(rules.contains(&"block.crossing-via-owned"), "{rules:?}");
+
+        // An unknown mount is named once; ids may not contain the qualifier.
+        let unknown = ws(r#"{"id":"a/b","type":"a.st","links":{"systems":["nope/p","host/h"]}}"#);
+        let d = unknown.validate_mounted(&reg, &mounts);
+        let rules: Vec<_> = d.iter().map(|d| d.rule).collect();
+        assert_eq!(
+            rules.iter().filter(|r| **r == "acf.mount-known").count(),
+            1,
+            "{d:?}"
+        );
+        assert!(rules.contains(&"block.id-unqualified"));
+        assert!(!rules.contains(&"block.link-target-exists"), "{d:?}");
+    }
 
     fn doc(json: &str) -> ConceptFile {
         serde_json::from_str(json).unwrap()

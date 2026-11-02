@@ -36,6 +36,8 @@ Rules:
   `side_exhaustive`, `crosses_iff`, `side_complement`, `selected_in_island`,
   `island_mono_fuel`, `child_in_island`, `island_mono_sel`. (`PatchWorkProofs/Lift.lean`):
   `lift_visible`, `lift_in_island`, `liftStitch_hidden`, `liftStitch_drawn`.
+  (`PatchWorkProofs/Mount.lean`, ADR 0018): `rename_wellFormed`, `union_wellFormed`,
+  `Stitch.wellFormed_mono`.
 
 ## Statistical control-flow analysis — `analysis/`
 

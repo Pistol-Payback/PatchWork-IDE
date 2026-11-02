@@ -1,0 +1,254 @@
+# Design (agreed direction): binary ACF, mounted sessions, PatchScript traversal, code as blocks
+
+- **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0); becomes
+  ADR 0019 in phase E0. Nothing built.
+- **Date:** 2026-11-01
+- **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
+  NIF encoding (too heavy to store and modify); files are mounted (loaded into memory) to be
+  read, edited, diffed and merged, then saved. A block's type is a `u64`: a plugin id (index into
+  the file's plugin table) plus the type's number within that plugin; the header lists the
+  plugins used and a string table. Versioned. Agents explore ACFs through the CLI; a file, a
+  block or a subtree can be ported to JSON when it really needs to be. PatchScript (Nif Script's
+  port) traverses ACFs as Nif Script traverses NIFs.
+- **Review:** Astra, 2026-11-01 (design review of decisions, items 1–10); adopted except where §0
+  says otherwise.
+- **Read first (Nif Kit, `J:\NifKit\NifKit`):** `crates/nif-codec/src/lib.rs` (`decode`,
+  `encode_against`, `Reader`/`Writer`; unknown types decoded as opaque at line 250),
+  `crates/nif-core/src/lib.rs` (`NifDocument`, `Header`, `Block`, `NifString`, `FloatBits`),
+  `crates/nif-core/src/fields.rs` (typed accessors), `crates/nif-core/src/structure.rs` (removal
+  refused while opaque links could be renumbered, lines 406–422),
+  `crates/nif-workspace/src/session.rs` (`DocumentSession`: open with fidelity check,
+  `Mutation` → `stage` → `admit`, `expected_revision`, `prepare_save` / `complete_save`),
+  `crates/nif-workspace/src/lib.rs` (`pull_document`, `prepare_push`, `diff_documents`),
+  `crates/nif-workspace/src/script_parser.rs`, `script_compiler.rs`, `scripts.rs` (Nif Script;
+  private script acceptance), `crates/nif-core/src/traversal.rs` (`visit_blocks`),
+  `docs/specs/builtin-scripts.md`, `docs/specs/working-model.md` (why JSON was dropped),
+  `docs/roadmap/working-model.md` (decode 187 → 27 ms, model heap 97.3 → 20.7 MB).
+
+## 0. Decisions (2026-11-01)
+
+1. **Types:** the owner's `u64` = `(plugin table index) << 32 | permanent type number`, stored
+   once per type in a type table; each block names its type-table entry by varint.
+2. **Permanent numbers (review):** a pack's type and member numbers are allocated permanently
+   in its manifest, not taken from declaration order; moving a declaration changes nothing. A
+   release is checked against the pack's published allocation ledger; retired numbers are never
+   reused (also across branches that allocated independently).
+3. **Two hashes (review):** each plugin entry carries the exact pack bytes' `(sha256,
+   byteLength)` (which pack wrote this file); each type entry carries the hash of its canonical
+   **effective descriptor** (does the installed type interpret this block the same way?).
+   Neither admits native code (ADR 0017).
+4. **Three identities (review):** the **wire index** (one encoding of one file; local links),
+   the **session handle** (`session, slot, generation`; live views, scripts, Back), and the
+   **authored key** (immutable across saves, renames, moves and branches).
+5. **Every independently editable authored block has a permanent key (owner).** Existing ids
+   (`sys.workspace`) become keys; new blocks get a user-supplied or a generated key. Links on disk
+   stay positional. A plugin may also declare a type's children atomic values (no keys).
+6. **Rekey is an explicit migration (owner).** A normal rename changes the display name only;
+   changing a key records an alias old → new, reports affected writable files and unavailable
+   mounts, rejects cycles and reuse, migrates policy selectors through their parser, and never
+   rewrites past evidence.
+7. **One ACF per repository; mounts only cross repositories (owner).** Compact encoding makes
+   large ACFs practical, so a repository's architecture is one file (the derived code ACF is its
+   own file). Mounts exist for repository boundaries: separate histories, ownership, clones and
+   forks, read-only reference roots. They stay (built in W1c, proven in `Mount.lean`) on
+   condition that they prove fully reliable in E2–E3's tests; otherwise they are revisited.
+8. **Cutover after CLI and merge parity (owner, review):** one coordinated conversion of every
+   ACF in both repositories, after the dual reader, sessions, minimum CLI and merge drivers
+   qualify (§8). JSON remains lossless import/export.
+9. **Binary first, then PatchScript, then code as blocks**, with one PatchScript candidate-write
+   test pulled forward before conversion.
+
+## 1. What carries over from Nif Kit, and what cannot
+
+| Nif Kit | ACF | Why it differs |
+|---|---|---|
+| Hand-written codec per block type; unknown types opaque | **One generic codec driven by effective descriptors** | Plugins add types at run time |
+| Block id = binary index; links are indices; deleting renumbers | **The same on disk**, plus authored keys and session handles | Other files, merges, policy keys, evidence and `--select` name blocks |
+| Type = index into the header's type-name list | `u64` (plugin, permanent number) in a type table with descriptors | Plugin types need identity and versioning |
+| Floats as exact bits | Same (`f64` bits) | Hex-string floats were 10× larger |
+| Resident `DocumentSession`, fidelity on open, admitted mutations, two-phase save | Same, plus a bounded **read-only indexed view** | Partial reads must not pay for a full verified mount |
+| JSON projection (file, block); typed diff | Same, plus **subtree** projection bound to its base | — |
+| No merge | **Typed three-way merge by key** | ADR 0018 clones and merges back |
+| Nif Script over NIF | PatchScript over mounted ACFs; master-registry functions | — |
+
+## 2. Format (`ACF\0`, format version 1)
+
+Little-endian, safe Rust readers over slices or `Read + Seek`; every count, offset, length,
+nesting depth and varint is checked before allocation, and corrupt input is refused.
+
+- **Header:** magic, format version, required-feature flags, and a bounded **section
+  directory**: each section's offset, byte length, element count and checksum.
+- **Plugin table:** `pluginIdStr, versionStr, packRawSha256[32], packRawByteLength:u64`. Index 0
+  is PatchWork's built-in `core`.
+- **String table:** UTF-8 (identifiers and property names must be valid UTF-8; other bytes go in
+  `bytes` values).
+- **Type table:** `localType:u64le` (plugin index << 32 | permanent type number),
+  `qualifiedNameStr`, `descriptorEncodingVersion`, the **effective descriptor** bytes and their
+  `sha256`. The effective descriptor flattens inheritance (each member keeps its declaring
+  identity `MemberRef = declaringPluginId, declaringTypeNumber, permanentMemberNumber`) and carries
+  what interpretation needs: ancestors and allowed-target identities for subtype checks, field
+  value domains, requiredness, openness, link kind, role, targets, cardinality, **set or
+  sequence**, delete policy, owner and crossing rules, distinct-link groups, and cross-pack parents
+  even when no block instantiates them. Presentation text stays outside the hash.
+- **Mount table:** the repositories this file's links reach (`patchwork`, `plugins`).
+- **Block directory:** wire index → `(typeEntry, recordOffset, recordLength)`, and a key → index
+  lookup: `info`, `get` and one level of children read only what they need.
+- **Blocks:** `typeTableIndex:varuint, flags, key, optionalDisplayName`, then length-delimited
+  fields (descriptor-local member index, value), open fields (`nameStr, taggedValue`) and links
+  (member index, targets: a wire index, or `(mount, key)` for a cross-repository reference).
+  Member indices are translated to `MemberRef` before files are compared.
+- **Roots.**
+- **Values:** signed and unsigned integers (bounded canonical varints), exact float bits, UTF-8
+  string, bytes, bool, null, array, object (duplicate keys refused).
+
+**Versioning rules (review):**
+
+| Change | Rule |
+|---|---|
+| Same effective descriptor, different pack bytes | Report the provenance difference; typed edits proceed after registry validation. |
+| Added optional field or link | Read old blocks with the member absent; upgrade a block's descriptor on the first edit that needs the member; absent, present-with-default and null stay distinct. |
+| Removed member, retyped field, new required field, changed ordering, ownership, delete policy or targets | Retire the old member numbers; a versioned migration (input and output descriptors, candidate diff, full validation) before writing the new form. |
+| Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition on that block, freeze its record. Never resolve an incompatible type by name alone. |
+
+**Frozen records:** a frozen block, and the string and block slots it uses, are pinned: no
+renumbering, compaction, deletion or structural edit whose effect on them cannot be proven.
+Unrelated scalar edits are allowed when validation shows their dependencies intact. A fully
+opaque future extension pins the whole index space it could use (Nif Kit's rule).
+
+## 3. Sessions and views
+
+- **Read-only indexed view:** bounded reads through the block directory and key lookup (no full
+  verification); serves `info`, `get`, `find`, `walk`. A query stopped by a budget returns
+  `truncated`, the limiting budget and a revision-bound continuation. A truncated validation never
+  authorizes a save or a merge.
+- **Editable mount (`AcfSession`, Nif Kit's `DocumentSession`):** fidelity re-encode and graph
+  checks on promotion; mutations staged, validated (block model, mounts) and admitted atomically
+  with revisions; stale revisions refused. Deleting a block renumbers wire indices and rewrites
+  this file's links; handles and keys do not change.
+- **Save:** a save token binds the prepared bytes, the captured revision and the disk baseline;
+  writers to the destination are coordinated, the baseline verified, the file replaced
+  atomically, then the token completed. A failed write leaves the session dirty; edits after a
+  prepared save stay dirty when it completes.
+- **One Rust owner** serializes publication. The CLI attaches to a running session explicitly, so
+  an agent always knows whether it reads the saved file or the desktop's candidate.
+
+## 4. JSON, diff, merge
+
+- **Projection:** a lossless graph projection of a file, a block or a subtree (JSON with explicit
+  tags for bytes, exceptional floats and wide integers). Reproducing the original bytes is a
+  separate guarantee (needs table order, frozen bytes and encoding metadata, or a baseline
+  binding). A subtree pull carries its base digest and revision, its keys and its boundary
+  references; a push edits only that scope (Nif Kit's `prepare_push(json, baseline)`).
+- **Diff:** typed, by key and `MemberRef`.
+- **Merge (review):**
+
+```text
+merge(base, origin, clone, selectionManifest):
+    verify base identity (sha256, byteLength) and clone lineage
+    decode all inputs under their recorded descriptors
+    normalize type ids, member ids and link targets to logical identities (keys, MemberRefs)
+    restrict the clone's edits and deletions to exported keys plus explicit additions
+      (a block never exported to a narrowed clone is outside the merge domain, never "deleted")
+    for each key in the merge domain:
+        origin == clone            → take origin
+        origin == base             → take clone
+        clone == base              → take origin
+        one side deleted           → delete/edit conflict
+        both added this key        → add/add conflict
+        descriptors not compatible → schema conflict
+        else merge display name, fields and link slots independently
+    validate roots, links, composed mounts, ownership, crossings (graph conflicts: a cycle, a
+      dangling link, two Stitches for one pair)
+    compute new code crossings, stale evidence and required re-runs
+    return a preview bound to the exact three inputs
+```
+
+  Fields and single links merge by the same three-way rule per member (absent, null and default
+  distinct; floats by stored bits; open JSON values atomic in v1). Many-links merge as **sets** by
+  target membership when the pack declares set semantics, otherwise as **sequences** against the
+  base using target keys; incompatible moves, ambiguous duplicates or inserts into the same gap
+  are a whole-slot conflict in v1 (group order matters: ADR 0016). An unkeyed singleton is
+  addressed `(ownerKey, memberId)`; an unkeyed sequence is atomic unless the pack supplies
+  immutable element keys. Identity is never inferred from position, name or content. Conflicts are
+  typed records (address, reason, base/ours/theirs values or blob references, input digests),
+  kept in the preview or the clone's VCS state; resolution picks a side or supplies a typed value
+  and revalidates; apply rechecks that the heads still match the preview. Derived code ACFs are
+  regenerated, never merged.
+- **Version control:** a git diff text converter and merge driver and a jj merge tool, qualified
+  on Windows and Linux; a jj conflict with more sides than the adapter supports stays unresolved.
+
+## 5. Exploring from the CLI
+
+`patchwork acf info | get <key> | find <query> | walk <key> [--edges <kinds>] [--depth] | links
+<key> | pull [<key> [--subtree]] | push | diff | merge | convert | rekey`. Bounded, one JSON
+envelope (rule 7), wire indices shown with their snapshot revision.
+
+## 6. PatchScript over ACF (master-registry phase 4)
+
+Port Nif Script (scopes `Block`, `File`, `Run`, `Configure`, `Function`; `walk`; typed get/set;
+private-candidate writes). An invocation captures its selection, file, revision, mounted read
+revisions and allowed effects. Field paths resolve through the recorded descriptor. `walk` follows
+link kinds and, when asked, one hop into a mount, under a shared visit, edge and byte budget;
+reading a mounted block grants no write. One writable ACF per invocation in v1; admission rechecks
+the write revision and every read the mutation relied on. Functions registered once serve
+`patchwork call` and PatchScript.
+
+## 7. Mapping Systems to code reliably (code as blocks)
+
+Today: `paths` globs own files, item selectors carve items, Endpoint `symbol`s resolve through the
+syntax-tier Rust pack, calls and Cargo dependencies between Systems need Stitches, and
+`.patchwork/index/bindings.json` keeps each selector's binding (path, line, fingerprint) so a
+rename is a candidate, never a silent rebind. Weak spots: path moves change ownership implicitly,
+methods/traits/macros match by name, only Rust has a pack, identity is a name plus a fingerprint.
+
+The derived **code ACF** (`.patchwork/index/code.acf`, `patchwork-code` types) is a rebuildable,
+revisioned **view**: authored selectors, pins, accepted rebindings and System intent stay durable
+outside it. A curated item has a persistent key; an observed item has a snapshot binding (repo
+revision, build configuration, pack and tier, symbol or occurrence, span, fingerprint). A lost
+binding is kept so regeneration does not erase what is needed to reconnect it. It is rebuilt
+incrementally (pw-index's changed-unit replacement, invalidated by exports, manifests, features,
+ownership rules or pack versions), published as complete generations atomically, and checked
+against a clean rebuild. Facts keep separate provenance: a **possible** call (pack), a
+**resolved** target for a configuration (semantic resolver), an **observed** call (a Run), an
+**enforced** boundary (an isolation build). Writing a fact into a binary ACF does not strengthen
+its evidence (rule 5).
+
+## 8. Phases and gates
+
+| Phase | Delivers |
+|---|---|
+| **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text projection instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
+| **E1 Codec + dual reader** | generic codec, effective descriptors, frozen records, JSON ⇄ binary; readers accept both until cutover |
+| **E2 Sessions + minimum CLI** | read-only views, editable mounts, handles, save tokens; `acf info/get/find/walk/links/pull/push`; one PatchScript candidate-write test |
+| **E3 Diff, merge, drivers** | typed diff, three-way merge with previews and conflicts, git and jj drivers on Windows and Linux |
+| **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
+| **E5 PatchScript** | the full Nif Script port over mounted ACFs |
+| **E6 Code as blocks** | derived code ACF, symbols tier, pins |
+
+**Cutover gates (review):**
+
+1. **Fidelity and safety:** both repositories' ACFs keep keys, roots, typed values and link
+   order; exact no-op binary saves; frozen-record preservation; mixed pack versions; malformed
+   input refused; stale writers refused; failed saves recovered; historical JSON bases merged
+   against two binary descendants.
+2. **Agent and desktop parity:** using only the CLI, an agent finds a System, traces an incoming
+   Stitch to its Endpoint in another repository, creates a branch, links it, validates it and
+   reads it back; the desktop keeps its selection across another block's deletion; a missing
+   plugin gives a readable view; the Work Space loads before plugin discovery.
+3. **Merge:** independent sibling edits, reordered links, delete/edit, same-key additions,
+   narrowed clone omissions and a jointly invalid graph; real git and jj on Windows and Linux;
+   exact provenance; unresolved conflicts never land.
+4. **Performance:** budgets set before measuring, for `architecture/patchwork.acf` (45,692 bytes,
+   189 blocks), the Work Space and generated code graphs: cold and warm p50/p95 for the first CLI
+   answer, the desktop's first tree, a full verified mount, a one-field edit and save, and a merge
+   preview; peak memory; bytes read for one block; VCS delta for one edit; decode, composition,
+   validation, membership and rendering timed separately. A smaller file alone does not qualify.
+5. **Mounts:** cross-repository references pass every test above; otherwise decision 7 is
+   revisited.
+
+## 9. Open questions
+
+1. When the string table is compacted (every save, or on request for more stable VCS deltas), and
+   whether block order is canonical (by key) to keep diffs small.
+2. Generated key format for new blocks (readable slug from the name, or opaque).
+3. Where PatchScript's syntax departs from Nif Script (link kinds, mounts, keys).

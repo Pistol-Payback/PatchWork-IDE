@@ -140,6 +140,27 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 Shared non-owned forward targets are allowed: the tree shows one row per *occurrence*, as in
 Nif Kit's grouped tree.
 
+### Mounted ACFs (ADR 0018, W1c)
+
+A link target may name a block of **another ACF** by qualifier: `patchwork/sys.host` is block
+`sys.host` of the ACF mounted as `patchwork`. In a Work Space ACF the qualifier is a root's id,
+and the mounted file is that root's own ACFs (`architecture` → `core.acf`). Mounts are loaded
+lazily, only those a file names (`ConceptFile::qualifiers`). The rules run on the
+**composition** (`ConceptFile::compose`: each mounted block renamed `q/id`, its links to its own
+file renamed the same way) and report on the file's own blocks; each mounted file is checked on
+its own (`ConceptFile::validate_mounted`). Mounts do not nest.
+
+| Rule | Statement |
+|---|---|
+| `acf.mount-known` | A qualified target names a mount the Work Space has (reported once, instead of `block.link-target-exists`). |
+| `block.id-unqualified` | A block id does not contain `/`, which names a mount. |
+
+Lean (`proofs/PatchWorkProofs/Mount.lean`): renaming a graph's Systems injectively keeps it well
+formed (`rename_wellFormed`), and the union of well-formed graphs over disjoint Systems is well
+formed (`union_wellFormed`); each Stitch between mounts then keeps the whole valid by
+`addStitch_wellFormed`. That is why checking each repository on its own and then only the Work
+Space's own Stitches is enough.
+
 ## Walks
 
 Nif Kit `traversal.rs`: `walk(roots, edges, order, maxVisits, maxEdges, maxDepth)` with

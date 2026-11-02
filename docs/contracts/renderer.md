@@ -41,15 +41,22 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   is the forward link whose targets become the nodes on double-click; `related` /
   `relatedIncoming` are the outgoing / incoming link labels Block Details' Connections lists
   first (e.g. a System's Endpoints and the Stitches that join it); there is no separate related
-  tab. Nothing is drawn over the graph for them.
+  tab. Nothing is drawn over the graph for them. `open` names a field holding a file path:
+  entering the node opens that file instead, relative to the root the block belongs to (a
+  `core.acf` reference opens the ACF it names; Back at its top level returns to the file that
+  opened it).
   `icon` (`box | layers`, Lucide shapes the render plugins draw) marks the node's type inside
   it: the default architecture profile gives Systems `box` and groups `layers`.
 - `edges[]`: a **block edge** (`type`, `from`, `to`: one arrow per block of that type, between
   the targets of two single-target links), a **link edge** (`source`, `link`: one arrow per
-  target of that link) or a **crossing edge** (`type` only, a crossing type — ADR 0013: one
+  target of that link) or a **crossing edge** (`type` only, a crossing type or a type whose
+  subtypes are crossings — `core.abstract` draws every crossing; each block by its own type's
+  `sides` and `via` — ADR 0013: one
   arrow per direction of each Stitch, from the System that calls to the System whose Endpoints
   it calls; rule `renderer.edge-crossing`). A crossing edge records its directions in `keys`
-  (`<stitch>@<calling System>`, the isolation policy key).
+  (`<stitch>@<calling System>`, the isolation policy key). An end in a **mounted ACF**
+  (`patchwork/sys.host`, ADR 0018) is drawn as the block its qualifier names (the repository),
+  lifted on from there like any end.
 - **Two-way Stitches** (directions both ways between the same two nodes, carrying the same
   Stitches) are one line without arrowheads or flow.
 - **Blocked:** a line is red when every direction it carries is blocked; when only some are (or
@@ -143,6 +150,8 @@ and draws it. Rules:
 | `renderer.link-declared` | `enter`, `related`, `from`, `to`, `link` name links that exist (`relatedIncoming`: some type has that link and it can target the node type). |
 | `renderer.enter-is-forward` | `enter` is a forward link. |
 | `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
+| `renderer.edge-crossing` | A crossing edge's type, or a subtype of it, is a crossing type. |
+| `renderer.open-field` | `open` names a field the node type declares. |
 
 An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 

@@ -81,12 +81,21 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
+- [Binary ACF](design/acf-binary-encoding.md) (agreed direction, reviewed by Astra; ADR 0019 in
+  E0): ACF moves from JSON to a NIF-style binary encoding, as Nif Kit did: block types as a `u64`
+  (plugin index, permanent type number) in a type table with effective descriptors, plugin and
+  string tables in the header, positional links with permanent keys on every authored block;
+  read-only views and mounted sessions (Nif Kit's `DocumentSession`), JSON as lossless
+  import/export, typed diff and three-way merge by key, CLI exploration; one ACF per repository;
+  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks.
+
 - [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
   provenance `(sha256, byteLength)`; merge back with a preview (item conflicts, new crossings,
   stale evidence), never rebase; multi-root builds and launch as Runs. History is Jujutsu now and
   Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1a–W1d
-  (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts), V1,
+  ✅ (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts,
+  Stitches between repositories, the Work Space in the render window), V1,
   C1–C2, M1–M2, B1–B2, L1, R1.
 
 - [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
@@ -119,7 +128,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 ## Known gaps
 
 - `workspace.definition` (ADR 0018, W1a) has no Lean model: the Work Space ACF loader is
-  checked by Rust tests and `patchwork check` only.
+  checked by Rust tests and `patchwork check` only. `workspace.crossing-declared` (W1c) works at
+  crate level from Cargo manifests; which items cross is not checked across repositories (a
+  cross-repository Stitch's Endpoints are not matched against the caller's calls, unlike
+  `endpoint.symbol-called` inside one repository).
 
 - Rust pack (ADR 0009): syntax tier only — method calls, glob imports, trait dispatch and macro
   output unresolved; no feature unification; E1 cannot substitute methods or isolate binaries;

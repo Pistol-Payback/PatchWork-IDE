@@ -1164,6 +1164,143 @@ pub fn references(
     (out, false)
 }
 
+/// A repository's dependency on a crate another repository of the Work Space provides (ADR 0018,
+/// W1c): a crossing between repositories, not an external. Ids are qualified by repository
+/// (`plugins/sys.block-graph` → `patchwork/sys.plugins`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCrossing {
+    /// The depending System, qualified (`plugins/sys.block-graph`).
+    pub caller: String,
+    pub from_crate: String,
+    /// The System owning the crate depended on, qualified (`patchwork/sys.plugins`).
+    pub provider: String,
+    pub to_crate: String,
+    /// Stitches of the Work Space ACF that declare it.
+    pub declared_by: Vec<String>,
+}
+
+/// Move out of `m.externals` the dependencies on crates another repository of the Work Space
+/// provides (`provided`: crate names). They are crossings between repositories, declared in the
+/// Work Space ACF and checked by [`repo_crossings`]; the externals rules no longer see them.
+pub fn take_workspace_crates(
+    m: &mut Membership,
+    provided: &BTreeSet<String>,
+) -> Vec<ExternalCrossing> {
+    let (inside, outside): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut m.externals).into_iter().partition(|e| {
+            e.package
+                .strip_prefix("cargo:")
+                .is_some_and(|c| provided.contains(c))
+        });
+    m.externals = outside;
+    inside
+}
+
+/// The crossings between repositories (`repos`: each repository's qualifier, its membership and
+/// the dependencies [`take_workspace_crates`] took from it), each with the Stitches of the
+/// composed Work Space ACF (`workspace`, ids qualified) that declare it: a crossing block whose
+/// two sides are the caller and the provider, or Systems that own them.
+pub fn repo_crossings(
+    repos: &[(String, &Membership, Vec<ExternalCrossing>)],
+    workspace: &ConceptFile,
+    reg: &Registry,
+) -> Vec<RepoCrossing> {
+    let provider_of: BTreeMap<&str, (&str, &str)> = repos
+        .iter()
+        .flat_map(|(q, m, _)| {
+            m.crates
+                .iter()
+                .map(move |c| (c.name.as_str(), (q.as_str(), c.owner.as_str())))
+        })
+        .collect();
+    let owners = pw_core::acf::owners(reg, workspace);
+    // A System and every System that owns it (bounded by the file's size: owners form a tree).
+    let lineage = |id: &str| -> Vec<String> {
+        let mut out = vec![id.to_owned()];
+        while let Some(o) = owners.get(out.last().unwrap().as_str()) {
+            if out.len() > workspace.blocks.len() || out.iter().any(|x| x == o) {
+                break;
+            }
+            out.push((*o).to_owned());
+        }
+        out
+    };
+    let stitches: Vec<(&str, &Vec<String>)> = workspace
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let (sides, _) = reg.crossing(&b.ty)?;
+            Some((b.id.as_str(), b.links.get(&sides.label)?))
+        })
+        .collect();
+    let mut out: Vec<RepoCrossing> = Vec::new();
+    for (q, _, taken) in repos {
+        for e in taken {
+            let Some(name) = e.package.strip_prefix("cargo:") else {
+                continue;
+            };
+            let Some((pq, owner)) = provider_of.get(name) else {
+                continue;
+            };
+            if pq == q {
+                continue;
+            }
+            let caller = format!("{q}/{}", e.consumer);
+            let provider = format!("{pq}/{owner}");
+            if out.iter().any(|c| {
+                c.caller == caller
+                    && c.provider == provider
+                    && c.from_crate == e.from_crate
+                    && c.to_crate == name
+            }) {
+                continue;
+            }
+            let (from, to) = (lineage(&caller), lineage(&provider));
+            let declared_by = stitches
+                .iter()
+                .filter(|(_, sides)| {
+                    sides.iter().any(|s| from.contains(s)) && sides.iter().any(|s| to.contains(s))
+                })
+                .map(|(id, _)| (*id).to_owned())
+                .collect();
+            out.push(RepoCrossing {
+                caller,
+                from_crate: e.from_crate.clone(),
+                provider,
+                to_crate: name.to_owned(),
+                declared_by,
+            });
+        }
+    }
+    out
+}
+
+/// `workspace.crossing-declared`: every crossing between repositories is declared by a Stitch of
+/// the Work Space ACF. One violation per caller and provider.
+pub fn repo_crossing_diagnostics(crossings: &[RepoCrossing]) -> Vec<Diagnostic> {
+    let mut undeclared: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    for c in crossings.iter().filter(|c| c.declared_by.is_empty()) {
+        let crates = undeclared
+            .entry((c.caller.as_str(), c.provider.as_str()))
+            .or_default();
+        if !crates.contains(&c.to_crate.as_str()) {
+            crates.push(&c.to_crate);
+        }
+    }
+    undeclared
+        .into_iter()
+        .map(|((caller, provider), crates)| Diagnostic {
+            rule: "workspace.crossing-declared",
+            subject: caller.to_owned(),
+            message: format!(
+                "{caller} depends on {} ({provider}, another repository of the Work Space) but no Stitch in the Work Space ACF joins {caller} to {provider}",
+                crates.join(", ")
+            ),
+        })
+        .collect()
+}
+
 /// Violations for `patchwork check`.
 pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     let d = |rule: &'static str, subject: &str, message: String| Diagnostic {
@@ -1716,6 +1853,77 @@ mod tests {
             "covered by the Stitch, not one of its Endpoints"
         );
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
+    }
+
+    #[test]
+    fn a_dependency_on_another_repository_needs_a_stitch_in_the_workspace() {
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+        let crate_of = |name: &str, owner: &str| Crate {
+            name: name.into(),
+            dir: name.into(),
+            owner: owner.into(),
+        };
+        let host = Membership {
+            crates: vec![crate_of("pw-host", "sys.host")],
+            ..Default::default()
+        };
+        let mut plug = Membership {
+            crates: vec![crate_of("my-plugin", "sys.plug")],
+            externals: ["cargo:pw-host", "cargo:serde_json"]
+                .iter()
+                .map(|p| ExternalCrossing {
+                    consumer: "sys.plug".into(),
+                    from_crate: "my-plugin".into(),
+                    package: (*p).into(),
+                    tier: "manifest",
+                    mapped_by: None,
+                    declared_by: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // The crate another repository provides stops being an external.
+        let provided: BTreeSet<String> = ["pw-host".to_owned()].into();
+        let taken = take_workspace_crates(&mut plug, &provided);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(plug.externals.len(), 1);
+        assert_eq!(plug.externals[0].package, "cargo:serde_json");
+
+        let workspace = |stitches: &str| -> ConceptFile {
+            serde_json::from_str(&format!(
+                r#"{{"schemaVersion":1,"blocks":[
+                {{"id":"plug/sys.top","type":"fx.system","links":{{"subsystems":["plug/sys.plug"]}}}},
+                {{"id":"plug/sys.plug","type":"fx.system","links":{{"owner":["plug/sys.top"]}}}},
+                {{"id":"host/sys.host","type":"fx.system"}}{stitches}]}}"#
+            ))
+            .unwrap()
+        };
+        let repos = [
+            ("host".to_owned(), &host, vec![]),
+            ("plug".to_owned(), &plug, taken),
+        ];
+        let undeclared = repo_crossings(&repos, &workspace(""), &reg);
+        assert_eq!(undeclared.len(), 1);
+        assert_eq!(
+            (
+                undeclared[0].caller.as_str(),
+                undeclared[0].provider.as_str()
+            ),
+            ("plug/sys.plug", "host/sys.host")
+        );
+        let d = repo_crossing_diagnostics(&undeclared);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].rule, "workspace.crossing-declared");
+        // A Stitch joining a System that owns the caller declares it.
+        let declared = repo_crossings(
+            &repos,
+            &workspace(
+                r#",{"id":"st","type":"fx.stitch","links":{"systems":["plug/sys.top","host/sys.host"]}}"#,
+            ),
+            &reg,
+        );
+        assert_eq!(declared[0].declared_by, ["st"]);
+        assert!(repo_crossing_diagnostics(&declared).is_empty());
     }
 
     #[test]
