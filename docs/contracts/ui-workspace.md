@@ -475,22 +475,48 @@ their own.
   `PW_PLUGIN_DIRS` overrides them) and **default views**: every file pattern a view declares,
   plus any saved one, with a select of the views that open it (or the load order's winner) and
   Clear. Load problems are listed last.
-- **Scripts** — the script browser and its configuration. Scripts are the registered functions
-  (ADR 0017): PatchScript actions join them once `pw-script` lands. The browser filters by text
-  and by plugin (checked plugins match by union, none checked is all; text narrows) and lists the
-  user's categories (collapsible; ↑ / ↓; Rename and New category take the name field; Delete),
-  then **Uncategorized** (functions in no category). A function shared by several categories is
-  marked with its count; a reference no loaded plugin registers is kept and marked unavailable.
-  **Categories from plugins** and a plugin's **Create script category** add one category per
-  plugin, unless one with that title already holds its functions. Selecting a script shows its
-  configuration: description, plugin, effects (Reads only / Writes), what it returns, its real
-  arguments (typed per their declared type), its right-click actions, and category membership
-  chips; **Run** calls it like `patchwork call`, its output in the console. Categories are kept
-  apart from the preferences (`script-categories.json`) and never change what a script does.
+- **Scripts** — where scripts are kept (saved copies, categories), with **Open the Scripts
+  tab** and **Categories from plugins**.
+
+The **Scripts** header tab is Nif Kit's Batch workspace (`apps/desktop/src/scripts.rs`,
+`crates/pw-ui/src/scripts.rs`) over PatchScript ([patchscript](patchscript.md)): the scripts
+plugins ship in `scripts` components and the user's saved copies. It has its own lanes, kept
+in the page (`#scripts-main`); the shared editor and the console move into them while the tab
+is shown and back after (`glue.js`), so open editors, undo history and console rows survive.
+
+- **Left: the browser** over the **Program console** (the console, with Clear output). Search
+  scripts; **Filters** (plugins and Saved copies by union, affected block types by union with
+  `All`, and the search, by intersection; filters never change what a script runs on); **New**
+  (a saved copy from a template). **Recommended Scripts**: scripts tagged for the block types of
+  the Workspace selection (subtypes match through the registry), or tagged `All` when nothing is
+  selected; they are left out of the sections below. **All Scripts**: the user's categories
+  (`pw_store::script_categories`; the plugins' packs are seeded once), then **Uncategorized**.
+  Sections and categories collapse; a script in several categories shows its count; a reference
+  that went away stays, marked unavailable. Right-click a script (Configure, View script, Add to
+  a category, Remove from this category, Copy id), a category (Rename…, Move up / down, New
+  category…, Delete category) or a section (New category…, Categories from plugins, New script).
+  Naming opens a row under the toolbar. Scripts that could not be used are listed with why.
+- **Right: Batch Configuration** — the script's title, pack and scope; **Scope**: what Run
+  captures (the selected blocks of the open ACF, else the open ACF, else every ACF of the
+  Concepts list; a `Scope Run` script runs once) and Show selection; **Inputs**: the script's
+  HTML form (sanitized, bound to the values; inputs it does not bind under Other inputs) or
+  controls generated from the declared types (text, numbers, checkboxes, choices from a
+  `Scope Configure` handler, lists with Add, Remove, ↑ / ↓); **Run** (named for its scope),
+  **Validate**, **Reset inputs** (defaults, then the Configure handler again), View script. A run
+  changes private candidates only: Batch Configuration lists each changed document with what
+  changed and the ones that failed, and **Apply** admits them through their mounts (revision- and
+  disk-checked, all or nothing per document) or **Discard** drops them; **Undo run** restores the
+  documents an applied run wrote while they are unchanged since. One run's changes wait at a time.
+- **Right: Scripts** — the script or its form (**Script** / **Form**) in the shared editor:
+  read-only for a plugin's script (**Edit copy** makes a saved copy), editable for a saved copy
+  (**Save**, refused when the copy changed on disk since it was read), **Validate**, **Find**,
+  **Undo**, **Redo**, **Import** (a `.pws` or `.form.html` into the editor, unsaved), **Export**
+  (the script and its form beside it), **Close** (refused while the copy has unsaved edits).
 
 Lists show at most 1,000 rows and say how many they left out. Typing in a text field never
-replaces the field (the script filter replaces only `script-list`; other fields are kept by Rust
+replaces the field (the script search replaces only `script-list`; other fields are kept by Rust
 until their button is pressed). Not yet: Nif Kit's script drag between categories, the reference
-clipboard, script context menus and keyboard list navigation; installing plugins from a folder;
+clipboard and keyboard list navigation; Cancel during a run (runs are synchronous and bounded by
+the VM's budgets); the Block Details Scripts subtab; installing plugins from a folder;
 per-preference conflict checks across windows (preferences are replaced whole, last write wins;
 script categories compare revisions).
