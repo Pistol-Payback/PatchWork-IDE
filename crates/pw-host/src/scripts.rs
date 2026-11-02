@@ -245,7 +245,7 @@ pub fn edit_between(before: &ConceptFile, after: &ConceptFile) -> Vec<Edit> {
     let upsert: Vec<_> = after
         .blocks
         .iter()
-        .filter(|b| old.get(b.id.as_str()) != Some(&b))
+        .filter(|b| old.get(b.id.as_str()) != Some(b))
         .cloned()
         .collect();
     let roots: Vec<String> = after
