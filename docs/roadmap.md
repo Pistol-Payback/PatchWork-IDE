@@ -63,7 +63,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   the scope check and candidate-consistent reads first (S0), trait-style indexed field accessors
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
   (S3), compact blocks and selective reads with the binary cutover (S4), islands as a run step
-  whose ACF records the mapping (S5, S6), pack routing and capabilities (S7). Reviewed by Astra.
+  whose ACF records the mapping (S5, S6), versioned resources, regions and capabilities (S7).
+  Reviewed twice by Astra; S4's prototype gates the binary cutover.
 - Native packages (analyzers, evidence sources, graph renderers).
 
 ## Phase 5 — Desktop UI

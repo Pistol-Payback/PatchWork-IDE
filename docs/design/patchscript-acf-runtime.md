@@ -1,8 +1,8 @@
 # Design (for review): PatchScript over delivered ACFs — traits-style values, compact blocks, islands
 
 - **Status:** proposed, for the owner's review. Nothing here is built unless marked ✅.
-  Reviewed by Astra (2026-11-02, at `aa4ad8b`); the changes adopted from that review are folded
-  in and listed in §12.
+  Reviewed twice by Astra (2026-11-02: at `aa4ad8b`, mostly against the built code; at `2f914d3`,
+  as a future design); the changes adopted are folded in and listed in §12.
 - **Date:** 2026-11-02
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
   (PatchScript over ACF), [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md) §6 (the code
@@ -53,6 +53,13 @@
 | Drawing ACFs, the Concept Tree and Block Details, `acf:*` | `acf` plugin | The visualizer; scripts do not call through it |
 | Types, roles, profiles, functions with real logic | Each plugin | e.g. `patchwork-architecture` |
 
+**ACF is the common graph, not the store of everything.** Users, agents, scripts and renderers
+navigate ACFs. Authored architecture, ownership claims, declared Endpoints and Stitches live in
+them; a derived ACF is a versioned projection of code or database facts. Source bytes stay with
+their repository, catalog snapshots with their provider, executable environments with the island
+runner, Run receipts with the evidence store, and merge ancestry with version control (as the
+Work Space definition is its own config file and ACF only presents it, ADR 0018 amendment 1).
+
 ## 2. How a run receives its ACF
 
 ```text
@@ -82,6 +89,37 @@ apply                admitted through the session (revision current, disk baseli
   and revision.
 - **One writable document per invocation** (unchanged from acf-binary-encoding §6); documents of
   a multi-document run still run one at a time, each its own candidate.
+- **Every analysis result carries its coverage.** `truncated: false` says a walk hit no limit;
+  it does not say the answer holds outside what was searched. A result, and above all a negative
+  one ("no caller", "no crossing", "unused"), names its **searched universe** (which documents,
+  roots and mounts, at which generations) and whether it is complete there or unknown beyond it.
+  Example: in a clone of Billing, `Incoming(close)` is empty, but Reporting in the origin calls
+  `Billing.close`; the result is "none in this clone; unknown in the origin". Anything that
+  authorizes a change from an absence (a merge preview, an Apply, a "safe to remove") needs a
+  complete answer over the consumers it affects, or reports that it cannot establish one.
+
+### Decisions S0 must settle first
+
+1. **The captured write set.** Exactly what a `Selected(keys)` scope permits: rename and rekey,
+   deletion and recreation under the same key, root changes, link-order changes, and changes to
+   another block's incoming relation caused by editing a source's links. Selected identities are
+   bound to their captured document and the invocation's lifetime. Nif Kit's final scope and
+   topology check is the precedent.
+2. **Candidate-view identity and lifetime.** Several edits can happen at one session revision, so
+   a read view handed to a registered function names the candidate and its **edit generation**;
+   each call sees a fixed snapshot of that generation; the view expires with the invocation. Test:
+   two reads separated by a second edit see the two generations.
+3. **Read dependencies and incomplete results.** The host records every document, mount,
+   registry, index and analysis-schema generation a run consulted (conservatively: everything it
+   opened). A function that reads an unavailable source, a query a budget stops, or a provider with
+   no stable snapshot yields a qualified result; ordinary reporting may show it, but an Apply that
+   depends on a complete answer is refused.
+4. **One atomic admission.** Scope, graph rules, the write revision and every consulted read
+   generation are validated on the same final candidate, then published once. Today the host
+   turns a candidate into edits, applies them in a loop and then saves (`pw-host/src/scripts.rs`,
+   `apply`); S0 replaces that with one batch. A failed check or save leaves the candidate pending
+   and the session unchanged; a multi-document invocation admits each document atomically and
+   reports each outcome (no document is half-applied).
 
 ## 3. Reading and writing values: trait-style accessors
 
@@ -143,7 +181,12 @@ NVSE resolves a trait name at run time; PatchScript knows the schema at compile 
   the name to its permanent member (`MemberRef`: declaring plugin, declaring type number, member
   number; a member number alone is not unique: `code.symbol.qualifiedName` and its subtype
   `code.function`'s `signature` are both member 1), then to that member's **dense slot** in the
-  type's effective descriptor, and emits a direct access op on the slot. An unknown name is a compile error (`script.unknown-field`); a value
+  type's effective descriptor, and emits a direct access op on the slot. A slot is valid only for
+  the **concrete** descriptor it was computed from: descriptors order members by declaring plugin,
+  type and number (`pw_core::encoding`), so a runtime subtype can put a declaration before the
+  inherited one and the same integer would read a different member, possibly of the same value
+  type. The op therefore carries a **descriptor guard**: on a match it reads the slot, otherwise it
+  resolves the `MemberRef` for that concrete descriptor and caches the slot per descriptor. An unknown name is a compile error (`script.unknown-field`); a value
   of the wrong type passed to `Set` is a compile error (`script.field-type`); `Get` returns the
   declared type instead of `json`. Inherited fields resolve through ancestry.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type
@@ -221,6 +264,28 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   traversal touch, and build incoming adjacency on first use. A verified selective read needs an
   integrity unit smaller than the one checksum on the Blocks section: **checksummed pages** of
   block records (format version 2).
+- **The whole seek path is bounded.** Paged records alone do not bound a cold `get`: the string
+  table, the sorted key entries and the block directory are variable length, so finding one record
+  could still scan them. Format version 2 specifies a bounded top-level directory, key pages with
+  fence keys, addressable string pages, and block-directory restart offsets (or fixed-width
+  entries); metadata and records are verified from one immutable generation; a one-key lookup has
+  a maximum byte and page budget.
+- **Reverse queries at scale.** Lazy incoming adjacency makes the first reverse query a full scan,
+  paid again by every fresh CLI process, and a half-built index could make a high fan-in Endpoint
+  look unused. Large derived graphs publish a **generation-bound reverse index** with the forward
+  data (or persist one on first demand); candidates apply their edge additions and removals over
+  it; until the relevant index is complete, `Incoming` reports incomplete coverage (§2).
+- **Overlays need their own arenas and limits.** A candidate may add strings, open JSON values and
+  roots, so the overlay holds candidate-local arena additions, root edits, tombstones and index
+  deltas, not only changed blocks. Small overlays can pin large historical bases (a candidate, an
+  Undo entry and an island view may each hold a different generation after compaction): retained
+  bytes are charged across live generations, overlay depth and retention are limited, and
+  reclamation is defined after Apply, Discard, Undo eviction and a failed publication.
+- **Save is not compaction.** String compaction can renumber references across unchanged pages,
+  so a one-field edit would rewrite much of the file. A logical save preserves existing slots;
+  physical compaction runs on save only when it fits a measured budget, otherwise into a new
+  generation when no reader, Undo entry or frozen record pins the old one. Gated on bytes
+  rewritten, version-control delta, peak memory and exact frozen-record preservation.
 - **File boundaries follow ownership.** Self-describing descriptors cost a fixed amount per type
   per file (the 12-block AWS example is 157% of its JSON; the 217-block architecture graph is
   50%). Keep one ACF per repository (acf-binary-encoding decision 7) and do not split one graph
@@ -228,9 +293,18 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
 - **JSON stays at the edges**: projection, `acf:pull` / `push`, `Field` / `SetField`, and open
   JSON values (atomic, in the `json` arena).
 - **Cost of the change.** Everything that reads `Block.fields` or `links` today switches to
-  accessor methods over the registry. That is why it lands with the binary cutover
-  (acf-binary-encoding §8), measured under cutover gate 4 (memory, decode, one-field edit), not
-  on its own. Size targets are set before measuring, as that gate requires.
+  accessor methods over the registry. The **S4 prototype comes before the cutover decision** so
+  its measurements can gate it (acf-binary-encoding §8, gate 4); the switch itself lands with the
+  cutover.
+- **Budgets before cutover.** Numerical budgets on named Windows and Linux machines, for cold and
+  warm p50 and p95, bytes and pages read, peak and retained memory, and bytes written, covering:
+  `get`, one level of children, first and repeated `Incoming`, a bounded multi-hop walk, a full
+  verified mount, a one-field edit / Apply / Undo, island creation, merge preview and compaction.
+  Inputs: the real authored ACFs plus derived graphs of 100k–1M blocks with high fan-in, sparse
+  and dense types, long strings and concurrent readers. Doubling the graph with the lookup and the
+  edit held fixed must leave the one-key read within budget, and candidate creation must allocate
+  in proportion to the changed data. Selective reads and full verification are timed separately.
+  The timings in §12 measure today's reader and cannot establish these.
 
 ## 6. Islands as a step of a run
 
@@ -252,14 +326,29 @@ requires one), islanding is one more step before the run:
    `selectedItems`, `buildClosure` (what the build actually includes), `configuration` (features,
    target, pack and tier), `enforced` (boundaries the build or sandbox enforces, with tier),
    `unresolved` (crossings the pack could not resolve), `setAside` (tests not run, and why).
-   The origin's ACF is not touched: a run never churns the real architecture file.
+   **The block references; the host owns.** The record block is editable like any block, so it
+   is not authoritative: it holds the mapping and *references* a host-owned **clone manifest**
+   (folder, base, provenance) and immutable **Run receipts** (enforcement per boundary, direction,
+   operation, configuration and run, issued only by the executor). Lifecycle operations (Discard,
+   merge) resolve the folder through the manifest, never from the block's fields; a script may
+   annotate evidence but never issue it. The origin's ACF is not touched: a run never churns the
+   real architecture file.
 4. **Run.** The script receives the island's ACF like any other (§2). File access inside the
    island folder (read and write text, list, create, remove; confined to the folder, bounded) is
    a later handle (§8, S6), not part of the first island step.
 5. **Apply = merge.** Bringing the island back is ADR 0018's three-way merge with its preview.
    The preview **re-cuts the prospective merged bytes** before anything lands, so a newly
    undeclared crossing refuses the merge (conflicts, new crossings, stale evidence, tests to
-   re-run); after Apply the index is refreshed. Discard deletes the island folder; nothing reached the origin.
+   re-run); after Apply the index is refreshed. Two more rules keep it honest:
+   - **The analysis input manifest.** The right three merge inputs can still be analysed against
+     the wrong world: a referenced repository advances, a feature changes, or the catalog a
+     resolver used gains a trigger. A preview, an Apply and a Run's evidence each bind an input
+     manifest: consulted mount and index generations, resolver and analysis-schema identities,
+     configuration, external snapshot identities, and the dependencies of negative queries.
+     Apply rechecks it; what cannot be pinned or revalidated leaves the preview advisory.
+   - **Origin consumers.** A clone leaves inbound callers behind, so a preview relying on an
+     absence ("nothing calls this any more") covers the affected consumers in the origin, or
+     says it cannot establish the claim (§2, coverage). Discard deletes the island folder; nothing reached the origin.
 
 ## 7. Engine changes (against what is built)
 
@@ -278,14 +367,14 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
-| **S0 Scope and candidate reads** | `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check before Apply; runs on session candidates; host-owned read views through the function boundary; the mandatory acceptance test (§2) | — |
-| **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
+| **S0 Scope and candidate reads** | the four decisions of §2 first; `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check; runs on session candidates; host-owned read views with edit generations; recorded read dependencies and coverage on results; one atomic admission; the mandatory acceptance test (§2) | — |
+| **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
-| **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model and selective reads with checksummed pages (§5), measured against today's implementation; then direct ops without JSON | the binary cutover (E3) |
-| **S5 Islands** | plan → clone → island ACF with record → run → merge preview | ADR 0018 clone and merge phases |
+| **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
+| **S5 Islands** | plan → clone (host-owned manifest) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0 |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
-| **S7 Pack routing and capabilities** | packs declare file types, dialects, ecosystems, selector prefixes and the operations they support; the IDE routes through the registry (§11) | — |
+| **S7 Resources, regions and capabilities** | packs consume versioned resources and regions (files by default); capabilities negotiated per operation and input; claim binding policies; the IDE routes through the registry (§11) | — |
 
 ## 9. Not doing
 
@@ -323,13 +412,26 @@ acf-binary-encoding §7).
 
 **Custom types map through roles.** The code system asks the registry which field of a block's
 type has the `code`, `symbol` or `packages` role (`Registry::field_for`); it never names a type
-or a field. Any plugin's type that declares a `code` field gets membership, crossings, islands
-and impact; subtypes inherit the role.
+or a field. A type that declares a `code` field becomes **discoverable for membership**;
+crossings, islands and impact depend on what the packs can do for it (capabilities, below).
+Subtypes inherit the role. The registered resolver interprets the claim; the role only finds it.
 
-**The file chooses the language.** A System has no language; its claimed files do. The IDE
-expands claims into files, routes each file to its language pack (cut: items, symbols,
-references, calls; binding item selectors), and derives membership and crossings from the
-results without language knowledge. A qualified selector names its pack by prefix (`rust:`).
+**Resources and regions choose the pack.** A System has no language; the things it claims do.
+A claim expands into **versioned resources**: a provider, an identity, a snapshot, an optional
+**region**, and an interpretation context (dialect, configuration). Files are the default
+provider; a database catalog, a generated artifact or a live service are others. Each resource or
+region is routed to the pack registered for it, and a pack may emit **child regions** for another
+pack (SQL embedded in a Rust string, a procedure body inside a migration, an ORM mapping that
+names database identifiers). The IDE derives membership and crossings from the results without
+language knowledge. A qualified selector names its pack by prefix (`rust:`). Bindings record the
+resource and region, not only path, line and fingerprint.
+
+**Binding policy per claim.** A curated selector follows either the **name** or the **entity**.
+Moving the original `ledger::post` to `ledger::apply` and creating a different `ledger::post` in
+the same change leaves a name selector bound exactly once, to the wrong function, and a policy
+attached to the original would follow the replacement. An entity-following claim treats that as
+an ambiguous replacement that needs confirmation, and keeps the last accepted binding with its
+provenance. File globs keep following whatever occupies their path.
 
 **Gap: routing.** Routing is hard-coded today (`.rs` → the Rust pack: `crates/pw-index/src/lib.rs`;
 the selector parser knows `rust:` explicitly: `crates/pw-isolate/src/code.rs`), and only Rust has
@@ -338,13 +440,19 @@ dialects (a SQL file is PostgreSQL or SQLite by project configuration, not by ex
 ecosystems (`cargo`, `npm`) and selector prefix, and the IDE routes files and selectors through
 the registry, as it routes files to render plugins. Phase **S7**.
 
-**Capabilities per operation.** A `code` role makes a field discoverable for membership; it
-does not make a System islandable (island roots separately need a crossing-side type or a group
-holding one: `pw_isolate`'s `can_root`) or testable. A pack declares, per operation, what it
-supports: **map** (bind claims to items), **resolve** (dependencies and crossings), **reproduce**
-(build or recreate the unit: a crate, a database schema) and **isolate** (run tests with
-boundaries enforced). The IDE offers each feature only where the needed operations exist: a
-database schema diagram works with map and resolve alone.
+**Capabilities per operation and input.** A `code` role makes a field discoverable for
+membership; it does not make a System islandable (island roots separately need a crossing-side
+type or a group holding one: `pw_isolate`'s `can_root`) or testable. A pack declares, per
+operation, what it supports: **map** (bind claims to items), **resolve** (dependencies and
+crossings), **reproduce** (build or recreate the unit: a crate, a database schema) and **isolate**
+(run tests with boundaries enforced). Capabilities are negotiated **per operation and input**,
+and the pack's advertised maximum is separate from its result for a request: a PostgreSQL pack
+may reproduce tables and indexes, resolve the procedure bodies it can inspect, and decline
+isolation for an external trigger it cannot observe. The IDE offers each feature only where the
+needed operations succeeded: a database schema diagram works with map and resolve alone.
+Crossings carry a domain-defined **relation kind** (call, read, write, execute, constraint
+effect, observed runtime operation), since a trigger firing on a write or a privilege allowing
+execution has no caller source line.
 
 **Semantic identity (S3).** The effective descriptor's hash covers value kinds and requiredness
 but not field roles: two registries differing only in whether a `stringList` field is `code` or
@@ -353,13 +461,21 @@ Roles, and any other semantics analysis depends on, go into a versioned descript
 analysis-schema identity; a change invalidates bindings, island plans and the evidence that
 relied on them (rule 5: stale evidence is marked stale).
 
-**Stress case: databases.** A database pack declares `db.schema`, `db.table`, `db.column`,
-`db.foreign-key` (a block with source and target column links, ordering and delete behaviour),
-`db.trigger`, and so on; the VM names none of them, and generic scripts traverse them at once. A
-PostgreSQL pack binds them to DDL files, migrations and catalog identities (map, resolve); a
-schema that lives in a running database rather than in files is a claim the pack resolves
-against a connection, recorded with its source like any derived fact. Reproducing or testing a
-particular database configuration is a separate capability, claimed only when the pack has it.
+**Stress case: databases (end to end).**
+
+| Step | Model |
+|---|---|
+| Claims | `sys.orders` claims a schema or selected catalog objects through a logical **database resource**; the application System claims its ORM models; the boundary declares the database operations exposed (read orders, execute `close_order`) |
+| Types | `db.schema`, `db.table`, `db.column`, `db.index` (ordered key expressions), `db.foreign-key` (ordered source/target column pairs, delete behaviour), `db.trigger` (event, handler), `db.procedure`, `db.migration` (a transition between schema states); the VM names none of them, and generic scripts traverse them at once |
+| Binding | authored keys bind to observations from DDL, migration replay or a transaction-consistent catalog capture; disagreement between those sources is kept as **drift** |
+| ORM ↔ database | the application pack finds the ORM model, mapping and call site; the database pack the table, column or procedure in a catalog snapshot; a resolver joins them with provenance on both ends (two things named `Order` are a candidate; an explicit mapping, resolved SQL or a runtime observation is stronger) |
+| Crossings | an application call to `close_order` crosses into `sys.orders`; a trigger it fires that writes another System's audit table is a second crossing; a foreign key inside `sys.orders` is internal; each crossing records its relation kind |
+| Island | closure over the tables, columns, indexes, constraints, triggers, procedures, roles and extensions needed, plus a declared fixture or data snapshot, reproduced in an owned disposable database; a boundary is enforced only where the adapter demonstrates it for that operation; a catalog-only pack still maps and analyses |
+| Live-only schema | the ACF keeps a logical resource reference and selector; the provider resolves the connection and returns a snapshot identity, engine and dialect, visibility and capture time; if the capture role cannot read trigger bodies, "no trigger dependencies" is unavailable, not false; credentials stay with the provider |
+
+A live catalog can change without a repository diff, and applying migration source does not
+establish the deployed schema: **source merge and database deployment stay separate**, and a
+captured catalog state has its own generation and reproduction recipe.
 
 ## 12. Review: Astra, 2026-11-02 (at `aa4ad8b`)
 
@@ -382,3 +498,29 @@ performance and compaction **6/10**. Adopted:
 Measured by Astra (release build, warm cache, `View::open` + first `get`): the 217-block
 architecture graph 0.50 / 0.53 ms JSON vs 0.57 / 0.59 ms binary (p50 / p95); a synthetic
 20,000-block graph 31.9 / 36.2 ms vs 32.4 / 38.4 ms. All four current ACFs round-trip exactly.
+
+### Second review: Astra, 2026-11-02 (at `2f914d3`, as a future design)
+
+Ratings as designed: code tracing and isolation **8/10**, block extension and flexibility
+**8/10**, performance and compaction **7/10**. Verdict: adopt, with coverage on every analysis
+result, versioned resources and regions as pack input, and a fully specified selective seek path.
+Adopted:
+
+| Finding | Where it changed |
+|---|---|
+| A complete local search can give a confident wrong negative (a clone hides origin callers) | §2 coverage on every result; §6 origin consumers |
+| Previews and Runs can be analysed against a world that has since changed | §6 analysis input manifest; §2 S0 decision 3 |
+| A name selector stays bound while its entity is replaced | §11 binding policy per claim |
+| An editable island record can overstate enforcement or redirect Discard | §6 the block references a host-owned manifest and Run receipts |
+| File-only discovery, routing and identity | §11 resources and regions, child regions, relation kinds |
+| Capability claims are blanket | §11 negotiated per operation and input; `code` role only discovers |
+| A slot computed for a parent type can read the wrong member of a subtype | §4 descriptor guard |
+| Variable-length tables leave a cold `get` unbounded | §5 bounded seek path |
+| First reverse query is a full scan; a partial index looks like "unused" | §5 generation-bound reverse index |
+| Overlays need arenas and can pin old generations | §5 overlay arenas, retention limits, reclamation |
+| Save-time compaction rewrites unchanged pages | §5 save is not compaction |
+| S4 waits for the cutover it should gate | §5, §8 S4 gates the cutover; budgets listed |
+| Write set, view identity, read dependencies and admission undefined | §2 decisions S0 must settle first |
+
+Reversed, on this review: "the file chooses the language" (now resources and regions),
+compaction on every save (now conditional), and S4 after the cutover (now before it).
