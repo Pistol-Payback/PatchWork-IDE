@@ -313,7 +313,12 @@ requires one), islanding is one more step before the run:
 
 1. **Plan.** The IDE's code system (`pw-isolate`) turns the selected Systems into an island:
    closed under ownership, `together` or `separately`, its boundary as inbound and outbound
-   Stitches, its files and items from claims read by role (C6 ✅), and what it cannot map.
+   Stitches, its files and items from claims read by role (C6 ✅), and what it cannot map. The
+   selection is instant; what may safely be left out is the language pack's answer
+   (`analyze-boundary`: both directions, outside summaries, exclusions with evidence), and what
+   the built island can actually do is `verify-boundary`'s
+   ([language-packs §8](language-packs.md)). Each pack chooses how it establishes these; a
+   compiler is one strategy.
 2. **Clone.** The VCS adapter copies the island's files into a new folder and records each file's
    exact-byte identity `(sha256, byteLength)` as the merge base (ADR 0018).
 3. **Record.** The island's own copy of the ACF (narrowed to the island's blocks) carries an
@@ -372,7 +377,7 @@ requires one), islanding is one more step before the run:
 | **S2 One traversal** | `pw_core::traversal`; `walk`, `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
 | **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
-| **S5 Islands** | plan → clone (host-owned manifest) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0 |
+| **S5 Islands** | plan → clone (host-owned manifest) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` for packs that offer isolation (language-packs §8) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
 | **S7 Resources, regions and capabilities** | packs consume versioned resources and regions (files by default); capabilities negotiated per operation and input; claim binding policies; the IDE routes through the registry (§11) | — |
 
@@ -452,7 +457,10 @@ isolation for an external trigger it cannot observe. The IDE offers each feature
 needed operations succeeded: a database schema diagram works with map and resolve alone.
 Crossings carry a domain-defined **relation kind** (call, read, write, execute, constraint
 effect, observed runtime operation), since a trigger firing on a write or a privilege allowing
-execution has no caller source line.
+execution has no caller source line. What omitted code can still reach (callbacks, returned
+handles, shared state, privileges) and how exclusions are evidenced is the pack's boundary
+analysis ([language-packs §8](language-packs.md)): every exclusion names what is outside, outside
+of what, under which conditions and on what evidence.
 
 **Semantic identity (S3).** The effective descriptor's hash covers value kinds and requiredness
 but not field roles: two registries differing only in whether a `stringList` field is `code` or
@@ -524,3 +532,12 @@ Adopted:
 
 Reversed, on this review: "the file chooses the language" (now resources and regions),
 compaction on every save (now conditional), and S4 after the cutover (now before it).
+
+### Research: Astra, 2026-11-02 (boundaries of islands)
+
+Adopted into [language-packs §8](language-packs.md), relative to each pack (owner): a model of
+the code outside the island; one host rule for exclusions (what, outside of what, conditions,
+evidence); `analyze-boundary` and `verify-boundary`; outside summaries kept distinct from test
+stubs; crossings that carry handles, callbacks, state and privileges; qualification by
+falsification; and a first Rust fixture (free-function Stitch, method through a returned type,
+callback invoked outside, feature-gated implementation).

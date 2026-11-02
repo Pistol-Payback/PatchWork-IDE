@@ -43,6 +43,8 @@ tools; PatchWork defines the protocol and the shared block types.
 | `build-island` | island + policies → build directory, build/test commands, stub set | E1 enforcement (ADR 0005 §5) | — |
 | `interpose` | island + policies → instrumentation for in-process policies | E2 enforcement | — |
 | `harness` | inbound Stitches → fuzz/property harness sources | targets for `cargo-fuzz`, `proptest`, … | — |
+| `analyze-boundary` (proposed, §8) | selection + observations + baseline → entry points, dependencies both ways, shared state and effects, outside summaries, candidate exclusions, unknowns | island plan; exclusions with evidence | pack's choice |
+| `verify-boundary` (proposed, §8) | plan + built artifact + run evidence → exclusions that held, policies enforced, counterexamples | Run receipt | pack's choice |
 
 Every response carries `revision`, `tier`, `tool` (+ version) and `unknowns` (dynamic dispatch,
 macros, generated code, unindexed files) — the `impact.unknowns-surfaced` and
@@ -115,3 +117,109 @@ pack cannot cut is reported at E0, never silently linked.
 - Where derived facts live (SQLite in the workspace store vs per-pack caches): `sys.index` owns
   them; packs are stateless between requests except for their own tool caches.
 - Mapping SCIP monikers to stable block ids across revisions.
+
+## 8. Boundary analysis and verification (proposed, 2026-11-02)
+
+Owner direction: this is **relative to each language pack**. PatchWork asks a pack what it can
+establish about an island's boundary; the pack chooses how. A compiler is one strategy, not a
+requirement, and one pack may use different strategies for different questions. A pack that
+cannot establish executable isolation can still map and trace. (Research by Astra, 2026-11-02;
+refines [patchscript-acf-runtime](patchscript-acf-runtime.md) §6 and §11.)
+
+### The missing model: code outside the island
+
+Packs already say what they can map, resolve, reproduce and isolate. They must also answer:
+*given these entry points and this configuration, what can omitted code still call back into,
+read, mutate, initialize or cause to execute, and how do you know?* Examples: an omitted scheduler
+invokes a callback registered inside the island (the callback stays an island entry point); a
+permitted call returns a `Store` whose `commit()` reaches the real database crate although the
+declared `write_invoice` Endpoint is blocked (Rust's qualification already lists "methods of
+re-exported types stay reachable"); a handle or resource returned across a Stitch permits a later
+operation that blocking the Endpoint does not revoke.
+
+### One host rule for exclusions
+
+Every exclusion names **what** is outside, **outside of what**, **under which conditions** and
+**on what evidence**. "`db::commit` is absent from artifact X" and "`db::commit` cannot influence
+`close_order` from entry points Y under model Z" are both valid and different. "No edge found" is
+a search result; the host promotes it to an exclusion only when the pack declares adequate
+coverage for that property, and checks that the evidence matches the requested operation,
+configuration and snapshot. An unknown spoils only the claims it could affect.
+
+The CLI answers these separately; one item can answer differently on each row:
+
+| Question | Evidence |
+|---|---|
+| Does the selected System own this code? | the authored ACF claim, its resolved binding, the selection manifest |
+| Was it active in this configuration? | compiler or provider facts for the exact target, features, test mode, generated inputs and toolchain |
+| Did the original implementation enter the island artifact? | build and link provenance with origin information (an absent symbol name alone is not enough: code can be inlined or instantiated elsewhere) |
+| Could it influence this Endpoint or effect? | a conservative dependence result for stated entry points, outside summaries and coverage; an unresolved callback, FFI edge or dynamic loader leaves it unknown |
+| Could the running island perform this operation anyway? | the enforcement mechanism for that effect (withheld implementation, constrained handle, broker, database privilege, sandbox policy) and the paths it covers |
+
+### Two protocol results
+
+- **`analyze-boundary(selection, observations, baseline)`** → entry points; dependencies in
+  **both directions** (from the island's entry points toward the selected observation, and from
+  the surrounding program toward the island: callers, registrations, callbacks, shared
+  resources); shared state and resource effects; **outside summaries**; candidate exclusions, each
+  with its assumptions and evidence; unknowns. For each crossing, a witness path or the unresolved
+  mechanism. *Observations* name the behaviour under test (an Endpoint's return value, a database
+  write, a state transition, an emitted event): code can matter to one behaviour of a System and
+  not another (interprocedural slicing, Horwitz–Reps–Binkley). The *baseline* is the configured
+  original, resolved however the pack chooses (below).
+- **`verify-boundary(plan, builtArtifact, runEvidence)`** → which exclusions held, which policies
+  the host actually enforced, and any counterexample with a source-to-effect path. The host
+  records it against the exact artifact and configuration (a Run receipt).
+
+**Outside summaries are not test stubs.** An analysis summary for a scheduler may say "can invoke
+any registered callback"; a deterministic test stub may invoke one callback once. Both are
+useful; treating the stub's narrower behaviour as the outside model would produce false
+exclusions (Averroes's placeholder library for omitted code; Kani's harness-specific stubs from a
+separate contract). Each pack qualifies its summary assumptions for its language.
+
+**Crossings carry more than control flow.** A Stitch records what crosses besides calls: returned
+mutable handles, registered callbacks, shared globals, file or connection rights, privileges
+(KSplit, SOAAP).
+
+### Sequence, per pack
+
+1. **Select from the ACF** (instant, no build): Systems, inbound entry points, outbound policies,
+   the behaviour under test.
+2. **Resolve the baseline in its original context**, by the pack's strategy, cached per input.
+   Examples:
+
+   | Pack | Possible evidence | Claim it can support |
+   |---|---|---|
+   | Rust | compiler facts for a target and feature set (typed IR for source behaviour; monomorphized instantiations and statics for generated code; precedents: rustc's monomorphization collector, ThinLTO summaries), plus build provenance | a particular implementation was excluded from this island build |
+   | Python | parsed imports, registration analysis, instrumented execution | a callback ran in this workload; with dynamic imports unresolved, others may still be reachable |
+   | PostgreSQL | a catalog snapshot, trigger definitions, a disposable database with known privileges | a trigger can fire on this write; the island's test role was denied a write to a named external table |
+
+3. **Compute the boundary in both directions** (`analyze-boundary`). Analysing only the narrowed
+   clone loses the second direction.
+4. **Substitute and build** (`build-island`, §5): facades, stubs, harnesses, resource policies;
+   the pack plans, `pw-run` executes.
+5. **Verify** (`verify-boundary`): inspect the artifact, try known bypasses, and where practical
+   replay boundary interactions captured from the original program against the island, comparing
+   the selected return value, state change or effect (carving and replaying differential unit
+   tests, Elbaum et al.). Report which inputs were replayed.
+
+So: what belongs to a System comes from the ACF first; what may safely be omitted comes from the
+configured original; what the isolated program can actually do comes from inspecting and running
+the island. A full executable build is needed only when the claim depends on linking, loading or
+execution.
+
+### Qualification by falsification
+
+A pack is qualified by trying to break its exclusions: an independently instrumented execution
+that reaches something the pack classified unreachable, for the same inputs and configuration, is
+a counterexample. A run that reaches nothing unexpected supports that workload only. (Across 1,000
+Android apps, 13 static analysers missed on average 61% of dynamically executed methods, Samhi et
+al., ISSTA 2024: specific to that study, but the reason to qualify by falsification.)
+
+**First fixture (Rust).** One island, four paths: a declared free-function Stitch; a method
+reachable through a returned type; a callback registered inside and invoked outside; a
+feature-gated implementation. Run under two configurations. The pack must explain one genuinely
+excluded item, expose the method bypass, keep the callback as an entry point, and change its
+answer when the feature changes. Then change the facade and verify which bypass the new artifact
+actually closes. The test: can an agent ask "why is this outside, and what would make that answer
+false?" and get a checkable answer.
