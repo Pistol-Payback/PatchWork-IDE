@@ -866,6 +866,23 @@ do not nest". Composition lifts both limits:
   a reference root's files are read-only. The Work Space ACF is the composed, rebuildable view
   over them, kept under `.patchwork/`, never the source of truth for a repository's blocks.
 
+**No separate join file type (owner, 2026-11-02).** Joining ACFs needs two things, and both
+already exist: *which files belong together* (roots, repositories, paths: hand-edited, so it is
+the plain config `patchwork.workspace.json`) and *how they connect* (Stitches, references, groups
+spanning files: typed, linked, validated blocks, so they are an ACF: the Stitches ACF and
+`core.acf` references). A third format would duplicate one of them and need its own codec, viewer,
+merge and CLI. Instead, composing is a **role**, not a format:
+
+- A **composing ACF** is an ordinary `.acf` file marked by its **root block's type**:
+  `core.composition` (new built-in type, proposed) for an authored composition, `core.workspace`
+  for the top one. The IDE and render plugins open such a file as a composition: one node per
+  composed file (opening it in its own renderer, or expanding it inline), plus the links between
+  them.
+- The **Work Space ACF is generated** from `patchwork.workspace.json` plus the Stitches ACF it
+  names, cached under `.patchwork/`, never edited by hand: the top composition.
+- **Smaller compositions are authored** like any ACF (a backend ACF joining a schema ACF and a
+  services ACF), versioned in their repository.
+
 **Orchestration between files.** The IDE keeps composed files consistent:
 
 - **Sessions:** opening a composition mounts each file it reaches lazily, in its own session;
@@ -901,7 +918,7 @@ disjoint qualifier paths, so the theorem extends by induction. Cross-file refere
 or links whose violations are now warnings, so the proof obligation becomes: every *error* rule
 holds within each file, and the composed graph's warnings are reported, never hidden.
 
-**Contracts this changes when accepted:** block-model ("Mounted ACFs": composition nests, any ACF
+**Contracts this changes when accepted:** block-model (`core.composition`; "Mounted ACFs": composition nests, any ACF
 may compose others, the warning table replacing `acf.mount-known` as an error), acf-encoding
 (qualifier paths in the mount table), plugins (per-file default views), ADR 0019 decision 7.
 
