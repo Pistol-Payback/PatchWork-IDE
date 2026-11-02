@@ -13,7 +13,7 @@
 //! installed descriptor differs, is **frozen** (shown, written back as it was, never edited).
 //! Encoding is deterministic, so decoding and re-encoding a file reproduces its bytes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
@@ -101,7 +101,8 @@ pub struct Decoded {
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
     /// Keys of frozen blocks: their type is not installed, or its installed descriptor differs.
-    pub frozen: Vec<String>,
+    /// A set, so checking a block is a lookup, not a scan (S4a).
+    pub frozen: BTreeSet<String>,
     /// Provenance and compatibility notes (`encoding.pack-differs`, `encoding.type-missing`, …).
     pub notes: Vec<Diagnostic>,
 }
@@ -1223,7 +1224,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
     // Blocks.
     let (data, _) = get(section::BLOCKS)?;
     let mut blocks = Vec::with_capacity(n_blocks.min(data.len()));
-    let mut frozen = Vec::new();
+    let mut frozen = BTreeSet::new();
     for (i, (t, offset, len)) in directory.iter().enumerate() {
         let start = usize::try_from(*offset).ok().filter(|s| *s <= data.len());
         let end = start
@@ -1310,8 +1311,8 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         }
         for (i, (t, _, _)) in directory.iter().enumerate() {
             let k = key_of(i);
-            if incompatible.contains(t) && !frozen.contains(&k) {
-                frozen.push(k);
+            if incompatible.contains(t) {
+                frozen.insert(k);
             }
         }
     }
@@ -1421,7 +1422,7 @@ mod tests {
         let d = decode(&bytes, Some(&core)).unwrap();
         assert_eq!(d.acf, doc());
         assert_eq!(d.frozen.len(), 5);
-        assert!(!d.frozen.contains(&"w".to_owned()));
+        assert!(!d.frozen.contains("w"));
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-missing"));
         // Written back as they were, even with nothing installed to interpret them.
         assert_eq!(
@@ -1435,7 +1436,7 @@ mod tests {
         )));
         let d = decode(&bytes, Some(&changed)).unwrap();
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-changed"));
-        assert!(d.frozen.contains(&"top".to_owned()) && !d.frozen.contains(&"e1".to_owned()));
+        assert!(d.frozen.contains("top") && !d.frozen.contains("e1"));
     }
 
     #[test]

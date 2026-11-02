@@ -283,6 +283,8 @@ pub struct Session {
     /// The Endpoint baseline's notes for the open ACF (not compared, staleness suppressed):
     /// warnings, so a skipped baseline is visible, not only its violations.
     pub baseline_notes: Vec<Diagnostic>,
+    /// Mounted ACFs read for checks, kept until their files change.
+    pub mount_cache: std::cell::RefCell<pw_store::mount::MountCache>,
     /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
     pushing: bool,
     pub loaded: Loaded,
@@ -541,6 +543,7 @@ impl Session {
             graph_view: None,
             view_problems: Vec::new(),
             baseline_notes: Vec::new(),
+            mount_cache: Default::default(),
             pushing: false,
             host,
             loaded,
@@ -1064,30 +1067,10 @@ impl Session {
     /// The repository ACFs `acf`'s links reach by qualifier (ADR 0018): each named root's own
     /// ACFs as one file. Only those named are read (mounts are lazy); unreadable ones are left
     /// out, so the links into them are reported (`acf.mount-known`).
+    /// The repository ACFs `acf` links into, from the session's cache: a mounted file is read
+    /// again only when it changed (S4a), not on every check.
     fn mounts(&self, acf: &ConceptFile) -> BTreeMap<String, ConceptFile> {
-        let mut out = BTreeMap::new();
-        for q in acf.qualifiers() {
-            let Some(root) = self.ws.root(q) else {
-                continue;
-            };
-            let mut file: Option<ConceptFile> = None;
-            for path in &root.architecture {
-                let Some(part) = std::fs::read(path)
-                    .ok()
-                    .and_then(|b| pw_core::encoding::read_acf(&b).ok())
-                else {
-                    continue;
-                };
-                match &mut file {
-                    None => file = Some(part),
-                    Some(f) => f.blocks.extend(part.blocks),
-                }
-            }
-            if let Some(f) = file {
-                out.insert(q.to_owned(), f);
-            }
-        }
-        out
+        self.mount_cache.borrow_mut().mounts_for(&self.ws, acf)
     }
 
     /// The file node `id` opens when entered: its profile rule's `open` field (a `core.acf`

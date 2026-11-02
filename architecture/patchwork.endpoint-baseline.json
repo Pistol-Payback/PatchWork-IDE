@@ -479,13 +479,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "pw_host::scripts::apply",
-      "provider": "sys.workspace",
-      "target": "pw_store::mount::mounts_for",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_host::scripts::load",
       "provider": "sys.script",
       "target": "pw_script::catalogue::saved",
@@ -1557,13 +1550,6 @@
     },
     {
       "consumer": "sys.workspace",
-      "caller": "pw_store::mount::Mount::complete_save",
-      "provider": "sys.core",
-      "target": "pw_core::encoding::decode",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.workspace",
       "caller": "pw_store::mount::Mount::json_text",
       "provider": "sys.core",
       "target": "pw_core::edit::canonical",
@@ -1587,13 +1573,6 @@
       "consumer": "sys.workspace",
       "caller": "pw_store::mount::Mount::open",
       "provider": "sys.core",
-      "target": "pw_core::encoding::decode",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.workspace",
-      "caller": "pw_store::mount::Mount::open",
-      "provider": "sys.core",
       "target": "pw_core::encoding::is_binary",
       "kind": "call"
     },
@@ -1609,20 +1588,6 @@
       "caller": "pw_store::workspace::tests::a_retired_acf_migrates_to_the_same_workspace_and_loads_in_binary",
       "provider": "sys.core",
       "target": "pw_core::edit::canonical",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.workspace",
-      "caller": "pw_store::workspace::tests::a_retired_acf_migrates_to_the_same_workspace_and_loads_in_binary",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::with_core",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.workspace",
-      "caller": "pw_store::workspace::tests::the_view_is_the_w1_workspace_acf_built_from_the_config",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::with_core",
       "kind": "call"
     }
   ]

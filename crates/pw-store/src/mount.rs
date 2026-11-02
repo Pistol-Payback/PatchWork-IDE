@@ -86,6 +86,74 @@ pub fn mounts_for(ws: &Workspace, acf: &ConceptFile) -> BTreeMap<String, Concept
     out
 }
 
+/// Mounted ACFs kept between checks (S4a): a file is read and decoded again only when its size
+/// or modification time changed, so validating every edit of a session does not re-read every
+/// repository it links into.
+#[derive(Debug, Default)]
+pub struct MountCache {
+    files: HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, ConceptFile)>,
+}
+
+impl MountCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The same as [`mounts_for`], reading only files that changed since they were cached.
+    pub fn mounts_for(
+        &mut self,
+        ws: &Workspace,
+        acf: &ConceptFile,
+    ) -> BTreeMap<String, ConceptFile> {
+        let mut out = BTreeMap::new();
+        for q in acf.qualifiers() {
+            let Some(root) = ws.root(q) else { continue };
+            let mut file: Option<ConceptFile> = None;
+            for path in &root.architecture {
+                let Some(part) = self.read(path) else {
+                    continue;
+                };
+                match &mut file {
+                    None => file = Some(part),
+                    Some(f) => {
+                        f.roots.extend(part.roots);
+                        f.blocks.extend(part.blocks);
+                    }
+                }
+            }
+            if let Some(f) = file {
+                out.insert(q.to_owned(), f);
+            }
+        }
+        out
+    }
+
+    fn read(&mut self, path: &Path) -> Option<ConceptFile> {
+        let meta = std::fs::metadata(path).ok()?;
+        let (len, modified) = (meta.len(), meta.modified().ok());
+        if let Some((l, m, acf)) = self.files.get(path) {
+            if *l == len && *m == modified {
+                return Some(acf.clone());
+            }
+        }
+        let acf = read_bounded(path)
+            .ok()
+            .and_then(|b| encoding::read_acf(&b).ok())?;
+        self.files
+            .insert(path.to_path_buf(), (len, modified, acf.clone()));
+        Some(acf)
+    }
+
+    /// How many files are cached.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Read-only views
 
@@ -186,7 +254,7 @@ pub struct Mount {
     pub encoding: Encoding,
     pub acf: ConceptFile,
     /// Keys of blocks the installed plugins cannot interpret: never edited, written back as read.
-    pub frozen: Vec<String>,
+    pub frozen: std::collections::BTreeSet<String>,
     /// Decoding notes (`encoding.type-missing`, …).
     pub notes: Vec<Diagnostic>,
     /// Bumped by every admitted edit.
@@ -224,7 +292,19 @@ impl Mount {
                     path.display()
                 ));
             }
-            (Encoding::Binary, d.acf.clone(), Some(d), None)
+            // The encoder reads only the previous decode's plugin and type tables: the
+            // document itself moves into the mount instead of being kept twice.
+            let mut d = d;
+            let schema_version = d.acf.schema_version;
+            let acf = std::mem::replace(
+                &mut d.acf,
+                ConceptFile {
+                    schema_version,
+                    roots: vec![],
+                    blocks: vec![],
+                },
+            );
+            (Encoding::Binary, acf, Some(d), None)
         } else {
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("{}: neither a binary ACF nor UTF-8 JSON", path.display()))?;
@@ -250,8 +330,9 @@ impl Mount {
             slots: Vec::new(),
             by_key: HashMap::new(),
         };
-        for b in m.acf.blocks.clone() {
-            m.slot_for(&b.id);
+        let ids: Vec<String> = m.acf.blocks.iter().map(|b| b.id.clone()).collect();
+        for id in &ids {
+            m.slot_for(id);
         }
         Ok(m)
     }
@@ -317,6 +398,12 @@ impl Mount {
         let mut candidate = self.acf.clone();
         match &edit {
             Edit::Upsert { blocks, roots } => {
+                let mut at: HashMap<String, usize> = candidate
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.id.clone(), i))
+                    .collect();
                 for b in blocks {
                     if self.frozen.contains(&b.id) {
                         return refuse(
@@ -328,9 +415,12 @@ impl Mount {
                             ),
                         );
                     }
-                    match candidate.blocks.iter_mut().find(|x| x.id == b.id) {
-                        Some(x) => *x = b.clone(),
-                        None => candidate.blocks.push(b.clone()),
+                    match at.get(&b.id) {
+                        Some(&i) => candidate.blocks[i] = b.clone(),
+                        None => {
+                            at.insert(b.id.clone(), candidate.blocks.len());
+                            candidate.blocks.push(b.clone());
+                        }
                     }
                 }
                 for r in roots {
@@ -512,6 +602,29 @@ impl Mount {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mount_cache_rereads_a_file_only_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("pw-mount-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.acf");
+        std::fs::write(&path, DOC).unwrap();
+        let mut cache = MountCache::new();
+        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        assert_eq!(cache.len(), 1);
+        // Unchanged: served from the cache (the same document again).
+        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        // Changed (another size): read again.
+        let three = DOC.replace(
+            r#"{"id": "b", "type": "core.abstract", "name": "B"}"#,
+            r#"{"id": "b", "type": "core.abstract", "name": "B"},
+    {"id": "c", "type": "core.abstract", "name": "C"}"#,
+        );
+        std::fs::write(&path, three).unwrap();
+        assert_eq!(cache.read(&path).unwrap().blocks.len(), 3);
+        assert_eq!(cache.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const DOC: &str = r#"{
   "schemaVersion": 1,

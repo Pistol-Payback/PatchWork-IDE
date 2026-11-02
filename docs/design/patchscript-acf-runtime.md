@@ -420,7 +420,24 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   and dense types, long strings and concurrent readers. Doubling the graph with the lookup and the
   edit held fixed must leave the one-key read within budget, and candidate creation must allocate
   in proportion to the changed data. Selective reads and full verification are timed separately.
-  The timings in §12 measure today's reader and cannot establish these. Fable's proposed
+  The timings in §12 measure today's reader and cannot establish these.
+
+  **Measured (S4a, 2026-11-02; release, Windows, one machine; `scripts/bench.ps1`; synthetic
+  documents of `core.abstract` blocks, so A–C here are sizes, not the real files):**
+
+  | ms (best of runs) | A (217) | B (5k) | C (200k) |
+  |---|---|---|---|
+  | JSON / binary size | 21 KB / 10 KB | 512 KB / 245 KB | 21.6 MB / 11.7 MB |
+  | validate | 0.14 | 4.6 | 377 |
+  | binary decode / encode | 0.15 / 0.22 | 4.7 / 5.3 | 253 / 430 |
+  | read-only view open | 0.29 | 6.4 | 413 |
+  | verified mount open | 0.52 | 12 | 713 |
+  | one-field edit (copy + full validation) | 0.29 | 10 | 620 |
+
+  Against the starting budgets: A and B are within them; at C a verified mount (budget
+  2.5 / 5 s) is within, and a one-field edit (300 / 800 ms) is over its p50 because every edit
+  still copies and fully validates the document: what S4's base-plus-overlay and incremental
+  checks remove. A one-block `get` is not measured yet (it needs S4's selective reads). Fable's proposed
   starting budgets (release, p50 / p95), for A = the architecture file (217 blocks), B = a
   generated 5k-block graph, C = a generated 200k-block code ACF:
 
@@ -514,7 +531,7 @@ requires one), islanding is one more step before the run:
 | **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, the IDE's `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
-| **S4a Model costs on today's format** | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; delete without a scan of every link; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
+| **S4a Model costs on today's format** ✅ (2026-11-02: linear validation with per-type lookups cached and ownerships computed once, iterative cycle check, memoized owner chains, placement searched only for indirectly placed blocks; frozen keys a set; `MountCache` for mounted ACFs in script Apply and the desktop; `Mount::open` keeps one copy and indexes without cloning, edits find blocks by index; `pw_core::synthetic` fixtures, a byte-pinned `tests/fixtures/acf/synthetic-300.acf`, and `scripts/bench.ps1` / `.sh`; results in §5 "Measured") | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; delete without a scan of every link; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
 | **S4 Compact blocks** (needs S4a's baseline) | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
 | **S5 Islands** (needs S7's per-input capabilities; a qualification runner exercises clone before qualified Clone ships) | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone (owner confirmed) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |

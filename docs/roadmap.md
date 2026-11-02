@@ -86,7 +86,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   pack limits are structured in the protocol; one fixture through `check`, `session plan` and
   `session run`. ✅ Nearby Stitches named instead of "no Stitch"; Stitches whose Endpoints are all
   methods listed as unverifiable at the syntax tier. **C0 is done**; the 92 unknown dangling
-  references and method Endpoints carry over to the Rust pack's semantic tier.
+  references and method Endpoints carry over to the Rust pack's semantic tier. ✅ S4a: validation
+  linear in blocks and links, frozen keys a set, mounts cached per session, fewer document copies,
+  synthetic fixtures with a byte-pinned binary, and a release benchmark (`scripts/bench.ps1`).
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).

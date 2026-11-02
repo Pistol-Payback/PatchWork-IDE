@@ -10,7 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::registry::{diag, Cardinality, DeletePolicy, Diagnostic, FieldType, Registry, Role};
+use crate::registry::{
+    diag, Cardinality, DeletePolicy, Diagnostic, FieldDecl, FieldType, LinkDecl, Registry, Role,
+};
 
 pub const ACF_SCHEMA_VERSION: u32 = 1;
 
@@ -41,6 +43,11 @@ pub struct Block {
 
 impl ConceptFile {
     /// Every rule in `block-model.md` "Document rules". An empty result means valid.
+    ///
+    /// Linear in blocks and links (S4a): per-type lookups are computed once per type of the
+    /// document, ownerships once, and the cycle, owner-chain and placement checks visit each
+    /// block a bounded number of times (placement searches only when an owner does not place
+    /// its block directly, once per such owner).
     pub fn validate(&self, reg: &Registry) -> Vec<Diagnostic> {
         let mut d = Vec::new();
         if self.schema_version != ACF_SCHEMA_VERSION {
@@ -53,7 +60,8 @@ impl ConceptFile {
                 ),
             ));
         }
-        let mut by_id: HashMap<&str, &Block> = HashMap::new();
+        let types = Types::of(reg, self);
+        let mut by_id: HashMap<&str, &Block> = HashMap::with_capacity(self.blocks.len());
         for b in &self.blocks {
             if by_id.insert(&b.id, b).is_some() {
                 d.push(diag("block.unique-id", &b.id, "duplicate block id"));
@@ -69,7 +77,7 @@ impl ConceptFile {
             }
         }
         for b in &self.blocks {
-            if reg.get(&b.ty).is_none() {
+            if !types.known(&b.ty) {
                 d.push(diag(
                     "block.type-registered",
                     &b.id,
@@ -77,13 +85,93 @@ impl ConceptFile {
                 ));
                 continue;
             }
-            check_fields(reg, b, &mut d);
-            check_links(reg, b, &by_id, &mut d);
-            check_link_constraints(reg, b, &mut d);
+            check_fields(&types, b, &mut d);
+            check_links(&types, b, &by_id, &mut d);
+            check_link_constraints(&types, b, &mut d);
         }
-        check_ownership(reg, self, &mut d);
-        check_crossings(reg, self, &mut d);
+        let owned = ownerships_with(&types, self);
+        check_ownership(&types, self, &owned, &mut d);
+        check_crossings(&types, self, &owned, &mut d);
         d
+    }
+}
+
+/// What a validation needs to know about one type, read from the registry once per type of the
+/// document (the registry walks a type's ancestry on every call).
+struct TypeInfo<'r> {
+    ancestry: Vec<String>,
+    links: Vec<&'r LinkDecl>,
+    fields: Vec<&'r FieldDecl>,
+    distinct: Vec<&'r Vec<String>>,
+    open: bool,
+    crossing: Option<(&'r LinkDecl, &'r LinkDecl)>,
+}
+
+/// The cached per-type lookups of one document; types it does not hold fall back to the
+/// registry.
+struct Types<'r> {
+    reg: &'r Registry,
+    info: HashMap<String, TypeInfo<'r>>,
+}
+
+impl<'r> Types<'r> {
+    fn of(reg: &'r Registry, doc: &ConceptFile) -> Self {
+        let mut info: HashMap<String, TypeInfo<'r>> = HashMap::new();
+        for b in &doc.blocks {
+            if info.contains_key(&b.ty) {
+                continue;
+            }
+            let Some(t) = reg.get(&b.ty) else { continue };
+            info.insert(
+                b.ty.clone(),
+                TypeInfo {
+                    ancestry: reg.ancestry(&b.ty).into_iter().map(str::to_owned).collect(),
+                    links: reg.links(&b.ty),
+                    fields: reg.fields(&b.ty),
+                    distinct: reg.distinct_links(&b.ty),
+                    open: t.decl.open_fields,
+                    crossing: reg.crossing(&b.ty),
+                },
+            );
+        }
+        Types { reg, info }
+    }
+
+    fn known(&self, ty: &str) -> bool {
+        self.info.contains_key(ty)
+    }
+
+    fn links(&self, ty: &str) -> Vec<&'r LinkDecl> {
+        match self.info.get(ty) {
+            Some(i) => i.links.clone(),
+            None => self.reg.links(ty),
+        }
+    }
+
+    fn link(&self, ty: &str, label: &str) -> Option<&'r LinkDecl> {
+        match self.info.get(ty) {
+            Some(i) => i.links.iter().copied().find(|l| l.label == label),
+            None => self.reg.link(ty, label),
+        }
+    }
+
+    fn owner_slot(&self, ty: &str) -> Option<&'r LinkDecl> {
+        match self.info.get(ty) {
+            Some(i) => i.links.iter().copied().find(|l| l.owner),
+            None => self.reg.owner_slot(ty),
+        }
+    }
+
+    fn is_a(&self, ty: &str, ancestor: &str) -> bool {
+        match self.info.get(ty) {
+            Some(i) => i.ancestry.iter().any(|a| a == ancestor),
+            None => self.reg.is_a(ty, ancestor),
+        }
+    }
+
+    fn forward(&self, ty: &str, label: &str) -> bool {
+        self.link(ty, label)
+            .is_some_and(|l| l.role == Role::Forward)
     }
 }
 
@@ -92,15 +180,19 @@ impl ConceptFile {
 /// owned`, e.g. a System's `endpoints`). Placement alone (a Group's `includes`) owns nothing.
 /// A valid ACF gives each block at most one owner (`block.single-owner`).
 pub fn ownerships<'a>(reg: &Registry, doc: &'a ConceptFile) -> Vec<(&'a str, &'a str)> {
+    ownerships_with(&Types::of(reg, doc), doc)
+}
+
+fn ownerships_with<'a>(types: &Types, doc: &'a ConceptFile) -> Vec<(&'a str, &'a str)> {
     let mut out = Vec::new();
     for b in &doc.blocks {
-        if let Some(slot) = reg.owner_slot(&b.ty) {
+        if let Some(slot) = types.owner_slot(&b.ty) {
             for o in b.links.get(&slot.label).into_iter().flatten() {
                 out.push((b.id.as_str(), o.as_str()));
             }
         }
         for (label, targets) in &b.links {
-            if reg
+            if types
                 .link(&b.ty, label)
                 .is_some_and(|l| l.role == Role::Forward && l.delete == DeletePolicy::Owned)
             {
@@ -124,12 +216,20 @@ pub fn owners<'a>(reg: &Registry, doc: &'a ConceptFile) -> HashMap<&'a str, &'a 
 /// Crossings (ADR 0013): `block.crossing-two-sides` (a crossing joins exactly two different
 /// blocks), `block.crossing-via-owned` (each item it goes through is owned by one of its two
 /// sides) and `block.crossing-unique` (one crossing of a type per pair).
-fn check_crossings(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
-    let owner = owners(reg, doc);
+fn check_crossings(
+    types: &Types,
+    doc: &ConceptFile,
+    owned: &[(&str, &str)],
+    d: &mut Vec<Diagnostic>,
+) {
+    let mut owner: HashMap<&str, &str> = HashMap::with_capacity(owned.len());
+    for (x, o) in owned {
+        owner.entry(*x).or_insert(*o);
+    }
     let owns = |side: &str, item: &str| owner.get(item) == Some(&side);
     let mut pairs: HashMap<(&str, [&str; 2]), &str> = HashMap::new();
     for b in &doc.blocks {
-        let Some((sides, via)) = reg.crossing(&b.ty) else {
+        let Some((sides, via)) = types.info.get(&b.ty).and_then(|i| i.crossing) else {
             continue;
         };
         let mut ends: Vec<&str> = b
@@ -168,10 +268,11 @@ fn check_crossings(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
     }
 }
 
-fn check_fields(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
-    let decls = reg.fields(&b.ty);
-    let open = reg.get(&b.ty).is_some_and(|t| t.decl.open_fields);
-    for f in &decls {
+fn check_fields(types: &Types, b: &Block, d: &mut Vec<Diagnostic>) {
+    let Some(info) = types.info.get(&b.ty) else {
+        return;
+    };
+    for f in &info.fields {
         match b.fields.get(&f.name) {
             None if f.required => d.push(diag(
                 "block.required-field",
@@ -186,11 +287,11 @@ fn check_fields(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
             _ => {}
         }
     }
-    if !open {
+    if !info.open {
         for name in b
             .fields
             .keys()
-            .filter(|n| !decls.iter().any(|f| &f.name == *n))
+            .filter(|n| !info.fields.iter().any(|f| &f.name == *n))
         {
             d.push(diag(
                 "block.field-declared",
@@ -212,9 +313,9 @@ fn matches_type(v: &Value, ty: FieldType) -> bool {
     }
 }
 
-fn check_links(reg: &Registry, b: &Block, by_id: &HashMap<&str, &Block>, d: &mut Vec<Diagnostic>) {
+fn check_links(types: &Types, b: &Block, by_id: &HashMap<&str, &Block>, d: &mut Vec<Diagnostic>) {
     for (label, targets) in &b.links {
-        let Some(decl) = reg.link(&b.ty, label) else {
+        let Some(decl) = types.link(&b.ty, label) else {
             d.push(diag(
                 "block.link-declared",
                 &b.id,
@@ -238,8 +339,11 @@ fn check_links(reg: &Registry, b: &Block, by_id: &HashMap<&str, &Block>, d: &mut
                 )),
                 // An unregistered target type is already reported as `block.type-registered`.
                 Some(tb)
-                    if reg.get(&tb.ty).is_some()
-                        && !decl.targets.iter().any(|allowed| reg.is_a(&tb.ty, allowed)) =>
+                    if types.known(&tb.ty)
+                        && !decl
+                            .targets
+                            .iter()
+                            .any(|allowed| types.is_a(&tb.ty, allowed)) =>
                 {
                     d.push(diag(
                         "block.link-target-type",
@@ -257,9 +361,9 @@ fn check_links(reg: &Registry, b: &Block, by_id: &HashMap<&str, &Block>, d: &mut
 }
 
 /// `block.required-link` and `block.links-distinct`.
-fn check_link_constraints(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
+fn check_link_constraints(types: &Types, b: &Block, d: &mut Vec<Diagnostic>) {
     let set = |label: &str| b.links.get(label).filter(|ts| !ts.is_empty());
-    for l in reg.links(&b.ty).into_iter().filter(|l| l.required) {
+    for l in types.links(&b.ty).into_iter().filter(|l| l.required) {
         if set(&l.label).is_none() {
             d.push(diag(
                 "block.required-link",
@@ -268,7 +372,10 @@ fn check_link_constraints(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
             ));
         }
     }
-    for group in reg.distinct_links(&b.ty) {
+    let Some(info) = types.info.get(&b.ty) else {
+        return;
+    };
+    for group in &info.distinct {
         let targets: Vec<&String> = group.iter().filter_map(|l| set(l)?.first()).collect();
         let unique: HashSet<&&String> = targets.iter().collect();
         if unique.len() < targets.len() {
@@ -286,106 +393,160 @@ fn check_link_constraints(reg: &Registry, b: &Block, d: &mut Vec<Diagnostic>) {
 /// its owner slot or an owned forward link), `block.owner-acyclic` (no block owns itself
 /// through its owners) and `block.owner-placed` (a block shows somewhere under its owner, so
 /// a reader of the tree finds it in its owner's scope).
-fn check_ownership(reg: &Registry, doc: &ConceptFile, d: &mut Vec<Diagnostic>) {
+fn check_ownership(
+    types: &Types,
+    doc: &ConceptFile,
+    owned: &[(&str, &str)],
+    d: &mut Vec<Diagnostic>,
+) {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut edges: HashSet<(&str, &str)> = HashSet::new();
     for b in &doc.blocks {
         for (label, targets) in &b.links {
-            if reg
-                .link(&b.ty, label)
-                .is_some_and(|l| l.role == Role::Forward)
-            {
-                children
-                    .entry(&b.id)
-                    .or_default()
-                    .extend(targets.iter().map(String::as_str));
+            if types.forward(&b.ty, label) {
+                let kids = children.entry(&b.id).or_default();
+                for t in targets {
+                    kids.push(t.as_str());
+                    edges.insert((b.id.as_str(), t.as_str()));
+                }
             }
         }
     }
     let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
-    for (owned, by) in ownerships(reg, doc) {
-        match owner.insert(owned, by) {
-            Some(prev) if prev != by => d.push(diag(
+    for (x, by) in owned {
+        match owner.insert(*x, *by) {
+            Some(prev) if prev != *by => d.push(diag(
                 "block.single-owner",
-                owned,
+                *x,
                 format!("owned by both `{prev}` and `{by}`"),
             )),
             _ => {}
         }
     }
     // Forward links may share targets (multiple occurrences) but must not form a cycle.
-    let mut done = HashSet::new();
+    let mut state: HashMap<&str, Visit> = HashMap::with_capacity(doc.blocks.len());
     for b in &doc.blocks {
-        let mut path = Vec::new();
-        if let Some(at) = find_cycle(&b.id, &children, &mut path, &mut done) {
-            d.push(diag("block.tree-acyclic", at, "forward links form a cycle"));
-            return;
-        }
-    }
-    let bound = doc.blocks.len();
-    for b in &doc.blocks {
-        let mut cur = b.id.as_str();
-        for _ in 0..=bound {
-            match owner.get(cur) {
-                Some(&o) if o == b.id => {
-                    d.push(diag(
-                        "block.owner-acyclic",
-                        &b.id,
-                        "owns itself through its owners",
-                    ));
-                    break;
-                }
-                Some(&o) => cur = o,
-                None => break,
+        if !state.contains_key(b.id.as_str()) {
+            if let Some(at) = find_cycle(&b.id, &children, &mut state) {
+                d.push(diag("block.tree-acyclic", at, "forward links form a cycle"));
+                return;
             }
         }
     }
-    for (&owned, &by) in &owner {
-        if !reaches(&children, by, owned, bound) {
-            d.push(diag(
-                "block.owner-placed",
-                owned,
-                format!("owned by `{by}` but not placed under it (no forward-link path)"),
-            ));
+    // Owner chains: each block is walked once; a chain that returns to a block on the current
+    // walk is a cycle, and every block on that cycle owns itself.
+    let mut walked: HashMap<&str, Visit> = HashMap::with_capacity(doc.blocks.len());
+    let mut cyclic: HashSet<&str> = HashSet::new();
+    for b in &doc.blocks {
+        let mut path: Vec<&str> = Vec::new();
+        let mut cur = b.id.as_str();
+        loop {
+            match walked.get(cur) {
+                Some(Visit::Done) => break,
+                Some(Visit::OnPath) => {
+                    if let Some(i) = path.iter().position(|x| *x == cur) {
+                        cyclic.extend(&path[i..]);
+                    }
+                    break;
+                }
+                None => {
+                    walked.insert(cur, Visit::OnPath);
+                    path.push(cur);
+                    match owner.get(cur) {
+                        Some(&o) => cur = o,
+                        None => break,
+                    }
+                }
+            }
         }
+        for x in path {
+            walked.insert(x, Visit::Done);
+        }
+    }
+    for b in doc.blocks.iter().filter(|b| cyclic.contains(b.id.as_str())) {
+        d.push(diag(
+            "block.owner-acyclic",
+            &b.id,
+            "owns itself through its owners",
+        ));
+    }
+    // Placement: most owned blocks are placed directly by their owner (an owned link, or the
+    // owner's placing link); only the others need a search, done once per owner.
+    let mut indirect: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (&x, &by) in &owner {
+        if !edges.contains(&(by, x)) {
+            indirect.entry(by).or_default().push(x);
+        }
+    }
+    let bound = doc.blocks.len();
+    let mut unplaced: HashSet<&str> = HashSet::new();
+    for (by, xs) in &indirect {
+        let reached = reachable(&children, by, bound);
+        unplaced.extend(xs.iter().filter(|x| !reached.contains(**x)));
+    }
+    for (&x, &by) in owner.iter().filter(|(x, _)| unplaced.contains(**x)) {
+        d.push(diag(
+            "block.owner-placed",
+            x,
+            format!("owned by `{by}` but not placed under it (no forward-link path)"),
+        ));
     }
 }
 
-/// Whether forward links lead from `from` to `to` (bounded by `bound` blocks).
-fn reaches(children: &HashMap<&str, Vec<&str>>, from: &str, to: &str, bound: usize) -> bool {
+/// A block's state in a walk: on the current path, or finished.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    OnPath,
+    Done,
+}
+
+/// Blocks forward links lead to from `from` (bounded by `bound` blocks).
+fn reachable<'a>(
+    children: &HashMap<&'a str, Vec<&'a str>>,
+    from: &'a str,
+    bound: usize,
+) -> HashSet<&'a str> {
     let mut seen = HashSet::new();
     let mut queue: Vec<&str> = vec![from];
     while let Some(x) = queue.pop() {
-        if x == to {
-            return true;
-        }
         if seen.len() > bound || !seen.insert(x) {
             continue;
         }
         queue.extend(children.get(x).into_iter().flatten().copied());
     }
-    false
+    seen
 }
 
+/// A cycle of forward links reachable from `start`, by an iterative depth-first walk (no
+/// recursion, so a deep tree cannot overflow the stack); `state` carries finished blocks over
+/// from earlier starts.
 fn find_cycle<'a>(
-    node: &'a str,
+    start: &'a str,
     children: &HashMap<&'a str, Vec<&'a str>>,
-    path: &mut Vec<&'a str>,
-    done: &mut HashSet<&'a str>,
+    state: &mut HashMap<&'a str, Visit>,
 ) -> Option<&'a str> {
-    if path.contains(&node) {
-        return Some(node);
-    }
-    if done.contains(node) {
-        return None;
-    }
-    path.push(node);
-    for c in children.get(node).into_iter().flatten() {
-        if let Some(at) = find_cycle(c, children, path, done) {
-            return Some(at);
+    let mut stack: Vec<(&'a str, usize)> = vec![(start, 0)];
+    state.insert(start, Visit::OnPath);
+    while let Some(&(node, i)) = stack.last() {
+        let kids = children.get(node).map(Vec::as_slice).unwrap_or(&[]);
+        if i < kids.len() {
+            if let Some(top) = stack.last_mut() {
+                top.1 += 1;
+            }
+            let c = kids[i];
+            match state.get(c) {
+                Some(Visit::OnPath) => return Some(c),
+                Some(Visit::Done) => {}
+                None => {
+                    state.insert(c, Visit::OnPath);
+                    stack.push((c, 0));
+                }
+            }
+        } else {
+            state.insert(node, Visit::Done);
+            stack.pop();
         }
     }
-    path.pop();
-    done.insert(node);
     None
 }
 

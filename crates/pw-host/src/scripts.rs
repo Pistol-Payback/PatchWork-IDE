@@ -368,22 +368,26 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     }
     let prior = std::fs::read(&m.path).map_err(|e| format!("{}: {e}", m.path.display()))?;
     let reg = &loaded.registry;
+    // Mounted ACFs are read once for this Apply, not once per edit's check.
+    let cache = std::cell::RefCell::new(pw_store::mount::MountCache::new());
     let base = rule_counts(
         &m.acf
-            .validate_mounted(reg, &pw_store::mount::mounts_for(ws, &m.acf)),
+            .validate_mounted(reg, &cache.borrow_mut().mounts_for(ws, &m.acf)),
     )
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect::<BTreeMap<String, usize>>();
     let check = |acf: &ConceptFile| -> Vec<Diagnostic> {
-        let d = acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
+        let d = acf.validate_mounted(reg, &cache.borrow_mut().mounts_for(ws, acf));
         let counts = rule_counts(&d);
         d.into_iter()
             .filter(|x| counts[x.rule] > base.get(x.rule).copied().unwrap_or(0))
             .collect()
     };
     let mut revision = m.revision;
-    for edit in edit_between(&m.acf.clone(), &run.result.candidate) {
+    // The edits are computed before applying them, so the document is not copied for it.
+    let edits = edit_between(&m.acf, &run.result.candidate);
+    for edit in edits {
         revision = m.apply(revision, edit, check).map_err(|d| {
             d.iter()
                 .take(5)

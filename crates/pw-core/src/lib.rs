@@ -14,3 +14,4 @@ pub mod edit;
 pub mod encoding;
 pub mod ledger;
 pub mod registry;
+pub mod synthetic;
