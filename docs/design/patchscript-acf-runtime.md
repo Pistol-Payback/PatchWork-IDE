@@ -108,8 +108,12 @@ apply                admitted through the session (revision current, disk baseli
   `AllBlocks` (a file or Work Space run) or `Selected(keys)`, and `Selected([])` stays empty: it
   never widens to the whole file (today `pw-host::scripts` turns an empty block selection into
   every block). Before a candidate is offered for Apply, its **complete delta** against the
-  session revision is checked: a change to a block outside `Selected(keys)`, or to the roots or
-  topology under that scope, refuses the candidate (`script.scope-violation`). Traversal may read
+  session revision is checked against the write authority of S0 decision 1 (below, which is
+  authoritative): a change to a block outside `Selected(keys)` refuses the candidate
+  (`script.scope-violation`), and so does a structural change (adding, deleting or rekeying
+  blocks, ordered links, ownership, roots) unless the action declares `structural: true` and the
+  placement and graph checks pass. Pinned test: adding an owned child under a selected block is
+  refused by default and admitted with structural authority. Traversal may read
   outside the selection; it grants no write. Astra reproduced the gap on today's VM: selecting
   only `f1`, following its `calls` link to `u2` and setting `u2.label` is accepted.
 - **Registered functions read the candidate (S0).** Today a read function such as `acf:info(Path)`
