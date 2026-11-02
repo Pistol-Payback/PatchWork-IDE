@@ -4,7 +4,8 @@
 // survive tab switches) and reports dirty state and saves back through Tauri commands.
 // Bundled to apps/desktop/dist/editor.js by `npm run build:editor`.
 import '@mods-in-exile/text-editor/styles.css';
-import { EditorView } from '@codemirror/view';
+import { RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 import {
   bindTextEditorToolbar,
   mountSourceEditor,
@@ -12,9 +13,37 @@ import {
   type SourceLanguage,
 } from '@mods-in-exile/text-editor/source';
 
+/** A highlighter's span (the text viewer API, phase C4): `[from, to, kind]` in UTF-16 offsets. */
+type Token = [number, number, string];
+
+/** Highlighter kinds onto the shared editor's token classes (its theme colours them). */
+const KIND: Record<string, string> = {
+  key: 'propertyName',
+  string: 'string',
+  number: 'number',
+  literal: 'bool',
+  type: 'typeName',
+  id: 'keyword',
+  ref: 'string2',
+  comment: 'comment',
+};
+
+const setTokens = StateEffect.define<DecorationSet>();
+/** Plugin highlighting over the editor's own: replaced whole by each `tokens` message, mapped
+ *  through edits in between (until the next save re-highlights). */
+const tokenField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setTokens)) return e.value;
+    return value.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 /** Messages Rust sends in a patch's `@editor` entry (a JSON array). */
 type Message =
-  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean; draft?: string }
+  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean; draft?: string; tokens?: Token[] }
+  | { action: 'tokens'; id: string; tokens: Token[] }
   | { action: 'show'; id: string }
   | { action: 'hide' }
   | { action: 'close'; id: string }
@@ -81,6 +110,7 @@ function open(m: Extract<Message, { action: 'open' }>): void {
   });
   docs.set(m.id, doc);
   if (source !== m.source) setDirty(m.id, doc, true);
+  if (m.tokens && source === m.source) tokens(m.id, m.tokens);
 }
 
 function show(id: string | null): void {
@@ -96,12 +126,35 @@ function show(id: string | null): void {
   }
 }
 
-/** Put the cursor on a 1-based line and scroll it to the middle (View Definition). The shared
- *  editor has no such call yet, so reach its CodeMirror view through the DOM it mounted. */
-function reveal(id: string, line: number): void {
+/** A tab's CodeMirror view: the shared editor does not expose it, so reach it through the DOM
+ *  it mounted. */
+function viewOf(id: string): EditorView | null {
   const doc = docs.get(id);
   const dom = doc?.pane.querySelector('.mie-editor-host')?.shadowRoot?.querySelector('.cm-editor');
-  const view = dom instanceof HTMLElement ? EditorView.findFromDOM(dom) : null;
+  return dom instanceof HTMLElement ? EditorView.findFromDOM(dom) : null;
+}
+
+/** Show a highlighter's spans (phase C4) over the editor's own highlighting. */
+function tokens(id: string, spans: Token[]): void {
+  const view = viewOf(id);
+  if (!view) return;
+  if (!view.state.field(tokenField, false)) {
+    view.dispatch({ effects: StateEffect.appendConfig.of(tokenField) });
+  }
+  const len = view.state.doc.length;
+  const b = new RangeSetBuilder<Decoration>();
+  let last = 0;
+  for (const [from, to, kind] of spans) {
+    if (from < last || to <= from || to > len) continue;
+    b.add(from, to, Decoration.mark({ class: `tok-${KIND[kind] ?? 'meta'}` }));
+    last = to;
+  }
+  view.dispatch({ effects: setTokens.of(b.finish()) });
+}
+
+/** Put the cursor on a 1-based line and scroll it to the middle (View Definition). */
+function reveal(id: string, line: number): void {
+  const view = viewOf(id);
   if (!view) return;
   const target = view.state.doc.line(Math.min(Math.max(1, line), view.state.doc.lines));
   view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: 'center' }) });
@@ -116,6 +169,7 @@ export function apply(messages: Message[]): void {
       case 'show': show(m.id); break;
       case 'hide': show(null); break;
       case 'reveal': reveal(m.id, m.line); break;
+      case 'tokens': tokens(m.id, m.tokens); break;
       case 'close': {
         const doc = docs.get(m.id);
         doc?.editor.destroy();

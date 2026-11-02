@@ -93,8 +93,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   direction): PatchWork is the IDE (layout, canvas slot, text viewer, code system); the ACF
   system is the `acf` plugin's (graph engine, block tree and details content, functions, a graph
   API for other plugins). ✅ C1 (the graph renderers and generic profiles moved into `acf`;
-  `block-graph` retired); C2 canvas protocol, C3 panel API, C4 text viewer API, C5 graph API, C6
-  code-system roles.
+  `block-graph` retired); ✅ C2 (canvas protocol: retained display lists, the graph engine in
+  `acf`); ✅ C3 (panel API: the Concept Tree and Block Details are `acf` content); ✅ C4
+  highlighters (`acf:highlight`); ✅ C5 marks (`acf:mark` over overlay layers); C6 code-system
+  roles next. ACF readers stay independent of the Work Space: it writes its view as an ACF
+  (`.patchwork/workspace.view.acf`).
 
 - [Console and process logs](contracts/console.md) (planned contract): every process run through
   PatchWork (builds, scripts, dev servers) recorded under `.patchwork/console/` with redaction and
@@ -151,9 +154,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   (refused whole past `MAX_ANCHORS` / `MAX_ITEMS` / `MAX_GROUPS` / `MAX_TEXT_BYTES`), the wire
   format and picking are checked by `pw_render::canvas`'s tests and the native probe's round
   trip; the graph engine's projection rule keeps its Lean model (`Lift.lean`), whose Rust mirror
-  moved to the `acf` plugin. Not yet behind the protocol: the desktop still holds the open ACF
-  for the Concept Tree, Block Details, context menus and Back, reading what the view shows from
-  `ViewInfo` (C3 moves the rail); the core's overlays (run status, stale evidence, blocked
+  moved to the `acf` plugin. The rail's tree and details content is the renderer's (C3), but the
+  desktop still reads the open ACF for its own sections (calls, runs, changes), context menus
+  and Back, and what the view shows from `ViewInfo`; the panel API, highlighters (C4) and
+  overlay layers (C5) have no Lean model either (bounded and tested in Rust); the core's overlays (run status, stale evidence, blocked
   crossings, missing data, the island, activity) are ACF-agnostic per-id data, but the island
   and blocked keys come from `pw_isolate` reading `paths` and `symbol` by name (C6). A plugin
   that exceeds a frame budget is not yet reported (only a refused update is).

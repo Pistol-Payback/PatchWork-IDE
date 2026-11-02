@@ -118,12 +118,33 @@ pub struct FunctionDecl {
     /// plugin's context menu lists the actions that apply to the clicked block.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// The text viewer API (design `ide-canvas-and-acf-plugin.md` §4, phase C4): file patterns
+    /// (`*.acf`) whose text this function highlights. Such a function takes `text` and returns
+    /// `{ spans: [[from, to, kind]…], truncated }` (byte offsets into the text; kinds such as
+    /// `key`, `string`, `number`, `literal`, `type`, `id`, `ref`, `comment`), which the IDE maps
+    /// to its theme.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<String>,
 }
 
 impl FunctionDecl {
     pub fn with_actions(mut self, actions: Vec<Action>) -> Self {
         self.actions = actions;
         self
+    }
+    pub fn with_highlights(mut self, files: &[&str]) -> Self {
+        self.highlights = files.iter().map(|f| (*f).to_owned()).collect();
+        self
+    }
+}
+
+/// Whether file name `name` (lowercase) matches pattern `p` (`*`, `*.ext`, or a full name).
+fn file_matches(name: &str, pattern: &str) -> bool {
+    let p = pattern.to_lowercase();
+    match p.strip_prefix('*') {
+        Some("") => true,
+        Some(suffix) => name.ends_with(suffix),
+        None => name == p,
     }
 }
 
@@ -639,19 +660,29 @@ impl Host {
     /// The render plugins registered for `path`'s type, the winner first: a plugin later in the
     /// load order before an earlier one, then by priority. The built-in text viewer (`*`, the
     /// first plugin) is last.
+    /// The function that highlights `path`'s text (phase C4), if one declares its type: the
+    /// latest-loaded plugin's wins, as for views.
+    pub fn highlighter_for(&self, path: &Path) -> Option<String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())?;
+        let rank = |f: &str| {
+            let plugin = f.split(':').next().unwrap_or_default();
+            self.plugins.iter().position(|p| p.id == plugin)
+        };
+        self.functions()
+            .into_iter()
+            .filter(|f| f.decl.highlights.iter().any(|p| file_matches(&name, p)))
+            .max_by_key(|f| rank(&f.decl.name))
+            .map(|f| f.decl.name)
+    }
+
     pub fn views_for(&self, path: &Path) -> Vec<RenderPluginInfo> {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let matches = |pattern: &str| {
-            let p = pattern.to_lowercase();
-            match p.strip_prefix('*') {
-                Some("") => true,
-                Some(suffix) => name.ends_with(suffix),
-                None => name == p,
-            }
-        };
+        let matches = |pattern: &str| file_matches(&name, pattern);
         let mut out: Vec<RenderPluginInfo> = self
             .render_plugins()
             .into_iter()

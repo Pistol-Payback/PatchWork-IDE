@@ -56,7 +56,7 @@ stand-ins for their render plugins, as no plugin code runs in PatchWork's tests 
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
-| `acf` | — | No block types: the ACF system. Its graph renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf:block-graph` and `acf:workspace` profiles, and ACF files' registered functions (`acf:info`, `acf:get`, `acf:find`, `acf:walk`, `acf:links`, `acf:pull`, `acf:push`, `acf:set`, `acf:remove`, `acf:convert`) over the host's mounted sessions, reached by `patchwork call` and PatchScript (ADR 0019 E2). Next: its graph engine behind the IDE's canvas, the block tree and Block Details content ([design](../design/ide-canvas-and-acf-plugin.md)) |
+| `acf` | — | No block types: the ACF system. Its graph renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf:block-graph` and `acf:workspace` profiles, and ACF files' registered functions (`acf:info`, `acf:get`, `acf:find`, `acf:walk`, `acf:links`, `acf:pull`, `acf:push`, `acf:set`, `acf:remove`, `acf:convert`) over the host's mounted sessions, reached by `patchwork call` and PatchScript (ADR 0019 E2). Its graph engine draws behind the IDE's canvas (C2), it fills the rail's tree and Block Details (C3), highlights ACF text (`acf:highlight`, C4) and marks views for other plugins and agents (`acf:mark` / `acf:unmark` / `acf:layers`, C5) ([design](../design/ide-canvas-and-acf-plugin.md)) |
 | `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; the `knowledge-graph` render profile (drawn by `acf`'s `knowledge-graph@1`) and `patchwork-architecture:*` functions |
 | `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
@@ -142,13 +142,15 @@ the end-to-end test plugin.
 library's render plugin is `pw_render_new` / `pw_render_drop`, `pw_render_push` (JSON: open,
 changed, selection, resize, lane input, canvas `pointer` input in world coordinates with the
 picked id, `overlays`, `place`, `command`; the answer says whether it took it),
-`pw_render_rail`, and `pw_render_canvas(inst, tick, out)`: the display-list update since the
+`pw_render_rail`, `pw_render_panel(inst, req, out)` (a rail panel: `pw_render::panel`
+requests and answers as JSON, `out` empty for none), and `pw_render_canvas(inst, tick, out)`: the display-list update since the
 last call (`tick` ≥ 0 first advances a live animation), encoded as `PWC1`, the JSON length and
 position count (`u32` LE), the JSON description, then positions as `f32` LE pairs; empty for
 none. During a push or rail call the plugin calls the core through one request entry
 (`select` with `additive`, `open`, `requestRedraw`, `setStatus`, `report`, `fileFacts`,
 `viewContext`: the render profile and plugin folders). Layout and simulation are the plugin's:
-there is no `pw_render_layout`. Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
+there is no `pw_render_layout`. A function declaration may name the file patterns it highlights
+(`highlights`, the text viewer API). Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
 `pw_render::canvas::MAX_UPDATE_BYTES` and the canvas bounds, refused whole and reported.
 
 Profiles are plugin data: the generic `acf:block-graph` admits any ACF and

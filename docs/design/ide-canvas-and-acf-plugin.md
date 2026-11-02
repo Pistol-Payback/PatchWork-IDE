@@ -1,6 +1,6 @@
 # The IDE, its canvas, and the `acf` plugin (design, owner direction 2026-11-02)
 
-Status: accepted direction; phases C1 and C2 built. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
+Status: accepted direction; phases C1–C5 built; C6 proposed as its own change. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
 (E2b) and [master-registry](master-registry.md) §3 (the render plugin core). ADR 0017 applies:
 plugins own their code; types are plugin data.
 
@@ -90,7 +90,7 @@ delta 45–105 µs (0.6–0.75 ms at 202 nodes). Pan and zoom never reach the pl
 - The desktop tests drive the session through a minimal stand-in renderer; the graph's own
   behaviour (scenes, layout, drag and pins, reload, overlays lifting) is tested in the plugin.
 
-## 3. The panel API (C3, next)
+## 3. The panel API (C3, built)
 
 The right rail and its panels (a tree view, a details view) are IDE surfaces. The renderer active
 in the canvas fills them: rows for a tree (id, label, depth, badges, expandable), sections of a
@@ -99,23 +99,37 @@ generates every fragment (ADR 0004): the plugin returns rows and sections, the I
 with `pw-ui`. The Concept Tree and Block Details become the `acf` plugin's content in these
 surfaces; nothing in the IDE names an ACF concept.
 
-Plan, from C2's seams: `RenderPlugin::panel(kind, core) -> Panel` beside `rail` (`kind`:
-`tree` | `details`), returning rows (`id`, label, depth, icon, badges, `expandable`, `expanded`,
-`selected`, commands) and sections (title, count, rows of fields and links, actions), each
-command a `(name, args)` the IDE routes back as `Push::Command`; `pw_ui` renders them (one
-fragment generator per kind, bounded rows, truncation reported). The Concept Tree
-(`pw_ui::tree`) and Block Details (`pw_ui::details`, `related`) move into the `acf` plugin, which
-already holds the ACF and the profile; the desktop then drops its copy of the open ACF for the
-graph's file, keeping only selection, history and the overlays it computes.
+As built: `pw_render::panel` (`PanelRequest`: `Tree`, `Reveal`, `Roots`, `Details`;
+`Panel`: `Tree(TreePanel)`, `Keys`, `Details(DetailsPanel)`), `RenderPlugin::panel` and
+`pw_render_panel` over the ABI ([renderer](../contracts/renderer.md#the-panel-api-pw_renderpanel-phase-c3)).
+The Concept Tree's rows (occurrences, Simple concealment, search, reveal, roots) and Block
+Details' own sections (identity, fields, slots, link groups with the profile's related links
+first, the crossing split into Calling / Callers, Referenced By tags, filters) are built by the
+`acf` plugin (`acf/native/src/panel.rs`); `pw_ui::tree` and `pw_ui::details` only render the
+models, plus the IDE's own tabs (Calls, Changes, Errors) and sections (actions, Testing,
+context). Commands on rows stay the IDE's (`select_block`, `toggle_row`, `details_toggle`,
+`details_filter`): they change state the IDE keeps and then ask for the panel again. Gap: the
+desktop still reads the open ACF for its own sections (calls, runs, changes, menus) and Back.
 
-## 4. The text viewer API (C4)
+## 4. The text viewer API (C4, built: highlighters)
 
 Plugins extend the IDE's text viewer: **syntax highlighting** per language (a highlighter
 registered for file patterns returns spans with token kinds; the IDE maps kinds to the theme),
 then decorations (gutter marks, inline hints from evidence), code actions and navigation. The
 language packs (ADR 0009) are the first highlighters' natural home.
 
-## 5. The `acf` graph API (C5)
+As built: a highlighter is a registered function whose declaration names the file patterns it
+highlights (`FunctionDecl::highlights`, crossing the ABI), taking `text` and returning byte
+spans `[from, to, kind]` (bounded, `truncated`); `Host::highlighter_for(path)` picks the
+latest-loaded plugin's. The desktop calls it in process when a code tab opens and after each
+save, converts the spans to UTF-16 offsets and sends them with the editor message; the editor
+glue lays them over the shared editor's own highlighting as CodeMirror marks with its theme's
+token classes (the vendored editor is unchanged). The `acf` plugin registers `acf:highlight`
+for `*.acf` (JSON tokens with ACF-aware kinds: `type`, `id`, `ref` for link targets). Not yet:
+decorations, code actions, navigation, re-highlighting while typing (spans map through edits
+until the next save).
+
+## 5. The `acf` graph API (C5, built: marks)
 
 - **Profiles name `acf`'s render plugins.** `patchwork-architecture`'s knowledge-graph profile
   names `knowledge-graph@1`, which the `acf` plugin registers: the architecture plugin brings its
@@ -125,6 +139,13 @@ language packs (ADR 0009) are the first highlighters' natural home.
   attach badges or halos, draw an overlay layer (e.g. a ZAP plugin marking Systems with alerts).
   Overlays are data the graph engine merges into its display list; they never run plugin code
   inside the canvas.
+- As built: `acf:mark` (a layer of marks: id, badge, tone, halo), `acf:unmark`, `acf:layers`.
+  A function runs in its caller's process (the CLI, an agent, another plugin), so marks travel
+  as bounded layer files beside the ACF (`.patchwork/overlays/<layer>.json`,
+  [renderer](../contracts/renderer.md#overlay-layers-pw_rendercanvas-layers-phase-c5)); the IDE
+  watches them and pushes them with the overlays; the graph engine lifts each mark onto the nodes
+  holding its block (a toned halo, a badge) and the edges carrying it (a toned glow). ZAP, the
+  model client, is not written yet.
 
 ## 6. The code system stays in the IDE (later stage)
 
@@ -141,9 +162,9 @@ what it returns; `patchwork-architecture` supplies the vocabulary.
 |---|---|
 | **C1 Renderers into `acf`** ✅ | `acf` registers `block-graph@1` (layered) and `knowledge-graph@1` (force-directed) and owns the `block-graph` and `workspace` profiles (`acf:block-graph`, `acf:workspace`); the `block-graph` plugin retires; `patchwork-architecture` keeps its types, functions and knowledge-graph profile and no longer registers a renderer |
 | **C2 Canvas protocol** ✅ | retained display lists over the ABI (ABI 2), IDE camera, picking, pan and zoom; `pw_render`'s scene, view and simulation moved into `acf`'s graph engine behind it; overlays, place and commands as pushes; the text viewer on the same protocol |
-| **C3 Panel API** | rail, tree and details surfaces filled by the active renderer; the Concept Tree and Block Details become `acf` content |
-| **C4 Text viewer API** | highlighters, then decorations, from plugins and language packs |
-| **C5 `acf` graph API** | overlay and highlight functions other plugins call; ZAP as the model client |
+| **C3 Panel API** ✅ | rail, tree and details surfaces filled by the active renderer; the Concept Tree and Block Details are `acf` content |
+| **C4 Text viewer API** ✅ (highlighters) | highlighters from plugins (`acf:highlight`); decorations, code actions and language-pack highlighters next |
+| **C5 `acf` graph API** ✅ (marks) | `acf:mark` / `unmark` / `layers` over overlay layers; ZAP as the model client next |
 | **C6 Code system contract** | field and link roles for claims, symbols and crossings; `pw_isolate` type-agnostic |
 
 C1 moved ownership of the renderers and profiles; C2 moved their machinery (§2, "As built").

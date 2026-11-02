@@ -1199,7 +1199,7 @@ mod tests {
             ["grp.patchwork", "grp.plugins", "grp.references"]
         );
         assert_eq!(w.links["roots"], ["patchwork", "plugins"]);
-        assert_eq!(w.links["stitches"].len(), 7);
+        assert_eq!(w.links["stitches"].len(), 8);
         assert_eq!(w.fields["tests"], "../PatchWork-Test");
         let me = b("patchwork");
         assert_eq!(me.ty, "core.repo");
@@ -1286,7 +1286,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-ws-view-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let def = r#"{ "workspaceVersion": 1, "name": "T", "groups": [{ "id": "grp.a", "name": "A", "roots": [{ "id": "a", "path": "a", "role": "primary", "vcs": "git" }] }] }"#;
+        let def = r#"{ "workspaceVersion": 1, "name": "T", "groups": [{ "name": "A", "roots": [{ "id": "a", "path": "a", "role": "primary", "vcs": "git" }] }] }"#;
         std::fs::write(dir.join(FILE_NAME), def).unwrap();
         std::fs::create_dir_all(dir.join("a")).unwrap();
         let ws = Workspace::load(&dir.join(FILE_NAME)).unwrap();

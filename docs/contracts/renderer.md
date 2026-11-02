@@ -122,6 +122,33 @@ zoom or redraw. Rules:
 - The text viewer (`text@1`) is a renderer like any other on this protocol; the page draws text
   (DOM-only), so it retains no list.
 
+## The panel API (`pw_render::panel`, phase C3)
+
+The right rail's tree and details surfaces are the IDE's; the renderer active in the canvas
+fills them (`RenderPlugin::panel`, `pw_render_panel`):
+
+- `Tree { expanded, search, full }` → a `TreePanel`: occurrence rows (key, depth, id, label,
+  kind, via, expandable, expanded, cycle) or flat search results; at most `MAX_ROWS` (2,000),
+  `truncated` when cut.
+- `Reveal { id }` / `Roots` → occurrence keys to expand (to show `id`; when a file opens).
+- `Details { id, filters }` → a `DetailsPanel`: identity, fields (declared then open, `None`
+  unset), set single-target slots, and link groups (key, title, open, inline, total, the rows
+  under the group's filter with each row's entry, tag and view key).
+- `pw-ui` renders them; the IDE keeps the open/closed state, the filters and its own tabs and
+  sections (calls, runs, changes, actions), which it keys by each row's view key. Nothing in
+  the IDE builds rows from an ACF.
+
+## Overlay layers (`pw_render::canvas` layers, phase C5)
+
+Other plugins and agents mark a file's view without running code in the canvas: a **layer** is
+a bounded file `.patchwork/overlays/<layer>.json` beside the file (`{ file, layer, marks }`;
+each mark an id with an optional badge, a tone — info, good, warn, bad, note — and a halo;
+at most `MAX_LAYERS` (64) layers and `MAX_MARKS` (10,000) marks, `MAX_LAYER_BYTES` each). The
+IDE re-reads them when their folder changes and pushes them with the overlays; the renderer
+draws them (the `acf` graph engine: toned halos and badges on the nodes holding a marked block,
+a toned glow on the edges carrying one). The `acf` plugin's `acf:mark` / `acf:unmark` /
+`acf:layers` write and read them, so the CLI, PatchScript and other plugins can.
+
 ## Scenes (the `acf` plugin's graph engine, `patchwork scene`)
 
 The graph engine (the `acf` plugin's `graph` module, behind the canvas) turns *ACF + profile +

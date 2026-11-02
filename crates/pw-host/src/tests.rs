@@ -37,6 +37,7 @@ impl Plugin for Toy {
             returns: "Text".into(),
             effects: Effects::Read,
             actions: vec![],
+            highlights: vec![],
         };
         r.function(
             echo(1),

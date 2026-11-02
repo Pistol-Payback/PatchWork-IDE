@@ -1316,6 +1316,50 @@ impl Session {
         }
     }
 
+    /// The text viewer API (phase C4): spans from the highlighter a plugin registered for
+    /// `path`'s type, as `[from, to, kind]` in the editor's UTF-16 offsets. Read-only and in
+    /// process; `None` when no plugin highlights the file or the call fails (plain text).
+    fn highlight(&self, path: &Path, text: &str) -> Option<serde_json::Value> {
+        let name = self.host.highlighter_for(path)?;
+        let mut args = pw_host::Args::new();
+        args.insert("text".into(), json!(text));
+        let cwd = path.parent().unwrap_or(Path::new("."));
+        let out = self
+            .host
+            .call(
+                &name,
+                &args,
+                &pw_host::Context {
+                    workspace: &self.ws,
+                    plugins: &self.loaded,
+                    plugin_dirs: &self.plugin_dirs,
+                    cwd,
+                },
+            )
+            .ok()?;
+        // Byte offsets → UTF-16 code units (CodeMirror's positions).
+        let mut utf16 = vec![0u32; text.len() + 1];
+        let mut at = 0u32;
+        for (i, c) in text.char_indices() {
+            utf16[i..i + c.len_utf8()].fill(at);
+            at += c.len_utf16() as u32;
+        }
+        utf16[text.len()] = at;
+        let spans: Vec<serde_json::Value> = out["spans"]
+            .as_array()?
+            .iter()
+            .filter_map(|s| {
+                let (f, t, k) = (
+                    s[0].as_u64()? as usize,
+                    s[1].as_u64()? as usize,
+                    s[2].as_str()?,
+                );
+                (f <= t && t <= text.len()).then(|| json!([utf16[f], utf16[t], k]))
+            })
+            .collect();
+        Some(json!(spans))
+    }
+
     /// A problem a renderer caused: it appears in the Warnings dropdown under the view.
     fn view_problem(&mut self, rule: &'static str, subject: &str, message: String) {
         self.view_problems.push(Diagnostic {
@@ -3621,6 +3665,9 @@ impl Session {
         if let Some(d) = draft.filter(|_| !file.read_only) {
             open["draft"] = json!(d);
         }
+        if let Some(tokens) = self.highlight(path, &file.text) {
+            open["tokens"] = tokens;
+        }
         self.code_tabs.push(CodeTab {
             path: path.to_path_buf(),
             root: file.root,
@@ -3946,7 +3993,11 @@ impl Session {
                 let mut p = self
                     .push_view(ViewSlot::Text, pw_render::Push::Changed { path })
                     .1;
-                p.extend(self.patch_center(vec![json!({ "action": "saved", "id": path })]));
+                let mut editor = vec![json!({ "action": "saved", "id": path })];
+                if let Some(tokens) = self.highlight(path, source) {
+                    editor.push(json!({ "action": "tokens", "id": path, "tokens": tokens }));
+                }
+                p.extend(self.patch_center(editor));
                 p
             }
             Err(e) => {
@@ -5007,6 +5058,30 @@ mod tests {
                     move || Box::new(StandIn::new(id)),
                 ))?;
             }
+            // A highlighter for ACF text (the text viewer API): the first key's quotes.
+            r.function(
+                pw_host::FunctionDecl {
+                    name: "test-stand-ins:highlight".into(),
+                    version: 1,
+                    description: "Stand-in highlighter".into(),
+                    params: vec![pw_host::Param::required(
+                        "text",
+                        pw_host::ParamType::Text,
+                        "Text.",
+                    )],
+                    returns: "{ spans }".into(),
+                    effects: pw_host::Effects::Read,
+                    actions: vec![],
+                    highlights: vec![],
+                }
+                .with_highlights(&["*.acf"]),
+                Box::new(|_, a| {
+                    let text = pw_host::text(a, "text").unwrap_or_default();
+                    let from = text.find('"').unwrap_or(0);
+                    let to = text[from + 1..].find('"').map_or(from, |i| from + i + 2);
+                    Ok(json!({ "spans": [[from, to, "key"]], "truncated": false }))
+                }),
+            )?;
             Ok(())
         }
     }
@@ -6160,6 +6235,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_highlighter_colours_code_tabs_of_its_file_type() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/patchwork.acf");
+        assert_eq!(
+            s.host.highlighter_for(&acf).as_deref(),
+            Some("test-stand-ins:highlight")
+        );
+        let p = s.open_code(&acf);
+        // The first key's quotes (after `{`, a newline and two spaces), in UTF-16 offsets.
+        assert!(
+            p["@editor"].contains(r#""tokens":[[4,19,"key"]]"#),
+            "{}",
+            p["@editor"]
+        );
+        let p = s.open_code(&s.roots[0].join("Cargo.toml"));
+        assert!(
+            !p["@editor"].contains("tokens"),
+            "no highlighter: plain text"
+        );
+    }
+
+    #[test]
     fn overlay_layers_beside_the_open_file_reach_its_view() {
         let mut s = session();
         let dir = std::env::temp_dir().join(format!("pw-desktop-layers-{}", std::process::id()));
@@ -6396,7 +6493,7 @@ mod tests {
         );
 
         // Tree search narrows to matching blocks.
-        let p = s.tree_search("type:endpoint name:canvas");
+        let p = s.tree_search("type:endpoint name:camera");
         assert_eq!(p["tree"].matches("tree-row").count(), 1);
         s.tree_search("");
 

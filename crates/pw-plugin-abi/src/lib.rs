@@ -146,6 +146,9 @@ pub struct FunctionDecl {
     pub returns: String,
     /// `read` or `write`.
     pub effects: String,
+    /// File patterns whose text it highlights (the text viewer API).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
