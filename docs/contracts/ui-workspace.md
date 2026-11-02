@@ -308,16 +308,18 @@ browser goes back: each selection that changes what is selected, each level chan
 breadcrumb, selecting a block drawn at another level) and each deselect is a jump; Ctrl-click
 is not, and a place is remembered once. Each open document keeps its own history (at most 100
 places); blocks removed since are dropped from a place when it is restored. Going up a level is
-the breadcrumb's job. Entering a node whose profile rule has `open` (a Work Space ACF's
-`core.acf` reference, ADR 0018) opens that file; Back at the top of the opened document returns
+the breadcrumb's job. Entering a node whose profile rule has `open` (a `core.acf` reference
+in the Work Space view, ADR 0018) opens that file; Back at the top of the opened document returns
 to the one that opened it (reopened at its top level). The **Work Space** itself
-(`patchwork.workspace.acf`) opens like any ACF: its groups at the top level, the Stitches between
-repositories drawn between the groups and repositories that hold their Systems.
+(`patchwork.workspace.json`) opens as its view, an ACF built from the definition in memory (ADR
+0018 amendment 1): its groups at the top level, the Stitches between repositories drawn between
+the groups and repositories that hold their Systems. The view is read-only (saving a session
+into it is refused); Open with → Text edits the file, and a changed file reloads the view.
 
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the
 profiles that admit the open ACF (shown only when two or more do); the default is the first
-admitting profile, else the generic `block-graph:block-graph`.
+admitting profile, else the generic `acf:block-graph`.
 
 With the default `patchwork-architecture:knowledge-graph` profile:
 
@@ -423,15 +425,18 @@ Nothing is stacked above the tab row: actions live in Details, changes in their 
 Under the render window (and under code tabs), resizable by its top edge (the height is
 remembered per viewer): **Information** (selection summary) and **Console** (built:
 `pw_ui::console`, Nif Kit's Program console). The console shows build and command output as it
-comes: a background job (a context-menu action such as Rebuild, or a line typed at its
-`patchwork>` prompt — the leading `patchwork` optional, quotes group words, `clear` empties it,
-Up/Down walk the window's history) streams its stderr line by line, its stdout too when typed,
-and ends with its outcome (finished, or failed with the envelope's message); notices are
-recorded as well. Compiler and test errors and warnings are coloured; errors badge the tab. Rust
+comes: a background job (a context-menu action such as Rebuild, or a line typed at its prompt)
+streams its stderr line by line, its stdout too when typed, and ends with its outcome
+(finished, or failed with the envelope's message); notices are recorded as well. A typed line
+runs in the system shell (PowerShell on Windows, `sh` elsewhere; no input, so not interactive)
+from the Work Space folder, with this copy's own `patchwork` CLI first on `PATH`:
+`patchwork call patchwork:rebuild`, a script such as `.\scripts\promote.ps1`, any command;
+`clear` empties the console and Up/Down walk the window's history. Compiler and test errors and warnings are coloured; errors badge the tab. Rust
 keeps the rows, bounded (5,000 rows, 2 MiB, 16 KiB per row; discarded rows counted), and the
 page only appends new rows and drops old ones (`@console`). A job starting brings the console
 forward; Ctrl+` does too. Not yet: **Impact** (`patchwork impact` for the selection, unknowns
-always shown), stopping a job, PatchScript as console input.
+always shown), stopping a job, PatchScript as console input, and the record agents read through
+the CLI ([console](console.md), planned).
 
 ## Settings, Plugins and Scripts (Nif Kit's Settings)
 
@@ -452,12 +457,13 @@ their own.
   `backups`, its newest 10 kept, never over the file and never marking it saved), and where the
   data folder is (portable, or named by `PW_DATA_DIR`). A preferences file that cannot be used
   is reported here; its defaults are shown and the next change replaces it.
-- **Work Space** — the definition (with **Edit in the Work Space ACF**, opening it in a code
+- **Work Space** — the definition (with **Edit the Work Space definition**, opening its
+  `patchwork.workspace.json` in a code
   tab), Open Work Space… and New Window, the recent Work Spaces (Open; Forget; a missing one is
   marked and cannot be opened), the output root (`tests`), the roots by group (role, read-only,
   missing, build recipe, own ACFs) and the repositories (version control, remote, whether
   Rebuild can build them). Roots, groups, repositories and recipes are read-only here: they are
-  edited in the Work Space ACF.
+  edited in the Work Space definition.
 - **Plugins** (Nif Kit's Plugin Manager) — each installed plugin with its folder, block types,
   render profiles, views, functions and native components (state, library, short sha256). Its
   native-code consent shows as a pill (waiting, allowed, refused, not built, failed). **Allow…**

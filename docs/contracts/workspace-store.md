@@ -18,34 +18,52 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 
 ## Work Space definition (built)
 
-`patchwork.workspace.acf` at the Work Space folder (ADR 0018; ADR 0007's
-`patchwork.workspace.json` still loads when there is no `.acf`). It is an ACF of the built-in
-types, so it loads before any plugin is found
-([design §3](../design/clone-merge-build.md)):
+`patchwork.workspace.json` at the Work Space folder: a plain, versioned config file, as Nif
+Kit's Work Space profiles are (ADR 0007, ADR 0016; ADR 0018 amendment 1,
+[design §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf)).
+It is read before any plugin is found, so it is plain data (`pw_store::workspace::Definition`,
+schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never block data:
 
 ```json
-{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
-  {"id": "ws", "type": "core.workspace", "name": "PatchWork",
-   "links": {"roots": ["patchwork", "plugins"], "groups": ["grp.patchwork", "grp.plugins", "grp.references"]}},
-  {"id": "grp.patchwork", "type": "core.group", "name": "Patchwork", "links": {"includes": ["patchwork"]}},
-  {"id": "patchwork", "type": "core.repo", "name": "PatchWork",
-   "fields": {"path": ".", "role": "primary", "vcs": "git", "exclude": ["references", "target"]},
-   "links": {"architecture": ["patchwork.architecture"]}},
-  {"id": "patchwork.architecture", "type": "core.acf", "fields": {"path": "architecture/patchwork.acf"}},
-  {"id": "refs", "type": "core.acf",
-   "fields": {"path": "references/manifest.json", "format": "reference-manifest", "clones": "references"}}, ...] }
+{ "workspaceVersion": 1, "name": "PatchWork", "description": "…",
+  "tests": "../PatchWork-Test", "stitches": "architecture/workspace.acf",
+  "groups": [
+    { "name": "Patchwork", "roots": [
+      { "id": "patchwork", "name": "PatchWork", "path": ".", "role": "primary", "vcs": "git",
+        "exclude": ["references", "target"], "architecture": ["architecture/patchwork.acf"],
+        "build": { "steps": [ … ], "outputs": [ … ] } }] },
+    { "name": "References",
+      "referenceManifest": { "path": "references/manifest.json", "clones": "references" } }] }
 ```
 
-- **Blocks.** `core.workspace` owns its roots (`roots`) and lists its groups (`groups`, in the
-  Explorer's order). A `core.root` (or a `core.repo`, which *is a* root with `vcs` and
-  `remote`) has `path` (relative to the definition, or absolute), `role`, `exclude`, `summary`
-  and its own ACFs (`architecture` → `core.acf`). A root's block id is its root id. A
-  `core.group` places any block (`includes`), groups inside groups flatten into the outermost
-  one, and a root in several groups is listed under the first. A `core.acf` in the
-  `reference-manifest` format is the reference library. Roots the Work Space owns but no group
-  places get a group of their own. What the loader cannot place (a missing block, a wrong
-  type, an ACF the Explorer does not list yet) is a problem, and `patchwork check` reports it
-  (`workspace.definition`) along with the block-model rules on the file.
+- **Keys.** `workspaceVersion` (`1`; any other is refused), `name`, `description`, `tests`
+  (the output root, below), `stitches` (the Stitches ACF, below), `groups` (in the Explorer's
+  order: `name`, `description`, `roots`, `referenceManifest`). A root has `id` (unique; the
+  qualifier its ACFs mount under), `name`, `path` (relative to the definition, or absolute),
+  `role`, `description`, `exclude` and its own ACFs (`architecture`, root-relative); with `vcs`
+  (`jj` / `git` / `none`) it is a **repository** and may have `remote` and `build`. Unknown keys
+  are refused. Problems (duplicate ids or groups, a missing primary root, an unreadable
+  manifest or Stitches ACF) are reported, never fatal; `patchwork check` reports them as
+  `workspace.definition`.
+- **Bounded:** at most 1 MiB (larger is refused), 256 groups, 4096 declared roots and 64
+  `architecture` entries per root; what is beyond a limit is not read and is reported.
+- **The view** (`Workspace::view`): the Work Space as an ACF of the built-in view types, built
+  in memory and read-only — `core.workspace` (`summary`, `tests`; `roots`, `groups`,
+  `stitches`), a `core.group` `grp.<slug>` per group (`includes` its roots and its manifest), a
+  `core.repo` (with `vcs`) or `core.root` per root with the root's id, a `core.acf` per
+  `architecture` entry (`<root>.architecture`, `.2`, …) and per reference manifest
+  (`<group>.manifest`, `format: reference-manifest`), plus the Stitches ACF's blocks. The
+  render window opens `patchwork.workspace.json` as this view (Open with → Text edits the
+  file); writes into the view are refused. `patchwork check` validates it. Every ACF reader
+  goes through `workspace::read_document`, so a definition path reads as its view everywhere
+  (`mount::View`, the `acf` plugin's functions, `patchwork scene` / `validate`); `mount::Mount`
+  and `patchwork acf set` / `remove` refuse it (`workspace::refuse_view_write`).
+- **Retired form.** A folder with no `patchwork.workspace.json` still loads its
+  `patchwork.workspace.acf` (ADR 0018 W1a: an ACF of the `core.*` types, groups placing roots,
+  Stitches owned by `core.workspace`), reported as `workspace.definition` until it is converted
+  by `patchwork workspace --migrate` (writes the config and the Stitches ACF, overwriting
+  neither). A preference or argument naming a missing `patchwork.workspace.acf` opens the
+  definition in that folder.
 - **Rebuild and Launch** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
   recipe, and nothing else knows what a repository builds. `steps` (`run` argv, per-platform
   `windows` / `unix` overrides, `env`) and `outputs` (`{from, to}` files, or `{plugins: true}`:
@@ -87,7 +105,7 @@ types, so it loads before any plugin is found
   breaks one is not written. Version 1 is migrated on load (the General settings take their
   defaults: compact, shown, 20 minutes); any other version is not used. Beside it:
   `script-categories.json` (`pw_store::script_categories`, Nif Kit's script organization: the
-  user's flat, ordered categories of function names, version 1, at most 256 categories, 20,000
+  user's flat, ordered categories of script ids, version 1, at most 256 categories, 20,000
   memberships and 1 MiB; writes compare the committed revision, a malformed record is reported
   and never replaced; presentation only) and `backups/` (`pw_store::backups`: autosave copies
   of unsaved code tabs, the newest 10 per file, at most 16 MiB each, never over the file). The
@@ -95,14 +113,18 @@ types, so it loads before any plugin is found
   ([ui-workspace](ui-workspace.md#settings-plugins-and-scripts-nif-kits-settings)) edits every
   preference, opens another Work Space (a file dialog or a recent one, in a fresh window;
   refused while a code tab has unsaved changes) and shows the definition's roots, groups and
-  repositories read-only: they, and build recipes, are edited in the Work Space ACF. Plugin
+  repositories read-only: they, and build recipes, are edited in `patchwork.workspace.json`. Plugin
   folders and the load order apply on restart. Agents and the CLI use `patchwork:preferences`
-  and `patchwork:script_categories` ([cli](cli.md)).
-- **Stitches between repositories** (W1c): `core.workspace` owns them (`stitches`); their links
-  name blocks of the repositories' ACFs by qualifier (`patchwork/sys.plugins`), checked on the
-  composition ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)).
+  and `patchwork:script_categories` ([cli](cli.md)). Saved PatchScript copies live in
+  `scripts/` ([patchscript](patchscript.md#storage-and-forms)).
+- **Stitches between repositories** (W1c): in the ACF the definition names (`stitches`;
+  PatchWork's is `architecture/workspace.acf`), whose root `core.workspace` block owns them
+  (`stitches`). Their links name blocks of the repositories' ACFs by qualifier
+  (`patchwork/sys.plugins`), checked on the composition
+  ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)); edited with `patchwork acf set` /
+  `acf remove` like any ACF.
 
-- **Groups** (ADR 0016; in the ACF, `core.group` blocks): roots are arranged in named groups — any string (`Patchwork`,
+- **Groups** (ADR 0016; `core.group` blocks in the view): roots are arranged in named groups — any string (`Patchwork`,
   `Plugins`, `References`, `External Dependencies`) — which are the Explorer's top-level
   dropdowns, in definition order. A group of one root lists that root's contents directly; a
   group of several lists its roots. Groups holding a primary root start open. A group is
@@ -164,7 +186,7 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
 | `workspace.optimistic-concurrency` | A write names the revision it was based on; if the file changed since, the write is rejected with `conflict` (never silently merged). |
 | `workspace.snapshot-isolation` | Readers see one consistent revision for the whole query, even while a writer commits. |
 | `workspace.single-authority` | During a session the workspace store is the source of truth. External on-disk edits are *imported* as a revision by `patchwork sync`, never read implicitly. |
-| `workspace.crossing-declared` | A dependency of one repository on another's crate is declared by a Stitch of the Work Space ACF ([systems-and-stitches](systems-and-stitches.md#code-membership)). |
+| `workspace.crossing-declared` | A dependency of one repository on another's crate is declared by a Stitch of the Work Space's Stitches ACF ([systems-and-stitches](systems-and-stitches.md#code-membership)). |
 | `workspace.definition` | The Work Space definition places every block it lists: each group is a `core.group`, each placed block exists, each root has a `path` and a known `role`. Problems are reported, never fatal (the Work Space still opens). |
 | `workspace.references-read-only` | Nothing writes to, builds in, or discovers plugins/ACFs from a `reference` root. |
 | `workspace.publish-explicit` | Projecting the workspace store back to the working tree (`patchwork publish`) is an explicit command. |

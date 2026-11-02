@@ -238,39 +238,18 @@ pub struct Job {
     stdout: String,
     /// Show stdout in the console too (a typed command), not only its outcome.
     echo: bool,
+    /// Its record on disk, which the CLI and agents read (`console:read`; contract
+    /// `console.md`), when the Work Space has a folder to keep it in.
+    record: Option<pw_store::console::Recorder>,
 }
 
 /// Stdout a job keeps for its envelope.
 const MAX_JOB_STDOUT: usize = 4 * 1024 * 1024;
 
-/// A console line as words: whitespace separates, double or single quotes group (a JSON
-/// argument: `--args '{"copy": "new"}'`).
-pub fn split_words(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut any = false;
-    for ch in line.chars() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, '"' | '\'') => {
-                quote = Some(ch);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                any = false;
-            }
-            (None, c) => cur.push(c),
-        }
-    }
-    if any || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+/// What a job runs: the CLI beside this app with arguments, or a line in the system shell.
+enum Run {
+    Cli(Vec<String>),
+    Shell(String),
 }
 
 /// Which pane the bottom panel shows.
@@ -309,7 +288,7 @@ pub struct Session {
     pub explorer_selected: Option<PathBuf>,
     /// Transient status-bar message (not an error).
     pub notice: Option<String>,
-    /// The documents opened from a node of another (a Work Space ACF's `core.acf` reference,
+    /// The documents opened from a node of another (a `core.acf` reference in the Work Space view,
     /// ADR 0018), newest last: Back at the top of the current one returns to the last.
     pub doc_back: Vec<PathBuf>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
@@ -1130,12 +1109,19 @@ impl Session {
         view: Option<&str>,
         strict: bool,
     ) -> Result<Patch, String> {
-        // Either encoding (ADR 0019's dual reader, until the cutover).
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf: ConceptFile =
-            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        // A Work Space definition shows as its view (ADR 0018 amendment 1).
+        let (acf, unread) = pw_store::workspace::read_document(path)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        problems.extend(unread.into_iter().map(|message| Diagnostic {
+            rule: "workspace.definition",
+            subject: name.clone(),
+            message,
+        }));
         self.membership = self.code_membership(&acf);
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
@@ -1271,8 +1257,8 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_core::encoding::read_acf(&bytes) {
-            Ok(acf) => {
+        match pw_store::workspace::read_document(&path) {
+            Ok((acf, _)) => {
                 self.adopt(acf);
                 self.last_error = None;
                 self.notice = Some(format!("Reloaded {name}"));
@@ -1877,6 +1863,9 @@ impl Session {
         use pw_isolate::session::{policy_blocks, session_block};
         let selects = self.run_scope();
         let d = self.doc.as_ref().ok_or("no ACF is open")?;
+        if pw_store::workspace::is_definition(&d.path) {
+            return Err("the Work Space view is read-only: edit patchwork.workspace.json, or the Stitches ACF it names".into());
+        }
         if selects.is_empty() {
             return Err("select one or more Systems to save a session".into());
         }
@@ -2932,32 +2921,30 @@ impl Session {
                 "--args".to_owned(),
                 args.to_string(),
             ];
-            self.start_job(function, cli, false)
+            self.start_job(function, Run::Cli(cli), false)
         };
         self.after_start(started)
     }
 
-    /// A line typed in the console: `patchwork` arguments (the leading `patchwork` optional;
-    /// quotes group words), run like any job with all of its output shown; `clear` empties it.
+    /// A line typed in the console, run in the system shell (PowerShell on Windows, `sh`
+    /// elsewhere) from the Work Space folder, with this copy's own `patchwork` CLI first on
+    /// `PATH`: `patchwork call patchwork:rebuild` and `.\scripts\promote.ps1` alike. `clear`
+    /// empties the console.
     pub fn console_run(&mut self, line: &str) -> Patch {
-        let words = split_words(line);
-        let words: Vec<String> = match words.first().map(String::as_str) {
-            Some("patchwork") => words[1..].to_vec(),
-            _ => words,
-        };
-        if words.is_empty() {
+        let line = line.trim();
+        if line.is_empty() {
             return Patch::new();
         }
-        if words.len() == 1 && matches!(words[0].as_str(), "clear" | "cls") {
+        if matches!(line, "clear" | "cls") {
             self.console.clear();
             return self.patch_console();
         }
         self.console.push(
             pw_ui::console::Level::Command,
             "console",
-            &format!("$ patchwork {}", words.join(" ")),
+            &format!("> {line}"),
         );
-        let started = self.start_job("console", words, true);
+        let started = self.start_job("console", Run::Shell(line.to_owned()), true);
         self.after_start(started)
     }
 
@@ -2975,14 +2962,14 @@ impl Session {
         p
     }
 
-    fn start_job(&mut self, label: &str, cli: Vec<String>, echo: bool) -> Result<(), String> {
+    fn start_job(&mut self, label: &str, run: Run, echo: bool) -> Result<(), String> {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
         // The CLI built beside this app (a test copy has both; so does a cargo build).
         let exe = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name(format!("patchwork{}", std::env::consts::EXE_SUFFIX));
-        if !exe.is_file() {
+        if matches!(run, Run::Cli(_)) && !exe.is_file() {
             return Err(format!(
                 "{} is missing: build patchwork-cli beside the app",
                 exe.display()
@@ -2996,9 +2983,45 @@ impl Session {
             .map(Path::to_path_buf)
             .or_else(|| self.roots.first().cloned())
             .ok_or("no Work Space folder")?;
-        let mut c = Command::new(&exe);
-        c.args(&cli)
-            .current_dir(&dir)
+        let mut c = match &run {
+            Run::Cli(args) => {
+                let mut c = Command::new(&exe);
+                c.args(args);
+                c
+            }
+            Run::Shell(line) if cfg!(windows) => {
+                let mut c = Command::new("powershell");
+                // UTF-8 out, so the console reads what the shell prints.
+                c.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                ])
+                .arg("-Command")
+                // On a line of its own: the user's line is line 2 in any error, and the setup
+                // never shows in it.
+                .arg(format!(
+                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8
+{line}"
+                ));
+                c
+            }
+            Run::Shell(line) => {
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(line);
+                c
+            }
+        };
+        // `patchwork` in a shell line is this copy's own CLI.
+        if let Some(bin) = exe.parent() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                c.env("PATH", joined);
+            }
+        }
+        c.current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3008,7 +3031,27 @@ impl Session {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             c.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        // Recorded before it starts (`console.recorded`); a start that fails is recorded too.
+        let shown = match &run {
+            Run::Cli(args) => format!("patchwork {}", args.join(" ")),
+            Run::Shell(line) => line.clone(),
+        };
+        let mut record = pw_store::console::dir_for(&self.ws)
+            .and_then(|root| pw_store::console::Recorder::start(&root, label, &shown, &dir).ok());
+        let mut child = match c.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let e = format!("{label}: {e}");
+                if let Some(r) = record.as_mut() {
+                    r.line(true, "error", &e);
+                    r.finish("failed", None);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(r) = record.as_mut() {
+            r.set_pid(child.id());
+        }
         let (tx, lines) = std::sync::mpsc::channel();
         let readers: [(bool, Option<Box<dyn std::io::Read + Send>>); 2] = [
             (true, child.stdout.take().map(|o| Box::new(o) as _)),
@@ -3042,6 +3085,7 @@ impl Session {
             ended: false,
             stdout: String::new(),
             echo,
+            record,
         });
         Ok(())
     }
@@ -3056,6 +3100,9 @@ impl Session {
             loop {
                 match j.lines.try_recv() {
                     Ok((true, line)) => {
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(false, Level::Output.name(), &line);
+                        }
                         if j.stdout.len() + line.len() < MAX_JOB_STDOUT {
                             j.stdout.push_str(&line);
                             j.stdout.push('\n');
@@ -3065,7 +3112,11 @@ impl Session {
                         }
                     }
                     Ok((false, line)) => {
-                        self.console.push(Level::of_output(&line), &j.label, &line)
+                        let level = Level::of_output(&line);
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(true, level.name(), &line);
+                        }
+                        self.console.push(level, &j.label, &line)
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -3082,7 +3133,7 @@ impl Session {
         }
         let finished = !done.is_empty();
         for (i, status) in done.into_iter().rev() {
-            let j = self.jobs.remove(i);
+            let mut j = self.jobs.remove(i);
             self.work.remove(&j.key);
             let envelope: Option<serde_json::Value> = serde_json::from_str(j.stdout.trim()).ok();
             let message = envelope
@@ -3095,6 +3146,13 @@ impl Session {
                 (false, None) => (Level::Error, format!("{} failed ({status})", j.label)),
             };
             self.console.push(level, &j.label, &line);
+            if let Some(r) = j.record.as_mut() {
+                r.line(false, level.name(), &line);
+                r.finish(
+                    if status.success() { "exited" } else { "failed" },
+                    status.code(),
+                );
+            }
             self.notice = Some(line.clone());
             self.logged_notice = Some(line);
         }
@@ -3323,6 +3381,21 @@ impl Session {
     /// Open a file from the Explorer or Concepts: ACF files render; anything else opens in a
     /// code tab (Nif Kit's shared text editor).
     pub fn open_path(&mut self, path: &Path) -> Patch {
+        // The Work Space definition opens as its view (ADR 0018 amendment 1) unless a default
+        // view is set for it (Open with → Text edits the file itself).
+        if pw_store::workspace::is_definition(path)
+            && pw_store::prefs::load().default_view(path).is_none()
+        {
+            self.explorer_selected = None;
+            self.notice = None;
+            return match self.open_in(path, None, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.last_error = Some(e);
+                    self.patch_selection()
+                }
+            };
+        }
         // The best view registered for the file's type: one drawing through render profiles
         // (ACFs) opens in the render window — as plain text when no profile admits it — and
         // anything else in the text viewer (ADR 0017).
@@ -4499,26 +4572,15 @@ mod tests {
     }
 
     #[test]
-    fn the_console_runs_patchwork_commands_and_shows_why_one_could_not_start() {
-        assert_eq!(
-            split_words(r#"patchwork call patchwork:launch --args '{"copy": "new"}'"#),
-            [
-                "patchwork",
-                "call",
-                "patchwork:launch",
-                "--args",
-                r#"{"copy": "new"}"#
-            ]
-        );
-        assert_eq!(split_words(r#"  a  "" b "#), ["a", "", "b"]);
+    fn the_console_runs_lines_in_the_shell_with_this_copys_cli_on_path() {
         let mut s = session();
         assert!(s.console_run("   ").is_empty());
-        // A real command: its output streams in and its outcome closes it. (When no CLI is
-        // built beside the binary, the console says so instead.)
+        // `patchwork` in a shell line is the CLI beside the app: its output streams in and its
+        // outcome closes it.
         let p = s.console_run("patchwork functions");
         assert_eq!(s.bottom, Bottom::Console);
         assert_eq!(p["@bottom"], "console");
-        assert!(p["@console"].contains("$ patchwork functions"));
+        assert!(p["@console"].contains("&gt; patchwork functions"));
         let mut shown = p["@console"].clone();
         for _ in 0..1200 {
             if s.jobs.is_empty() {
@@ -4531,14 +4593,37 @@ mod tests {
         }
         assert!(s.jobs.is_empty(), "the job ended");
         // Finished or failed (`functions` exits 1 while plugins wait for consent), its stdout
-        // (the envelope) shown; or no CLI at all.
-        if !shown.contains("is missing") {
-            assert!(
-                shown.contains("console finished") || shown.contains("console failed"),
-                "{shown}"
-            );
-            assert!(shown.contains("&quot;data&quot;"), "stdout shown: {shown}");
+        // (the envelope) shown.
+        assert!(
+            shown.contains("console finished") || shown.contains("console failed"),
+            "{shown}"
+        );
+        assert!(shown.contains("&quot;data&quot;"), "stdout shown: {shown}");
+        // Any shell line: a script, an echo.
+        let p = s.console_run("echo pw-console-ok");
+        let mut out = p["@console"].clone();
+        for _ in 0..1200 {
+            if s.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(p) = s.poll_jobs() {
+                out.push_str(p.get("@console").map_or("", String::as_str));
+            }
         }
+        assert!(
+            out.contains("pw-console-ok") && out.contains("console finished"),
+            "{out}"
+        );
+        // Recorded on disk for the CLI and agents (`console:read`).
+        let root = pw_store::console::dir_for(&s.ws).unwrap();
+        let rec = pw_store::console::list(&root)
+            .into_iter()
+            .find(|r| r.line == "echo pw-console-ok")
+            .expect("recorded");
+        assert_eq!((rec.state.as_str(), rec.exit_code), ("exited", Some(0)));
+        let read = pw_store::console::read(&root, &rec.id, &Default::default()).unwrap();
+        assert_eq!(read.lines[0].text, "pw-console-ok");
         let p = s.console_run("clear");
         assert!(p["@console"].contains("No output."));
         assert!(s.console.is_empty() && s.poll_jobs().is_none());
@@ -4572,11 +4657,16 @@ mod tests {
     fn the_workspace_opens_as_groups_and_repositories_down_to_their_acfs_and_back() {
         let mut s = session();
         let root = s.roots[0].clone();
-        let ws = root.join("patchwork.workspace.acf");
-        s.open(&ws).unwrap();
+        // The config file opens as its view, built in memory (ADR 0018 amendment 1).
+        let ws = root.join("patchwork.workspace.json");
+        let p = s.open_path(&ws);
+        assert!(s.last_error.is_none(), "{:?}", s.last_error);
+        drop(p);
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "block-graph:workspace");
+        assert_eq!(d.profile, "acf:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
+        // Read-only: nothing is written into the config.
+        assert!(s.save_session().is_err_and(|e| e.contains("read-only")));
         let ids = |s: &Session| -> Vec<String> {
             let mut v: Vec<String> = s
                 .doc
@@ -4634,7 +4724,7 @@ mod tests {
         let page = s.tab_page();
         for want in [
             "open_workspace_dialog",
-            "Edit in the Work Space ACF",
+            "Edit the Work Space definition",
             "Repositories",
             r#"data-settings="workspace" aria-current="page""#,
         ] {
@@ -4662,12 +4752,13 @@ mod tests {
         assert!(page.contains("Writes") && page.contains("repos"), "{page}");
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
-        let m = s.context_menu(&MenuTarget::File(ws.clone()));
+        let stitches = root.join("architecture/workspace.acf");
+        let m = s.context_menu(&MenuTarget::File(stitches.clone()));
         for want in ["Open with", "text@1", "Always open *.acf with"] {
             assert!(m.contains(want), "{want}: {m}");
         }
         assert_eq!(
-            s.view_for(&ws).map(|v| v.accepts),
+            s.view_for(&stitches).map(|v| v.accepts),
             Some(pw_host::Accepts::Profiles)
         );
         assert_eq!(

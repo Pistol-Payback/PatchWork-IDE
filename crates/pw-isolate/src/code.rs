@@ -1176,13 +1176,13 @@ pub struct RepoCrossing {
     /// The System owning the crate depended on, qualified (`patchwork/sys.plugins`).
     pub provider: String,
     pub to_crate: String,
-    /// Stitches of the Work Space ACF that declare it.
+    /// Stitches of the Work Space's Stitches ACF that declare it.
     pub declared_by: Vec<String>,
 }
 
 /// Move out of `m.externals` the dependencies on crates another repository of the Work Space
 /// provides (`provided`: crate names). They are crossings between repositories, declared in the
-/// Work Space ACF and checked by [`repo_crossings`]; the externals rules no longer see them.
+/// Work Space's Stitches ACF and checked by [`repo_crossings`]; the externals rules no longer see them.
 pub fn take_workspace_crates(
     m: &mut Membership,
     provided: &BTreeSet<String>,
@@ -1199,7 +1199,7 @@ pub fn take_workspace_crates(
 
 /// The crossings between repositories (`repos`: each repository's qualifier, its membership and
 /// the dependencies [`take_workspace_crates`] took from it), each with the Stitches of the
-/// composed Work Space ACF (`workspace`, ids qualified) that declare it: a crossing block whose
+/// composed Work Space view (`workspace`, ids qualified) that declare it: a crossing block whose
 /// two sides are the caller and the provider, or Systems that own them.
 pub fn repo_crossings(
     repos: &[(String, &Membership, Vec<ExternalCrossing>)],
@@ -1277,7 +1277,7 @@ pub fn repo_crossings(
 }
 
 /// `workspace.crossing-declared`: every crossing between repositories is declared by a Stitch of
-/// the Work Space ACF. One violation per caller and provider.
+/// the Work Space's Stitches ACF. One violation per caller and provider.
 pub fn repo_crossing_diagnostics(crossings: &[RepoCrossing]) -> Vec<Diagnostic> {
     let mut undeclared: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
     for c in crossings.iter().filter(|c| c.declared_by.is_empty()) {
@@ -1294,7 +1294,7 @@ pub fn repo_crossing_diagnostics(crossings: &[RepoCrossing]) -> Vec<Diagnostic> 
             rule: "workspace.crossing-declared",
             subject: caller.to_owned(),
             message: format!(
-                "{caller} depends on {} ({provider}, another repository of the Work Space) but no Stitch in the Work Space ACF joins {caller} to {provider}",
+                "{caller} depends on {} ({provider}, another repository of the Work Space) but no Stitch in the Work Space's Stitches ACF joins {caller} to {provider}",
                 crates.join(", ")
             ),
         })

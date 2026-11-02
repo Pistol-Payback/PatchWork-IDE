@@ -125,11 +125,18 @@ fn a_plugin_for_another_host_api_is_refused_at_query() {
 }
 
 #[test]
-fn the_built_in_plugin_is_patchwork_with_the_text_viewer_for_every_file() {
+fn the_built_in_plugins_are_patchwork_with_the_text_viewer_and_the_console() {
     let host = Host::builtin();
     assert!(host.diagnostics.is_empty(), "{:?}", host.diagnostics);
     let ids: Vec<_> = host.plugins().iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["patchwork"]);
+    assert_eq!(ids, ["patchwork", "console"]);
+    let consoles: Vec<String> = host
+        .functions()
+        .into_iter()
+        .map(|f| f.decl.name)
+        .filter(|n| n.starts_with("console:"))
+        .collect();
+    assert_eq!(consoles, ["console:follow", "console:list", "console:read"]);
     let views = |p: &str| -> Vec<String> {
         host.views_for(Path::new(p))
             .into_iter()
@@ -142,10 +149,11 @@ fn the_built_in_plugin_is_patchwork_with_the_text_viewer_for_every_file() {
         ["text@1"],
         "without plugins, an ACF is text"
     );
+    // Each function is in its own plugin's namespace.
     assert!(host
         .functions()
         .iter()
-        .all(|f| f.decl.name.starts_with("patchwork:")));
+        .all(|f| f.decl.name.starts_with(&format!("{}:", f.plugin))));
     // Without the plugin that registers knowledge-graph, its profile is left out.
     let loaded = host.load_plugins(&Workspace::discover(&repo()).plugin_dirs());
     assert!(!loaded

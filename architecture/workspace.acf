@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "roots": ["ws"],
+  "blocks": [
+    {"id": "ws", "type": "core.workspace", "name": "PatchWork", "links": {"stitches": ["stitch.ws.plugins.architecture", "stitch.ws.core.architecture", "stitch.ws.isolate.architecture", "stitch.ws.core.acf", "stitch.ws.plugins.acf", "stitch.ws.workspace.acf", "stitch.ws.render.acf"]}},
+    {"id": "stitch.ws.plugins.architecture", "type": "architecture.stitch", "name": "Architecture → Plugin Host", "links": {"endpoints": ["patchwork/ep.plugins.plugin", "patchwork/ep.plugins.registrar", "patchwork/ep.plugins.context"], "systems": ["plugins/sys.architecture", "patchwork/sys.plugins"]}},
+    {"id": "stitch.ws.core.architecture", "type": "architecture.stitch", "name": "Architecture → Core", "links": {"endpoints": ["patchwork/ep.core.owners"], "systems": ["plugins/sys.architecture", "patchwork/sys.core"]}},
+    {"id": "stitch.ws.isolate.architecture", "type": "architecture.stitch", "name": "Architecture → Isolation", "links": {"endpoints": ["patchwork/ep.isolate.plan", "patchwork/ep.isolate.crossings"], "systems": ["plugins/sys.architecture", "patchwork/sys.isolate"]}},
+    {"id": "stitch.ws.core.acf", "type": "architecture.stitch", "name": "ACF → Core", "links": {"endpoints": ["patchwork/ep.core.validate-mounted", "patchwork/ep.core.decode"], "systems": ["plugins/sys.acf", "patchwork/sys.core"]}},
+    {"id": "stitch.ws.plugins.acf", "type": "architecture.stitch", "name": "ACF → Plugin Host", "links": {"endpoints": ["patchwork/ep.plugins.plugin", "patchwork/ep.plugins.registrar", "patchwork/ep.plugins.context", "patchwork/ep.plugins.render-plugin-decl"], "systems": ["plugins/sys.acf", "patchwork/sys.plugins"]}},
+    {"id": "stitch.ws.workspace.acf", "type": "architecture.stitch", "name": "ACF → Workspace Store", "links": {"endpoints": ["patchwork/ep.workspace.mount", "patchwork/ep.workspace.view", "patchwork/ep.workspace.mounts-for"], "systems": ["plugins/sys.acf", "patchwork/sys.workspace"]}},
+    {"id": "stitch.ws.render.acf", "type": "architecture.stitch", "name": "ACF → Render", "links": {"endpoints": ["patchwork/ep.render.render-plugin", "patchwork/ep.render.scene", "patchwork/ep.render.simulation"], "systems": ["plugins/sys.acf", "patchwork/sys.render"]}}
+  ]
+}

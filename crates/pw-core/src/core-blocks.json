@@ -14,10 +14,10 @@
     {
       "id": "workspace", "number": 2,
       "title": "Workspace",
-      "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. Written in patchwork.workspace.acf.",
+      "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. A view type (ADR 0018 amendment 1): the Work Space view is built in memory from patchwork.workspace.json; the Stitches ACF that file names has one as its root, linking only stitches.",
       "fields": [
         { "name": "summary", "number": 1, "type": "string" },
-        { "name": "tests", "number": 5, "type": "string", "description": "The test root (ADR 0018 B1/L1): versioned builds in builds/, the launched copy in New/, the trusted backup in Base/. Relative to the Work Space file, or absolute." }
+        { "name": "tests", "number": 5, "type": "string", "description": "The test root (ADR 0018 B1/L1): versioned builds in builds/, the launched copy in New/, the trusted backup in Base/. Relative to the Work Space definition, or absolute." }
       ],
       "links": [
         { "label": "roots", "number": 2, "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
@@ -28,7 +28,7 @@
     {
       "id": "root", "number": 3,
       "title": "Root folder",
-      "description": "A folder in the Work Space: the code being built (`primary`) or read-only material (`reference`).",
+      "description": "A folder in the Work Space: the code being built (`primary`) or read-only material (`reference`). A view type, built from a root of patchwork.workspace.json.",
       "fields": [
         { "name": "path", "number": 1, "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
         { "name": "role", "number": 2, "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
@@ -43,7 +43,7 @@
     {
       "id": "repo", "number": 4,
       "title": "Repository",
-      "description": "A root with history: a version-controlled repository (ADR 0018).",
+      "description": "A root with history: a version-controlled repository (ADR 0018). A view type, built from a root of patchwork.workspace.json that has `vcs`.",
       "extends": "core.root",
       "fields": [
         { "name": "vcs", "number": 1, "type": "string", "description": "jj | git | none." },

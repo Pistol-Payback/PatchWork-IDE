@@ -291,7 +291,7 @@ body[data-bottom="console"] .console-pane { display: grid; }
 body[data-bottom="console"] .bottom-panel .info { display: none; }
 .console-log { overflow: auto; padding: 4px 0; font: 12px/1.45 var(--font-mono); outline: none; user-select: text; }
 .console-line { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.console-ctx { color: var(--text-dim); margin-right: 8px; }
+.console-ctx { color: var(--text-dim); margin-right: 8px; user-select: none; }
 .console-ctx:empty { margin-right: 0; }
 .console-line[data-level="command"] { color: var(--color-blue); }
 .console-line[data-level="warning"] { color: var(--color-yellow); }

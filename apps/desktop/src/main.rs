@@ -5,7 +5,7 @@
 //! the transparent page (overlay mode, ADR 0015: `render.rs`). `dist/glue.js` only swaps
 //! fragments and forwards clicks and render-lane input.
 //!
-//! Usage: `patchwork-desktop [folder | patchwork.workspace.acf | file.acf]` — opens the Work
+//! Usage: `patchwork-desktop [folder | patchwork.workspace.json | file.acf]` — opens the Work
 //! Space (ADR 0007) defined at or above the folder (default: the current directory; without a
 //! definition the folder is one primary root); an `.acf` argument also opens that file. `PW_DESKTOP_SELFTEST=<dir>` runs a scripted
 //! walkthrough with screenshots and a `report.json`, then exits.
@@ -167,7 +167,7 @@ fn switch_workspace(app: Cmd, handle: tauri::AppHandle, path: PathBuf) -> Out {
             f.display()
         ));
     }
-    if !path.exists() {
+    if !opens(&path) {
         return Err(format!("{} does not exist", path.display()));
     }
     transfer::spawn(&open_workspace(&path), None, None)?;
@@ -181,7 +181,8 @@ fn open_workspace_dialog(app: Cmd, handle: tauri::AppHandle) -> Out {
     let start = with(&app, |s| s.ws.file.clone()).and_then(|f| f.parent().map(Path::to_path_buf));
     let mut dialog = rfd::FileDialog::new()
         .set_title("Open Work Space")
-        .add_filter("PatchWork Work Space", &["acf", "json"]);
+        .add_filter("PatchWork Work Space", &["json"])
+        .add_filter("Retired Work Space ACF", &["acf"]);
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
@@ -851,10 +852,26 @@ struct WindowArgs {
     at: Option<(i32, i32)>,
 }
 
-/// The Work Space a definition file names, or the one at or above a folder.
+/// Whether `p` opens a Work Space: it exists, or it names a definition (say a retired
+/// `patchwork.workspace.acf` that was migrated) in a folder that still has one.
+fn opens(p: &Path) -> bool {
+    p.exists()
+        || pw_store::workspace::is_definition(p)
+            && p.parent()
+                .is_some_and(|d| pw_store::workspace::definition_in(d).is_some())
+}
+
+/// The Work Space a definition file names, or the one at or above a folder. A file with a
+/// definition's name opens that folder's definition: the config file wins over the retired ACF
+/// (ADR 0018 amendment 1), so preferences and recent lists naming the ACF keep working.
 fn open_workspace(p: &Path) -> Workspace {
     if p.is_dir() {
         return Workspace::discover(&workspace_dir(p));
+    }
+    if pw_store::workspace::is_definition(p) {
+        if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
+            return Workspace::discover(dir);
+        }
     }
     Workspace::load(p).unwrap_or_else(|e| {
         let mut w = Workspace::implicit(p.parent().unwrap_or(Path::new(".")));
@@ -894,7 +911,7 @@ fn parse_args() -> (Workspace, Option<PathBuf>, WindowArgs) {
     // Without one named, the Work Space the preferences remember (like an IDE's last
     // solution), else the folder it was started in.
     let ws = ws.unwrap_or_else(
-        || match pw_store::prefs::load().workspace.filter(|p| p.exists()) {
+        || match pw_store::prefs::load().workspace.filter(|p| opens(p)) {
             Some(p) => open_workspace(&p),
             None => {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

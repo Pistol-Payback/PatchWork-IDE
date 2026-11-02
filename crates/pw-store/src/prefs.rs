@@ -82,7 +82,7 @@ pub struct Preferences {
     #[serde(default = "twenty")]
     pub autosave_minutes: u32,
     /// The Work Space opened when none is named on the command line: a definition file
-    /// (`patchwork.workspace.acf`) or a folder.
+    /// (`patchwork.workspace.json`) or a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<PathBuf>,
     /// Recently opened Work Spaces, newest first (at most `MAX_RECENT`).
@@ -471,7 +471,7 @@ mod tests {
         p.forget(Path::new("ws5"));
         assert!(!p.recent.iter().any(|r| r == Path::new("ws5")));
         p.plugin_dirs = vec!["plugins".into()];
-        p.plugin_order = vec!["acf".into(), "block-graph".into()];
+        p.plugin_order = vec!["acf".into(), "patchwork-architecture".into()];
         p.density = Density::Comfortable;
         p.show_diagnostics = false;
         p.autosave_minutes = 0;

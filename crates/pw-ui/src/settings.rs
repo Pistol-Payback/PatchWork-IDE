@@ -235,7 +235,7 @@ pub fn workspace(w: &WorkspaceView) -> String {
         || "none: one folder as an implicit primary root".to_owned(),
         |d| {
             format!(
-                r#"{} <button type="button" class="btn" title="Open the definition in a code tab" {}>Edit in the Work Space ACF</button>"#,
+                r#"{} <button type="button" class="btn" title="Open the definition in a code tab" {}>Edit the Work Space definition</button>"#,
                 code(d),
                 cmd("open_path", json!({ "path": d }))
             )
@@ -332,7 +332,7 @@ pub fn workspace(w: &WorkspaceView) -> String {
     format!(
         r#"<h3>Work Space · {name}</h3>{problems}<p>Definition: {definition}</p>
 <div class="settings-actions"><button type="button" class="btn primary" {open}>Open Work Space…</button><button type="button" class="btn" {new_window}>New Window</button></div>
-<p class="hint">Opens a <code>patchwork.workspace.acf</code> in a fresh window, like a solution in an IDE; refused while a code tab has unsaved changes.</p>
+<p class="hint">Opens a <code>patchwork.workspace.json</code> in a fresh window, like a solution in an IDE; refused while a code tab has unsaved changes.</p>
 <h4>Recent</h4>{recent}
 <h4>Output root</h4><p>{tests} <span class="dim">Rebuild puts versioned builds and the <code>New</code> and <code>Base</code> copies here.</span></p>
 <h3>Roots by group</h3>{groups}
@@ -351,7 +351,7 @@ pub fn workspace(w: &WorkspaceView) -> String {
             .as_deref()
             .map_or_else(|| "none set (<code>tests</code>)".to_owned(), code),
         note = notice(
-            "Roots, groups, repositories, build recipes and the output root are read-only here: edit them in the Work Space ACF, which is the one source of truth."
+            "Roots, groups, repositories, build recipes and the output root are read-only here: edit them in the Work Space definition (<code>patchwork.workspace.json</code>), the one source of truth. The Work Space view in the render window is built from it."
         ),
     )
 }
@@ -847,7 +847,7 @@ mod tests {
     fn workspace_lists_recent_roots_repositories_read_only() {
         let w = WorkspaceView {
             name: "PatchWork".into(),
-            definition: Some("J:/PatchWork/patchwork.workspace.acf".into()),
+            definition: Some("J:/PatchWork/patchwork.workspace.json".into()),
             recent: vec![
                 Recent {
                     path: "a.acf".into(),
@@ -880,11 +880,11 @@ mod tests {
             "open_workspace_dialog",
             "switch_workspace",
             "recent_forget",
-            "Edit in the Work Space ACF",
+            "Edit the Work Space definition",
             "J:/PatchWork-Tests",
             "build recipe",
             "<b>plugins</b></td><td>jj",
-            "edit them in the Work Space ACF",
+            "edit them in the Work Space definition",
         ] {
             assert!(html.contains(want), "{want}: {html}");
         }
