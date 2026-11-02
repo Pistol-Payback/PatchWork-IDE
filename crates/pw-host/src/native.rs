@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::Library;
-use pw_core::registry::Diagnostic;
 use pw_plugin_abi as abi;
 use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
 use pw_render::canvas::Update;
@@ -48,8 +47,6 @@ struct Lib {
     call: unsafe extern "C" fn(u64, PwStr, PwStr, *mut PwBuf) -> i32,
     render_new: unsafe extern "C" fn(u64) -> *mut c_void,
     render_drop: unsafe extern "C" fn(*mut c_void),
-    layout: unsafe extern "C" fn(*mut c_void, PwStr, *mut PwBuf) -> i32,
-    live: unsafe extern "C" fn(*mut c_void, *mut PwBuf) -> i32,
     push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
     canvas: unsafe extern "C" fn(*mut c_void, f32, *mut PwBuf) -> i32,
@@ -85,8 +82,6 @@ impl Lib {
             call: sym!(abi::symbols::CALL),
             render_new: sym!(abi::symbols::RENDER_NEW),
             render_drop: sym!(abi::symbols::RENDER_DROP),
-            layout: sym!(abi::symbols::RENDER_LAYOUT),
-            live: sym!(abi::symbols::RENDER_LIVE),
             push: sym!(abi::symbols::RENDER_PUSH),
             rail: sym!(abi::symbols::RENDER_RAIL),
             canvas: sym!(abi::symbols::RENDER_CANVAS),
@@ -346,6 +341,13 @@ unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf)
                 };
                 serde_json::to_value(facts).map_err(|e| e.to_string())?
             }
+            Ok(abi::CoreRequest::ViewContext) => {
+                let vc = match core {
+                    CoreRef::Mut(c) => c.view_context(),
+                    CoreRef::Read(c) => c.view_context(),
+                };
+                serde_json::to_value(vc).map_err(|e| e.to_string())?
+            }
             Ok(r) => {
                 let CoreRef::Mut(c) = core else {
                     return Err("only file facts may be asked while the rail is drawn".into());
@@ -363,12 +365,14 @@ unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf)
                         rule,
                         subject,
                         message,
-                    } => c.report(Diagnostic {
-                        rule: "plugin.report",
+                    } => c.report(pw_render::Problem {
+                        rule,
                         subject,
-                        message: format!("{rule}: {message}"),
+                        message,
                     }),
-                    abi::CoreRequest::FileFacts { .. } => unreachable!(),
+                    abi::CoreRequest::FileFacts { .. } | abi::CoreRequest::ViewContext => {
+                        unreachable!()
+                    }
                 }
                 Value::Null
             }
@@ -407,34 +411,6 @@ impl RenderPlugin for NativeRender {
         self.id
     }
 
-    fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
-        let n = scene.nodes.len();
-        let fallback = vec![pw_render::scene::Point { x: 0.0, y: 0.0 }; n];
-        let Ok(s) = serde_json::to_vec(scene) else {
-            return fallback;
-        };
-        let mut out = PwBuf::EMPTY;
-        // SAFETY: a loaded library's entry point, with valid buffers for the call.
-        let code = unsafe { (self.lib.layout)(self.inst, PwStr::from_bytes(&s), &mut out) };
-        self.lib
-            .take(code, out)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Vec<pw_render::scene::Point>>(&b).ok())
-            .filter(|p| p.len() == n)
-            .unwrap_or(fallback)
-    }
-
-    fn live(&self) -> Option<pw_render::sim::Params> {
-        let mut out = PwBuf::EMPTY;
-        // SAFETY: as in `layout`.
-        let code = unsafe { (self.lib.live)(self.inst, &mut out) };
-        self.lib
-            .take(code, out)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .flatten()
-    }
-
     fn push(&mut self, push: &Push, core: &mut dyn RenderCore) -> bool {
         let msg = match push {
             Push::Open { path } => abi::PushMsg::Open {
@@ -470,7 +446,7 @@ impl RenderPlugin for NativeRender {
         let (lib, inst) = (self.lib, self.inst);
         let code_out = self.with_core(CoreRef::Mut(core), |table| {
             let mut out = PwBuf::EMPTY;
-            // SAFETY: as in `layout`; `table` is valid for the call.
+            // SAFETY: a loaded library's entry point, with valid buffers; `table` is valid for the call.
             let code = unsafe { (lib.push)(inst, PwStr::from_bytes(&m), table, &mut out) };
             (code, out)
         });
@@ -488,7 +464,7 @@ impl RenderPlugin for NativeRender {
         let (lib, inst) = (self.lib, self.inst);
         let (code, out) = self.with_core(CoreRef::Read(core), |table| {
             let mut out = PwBuf::EMPTY;
-            // SAFETY: as in `layout`; `table` is valid for the call.
+            // SAFETY: a loaded library's entry point, with valid buffers; `table` is valid for the call.
             let code = unsafe { (lib.rail)(inst, table, &mut out) };
             (code, out)
         });
@@ -504,7 +480,7 @@ impl NativeRender {
     /// error, reported rather than drawn.
     fn canvas_bytes(&mut self, tick: Option<f32>) -> Result<Option<Update>, String> {
         let mut out = PwBuf::EMPTY;
-        // SAFETY: as in `layout`.
+        // SAFETY: a loaded library's entry point, with valid buffers for the call.
         let code = unsafe { (self.lib.canvas)(self.inst, tick.unwrap_or(-1.0), &mut out) };
         let bytes = self.lib.take(code, out)?;
         if bytes.is_empty() {

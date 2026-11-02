@@ -130,10 +130,24 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 (`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
 `patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
 `plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
-`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`); plugin authors implement
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 2: the canvas
+protocol, below); plugin authors implement
 `pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
 the end-to-end test plugin.
+
+**Render plugins across the ABI** (version 2, design `ide-canvas-and-acf-plugin.md` §2): a
+library's render plugin is `pw_render_new` / `pw_render_drop`, `pw_render_push` (JSON: open,
+changed, selection, resize, lane input, canvas `pointer` input in world coordinates with the
+picked id, `overlays`, `place`, `command`; the answer says whether it took it),
+`pw_render_rail`, and `pw_render_canvas(inst, tick, out)`: the display-list update since the
+last call (`tick` ≥ 0 first advances a live animation), encoded as `PWC1`, the JSON length and
+position count (`u32` LE), the JSON description, then positions as `f32` LE pairs; empty for
+none. During a push or rail call the plugin calls the core through one request entry
+(`select` with `additive`, `open`, `requestRedraw`, `setStatus`, `report`, `fileFacts`,
+`viewContext`: the render profile and plugin folders). Layout and simulation are the plugin's:
+there is no `pw_render_layout`. Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
+`pw_render::canvas::MAX_UPDATE_BYTES` and the canvas bounds, refused whole and reported.
 
 Profiles are plugin data: the generic `acf:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as

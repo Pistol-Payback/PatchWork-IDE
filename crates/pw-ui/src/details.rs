@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::{Cardinality, LinkDecl, Registry};
-use pw_render::scene::Related;
+use pw_plugins::render::Related;
 use serde_json::{json, Value};
 
 use crate::{cmd, esc, label};

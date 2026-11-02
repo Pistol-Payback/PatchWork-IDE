@@ -1,6 +1,6 @@
 # The IDE, its canvas, and the `acf` plugin (design, owner direction 2026-11-02)
 
-Status: accepted direction; phase C1 built. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
+Status: accepted direction; phases C1 and C2 built. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
 (E2b) and [master-registry](master-registry.md) §3 (the render plugin core). ADR 0017 applies:
 plugins own their code; types are plugin data.
 
@@ -20,7 +20,7 @@ registered functions, see §6), and two viewers every file can fall back on:
 The view a file opens in is chosen per file type (a default the user sets, else the load order,
 later plugins winning: [plugins](../contracts/plugins.md#load-order)); right-click → Open with.
 
-## 2. The canvas protocol (C2)
+## 2. The canvas protocol (C2, built)
 
 The canvas is a slot in the IDE's layout. While a file is open in a renderer, the renderer
 **retains a display list** in the IDE: primitives in world coordinates, each carrying the id it
@@ -38,7 +38,59 @@ its content changes, and position updates (a live simulation) as compact frames.
 - The text viewer speaks the same protocol (it is a renderer like any other); what makes it the
   IDE's is only that it is built in and registered for every file at the lowest rank.
 
-## 3. The panel API (C3)
+### As built (C2)
+
+**The protocol** (`pw_render::canvas`, normative in [renderer](../contracts/renderer.md#the-canvas-pw_rendercanvas-phase-c2),
+over the ABI in [plugins](../contracts/plugins.md), ABI 2):
+
+| Direction | Message | Carries |
+|---|---|---|
+| plugin → IDE | `Update` from `RenderPlugin::canvas(tick)` / `pw_render_canvas` | a whole `List` (anchor radius rules + groups), `upsert` / `remove` groups by id, `positions` (binary `f32` pairs, one per anchor), `live`, `fit`, `view` (`ViewInfo`) |
+| IDE → plugin | `Push::Pointer { input, picked }` | down / up / move / double-click / context / wheel / keys / leave / cancel in **world** coordinates, with the id the canvas picked |
+| IDE → plugin | `Push::Overlays` | per-id run status, stale evidence, blocked crossings, missing-data notes, the island, activity (in canvas seconds) |
+| IDE → plugin | `Push::Place { focus, expanded }`, `Push::Command { name, id }` | where to be (Back, sessions, breadcrumb, Enter, Explode); `reveal`, `collapse`, `relayout` |
+| plugin → IDE | `RenderCore` calls (unchanged, plus) | `toggle_select`, `select("")` clears, `view_context` (the profile and plugin folders), `report(Problem)` |
+
+Items are discs, lines, arrowheads, Lucide glyphs, dotted rings and text sized relative to their
+anchor's on-screen radius (`Len`), with levels of detail and IDE-clock animations (flow, streams,
+bursts, shocks, fades) so that neither zoom nor time needs the plugin. The IDE (desktop
+`render.rs`) picks, tells clicks from drags, pans, zooms and fits; it forwards input and ticks
+the renderer only while it is live. Everything is bounded and refused whole past a bound
+(reported in Warnings); `pw-render` no longer depends on the block model at all.
+
+**What moved into the `acf` plugin** (`acf/native/src/graph` in PatchWork-Plugins):
+`pw_render::scene` (projection, lifting, outside neighbours, explode, breadcrumb; its tests),
+`pw_render::sim` (the d3-force port; its tests), the drawing half of `pw_render::view` (node and
+edge styling, halos and badges, missing rings, activity bursts and streams, inside/under labels,
+icons) rewritten to emit a retained display list (`graph::draw`), and from the desktop: layout
+and simulation driving, node drag and pins, hover, hot-reload position keeping, and lifting the
+overlays onto the level's nodes (`node_reach`, `missing_view`, `activity_view`, `stale_nodes`).
+`GraphView` holds one open ACF; `block-graph@1` and `knowledge-graph@1` are thin wrappers over
+it. `patchwork scene` opens the file headless over the protocol. The camera and `fit`,
+`Prim` / `Label` and the GPU stay in `pw-render`; `related` (Block Details' profile-ordered
+links) moved to `pw_plugins::render` until C3.
+
+**Measured** (`acf/native/tests/frame_cost.rs`, release): a frame that is not live costs 2–4 µs
+of realization at PatchWork's levels (7–13 nodes, 340–640 primitives) and ~20 µs for 202 nodes;
+a live tick through the wire format 13–22 µs (450 µs at 202 nodes: the O(n²) force); a hover
+delta 45–105 µs (0.6–0.75 ms at 202 nodes). Pan and zoom never reach the plugin.
+
+**Gaps left by C2** (also in the [roadmap](../roadmap.md#known-gaps)):
+
+- The desktop still holds the open ACF for the Concept Tree, Block Details, context menus,
+  Back and sessions, and reads what the view shows from `ViewInfo` (its nodes' `container` /
+  `context` / `parent`, its connectors' ids and directions): ACF-shaped data in a generic
+  envelope until C3 moves the rail and C5 the menus' contributions.
+- Overlays are per-id data, but the island and blocked keys come from `pw_isolate`, which reads
+  `paths` and `symbol` by name (C6); `status`, `stale` and `missing` notes are computed by the
+  IDE from runs and problems, then lifted by the plugin.
+- A renderer that exceeds a frame budget is not reported yet; only refused updates are. Hover
+  restyles rebuild every group and diff them (fine at hundreds of nodes, O(n) per hover).
+- Context menus are still the IDE's (it builds them from the picked id and `ViewInfo`).
+- The desktop tests drive the session through a minimal stand-in renderer; the graph's own
+  behaviour (scenes, layout, drag and pins, reload, overlays lifting) is tested in the plugin.
+
+## 3. The panel API (C3, next)
 
 The right rail and its panels (a tree view, a details view) are IDE surfaces. The renderer active
 in the canvas fills them: rows for a tree (id, label, depth, badges, expandable), sections of a
@@ -46,6 +98,15 @@ details view (fields, connections, actions), each with commands back to the plug
 generates every fragment (ADR 0004): the plugin returns rows and sections, the IDE renders them
 with `pw-ui`. The Concept Tree and Block Details become the `acf` plugin's content in these
 surfaces; nothing in the IDE names an ACF concept.
+
+Plan, from C2's seams: `RenderPlugin::panel(kind, core) -> Panel` beside `rail` (`kind`:
+`tree` | `details`), returning rows (`id`, label, depth, icon, badges, `expandable`, `expanded`,
+`selected`, commands) and sections (title, count, rows of fields and links, actions), each
+command a `(name, args)` the IDE routes back as `Push::Command`; `pw_ui` renders them (one
+fragment generator per kind, bounded rows, truncation reported). The Concept Tree
+(`pw_ui::tree`) and Block Details (`pw_ui::details`, `related`) move into the `acf` plugin, which
+already holds the ACF and the profile; the desktop then drops its copy of the open ACF for the
+graph's file, keeping only selection, history and the overlays it computes.
 
 ## 4. The text viewer API (C4)
 
@@ -79,12 +140,10 @@ what it returns; `patchwork-architecture` supplies the vocabulary.
 | Phase | Delivers |
 |---|---|
 | **C1 Renderers into `acf`** ✅ | `acf` registers `block-graph@1` (layered) and `knowledge-graph@1` (force-directed) and owns the `block-graph` and `workspace` profiles (`acf:block-graph`, `acf:workspace`); the `block-graph` plugin retires; `patchwork-architecture` keeps its types, functions and knowledge-graph profile and no longer registers a renderer |
-| **C2 Canvas protocol** | retained display lists over the ABI, IDE camera and picking; `pw_render`'s scene, view and simulation move into `acf` behind it; the text viewer on the same protocol |
+| **C2 Canvas protocol** ✅ | retained display lists over the ABI (ABI 2), IDE camera, picking, pan and zoom; `pw_render`'s scene, view and simulation moved into `acf`'s graph engine behind it; overlays, place and commands as pushes; the text viewer on the same protocol |
 | **C3 Panel API** | rail, tree and details surfaces filled by the active renderer; the Concept Tree and Block Details become `acf` content |
 | **C4 Text viewer API** | highlighters, then decorations, from plugins and language packs |
 | **C5 `acf` graph API** | overlay and highlight functions other plugins call; ZAP as the model client |
 | **C6 Code system contract** | field and link roles for claims, symbols and crossings; `pw_isolate` type-agnostic |
 
-Until C2, the drawing, scene building and simulation stay in `pw_render` (the IDE), and render
-plugins provide layout and simulation parameters as today: C1 moves ownership of the renderers
-and profiles, C2 moves their machinery.
+C1 moved ownership of the renderers and profiles; C2 moved their machinery (§2, "As built").

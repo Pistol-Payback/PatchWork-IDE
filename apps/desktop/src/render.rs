@@ -1,14 +1,18 @@
-//! Render thread (overlay mode, ADR 0015): wgpu draws on the main window's surface, under the
-//! transparent page, into the render lane's viewport. The page forwards pointer, wheel and key
-//! input over the lane (`render_input`); this thread drains it, applies it to the session
-//! (emitting HTML patches for the rails), then draws the frame through `pw_render::gpu` at vsync.
+//! Render thread (overlay mode, ADR 0015): the IDE's canvas slot. wgpu draws on the main
+//! window's surface, under the transparent page, into the render lane's viewport. The page
+//! forwards pointer, wheel and key input over the lane (`render_input`); this thread drains it:
+//! the canvas picks, tells clicks from drags, pans and zooms itself (no round trip to the
+//! renderer), and forwards input in world coordinates with the picked id to the renderer, which
+//! answers with display-list updates (the canvas protocol, design `ide-canvas-and-acf-plugin.md`
+//! §2). Each frame it ticks the renderer only while it is live, then realizes the retained list
+//! through the camera and draws it through `pw_render::gpu` at vsync.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pw_render::canvas::Camera;
 use pw_render::gpu::Gpu;
-use pw_render::view::{self, palette, Highlight};
 use pw_ui::Patch;
 use tauri::{AppHandle, Emitter};
 
@@ -20,13 +24,14 @@ const VK_BACK: u32 = 0x08;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_HOME: u32 = 0x24;
 const VK_F: u32 = 0x46;
-const VK_R: u32 = 0x52;
 const DRAG_THRESHOLD: f32 = 4.0;
 /// Input waiting for the render thread; a burst past this is dropped (the page coalesces moves).
 const MAX_QUEUED: usize = 1024;
+/// The canvas background (the app's black).
+const BACKGROUND: [f64; 3] = [0.0, 0.0, 0.0];
 
-/// Input over the render lane (`pw_render::LaneInput`): pushed to the active render plugin
-/// first, then handled here if it did not take it.
+/// Input over the render lane (`pw_render::LaneInput`, lane pixels): the canvas converts it to
+/// world coordinates and pushes it to the renderer first, then handles what it did not take.
 pub use pw_render::LaneInput as Input;
 
 /// Input queued by the page (and the self-test), drained by the render thread.
@@ -44,122 +49,156 @@ struct Pointer {
     press: Option<[f32; 2]>,
     last: [f32; 2],
     dragging: bool,
-    /// The node pressed on: moving drags it (Neo4j) instead of panning.
-    node: Option<usize>,
+    /// The renderer took the press (it drags what it pressed on): moves go to it, not to the
+    /// pan.
+    taken: bool,
+    /// What was picked under the press.
+    picked: Option<String>,
 }
 
-fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
-    // The active render plugin hears input first; what it takes, the core leaves alone.
-    let (taken, mut first) = s.push_view(
+const STILL: Camera = Camera {
+    scale: 1.0,
+    offset: [0.0, 0.0],
+};
+
+/// Push canvas input to the graph's renderer: lane pixels become world coordinates.
+fn forward(s: &mut Session, input: Input, picked: Option<&str>) -> (bool, Patch) {
+    let cam = s.camera().unwrap_or(STILL);
+    let w = |x: f32, y: f32| cam.to_world([x, y]);
+    let world = match input {
+        Input::Down { x, y, ctrl } => {
+            let [x, y] = w(x, y);
+            Input::Down { x, y, ctrl }
+        }
+        Input::Up { x, y, ctrl } => {
+            let [x, y] = w(x, y);
+            Input::Up { x, y, ctrl }
+        }
+        Input::Move { x, y } => {
+            let [x, y] = w(x, y);
+            Input::Move { x, y }
+        }
+        Input::DoubleClick { x, y } => {
+            let [x, y] = w(x, y);
+            Input::DoubleClick { x, y }
+        }
+        Input::Context { x, y } => {
+            let [x, y] = w(x, y);
+            Input::Context { x, y }
+        }
+        Input::Wheel { x, y, notches } => {
+            let [x, y] = w(x, y);
+            Input::Wheel { x, y, notches }
+        }
+        other => other,
+    };
+    s.push_view(
         crate::session::ViewSlot::Graph,
-        pw_render::Push::Input(input),
-    );
-    if taken {
-        return first;
-    }
-    first.extend(handle(s, input, ptr));
-    first
+        pw_render::Push::Pointer {
+            input: world,
+            picked,
+        },
+    )
 }
 
-/// The core's own handling of lane input (selection, drag, pan, zoom, keys).
-fn handle(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
+/// Lane input: the renderer hears it first (in world coordinates, with the picked id); the
+/// canvas pans, zooms, fits and clicks with what it does not take.
+fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
     match input {
         Input::Down { x, y, .. } => {
-            let node = match s.hit([x, y]) {
-                Some(view::Hit::Node(i)) => Some(i),
-                _ => None,
-            };
+            let picked = s.pick([x, y]);
+            let (taken, p) = forward(s, input, picked.as_deref());
             *ptr = Pointer {
                 press: Some([x, y]),
                 last: [x, y],
                 dragging: false,
-                node,
+                taken,
+                picked,
             };
-            Patch::new()
+            p
         }
         Input::Move { x, y } => {
-            if let Some(p) = ptr.press {
-                let start = !ptr.dragging
-                    && ((x - p[0]).powi(2) + (y - p[1]).powi(2)).sqrt() > DRAG_THRESHOLD;
-                if start {
-                    ptr.dragging = true;
-                }
-                if ptr.dragging {
-                    match ptr.node {
-                        Some(i) => s.drag_node(i, [x, y], start),
-                        None => {
-                            if let Some(d) = s.doc.as_mut() {
-                                d.view.pan[0] += x - ptr.last[0];
-                                d.view.pan[1] += y - ptr.last[1];
-                            }
-                        }
-                    }
-                }
-                ptr.last = [x, y];
-            } else {
-                s.hovered = s.hit([x, y]);
+            let Some(at) = ptr.press else {
+                // Hover: the renderer restyles what is under the pointer.
+                let picked = s.pick([x, y]);
+                return forward(s, input, picked.as_deref()).1;
+            };
+            if !ptr.dragging && ((x - at[0]).powi(2) + (y - at[1]).powi(2)).sqrt() > DRAG_THRESHOLD
+            {
+                ptr.dragging = true;
             }
-            Patch::new()
+            let mut p = Patch::new();
+            if ptr.dragging {
+                if ptr.taken {
+                    let picked = ptr.picked.clone();
+                    p = forward(s, input, picked.as_deref()).1;
+                } else if let Some(d) = s.doc.as_mut() {
+                    d.canvas.pan([x - ptr.last[0], y - ptr.last[1]]);
+                }
+            }
+            ptr.last = [x, y];
+            p
         }
         Input::Up { x, y, ctrl } => {
+            let picked = s.pick([x, y]);
             let click = ptr.press.is_some() && !ptr.dragging;
-            if let (true, Some(i)) = (ptr.dragging, ptr.node) {
-                s.drop_node(i);
-            }
+            let (taken, mut p) = forward(s, input, picked.as_deref());
             *ptr = Pointer::default();
-            if click {
-                let hit = s.hit([x, y]);
-                s.click_with(hit, ctrl)
-            } else {
-                Patch::new()
+            if click && !taken {
+                p.extend(s.click_with(picked.as_deref(), ctrl));
             }
+            p
         }
         Input::DoubleClick { x, y } => {
-            let hit = s.hit([x, y]);
-            s.double_click(hit)
+            let picked = s.pick([x, y]);
+            let (taken, mut p) = forward(s, input, picked.as_deref());
+            if !taken {
+                p.extend(s.double_click(picked.as_deref()));
+            }
+            p
         }
         Input::Context { x, y } => {
             // A node or edge's context menu, shown by the page at this point of the window.
-            let html = s
-                .hit([x, y])
-                .map(|h| s.context_menu(&crate::session::MenuTarget::Hit(h)))
-                .unwrap_or_default();
-            Session::menu_patch(&html, x, y, "render")
+            let picked = s.pick([x, y]);
+            let (taken, mut p) = forward(s, input, picked.as_deref());
+            if !taken {
+                let html = picked
+                    .map(|id| s.context_menu(&crate::session::MenuTarget::Pick(id)))
+                    .unwrap_or_default();
+                p.extend(Session::menu_patch(&html, x, y, "render"));
+            }
+            p
         }
         Input::Wheel { x, y, notches } => {
+            // Zoom is the canvas's own: no round trip.
             let region = s.region;
             if let Some(d) = s.doc.as_mut() {
-                let positions = d.frame.clone();
-                d.view
-                    .zoom_at(region, &positions, [x, y], 1.15f32.powf(notches));
+                d.canvas.zoom_at(region, [x, y], 1.15f32.powf(notches));
             }
             Patch::new()
         }
-        Input::Key { code: VK_BACK } => s.back(),
-        Input::Key {
-            code: VK_HOME | VK_F,
-        } => {
-            s.fit();
-            Patch::new()
+        Input::Key { code } => {
+            let (taken, mut p) = forward(s, input, None);
+            if !taken {
+                match code {
+                    VK_BACK => p.extend(s.back()),
+                    VK_HOME | VK_F => s.fit(),
+                    VK_ESCAPE => p.extend(s.click(None)),
+                    _ => {}
+                }
+            }
+            p
         }
-        Input::Key { code: VK_ESCAPE } => s.click(None),
-        Input::Key { code: VK_R } => {
-            s.relayout();
-            Patch::new()
-        }
-        Input::Key { .. } => Patch::new(),
         Input::Cancel => {
-            if let (true, Some(i)) = (ptr.dragging, ptr.node) {
-                s.drop_node(i);
-            }
+            let p = forward(s, input, None).1;
             *ptr = Pointer::default();
-            Patch::new()
+            p
         }
         Input::Leave => {
-            if ptr.press.is_none() {
-                s.hovered = None;
+            if ptr.press.is_some() {
+                return Patch::new();
             }
-            Patch::new()
+            forward(s, input, None).1
         }
     }
 }
@@ -168,8 +207,11 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
     let mut ptr = Pointer::default();
     let mut last = Instant::now();
     let mut frame_ms = 16.0f32;
+    // A frame's CPU cost on this thread: realizing the retained list through the camera (no
+    // renderer call), as an exponential mean.
+    let mut realize_us = 0.0f32;
+    let mut prims = 0usize;
     let mut last_stats = Instant::now();
-    let started = Instant::now();
     while !STOP.load(Ordering::Relaxed) {
         let inputs: Vec<Input> = INPUT.lock().unwrap().drain(..).collect();
         for i in inputs {
@@ -178,9 +220,15 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                 let _ = app.emit("patch", patch);
             }
         }
-        session.lock().unwrap().step_layout();
         let built = {
-            let s = session.lock().unwrap();
+            let mut s = session.lock().unwrap();
+            // The renderer is called per frame only while it animates positions (a live
+            // simulation, a drag); overlays only when they change.
+            s.push_overlays();
+            if s.doc.as_ref().is_some_and(|d| d.canvas.live) {
+                let dt = (Instant::now() - last).as_secs_f32().min(0.1);
+                s.pull_canvas(Some(dt));
+            }
             let surface = s.surface;
             if s.tab != MainTab::Workspace || s.region[2] < 2.0 {
                 // No graph on screen: the surface is only cleared, under the opaque page.
@@ -192,62 +240,25 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
                     s.region[2] as u32,
                     s.region[3] as u32,
                 ];
-                let (prims, labels, cam) = match (&s.doc, s.camera()) {
-                    (Some(d), Some(cam)) => {
-                        let activity = s.activity_view(Instant::now());
-                        let stale = s.stale_nodes();
-                        let blocked = s.blocked_keys();
-                        let hl = Highlight {
-                            selected: d.selected.as_deref(),
-                            multi: &d.selection,
-                            island: s.island_view.as_ref(),
-                            status: Some(&s.status_view),
-                            hovered: s.hovered.as_ref(),
-                            time: started.elapsed().as_secs_f32(),
-                            activity: Some(&activity),
-                            stale: Some(&stale),
-                            blocked: Some(&blocked),
-                            missing: Some(&s.missing_view),
-                        };
-                        let (p, l) = view::frame(&d.scene, &d.positions, cam, &hl);
-                        (p, l, cam)
-                    }
-                    _ => (
-                        vec![],
-                        vec![],
-                        view::Camera {
-                            scale: 1.0,
-                            offset: [0.0, 0.0],
-                        },
-                    ),
+                let time = s.clock.elapsed().as_secs_f32();
+                let t0 = Instant::now();
+                let (frame, cam) = match (&s.doc, s.camera()) {
+                    (Some(d), Some(cam)) => (d.canvas.realize(s.region, time), cam),
+                    _ => (Default::default(), STILL),
                 };
-                (surface, Some((viewport, prims, labels, cam)))
+                realize_us = realize_us * 0.9 + t0.elapsed().as_secs_f32() * 1e6 * 0.1;
+                prims = frame.prims.len();
+                (surface, Some((viewport, frame, cam)))
             }
         };
         gpu.resize(built.0 .0, built.0 .1);
-        let Some((viewport, prims, labels, cam)) = built.1 else {
-            let still = view::Camera {
-                scale: 1.0,
-                offset: [0.0, 0.0],
-            };
-            let _ = gpu.draw(
-                &[],
-                &[],
-                still.into(),
-                palette::BACKGROUND,
-                Some([0, 0, 0, 0]),
-            );
+        let Some((viewport, frame, cam)) = built.1 else {
+            let _ = gpu.draw(&[], &[], STILL, BACKGROUND, Some([0, 0, 0, 0]));
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
         if gpu
-            .draw(
-                &prims,
-                &labels,
-                cam.into(),
-                palette::BACKGROUND,
-                Some(viewport),
-            )
+            .draw(&frame.prims, &frame.labels, cam, BACKGROUND, Some(viewport))
             .is_err()
         {
             std::thread::sleep(Duration::from_millis(16));
@@ -261,9 +272,10 @@ pub fn run(session: Arc<Mutex<Session>>, mut gpu: Gpu, app: AppHandle) {
             p.insert(
                 "stats",
                 format!(
-                    r#"FPS <b>{:.0}</b><span class="stat-sep"></span>FRAME <b>{:.1} ms</b>"#,
+                    r#"FPS <b>{:.0}</b><span class="stat-sep"></span>FRAME <b>{:.1} ms</b><span class="stat-sep"></span>CANVAS <b>{:.0} µs</b> · {prims} prims"#,
                     1000.0 / frame_ms,
-                    frame_ms
+                    frame_ms,
+                    realize_us
                 ),
             );
             let _ = app.emit("patch", p);

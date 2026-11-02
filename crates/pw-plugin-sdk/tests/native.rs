@@ -56,7 +56,7 @@ impl RenderCore for Core {
     fn set_status(&mut self, text: &str) {
         self.status = Some(text.to_owned());
     }
-    fn report(&mut self, _: pw_core::registry::Diagnostic) {}
+    fn report(&mut self, _: pw_render::Problem) {}
     fn file_facts(&self, path: &Path) -> Option<FileFacts> {
         Some(FileFacts {
             path: path.to_path_buf(),
@@ -129,7 +129,7 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         .unwrap();
     assert_eq!(out["word"], "hi");
 
-    // Its render plugin: registered for `*.probe`, laying out, taking input, calling the core.
+    // Its render plugin: registered for `*.probe`, taking input, calling the core.
     assert_eq!(
         host.views_for(Path::new("x/a.probe"))
             .into_iter()
@@ -139,17 +139,6 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     );
     let mut view = host.render_plugin("probe-graph@1").unwrap();
     assert_eq!(view.id(), "probe-graph@1");
-    let scene: pw_render::scene::Scene = serde_json::from_value(json!({
-        "profile": "p", "plugin": "probe-graph@1", "breadcrumb": [],
-        "nodes": [
-            { "id": "a", "label": "A", "type": "t", "shape": "box", "enterable": false },
-            { "id": "b", "label": "B", "type": "t", "shape": "box", "enterable": false }
-        ],
-        "edges": []
-    }))
-    .unwrap();
-    let pos = view.layout(&scene);
-    assert_eq!((pos[1].x, pos[1].y), (10.0, 0.0));
     let mut core = Core::default();
     let file = tmp.join("a.probe");
     assert!(!view.push(&Push::Open { path: &file }, &mut core));

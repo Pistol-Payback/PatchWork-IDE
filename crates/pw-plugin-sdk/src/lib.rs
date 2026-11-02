@@ -71,26 +71,7 @@ macro_rules! export_plugin {
             unsafe { $crate::render_drop(inst) }
         }
         /// # Safety
-        /// `inst` from `pw_render_new`; buffers valid for the call.
-        #[no_mangle]
-        pub unsafe extern "C" fn pw_render_layout(
-            inst: *mut ::std::ffi::c_void,
-            scene: $crate::abi::PwStr,
-            out: *mut $crate::abi::PwBuf,
-        ) -> i32 {
-            unsafe { $crate::render_layout(inst, scene, out) }
-        }
-        /// # Safety
-        /// As `pw_render_layout`.
-        #[no_mangle]
-        pub unsafe extern "C" fn pw_render_live(
-            inst: *mut ::std::ffi::c_void,
-            out: *mut $crate::abi::PwBuf,
-        ) -> i32 {
-            unsafe { $crate::render_live(inst, out) }
-        }
-        /// # Safety
-        /// As `pw_render_layout`; `core` valid for the call.
+        /// `inst` from `pw_render_new`; buffers and `core` valid for the call.
         #[no_mangle]
         pub unsafe extern "C" fn pw_render_push(
             inst: *mut ::std::ffi::c_void,
@@ -111,7 +92,7 @@ macro_rules! export_plugin {
             unsafe { $crate::render_rail(inst, core, out) }
         }
         /// # Safety
-        /// As `pw_render_layout`.
+        /// `inst` from `pw_render_new`; buffers valid for the call.
         #[no_mangle]
         pub unsafe extern "C" fn pw_render_canvas(
             inst: *mut ::std::ffi::c_void,
@@ -325,28 +306,6 @@ unsafe fn plugin<'a>(inst: *mut c_void) -> Result<&'a mut Box<dyn RenderPlugin>,
     Ok(unsafe { &mut *(inst as *mut Box<dyn RenderPlugin>) })
 }
 
-/// # Safety
-/// As [`plugin`]; buffers valid for the call.
-pub unsafe fn render_layout(inst: *mut c_void, scene: PwStr, out: *mut PwBuf) -> i32 {
-    let scene = unsafe { bytes(scene) };
-    let r = unsafe { plugin(inst) }.and_then(|p| {
-        guard(|| {
-            let s: pw_render::scene::Scene =
-                serde_json::from_slice(scene).map_err(|e| e.to_string())?;
-            serde_json::to_vec(&p.layout(&s)).map_err(|e| e.to_string())
-        })
-    });
-    unsafe { answer(out, r) }
-}
-
-/// # Safety
-/// As [`render_layout`].
-pub unsafe fn render_live(inst: *mut c_void, out: *mut PwBuf) -> i32 {
-    let r = unsafe { plugin(inst) }
-        .and_then(|p| guard(|| serde_json::to_vec(&p.live()).map_err(|e| e.to_string())));
-    unsafe { answer(out, r) }
-}
-
 /// The core as a library's render plugin reaches it: each call crosses back to PatchWork.
 struct RemoteCore<'a> {
     core: &'a PwCore,
@@ -401,9 +360,9 @@ impl RenderCore for RemoteCore<'_> {
             text: text.to_owned(),
         });
     }
-    fn report(&mut self, problem: pw_core::registry::Diagnostic) {
+    fn report(&mut self, problem: pw_render::Problem) {
         self.request(&abi::CoreRequest::Report {
-            rule: problem.rule.to_owned(),
+            rule: problem.rule,
             subject: problem.subject,
             message: problem.message,
         });
@@ -414,10 +373,15 @@ impl RenderCore for RemoteCore<'_> {
         })
         .and_then(|v| serde_json::from_value(v).ok())
     }
+    fn view_context(&self) -> pw_render::ViewContext {
+        self.request(&abi::CoreRequest::ViewContext)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// # Safety
-/// As [`render_layout`]; `core` valid for the call.
+/// As [`plugin`]; buffers and `core` valid for the call.
 pub unsafe fn render_push(
     inst: *mut c_void,
     push: PwStr,
@@ -500,7 +464,7 @@ pub unsafe fn render_rail(inst: *mut c_void, core: *const PwCore, out: *mut PwBu
 }
 
 /// # Safety
-/// As [`render_layout`].
+/// As [`plugin`]; buffers valid for the call.
 pub unsafe fn render_canvas(inst: *mut c_void, tick: f32, out: *mut PwBuf) -> i32 {
     let r = unsafe { plugin(inst) }.and_then(|p| {
         guard(|| {

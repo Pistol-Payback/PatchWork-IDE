@@ -9,7 +9,6 @@ use pw_host::{
     RenderPluginDecl, HOST_API,
 };
 use pw_render::canvas::{Group, Item, Len, List, Radius, Shape, Update};
-use pw_render::scene::{Point, Scene};
 use pw_render::{LaneInput, Push, Rail, RenderCore, RenderPlugin};
 use serde_json::json;
 
@@ -48,7 +47,7 @@ impl Plugin for Probe {
     }
 }
 
-/// Lays nodes on a line; on open, selects `x`, says so and retains a one-disc canvas picking `x`;
+/// On open, selects `x`, says so and retains a one-disc canvas picking `x`;
 /// takes every input; a pointer on `x` toggles it in the selection and sends a delta; ticks move
 /// the disc; its rail is the file's facts.
 #[derive(Default)]
@@ -74,15 +73,6 @@ fn disc(r: f32) -> Group {
 impl RenderPlugin for ProbeGraph {
     fn id(&self) -> &'static str {
         "probe-graph@1"
-    }
-
-    fn layout(&self, scene: &Scene) -> Vec<Point> {
-        (0..scene.nodes.len())
-            .map(|i| Point {
-                x: i as f32 * 10.0,
-                y: 0.0,
-            })
-            .collect()
     }
 
     fn push(&mut self, push: &Push, core: &mut dyn RenderCore) -> bool {

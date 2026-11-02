@@ -10,8 +10,6 @@
 //! | `pw_plugin_load` | `(*const PwHost) -> i32` | registers its functions and render plugins |
 //! | `pw_plugin_call` | `(fid, ctx: PwStr, args: PwStr, out: *mut PwBuf) -> i32` | runs a function |
 //! | `pw_render_new` / `pw_render_drop` | `(rid) -> *mut c_void` / `(inst)` | a render plugin instance |
-//! | `pw_render_layout` | `(inst, scene: PwStr, out) -> i32` | positions for a scene |
-//! | `pw_render_live` | `(inst, out) -> i32` | live simulation parameters (or `null`) |
 //! | `pw_render_push` | `(inst, push: PwStr, core: *const PwCore, out) -> i32` | a push; `out` is `true` if taken |
 //! | `pw_render_rail` | `(inst, core: *const PwCore, out) -> i32` | its rail |
 //! | `pw_render_canvas` | `(inst, tick: f32, out) -> i32` | its canvas update since the last call (`tick` ≥ 0: advance a live animation by that many seconds first); `out` empty for none |
@@ -28,7 +26,8 @@ use std::ffi::c_void;
 use serde::{Deserialize, Serialize};
 
 /// The ABI version (the host's `HOST_API`): a library built for another is refused.
-/// 2: the canvas protocol (`pw_render_canvas`; pointer, overlay, place and command pushes).
+/// 2: the canvas protocol (`pw_render_canvas`; pointer, overlay, place and command pushes;
+/// the view context); layout and simulation are the renderer's own (no `pw_render_layout`).
 pub const ABI_VERSION: u32 = 2;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
@@ -42,8 +41,6 @@ pub mod symbols {
     pub const CALL: &[u8] = b"pw_plugin_call";
     pub const RENDER_NEW: &[u8] = b"pw_render_new";
     pub const RENDER_DROP: &[u8] = b"pw_render_drop";
-    pub const RENDER_LAYOUT: &[u8] = b"pw_render_layout";
-    pub const RENDER_LIVE: &[u8] = b"pw_render_live";
     pub const RENDER_PUSH: &[u8] = b"pw_render_push";
     pub const RENDER_RAIL: &[u8] = b"pw_render_rail";
     pub const RENDER_CANVAS: &[u8] = b"pw_render_canvas";
@@ -248,4 +245,5 @@ pub enum CoreRequest {
     FileFacts {
         path: String,
     },
+    ViewContext,
 }

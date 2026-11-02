@@ -248,3 +248,46 @@ pub fn admits(qualified: &str, p: &RenderProfile, acf: &ConceptFile, reg: &Regis
         reason: (!hit).then(|| format!("no block is one of {:?}", p.admits)),
     }
 }
+/// Blocks related to a node under a render profile: listed first in Block Details'
+/// Connections.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Related {
+    /// `(link label, target ids)` for the node rule's `related` links.
+    pub outgoing: Vec<(String, Vec<String>)>,
+    /// `(link label, source ids)` for the node rule's `relatedIncoming` links.
+    pub incoming: Vec<(String, Vec<String>)>,
+}
+
+/// The related blocks of `id` if its type matches a node rule that declares any.
+pub fn related(
+    acf: &ConceptFile,
+    reg: &Registry,
+    profile: &RenderProfile,
+    id: &str,
+) -> Option<Related> {
+    let b = acf.blocks.iter().find(|b| b.id == id)?;
+    let rule = profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty))?;
+    if rule.related.is_empty() && rule.related_incoming.is_empty() {
+        return None;
+    }
+    let outgoing = rule
+        .related
+        .iter()
+        .map(|l| (l.clone(), b.links.get(l).cloned().unwrap_or_default()))
+        .collect();
+    let incoming = rule
+        .related_incoming
+        .iter()
+        .map(|l| {
+            let from = acf
+                .blocks
+                .iter()
+                .filter(|o| o.links.get(l).is_some_and(|ts| ts.iter().any(|t| t == id)))
+                .map(|o| o.id.clone())
+                .collect();
+            (l.clone(), from)
+        })
+        .collect();
+    Some(Related { outgoing, incoming })
+}

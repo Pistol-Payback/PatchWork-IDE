@@ -1,31 +1,29 @@
 //! Render window core, native Rust (ADR 0004). Contract: `docs/contracts/renderer.md`.
 //!
-//! - [`scene`]: ACF + render profile + focus → the nodes, lifted edges and breadcrumb
-//!   the window shows. Everything a TypeScript render plugin did in Nif Kit, minus drawing.
-//! - [`RenderPlugin`]: a render plugin lays out a scene and owns the right rail. Render plugins
-//!   are plugins' own code (block-graph and knowledge-graph live in the PatchWork-Plugins
-//!   repository, ADR 0017), registered with the file types they open in the master registry
-//!   (`pw-host`); [`plugins`] holds the one built in, the text viewer.
-//! - [`view`], [`sim`] and (feature `gpu`) [`gpu`]: drawing, the live simulation and wgpu.
-//! - [`RenderCore`], [`Push`], [`Rail`]: the render plugin core's conversation with a render
-//!   plugin (ADR 0017 §3): the core pushes to the plugin (its file, changes, input, selection,
-//!   resize, overlays, place, commands), the plugin calls the core (select, open, redraw,
-//!   status, problems, file facts), and the plugin says what the right rail shows.
-//! - [`canvas`]: the canvas protocol (design `ide-canvas-and-acf-plugin.md` §2): the display
-//!   list a renderer retains in the IDE, the IDE's camera, picking and per-frame realization.
+//! The IDE's half of rendering (design `ide-canvas-and-acf-plugin.md`, phase C2): the canvas a
+//! renderer draws into and the conversation with it. What a view draws — scene projection,
+//! layouts, simulation, the picture itself — is its renderer's own code (the graph engine is the
+//! `acf` plugin's, in the PatchWork-Plugins repository, ADR 0017).
+//!
+//! - [`canvas`]: the canvas protocol: the display list a renderer retains in the IDE (anchors,
+//!   groups of world-anchored items, deltas, binary position frames), the IDE's camera, picking
+//!   and per-frame realization into GPU primitives.
+//! - [`RenderPlugin`]: a renderer. Renderers are plugins' own code, registered with the file
+//!   types they open in the master registry (`pw-host`); [`plugins`] holds the one built in, the
+//!   text viewer.
+//! - [`RenderCore`], [`Push`], [`Rail`]: the render plugin core's conversation with a renderer
+//!   (ADR 0017 §3): the core pushes to it (its file, changes, input, selection, resize, overlays,
+//!   place, commands), it calls the core (select, open, redraw, status, problems, file facts,
+//!   view context), and it says what the right rail shows.
+//! - (feature `gpu`) [`gpu`]: wgpu drawing of realized primitives.
 
 pub mod canvas;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod plugins;
-pub mod scene;
-pub mod sim;
-pub mod view;
 
 use std::path::{Path, PathBuf};
 
-use pw_core::registry::Diagnostic;
-use scene::{Point, Scene};
 use serde::{Deserialize, Serialize};
 
 /// Input over the render lane, in lane pixels (physical), as the page forwards it.
@@ -87,8 +85,11 @@ pub enum Push<'a> {
     /// Input over the render lane, in lane pixels (renderers without a canvas).
     Input(LaneInput),
     /// Input over the canvas: coordinates in **world** units, with the id the IDE picked there
-    /// (the display list's `pick`). The IDE pans and zooms itself; a renderer that takes a
-    /// `Down` keeps the pointer until `Up` or `Cancel` (the IDE does not pan meanwhile).
+    /// (the display list's `pick`). The IDE pans, zooms and fits itself, and tells clicks from
+    /// drags: while a button is down, `Move` arrives only once the pointer has moved past its
+    /// drag threshold. A renderer that takes a `Down` keeps the pointer (the IDE does not pan)
+    /// until `Up` or `Cancel`; an `Up` it does not take after no drag is a click the IDE handles
+    /// (select what was picked), as is a `DoubleClick` or `Context` it does not take.
     Pointer {
         input: LaneInput,
         picked: Option<&'a str>,
@@ -126,10 +127,27 @@ pub struct FileFacts {
     pub active_view: String,
 }
 
+/// What a profile-driven renderer needs to read its file the way the IDE does: the render
+/// profile chosen for it (qualified id) and the plugin folders the registry is built from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewContext {
+    pub profile: Option<String>,
+    pub plugin_dirs: Vec<PathBuf>,
+}
+
+/// A problem a renderer reports: the core files it in Warnings under the renderer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    pub rule: String,
+    pub subject: String,
+    pub message: String,
+}
+
 /// What the core does for a render plugin that calls it. Calls are applied after the plugin
 /// returns, never re-entrantly.
 pub trait RenderCore {
-    /// Select a block of the open ACF.
+    /// Select a block of the open ACF (`""`: clear the selection).
     fn select(&mut self, id: &str);
     /// Add a block to the selection, or take it out (Ctrl+click).
     fn toggle_select(&mut self, id: &str) {
@@ -142,9 +160,13 @@ pub trait RenderCore {
     /// Say something on the status line.
     fn set_status(&mut self, text: &str);
     /// Report a problem: it appears in the Warnings dropdown under the plugin.
-    fn report(&mut self, problem: Diagnostic);
+    fn report(&mut self, problem: Problem);
     /// Facts about a file in the Work Space.
     fn file_facts(&self, path: &Path) -> Option<FileFacts>;
+    /// The profile and plugin folders for the open file.
+    fn view_context(&self) -> ViewContext {
+        ViewContext::default()
+    }
 }
 
 /// What a render plugin puts in the right rail while its view is active (it owns the slot).
@@ -164,13 +186,6 @@ pub enum Rail {
 pub trait RenderPlugin: Send {
     /// `<name>@<version>`, as named by render profiles.
     fn id(&self) -> &'static str;
-    /// Node positions in scene units, one per `scene.nodes` entry, deterministic for a scene.
-    fn layout(&self, scene: &Scene) -> Vec<Point>;
-    /// Parameters of a live force simulation the render window keeps running (nodes move,
-    /// settle and follow drags), or `None` for a fixed layout whose nodes can only be dragged.
-    fn live(&self) -> Option<sim::Params> {
-        None
-    }
     /// The core pushes something; return `true` if the plugin took it (the core then does not
     /// handle it itself — e.g. input it consumed).
     fn push(&mut self, _push: &Push, _core: &mut dyn RenderCore) -> bool {
@@ -190,16 +205,3 @@ pub trait RenderPlugin: Send {
 }
 
 pub use plugins::text::TextView;
-
-/// A plain grid for `scene`: the core's last resort when a scene has no render plugin to lay it
-/// out (positions stay readable; nothing is guessed about the concept).
-pub fn grid_layout(scene: &Scene) -> Vec<Point> {
-    let n = scene.nodes.len();
-    let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
-    (0..n)
-        .map(|i| Point {
-            x: (i % cols) as f32 * 120.0,
-            y: (i / cols) as f32 * 120.0,
-        })
-        .collect()
-}

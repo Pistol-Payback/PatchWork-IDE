@@ -4,7 +4,7 @@
 use pw_core::acf::ConceptFile;
 use pw_plugins::render::Admission;
 use pw_plugins::Loaded;
-use pw_render::scene::Scene;
+use pw_render::canvas::ViewInfo;
 use serde_json::json;
 
 use crate::{cmd, esc, label};
@@ -99,9 +99,15 @@ pub fn plugins(loaded: &Loaded) -> String {
     html
 }
 
-/// Render window → Information bar: breadcrumb (clickable), counts and selection.
-pub fn info(acf: Option<&ConceptFile>, scene: Option<&Scene>, selected: Option<&str>) -> String {
-    let (Some(acf), Some(scene)) = (acf, scene) else {
+/// Render window → Information bar: breadcrumb (clickable), counts, the profile and selection.
+/// `view`: what the active renderer says it shows.
+pub fn info(
+    acf: Option<&ConceptFile>,
+    view: Option<&ViewInfo>,
+    profile: &str,
+    selected: Option<&str>,
+) -> String {
+    let (Some(acf), Some(scene)) = (acf, view) else {
         return "Open an ACF from the explorer to render it. · Click to select, double-click to enter, Backspace to go up, wheel to zoom, drag to pan.".into();
     };
     let name = |id: &str| {
@@ -136,8 +142,8 @@ pub fn info(acf: Option<&ConceptFile>, scene: Option<&Scene>, selected: Option<&
         r#"<span class="crumbs">{}</span> · {} nodes · {} edges · <span class="dim">{}</span>{sel}"#,
         crumbs.join(r#"<span class="crumb-sep">›</span>"#),
         scene.nodes.len(),
-        scene.edges.len(),
-        esc(&scene.profile)
+        scene.links.len(),
+        esc(profile)
     )
 }
 

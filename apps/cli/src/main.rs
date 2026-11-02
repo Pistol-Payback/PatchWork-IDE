@@ -192,8 +192,9 @@ enum Command {
     Validate { path: PathBuf },
     /// List render profiles; with an ACF, each profile's admission and the default profile.
     RenderProfiles { acf: Option<PathBuf> },
-    /// Project an ACF into the scene the render window draws: nodes with layout positions,
-    /// lifted edges and breadcrumb.
+    /// Open an ACF headless in the renderer its profile names (the canvas protocol) and report
+    /// what the view shows: its nodes with positions, connectors with the blocks they stand
+    /// for, and breadcrumb.
     Scene {
         acf: PathBuf,
         /// Qualified render profile id; defaults to the admission default.
@@ -1132,22 +1133,59 @@ fn run(
                 .iter()
                 .find(|p| p.id == id)
                 .ok_or_else(|| format!("unknown render profile `{id}`"))?;
-            let scene = pw_render::scene::project(&pw_render::scene::SceneInput {
-                acf: &file,
-                registry: &loaded.registry,
-                profile_id: &reg.id,
-                profile: &reg.profile,
-                focus: focus.as_deref(),
-                exploded: &[],
-            })
-            .map_err(|e| e.to_string())?;
-            let plugin = pw_host::Host::with_plugins(plugin_dirs)
+            let mut view = pw_host::Host::with_plugins(plugin_dirs)
                 .render_plugin(&reg.profile.plugin)
                 .ok_or_else(|| {
                     format!("render plugin `{}` is not registered", reg.profile.plugin)
                 })?;
-            let positions = plugin.layout(&scene);
-            Ok((true, json!({ "scene": scene, "positions": positions })))
+            let mut core = HeadlessCore {
+                profile: reg.id.clone(),
+                plugin_dirs: plugin_dirs.to_vec(),
+                status: None,
+            };
+            let path = std::path::absolute(&acf).map_err(|e| e.to_string())?;
+            view.push(&pw_render::Push::Open { path: &path }, &mut core);
+            if focus.is_some() {
+                view.push(
+                    &pw_render::Push::Place {
+                        focus: focus.as_deref(),
+                        expanded: &[],
+                    },
+                    &mut core,
+                );
+            }
+            // What the view sent, retained as the desktop's canvas does (bounded drain).
+            let mut canvas: pw_render::canvas::Canvas = Default::default();
+            for _ in 0..64 {
+                match view.canvas(None)? {
+                    Some(u) => canvas.apply(u)?,
+                    None => break,
+                }
+            }
+            let Some(info) = canvas.info.take() else {
+                return Err(core
+                    .status
+                    .unwrap_or_else(|| format!("`{}` drew nothing", reg.profile.plugin)));
+            };
+            if focus.is_some() && info.focus != focus {
+                return Err(format!(
+                    "`{}` is not a level of profile `{}`",
+                    focus.unwrap_or_default(),
+                    reg.id
+                ));
+            }
+            let positions: Vec<_> = canvas.positions().to_vec();
+            let (anchors, groups, items) = canvas.counts();
+            Ok((
+                true,
+                json!({
+                    "profile": reg.id,
+                    "plugin": reg.profile.plugin,
+                    "view": info,
+                    "positions": positions,
+                    "canvas": { "anchors": anchors, "groups": groups, "items": items },
+                }),
+            ))
         }
         Command::Children { block, file } => {
             let acf: ConceptFile = load_acf(&file)?;
@@ -1528,6 +1566,35 @@ fn run(
             }
             let data = json!({ "block": summary(&acf, &block), "outgoing": outgoing, "incoming": incoming });
             Ok((true, data))
+        }
+    }
+}
+
+/// The core a renderer talks to when the CLI opens a file headless (`patchwork scene`): it
+/// names the profile and plugin folders and keeps the last status; nothing is selected or opened.
+struct HeadlessCore {
+    profile: String,
+    plugin_dirs: Vec<PathBuf>,
+    status: Option<String>,
+}
+
+impl pw_render::RenderCore for HeadlessCore {
+    fn select(&mut self, _id: &str) {}
+    fn open(&mut self, _path: &Path) {}
+    fn request_redraw(&mut self) {}
+    fn set_status(&mut self, text: &str) {
+        self.status = Some(text.to_owned());
+    }
+    fn report(&mut self, problem: pw_render::Problem) {
+        eprintln!("{}: {}", problem.rule, problem.message);
+    }
+    fn file_facts(&self, _path: &Path) -> Option<pw_render::FileFacts> {
+        None
+    }
+    fn view_context(&self) -> pw_render::ViewContext {
+        pw_render::ViewContext {
+            profile: Some(self.profile.clone()),
+            plugin_dirs: self.plugin_dirs.clone(),
         }
     }
 }

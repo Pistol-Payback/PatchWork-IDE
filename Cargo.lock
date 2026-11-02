@@ -3365,10 +3365,6 @@ name = "pw-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "pw-core",
- "pw-plugins",
- "pw-store",
- "schemars 0.8.22",
  "serde",
  "serde_json",
  "wgpu",

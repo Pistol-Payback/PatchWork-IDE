@@ -1,6 +1,6 @@
 [package]
 name = "pw-render"
-description = "PatchWork render window: ACF scene projection, layout and render plugins (native Rust)."
+description = "PatchWork's canvas: the protocol renderer plugins retain display lists through, the camera, picking and wgpu drawing (native Rust)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,14 +11,9 @@ license.workspace = true
 gpu = ["dep:wgpu", "dep:wgpu_text", "dep:bytemuck"]
 
 [dependencies]
-pw-core.workspace = true
-pw-plugins.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-schemars.workspace = true
 wgpu = { version = "30", optional = true }
 wgpu_text = { version = "30", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 
-[dev-dependencies]
-pw-store.workspace = true

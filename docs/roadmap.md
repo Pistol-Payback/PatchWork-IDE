@@ -144,6 +144,17 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Known gaps
 
+- Canvas protocol (design `ide-canvas-and-acf-plugin.md`, C2): no Lean model. Its bounds
+  (refused whole past `MAX_ANCHORS` / `MAX_ITEMS` / `MAX_GROUPS` / `MAX_TEXT_BYTES`), the wire
+  format and picking are checked by `pw_render::canvas`'s tests and the native probe's round
+  trip; the graph engine's projection rule keeps its Lean model (`Lift.lean`), whose Rust mirror
+  moved to the `acf` plugin. Not yet behind the protocol: the desktop still holds the open ACF
+  for the Concept Tree, Block Details, context menus and Back, reading what the view shows from
+  `ViewInfo` (C3 moves the rail); the core's overlays (run status, stale evidence, blocked
+  crossings, missing data, the island, activity) are ACF-agnostic per-id data, but the island
+  and blocked keys come from `pw_isolate` reading `paths` and `symbol` by name (C6). A plugin
+  that exceeds a frame budget is not yet reported (only a refused update is).
+
 - Permanent numbers and allocation ledgers (ADR 0019, E0) have no Lean model; the rules are
   checked by `pw_core::ledger` and its tests. The binary encoding itself (E1) is a contract only.
 - `workspace.definition` (ADR 0018, W1a) has no Lean model: the Work Space ACF loader is

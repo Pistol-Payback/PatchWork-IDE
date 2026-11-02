@@ -525,6 +525,9 @@ pub struct ViewNode {
     /// Drawn as context from outside the focus.
     #[serde(default)]
     pub context: bool,
+    /// What it folds back into (the node it was expanded from, or its owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -534,6 +537,9 @@ pub struct ViewLink {
     pub from: String,
     pub to: String,
     pub ids: Vec<String>,
+    /// Finer ids it draws (directions of a crossing, say), when it has any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
 }
 
 /// What a renderer sends the IDE: any of a new list, a delta, a position frame, and its
@@ -673,17 +679,23 @@ pub struct Island {
     pub outbound: Vec<String>,
 }
 
-/// Live activity, by id, in canvas seconds.
+/// Live activity, by id, in canvas seconds: when a change happened and how.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
-    /// Ids changed directly: when, and how.
+    /// Ids changed: what draws them, or contains them, lights.
     #[serde(default)]
     pub changed: BTreeMap<String, (f32, Pulse)>,
-    /// Ids the change could reach: when the change happened, and the delay (s) before it reaches
-    /// them (call distance).
+    /// Crossing ids changed: the connectors that carry them light.
+    #[serde(default)]
+    pub crossed: BTreeMap<String, (f32, Pulse)>,
+    /// Ids a change could reach: when it happened and the delay (s) before it reaches them
+    /// (call distance); what contains them lights then.
     #[serde(default)]
     pub reach: BTreeMap<String, (f32, f32)>,
+    /// Crossing ids a change could reach, as `reach`: their connectors carry the wave.
+    #[serde(default)]
+    pub reach_crossed: BTreeMap<String, (f32, f32)>,
 }
 
 /// The IDE's data about ids, pushed to the active renderer whenever it changes (it decides how
@@ -701,9 +713,9 @@ pub struct Overlays {
     /// Crossing ids blocked for isolated testing (`<id>#<part>`: one part of it).
     #[serde(default)]
     pub blocked: Vec<String>,
-    /// Ids holding data the Work Space cannot place, with a short note.
+    /// Ids holding data the Work Space cannot place, with a short note per problem.
     #[serde(default)]
-    pub missing: BTreeMap<String, String>,
+    pub missing: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub island: Option<Island>,
     #[serde(default)]

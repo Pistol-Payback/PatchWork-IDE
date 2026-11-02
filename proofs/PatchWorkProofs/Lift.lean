@@ -9,7 +9,8 @@ hidden at that level. `liftStitch_hidden` shows hiding loses no boundary: such a
 internal to that node's island (the island of `Isolation`). `lift_visible` shows every drawn
 edge joins visible nodes.
 
-Rust mirror: `pw_render::scene` (`lift` in `project`), which also follows non-owning parents
+Rust mirror: the `acf` plugin's graph engine (PatchWork-Plugins, `acf/native/src/graph/scene.rs`,
+`lift` in `project`; `pw_render::scene` until phase C2), which also follows non-owning parents
 (groups, ADR 0011) after the owning one; this model covers the owning tree (`parent`).
 -/
 

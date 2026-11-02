@@ -1,6 +1,9 @@
 # Contract: Renderer (ACF render profiles)
 
-Normative for `crates/pw-render` and `crates/pw-plugins/src/render.rs`. Ported from
+Normative for `crates/pw-render` (the IDE's canvas and the renderer conversation),
+`crates/pw-plugins/src/render.rs` (profiles) and, for the graph views' scenes, the `acf` plugin's
+graph engine (PatchWork-Plugins, `acf/native/src/graph`, since phase C2 of
+[ide-canvas-and-acf-plugin](../design/ide-canvas-and-acf-plugin.md)). Ported from
 Nif Kit's renderer (`docs/contracts/renderer.md`, `docs/specs/renderer-plugins.md`,
 `packages/render/src/core/pluginHost.ts` in Nif Kit). The one change: the render window's input
 is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and plugins are
@@ -18,7 +21,7 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
 | Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile (later plugins first), else `acf:block-graph` |
 | Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf:block-graph` (the `acf` plugin in the PatchWork-Plugins repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
-| Core owns picking and selection; shading modules do not | Rust render core owns picking (hit-test on the laid-out scene) and selection |
+| Core owns picking and selection; shading modules do not | The IDE's canvas owns the camera and picking (hit-test on the retained display list, by the id each item stands for) and the core owns selection; renderers own what is drawn |
 
 ## Render profiles
 
@@ -67,10 +70,62 @@ Users get custom visuals for custom concepts by shipping a profile for their own
 (e.g. an `aws` plugin drawing `distributed.zone` as nested regions with `publishes` edges), and,
 later, new render plugins through native packages (Rust compiled to sandboxed WASM).
 
-## Scenes (`pw_render::scene`, `patchwork scene`)
+## The canvas (`pw_render::canvas`, phase C2)
 
-The render core turns *ACF + profile + focus* into a scene; the plugin lays it out
-and draws it. Rules:
+The canvas is the IDE's slot for the render lane. A renderer **retains a display list** in it
+and the IDE draws that list at frame rate through its camera, never calling the renderer to pan,
+zoom or redraw. Rules:
+
+- **List:** *anchors* (one radius rule each — on-screen radius `R = clamp(world × scale, min,
+  max) × factor` — and a position) and *groups* (an id, a z-order, items). Items are
+  world-anchored: `disc`, `line`, `arrow`, `glyph` (Lucide 24-unit polylines), `dotRing`, `text`,
+  and animations the IDE runs on its own clock — `flow` (arrowheads sliding rim to rim),
+  `stream` (particles), `shock` and `burst` (a node's activity), and a `fade` on any item. Item
+  sizes are `Len = clamp(r × R + px, min, max)`, so a zoom needs no new list; an item's `lod`
+  shows it only for an anchor radius range (a name inside the bubble or under it); `pick` is the
+  id it stands for.
+- **Updates:** a whole list, groups upserted or removed by id, a position frame (every anchor,
+  binary), `live` (the renderer wants a tick each frame while positions animate), `fit`, and
+  `view` (`ViewInfo`: what the view shows — focus, expanded, breadcrumb, nodes with `container`
+  / `context` / `parent`, connectors with the ids and directions they stand for — for the IDE's
+  surfaces that are not yet the renderer's). Encoding: `PWC1`, JSON length and position count
+  (`u32` LE), the JSON description, the positions as `f32` LE pairs.
+- **Bounded:** at most `MAX_ANCHORS` (65,536) anchors, `MAX_ITEMS` (262,144) items,
+  `MAX_GROUPS` groups, `MAX_TEXT_BYTES` of text, `MAX_GLYPH_POINTS` per glyph and
+  `MAX_UPDATE_BYTES` per update: an update past one is refused whole, nothing of it applies,
+  and the refusal is reported in Warnings under the renderer (`canvas.bounded`,
+  `canvas.update`). A frame realizes at most `MAX_PRIMS` primitives and counts the rest.
+- **Input:** the IDE converts lane pixels to world coordinates and pushes `Pointer { input,
+  picked }`. It tells clicks from drags itself (moves during a press arrive only past its
+  4 px threshold), pans on a drag the renderer did not take, zooms on the wheel and fits on
+  F / Home without a push; an `Up` after no drag, a `DoubleClick` or a `Context` the renderer
+  does not take is the IDE's (select, enter or open, context menu by the picked id).
+- **Overlays:** the IDE's data about ids — run status, stale evidence, blocked crossings,
+  missing-data notes, the isolation island, live activity (changed, crossed, reached, in canvas
+  seconds) — is pushed as `Overlays` when it changes; the renderer decides how it looks and lifts
+  it onto what it draws.
+- **Place and commands:** the IDE pushes `Place { focus, expanded }` (Back, a saved session, a
+  breadcrumb, Enter, Explode) and `Command { name, id }` (`reveal`, `collapse`, `relayout`); the
+  renderer answers with what it now shows.
+- **Frame cost** (measured: `acf/native/tests/frame_cost.rs` in PatchWork-Plugins, release,
+  on PatchWork's `architecture/patchwork.acf`): a frame that is not live calls no renderer and
+  costs only the realization of the retained list — 2.2 µs at PatchWork's level (7 nodes, 20
+  edges, 338 primitives), 4 µs inside Desktop & Agents (13 nodes, 644 primitives), 19–24 µs for
+  the generic block graph of the whole file (202 nodes, ~960 primitives); picking 0.2–3.4 µs.
+  While live, a tick through the wire format (simulate, encode, decode, apply an `f32` position
+  frame of 70–1,600 bytes) adds 13–22 µs at those levels and 450 µs at 202 nodes (the exact
+  O(n²) many-body force). A hover delta (restyle, diff, one or two groups, ~2.7 KB) is
+  45–105 µs, 0.6–0.75 ms at 202 nodes; a new level's list (21–30 KB) about 0.35–0.5 ms. Pan and
+  zoom never reach the renderer. The desktop's status bar shows the live realization cost
+  (`CANVAS µs · prims`).
+  The desktop's status bar shows it (`CANVAS µs · prims`).
+- The text viewer (`text@1`) is a renderer like any other on this protocol; the page draws text
+  (DOM-only), so it retains no list.
+
+## Scenes (the `acf` plugin's graph engine, `patchwork scene`)
+
+The graph engine (the `acf` plugin's `graph` module, behind the canvas) turns *ACF + profile +
+focus* into a scene, lays it out and draws it as a display list. Rules:
 
 - **Nodes** are blocks matching a node rule (`hidden` excluded). Top level: matching blocks that
   no `enter` link points at. With a focus: the focus's `enter` targets. A block may have several
@@ -118,7 +173,7 @@ and draws it. Rules:
 - **Arrowheads:** every edge ends in a filled arrowhead at its `to` end (for Stitches, the
   owner), as strong as its edge and a shade lighter than it (40% toward white) — as are the
   flowing arrowheads — so arrows read apart from the line they sit on; the GPU draws them as a primitive of their own (kind 3, anti-aliased).
-- **Direction flow** (`pw_render::view`): small, half-transparent arrowheads slide from an edge's
+- **Direction flow** (a canvas `flow` item): small, half-transparent arrowheads slide from an edge's
   `from` end to its `to` end (for Stitches, caller → owner) between the two nodes' rims — on the
   hovered or selected edge, and on the selected System's island boundary (in the edge's colour),
   so a selected System shows what flows in and out. When edges run both ways between the same two nodes (and link) there is
@@ -127,9 +182,11 @@ and draws it. Rules:
   level the block is drawn (owning parent first, unless a group there stands in for it).
 - A profile with no node rules (the fallback) shows every block, forward links as edges.
 - Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`: the
-  `pw_render::sim` force simulation run until it cools), so the same input always draws the
-  same picture, and agents can read it with `patchwork scene`.
-- **Live graph (knowledge graph):** the render window keeps the simulation running, a port of
+  `acf` plugin's `graph::sim` force simulation run until it cools), so the same input always
+  draws the same picture, and agents can read it with `patchwork scene` (the file opened headless
+  over the canvas protocol: what the view shows and its positions).
+- **Live graph (knowledge graph):** the renderer keeps the simulation running (the IDE ticks
+  it each frame only while it says it is live, and it answers with position frames), a port of
   d3-force with Neo4j Browser's settings (velocity decay 0.4, charge −400, centre 0.03, collide
   r+25, link r+r+90). Most of the cooling is precomputed so the first frame is readable; the
   rest animates and stops when cool. **Dragging a node** pins it to the pointer and reheats the
@@ -162,7 +219,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both are the `acf` plugin's (`acf/native` in the PatchWork-Plugins repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`); a scene with no loaded render plugin is laid out on the core's plain grid (`pw_render::grid_layout`). Done today: profile validation, admission, default choice,
-scene projection, layouts, wgpu drawing (`gpu`), hit-testing, and the Tauri child-window surface
-(ADR 0004). Third-party render plugins arrive later as native packages, sandboxed (WASM components),
+Both are the `acf` plugin's (`acf/native` in the PatchWork-Plugins repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
+realization, wgpu drawing in `gpu`, the overlay-mode surface, ADR 0004/0015) in PatchWork; scene
+projection, layouts, the simulation and drawing in the `acf` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

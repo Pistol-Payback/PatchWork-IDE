@@ -17,11 +17,17 @@ fn wait(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-/// Surface px of a node in the current scene.
+/// Surface px of a node the canvas shows.
 fn node_px(s: &Session, id: &str) -> Option<(i32, i32)> {
     let d = s.doc.as_ref()?;
-    let i = d.scene.nodes.iter().position(|n| n.id == id)?;
-    let p = s.camera()?.to_screen(d.positions[i]);
+    let i = d
+        .canvas
+        .info
+        .as_ref()?
+        .nodes
+        .iter()
+        .position(|n| n.id == id)?;
+    let p = s.camera()?.to_screen(*d.canvas.positions().get(i)?);
     Some((p[0] as i32, p[1] as i32))
 }
 
@@ -35,8 +41,9 @@ fn state(s: &Session) -> Value {
         "detailsTab": format!("{:?}", s.details_tab),
         "selection": d.map(|d| d.selection.clone()),
         "islands": s.island_plan.as_ref().map(|p| p.islands.iter().map(|i| json!({ "roots": i.roots, "inbound": i.inbound.len(), "outbound": i.outbound.len(), "internal": i.internal.len() })).collect::<Vec<_>>()),
-        "nodes": d.map_or(0, |d| d.scene.nodes.len()),
-        "edges": d.map_or(0, |d| d.scene.edges.len()),
+        "nodes": d.and_then(|d| d.canvas.info.as_ref()).map_or(0, |i| i.nodes.len()),
+        "edges": d.and_then(|d| d.canvas.info.as_ref()).map_or(0, |i| i.links.len()),
+        "canvas": d.map(|d| d.canvas.counts()),
         "problems": d.map_or(0, |d| d.problems.len()),
         "region": s.region,
         "error": s.last_error,
@@ -181,20 +188,19 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     let on_edge = {
         let s = session.lock().unwrap();
         s.doc.as_ref().zip(s.camera()).and_then(|(d, cam)| {
-            let at = |id: &str| d.scene.nodes.iter().position(|n| n.id == id);
-            d.scene
-                .edges
+            let info = d.canvas.info.as_ref()?;
+            let at = |id: &str| info.nodes.iter().position(|n| n.id == id);
+            info.links
                 .iter()
-                .enumerate()
-                .filter(|(_, e)| e.from == "grp.surfaces" || e.to == "grp.surfaces")
-                .find_map(|(k, e)| {
+                .filter(|l| l.from == "grp.surfaces" || l.to == "grp.surfaces")
+                .find_map(|l| {
                     let (a, b) = (
-                        cam.to_screen(d.positions[at(&e.from)?]),
-                        cam.to_screen(d.positions[at(&e.to)?]),
+                        cam.to_screen(d.canvas.positions()[at(&l.from)?]),
+                        cam.to_screen(d.canvas.positions()[at(&l.to)?]),
                     );
                     [0.5f32, 0.4, 0.6, 0.3, 0.7].iter().find_map(|t| {
                         let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                        (s.hit(p) == Some(pw_render::view::Hit::Edge(k)))
+                        (s.pick(p).as_deref() == Some(l.pick.as_str()))
                             .then_some((p[0] as i32, p[1] as i32))
                     })
                 })
@@ -233,9 +239,10 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
         let mut s = session.lock().unwrap();
         let mut p = s.enter("sys.patchwork");
         let worst = s.doc.as_ref().zip(s.run.as_ref()).and_then(|(d, r)| {
-            d.scene
-                .nodes
+            d.canvas
+                .info
                 .iter()
+                .flat_map(|i| &i.nodes)
                 .filter_map(|n| r.rollup_of(&n.id))
                 .filter(|x| x.errors + x.warnings > 0)
                 .max_by_key(|x| (x.errors, x.warnings))

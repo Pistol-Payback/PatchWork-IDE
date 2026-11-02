@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
 use pw_plugins::Loaded;
-use pw_render::scene::{self, Point, Scene, SceneInput};
-use pw_render::view::{self, Hit, Rect, ViewState};
+use pw_render::canvas::{self, Canvas, Rect};
 use pw_store::workspace::{Role, Workspace};
 use pw_ui::details::Tab;
 use pw_ui::files::FileEntry;
@@ -53,17 +52,9 @@ pub struct Doc {
     /// Outside neighbours exploded one level down on this level (not persisted; forgotten on
     /// changing level or profile).
     pub exploded: Vec<String>,
-    pub scene: Scene,
-    pub positions: Vec<Point>,
-    pub view: ViewState,
-    /// The live layout (d3-force with Neo4j's settings for the knowledge graph; a fixed layout
-    /// whose nodes can still be dragged otherwise). `positions` follows it every frame.
-    pub sim: Option<pw_render::sim::Simulation>,
-    /// What the camera is fitted to: the settled layout, not the moving one, so the view stays
-    /// still while nodes move (refitted by Fit and on changing level).
-    pub frame: Vec<Point>,
-    /// Nodes pinned by dragging, per graph level (focus) and block id.
-    pub pins: std::collections::HashMap<(Option<String>, String), Point>,
+    /// What the graph's renderer retains in the canvas (its display list, positions, camera,
+    /// and what it says it shows), applied from its updates (the canvas protocol, phase C2).
+    pub canvas: Canvas,
     /// The file as last read, to notice edits made elsewhere (hot reload).
     pub stamp: Stamp,
     /// Where Back returns to: the places (level and selection) this document was at before each
@@ -88,8 +79,9 @@ pub enum MenuTarget {
     /// A function row (an Endpoint), with its isolation policy key when it sits in a Stitch
     /// direction.
     Function { id: String, key: Option<String> },
-    /// A node or edge of the render window.
-    Hit(Hit),
+    /// What the canvas picked: a node id, or a connector's pick (`edge:<k>`, resolved through
+    /// what the view shows).
+    Pick(String),
     /// A file (an Explorer row): the views that can open it.
     File(PathBuf),
 }
@@ -308,12 +300,17 @@ pub struct Session {
     /// overlay mode (ADR 0015) draws the graph there, under the transparent page.
     pub region_at: [f32; 2],
     pub surface: (u32, u32),
-    pub hovered: Option<Hit>,
+    /// The canvas clock's start: animations and overlay times are seconds since.
+    pub clock: std::time::Instant,
+    /// The overlays the graph's renderer last got (pushed again only when they change).
+    overlays_sent: Option<canvas::Overlays>,
+    /// The selection the graph's renderer last got.
+    selection_pushed: Vec<String>,
     /// Isolation: how a multi-selection becomes islands, the plan for the current selection,
     /// and its render view (members, inbound, outbound).
     pub iso_mode: pw_isolate::Mode,
     pub island_plan: Option<pw_isolate::Plan>,
-    pub island_view: Option<pw_render::view::IslandView>,
+    pub island_view: Option<canvas::Island>,
     /// The open ACF's Systems mapped onto the primary roots' files (when it declares `paths`).
     pub membership: Option<pw_isolate::code::Membership>,
     /// The Rust language pack's facts for the open ACF's Work Space (exact call sites).
@@ -324,13 +321,9 @@ pub struct Session {
     /// for each boundary Stitch (stitch → pass / stub / block / fault), saved with the session.
     pub active_session: Option<String>,
     pub draft_policies: BTreeMap<String, String>,
-    /// Live activity: code changes the watcher attributed this session, oldest first; and per
-    /// node of the current scene, every block it contains (to light the node it lifts to).
+    /// Live activity: code changes the watcher attributed this session, oldest first (the
+    /// renderer lifts them onto what it draws).
     pub activity: Vec<ActivityEvent>,
-    pub node_reach: Vec<(String, HashSet<String>)>,
-    /// Per node of the current scene, a note on the data it holds that the Work Space cannot
-    /// place ("code missing", "3 missing"): the render window's missing marker.
-    pub missing_view: HashMap<String, String>,
     /// Blast radius of recent changes (pw-impact): when, the Systems and the Stitches reached;
     /// and the latest one's System names for the status bar.
     pub blast: Vec<Blast>,
@@ -349,7 +342,7 @@ pub struct Session {
     /// The latest run (loaded from `.patchwork/runs` at start) and its per-block status for
     /// the render window.
     pub run: Option<pw_run::Run>,
-    pub status_view: pw_render::view::StatusView,
+    pub status_view: BTreeMap<String, canvas::Status>,
     /// Suites the next run includes, and a run in progress with its log.
     pub run_suites: Vec<pw_run::Suite>,
     pub running: bool,
@@ -387,6 +380,8 @@ pub enum ViewSlot {
 
 /// Problems render plugins may report and the session keeps.
 const MAX_VIEW_PROBLEMS: usize = 100;
+/// Canvas updates applied per pull; a renderer sending more waits for the next frame.
+const MAX_CANVAS_UPDATES: usize = 64;
 
 /// The render plugin core's side of a render plugin's calls (ADR 0017 §3): reads answer from
 /// the session; actions are buffered and applied after the plugin returns.
@@ -397,7 +392,8 @@ struct ViewCore<'a> {
 
 #[derive(Default)]
 struct ViewCalls {
-    select: Vec<String>,
+    /// Ids to select, and whether additively (Ctrl+click); `""` clears the selection.
+    select: Vec<(String, bool)>,
     open: Vec<PathBuf>,
     status: Option<String>,
     problems: Vec<Diagnostic>,
@@ -405,7 +401,10 @@ struct ViewCalls {
 
 impl pw_render::RenderCore for ViewCore<'_> {
     fn select(&mut self, id: &str) {
-        self.calls.select.push(id.to_owned());
+        self.calls.select.push((id.to_owned(), false));
+    }
+    fn toggle_select(&mut self, id: &str) {
+        self.calls.select.push((id.to_owned(), true));
     }
     fn open(&mut self, path: &Path) {
         self.calls.open.push(path.to_path_buf());
@@ -416,11 +415,21 @@ impl pw_render::RenderCore for ViewCore<'_> {
     fn set_status(&mut self, text: &str) {
         self.calls.status = Some(text.to_owned());
     }
-    fn report(&mut self, problem: Diagnostic) {
-        self.calls.problems.push(problem);
+    fn report(&mut self, problem: pw_render::Problem) {
+        self.calls.problems.push(Diagnostic {
+            rule: "plugin.report",
+            subject: problem.subject,
+            message: format!("{}: {}", problem.rule, problem.message),
+        });
     }
     fn file_facts(&self, path: &Path) -> Option<pw_render::FileFacts> {
         self.s.file_facts(path)
+    }
+    fn view_context(&self) -> pw_render::ViewContext {
+        pw_render::ViewContext {
+            profile: self.s.doc.as_ref().map(|d| d.profile.clone()),
+            plugin_dirs: self.s.plugin_dirs.clone(),
+        }
     }
 }
 
@@ -529,13 +538,13 @@ impl Session {
             region: [0.0, 0.0, 1.0, 1.0],
             region_at: [0.0, 0.0],
             surface: (1, 1),
-            hovered: None,
+            clock: std::time::Instant::now(),
+            overlays_sent: None,
+            selection_pushed: vec![],
             iso_mode: pw_isolate::Mode::Together,
             active_session: None,
             draft_policies: BTreeMap::new(),
             activity: vec![],
-            node_reach: vec![],
-            missing_view: HashMap::new(),
             blast: vec![],
             blast_names: vec![],
             outgoing: vec![],
@@ -749,7 +758,7 @@ impl Session {
     /// of the open ACF get their totals here too, so runs stored before a group existed show
     /// on it (ADR 0011).
     pub fn set_run(&mut self, mut run: Option<pw_run::Run>) {
-        use pw_render::view::Status;
+        use canvas::Status;
         if let (Some(r), Some(d)) = (run.as_mut(), &self.doc) {
             r.rollup
                 .retain(|x| !pw_isolate::is_group(&d.acf, &self.loaded.registry, &x.system));
@@ -858,16 +867,6 @@ impl Session {
     }
 
     /// Scene nodes that contain a stale System (their halos are greyed).
-    pub fn stale_nodes(&self) -> HashSet<String> {
-        self.node_reach
-            .iter()
-            .filter(|(id, reach)| {
-                self.stale.contains(id) || self.stale.iter().any(|s| reach.contains(s))
-            })
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     /// Options for the next run: the selected Systems (all when none), the open ACF.
     pub fn run_options(&self) -> Option<pw_run::Options> {
         let root = self.roots.first()?;
@@ -1152,12 +1151,7 @@ impl Session {
             selection: vec![],
             expanded: HashSet::new(),
             exploded: vec![],
-            scene: empty_scene(),
-            positions: vec![],
-            view: ViewState::default(),
-            sim: None,
-            frame: vec![],
-            pins: Default::default(),
+            canvas: Canvas::default(),
             back: Vec::new(),
         };
         // Expand the roots so the tree is not a single collapsed line.
@@ -1171,7 +1165,7 @@ impl Session {
         self.graph_view = self
             .profile()
             .and_then(|p| self.host.render_plugin(&p.profile.plugin));
-        self.reproject();
+        self.overlays_sent = None;
         self.replan();
         self.last_error = None;
         self.notice = None;
@@ -1209,9 +1203,173 @@ impl Session {
         self.loaded.profiles.iter().find(|p| p.id == d.profile)
     }
 
-    /// Rebuild scene and layout for the current focus.
+    /// Send the graph's renderer the current place (level and expanded nodes); it projects, lays
+    /// out and draws, and says what it shows.
     pub fn reproject(&mut self) {
-        self.reproject_from(None);
+        let Some(d) = self.doc.as_ref() else { return };
+        let (focus, expanded) = (d.focus.clone(), d.exploded.clone());
+        self.push_view(
+            ViewSlot::Graph,
+            pw_render::Push::Place {
+                focus: focus.as_deref(),
+                expanded: &expanded,
+            },
+        );
+    }
+
+    /// Drain what the graph's renderer sent into the canvas (bounded), mirroring what it says it
+    /// shows; a refused update is reported in Warnings. `tick`: a frame went by while it is live.
+    pub fn pull_canvas(&mut self, tick: Option<f32>) {
+        let Some(view) = self.graph_view.as_mut() else {
+            return;
+        };
+        let Some(d) = self.doc.as_mut() else { return };
+        let mut tick = tick;
+        let mut refused = Vec::new();
+        for _ in 0..MAX_CANVAS_UPDATES {
+            let u = match view.canvas(tick.take()) {
+                Ok(Some(u)) => u,
+                Ok(None) => break,
+                Err(e) => {
+                    refused.push(("canvas.update", e));
+                    break;
+                }
+            };
+            if let Err(e) = d.canvas.apply(u) {
+                refused.push(("canvas.bounded", e));
+            }
+        }
+        if let Some(info) = &d.canvas.info {
+            d.focus.clone_from(&info.focus);
+            d.exploded.clone_from(&info.expanded);
+        }
+        let subject = view.id().to_owned();
+        for (rule, message) in refused {
+            self.view_problem(rule, &subject, message);
+        }
+    }
+
+    /// A problem a renderer caused: it appears in the Warnings dropdown under the view.
+    fn view_problem(&mut self, rule: &'static str, subject: &str, message: String) {
+        self.view_problems.push(Diagnostic {
+            rule,
+            subject: subject.to_owned(),
+            message,
+        });
+        let extra = self.view_problems.len().saturating_sub(MAX_VIEW_PROBLEMS);
+        self.view_problems.drain(..extra);
+    }
+
+    /// Whether the graph's renderer draws `id` here (`Some(container)`), and what it says
+    /// about it.
+    fn shown(&self, id: &str) -> Option<&canvas::ViewNode> {
+        self.doc
+            .as_ref()?
+            .canvas
+            .info
+            .as_ref()?
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+    }
+
+    /// The overlays for the graph's renderer: the IDE's data about blocks (run status, stale
+    /// evidence, blocked crossings, missing data, the island, live activity), in canvas time.
+    /// The renderer lifts them onto what it draws.
+    pub fn overlays(&self, now: std::time::Instant) -> canvas::Overlays {
+        let at = |t: std::time::Instant| t.saturating_duration_since(self.clock).as_secs_f32();
+        let mut o = canvas::Overlays {
+            now: at(now),
+            status: self.status_view.clone(),
+            stale: self.stale.iter().cloned().collect(),
+            blocked: self.blocked_keys().into_iter().collect(),
+            island: self.island_view.clone(),
+            ..Default::default()
+        };
+        o.blocked.sort();
+        if let Some(d) = &self.doc {
+            for p in d
+                .problems
+                .iter()
+                .filter(|p| MISSING_RULES.contains(&p.rule))
+            {
+                let note = match p.rule {
+                    "system.code-present" => "code missing",
+                    "block.type-registered" => "type unknown",
+                    "block.link-target-exists" => "link target missing",
+                    _ => "symbol missing",
+                };
+                o.missing
+                    .entry(p.subject.clone())
+                    .or_default()
+                    .push(note.to_owned());
+            }
+        }
+        // The blast radius ripples outward: a System at call distance d lights after d steps; a
+        // Stitch carries the wave during the step before its caller lights. Newest first.
+        const HEAT_SECONDS: f32 = 120.0;
+        const RIPPLE_STEP: f32 = 0.6;
+        for (when, systems, stitches) in self.blast.iter().rev() {
+            if now.saturating_duration_since(*when).as_secs_f32() > HEAT_SECONDS {
+                break;
+            }
+            let t = at(*when);
+            for (s, d) in systems {
+                let delay = *d as f32 * RIPPLE_STEP;
+                let e = o.activity.reach.entry(s.clone()).or_insert((t, delay));
+                if e.0 == t {
+                    e.1 = e.1.min(delay);
+                }
+            }
+            for (s, d) in stitches {
+                let delay = d.saturating_sub(1) as f32 * RIPPLE_STEP;
+                o.activity
+                    .reach_crossed
+                    .entry(s.clone())
+                    .or_insert((t, delay));
+            }
+        }
+        for e in self.activity.iter().rev() {
+            if now.saturating_duration_since(e.at).as_secs_f32() > HEAT_SECONDS {
+                break;
+            }
+            let touch = &e.touch;
+            if touch.block.is_empty() {
+                continue;
+            }
+            let pulse = if touch.kind == "boundary" {
+                canvas::Pulse::Boundary
+            } else {
+                canvas::Pulse::Change
+            };
+            let map = if touch.kind == "stitch" || touch.kind == "boundary" {
+                &mut o.activity.crossed
+            } else {
+                &mut o.activity.changed
+            };
+            map.entry(touch.block.clone()).or_insert((at(e.at), pulse));
+        }
+        o
+    }
+
+    /// Push the overlays to the graph's renderer when they changed (the render thread asks
+    /// every frame; building them is cheap, pushing only on change).
+    pub fn push_overlays(&mut self) {
+        if self.doc.is_none() || self.graph_view.is_none() {
+            return;
+        }
+        let mut o = self.overlays(std::time::Instant::now());
+        // The clock moves every frame; what matters is whether the data changed.
+        let now = o.now;
+        if let Some(sent) = &self.overlays_sent {
+            o.now = sent.now;
+            if *sent == o {
+                return;
+            }
+        }
+        o.now = now;
+        self.push_view(ViewSlot::Graph, pw_render::Push::Overlays(&o));
+        self.overlays_sent = Some(o);
     }
 
     /// Hot reload (`docs/contracts/ui-workspace.md`): when the open ACF changed on disk and has
@@ -1271,14 +1429,6 @@ impl Session {
             problems.extend(pw_isolate::code::diagnostics(m));
         }
         let Some(d) = self.doc.as_mut() else { return };
-        let before: std::collections::HashMap<String, Point> = d
-            .scene
-            .nodes
-            .iter()
-            .zip(&d.positions)
-            .map(|(n, p)| (n.id.clone(), *p))
-            .collect();
-        let focus = d.focus.clone();
         let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id);
         d.selection.retain(|id| exists(id));
         d.selected = d.selected.take().filter(|id| exists(id));
@@ -1286,7 +1436,6 @@ impl Session {
         d.expanded.retain(|id| exists(id));
         d.problems = problems;
         d.acf = acf;
-        let same_level = d.focus == focus;
         self.membership = membership;
         if self.active_session.as_deref().is_some_and(|s| {
             !self
@@ -1298,216 +1447,7 @@ impl Session {
         }
         let run = self.run.take();
         self.set_run(run);
-        self.reproject_from(same_level.then_some(before));
         self.replan();
-    }
-
-    /// Project the scene. `previous`: positions of the nodes on screen before an in-place
-    /// reload; nodes still shown start there (new ones near them) and the layout reheats
-    /// gently instead of starting over.
-    fn reproject_from(&mut self, previous: Option<std::collections::HashMap<String, Point>>) {
-        let Some(profile) = self.profile().cloned() else {
-            return;
-        };
-        let Some(d) = self.doc.as_mut() else { return };
-        let mut input = SceneInput {
-            acf: &d.acf,
-            registry: &self.loaded.registry,
-            profile_id: &profile.id,
-            profile: &profile.profile,
-            focus: d.focus.as_deref(),
-            exploded: &d.exploded,
-        };
-        let mut reset_focus = false;
-        let scene = scene::project(&input).unwrap_or_else(|_| {
-            // The focus no longer exists or is not enterable under this profile: go to the top.
-            reset_focus = true;
-            input.focus = None;
-            scene::project(&input).unwrap_or_else(|_| empty_scene())
-        });
-        if reset_focus {
-            d.focus = None;
-            d.exploded.clear();
-        }
-        let plugin = self.host.render_plugin(&profile.profile.plugin);
-        let pins: Vec<(usize, Point)> = scene
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, n)| {
-                d.pins
-                    .get(&(d.focus.clone(), n.id.clone()))
-                    .map(|p| (i, *p))
-            })
-            .collect();
-        let previous = previous.filter(|p| scene.nodes.iter().any(|n| p.contains_key(&n.id)));
-        let (sim, frame) = match plugin.as_ref().and_then(|p| p.live()) {
-            // A reload: keep what was on screen, place new nodes around it, reheat like d3's
-            // `alpha(0.3).restart()` on data change.
-            Some(params) if previous.is_some() => {
-                let previous = previous.unwrap_or_default();
-                let kept: Vec<Point> = scene
-                    .nodes
-                    .iter()
-                    .filter_map(|n| previous.get(&n.id).copied())
-                    .collect();
-                let c = Point {
-                    x: kept.iter().map(|p| p.x).sum::<f32>() / kept.len() as f32,
-                    y: kept.iter().map(|p| p.y).sum::<f32>() / kept.len() as f32,
-                };
-                let start = scene
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        previous.get(&n.id).copied().unwrap_or_else(|| {
-                            let a = i as f32 * 2.399_963; // golden angle: no two new nodes coincide
-                            Point {
-                                x: c.x + params.link_distance * a.cos(),
-                                y: c.y + params.link_distance * a.sin(),
-                            }
-                        })
-                    })
-                    .collect();
-                let mut sim = pw_render::sim::Simulation::new(&scene, Some(start), &pins, params);
-                sim.alpha = 0.3;
-                let mut settled = sim.clone();
-                settled.precompute(params.alpha_min, 400);
-                (sim, settled.pos)
-            }
-            // Neo4j: precompute most of the cooling so the first frame is readable, animate the
-            // rest; the camera fits the fully settled layout.
-            Some(params) => {
-                let mut sim = pw_render::sim::Simulation::new(&scene, None, &pins, params);
-                let mut settled = sim.clone();
-                settled.precompute(params.alpha_min, 400);
-                sim.precompute(0.25, 400);
-                (sim, settled.pos)
-            }
-            None => {
-                let fixed = pw_render::sim::Params {
-                    forces: false,
-                    ..Default::default()
-                };
-                // Its render plugin lays it out; without one, the core's plain grid.
-                let layout = plugin
-                    .as_ref()
-                    .map_or_else(|| pw_render::grid_layout(&scene), |p| p.layout(&scene));
-                let sim =
-                    pw_render::sim::Simulation::new(&scene, Some(layout.clone()), &pins, fixed);
-                let frame = sim.pos.clone();
-                (sim, frame)
-            }
-        };
-        d.positions = sim.pos.clone();
-        d.frame = frame;
-        d.sim = Some(sim);
-        d.scene = scene;
-        self.refresh_reach();
-    }
-
-    /// Per node of the current scene, every block it contains (live activity lifts a touched
-    /// System onto the nodes that contain it).
-    fn refresh_reach(&mut self) {
-        let Some(d) = self.doc.as_ref() else { return };
-        self.node_reach = d
-            .scene
-            .nodes
-            .iter()
-            .map(|n| {
-                let reach = pw_isolate::island(&d.acf, &self.loaded.registry, &[n.id.as_str()]);
-                (n.id.clone(), reach.into_iter().collect())
-            })
-            .collect();
-        self.refresh_missing();
-    }
-
-    /// The missing marker per node: every problem of the open ACF that says its data is not in
-    /// the Work Space (`MISSING_RULES`), counted on each node that contains its block.
-    fn refresh_missing(&mut self) {
-        let Some(d) = self.doc.as_ref() else {
-            self.missing_view.clear();
-            return;
-        };
-        let missing: Vec<&Diagnostic> = d
-            .problems
-            .iter()
-            .filter(|p| MISSING_RULES.contains(&p.rule))
-            .collect();
-        self.missing_view = self
-            .node_reach
-            .iter()
-            .filter_map(|(node, reach)| {
-                let here: Vec<&&Diagnostic> = missing
-                    .iter()
-                    .filter(|p| p.subject == *node || reach.contains(&p.subject))
-                    .collect();
-                let note = match here.as_slice() {
-                    [] => return None,
-                    [one] => match one.rule {
-                        "system.code-present" => "code missing".to_owned(),
-                        "block.type-registered" => "type unknown".to_owned(),
-                        "block.link-target-exists" => "link target missing".to_owned(),
-                        _ => "symbol missing".to_owned(),
-                    },
-                    many => format!("{} missing", many.len()),
-                };
-                Some((node.clone(), note))
-            })
-            .collect();
-    }
-
-    /// Live activity at the current level for the render window: each touched System lights
-    /// the nodes that contain it, each touched Stitch the edges that carry it; newest wins.
-    pub fn activity_view(&self, now: std::time::Instant) -> pw_render::view::ActivityView {
-        use pw_render::view::{ActivityView, Pulse, HEAT_SECONDS, RIPPLE_STEP};
-        let mut v = ActivityView::default();
-        // The blast radius ripples outward: a System at call distance d lights after d steps; a
-        // Stitch carries the wave during the step before its caller lights.
-        for (at, systems, stitches) in self.blast.iter().rev() {
-            let age = now.saturating_duration_since(*at).as_secs_f32();
-            if age > HEAT_SECONDS {
-                break;
-            }
-            for (s, d) in systems {
-                let delay = *d as f32 * RIPPLE_STEP;
-                for (id, reach) in &self.node_reach {
-                    if id == s || reach.contains(s) {
-                        let e = v.reach_nodes.entry(id.clone()).or_insert((age, delay));
-                        e.1 = e.1.min(delay);
-                    }
-                }
-            }
-            for (s, d) in stitches {
-                let delay = d.saturating_sub(1) as f32 * RIPPLE_STEP;
-                v.reach_blocks.entry(s.clone()).or_insert((age, delay));
-            }
-        }
-        for e in self.activity.iter().rev() {
-            let age = now.saturating_duration_since(e.at).as_secs_f32();
-            if age > HEAT_SECONDS {
-                break;
-            }
-            let t = &e.touch;
-            if t.block.is_empty() {
-                continue;
-            }
-            let pulse = if t.kind == "boundary" {
-                Pulse::Boundary
-            } else {
-                Pulse::Change
-            };
-            if t.kind == "stitch" || t.kind == "boundary" {
-                v.blocks.entry(t.block.clone()).or_insert((age, pulse));
-            } else {
-                for (id, reach) in &self.node_reach {
-                    if id == &t.block || reach.contains(&t.block) {
-                        v.nodes.entry(id.clone()).or_insert((age, pulse));
-                    }
-                }
-            }
-        }
-        v
     }
 
     /// Adopt what the watcher computed after code changed: the new facts and code mapping
@@ -1550,7 +1490,6 @@ impl Session {
         if membership.is_some() {
             self.membership = membership;
         }
-        self.refresh_missing();
         self.refresh_stale();
         self.replan();
         self.record_activity(touches);
@@ -1610,60 +1549,6 @@ impl Session {
         self.activity.drain(..extra);
     }
 
-    /// Advance the live layout one frame. Returns whether anything moved.
-    pub fn step_layout(&mut self) -> bool {
-        let Some(d) = self.doc.as_mut() else {
-            return false;
-        };
-        let Some(sim) = d.sim.as_mut() else {
-            return false;
-        };
-        if !sim.running() {
-            return false;
-        }
-        // Neo4j ticks several times per frame; two keeps the motion visible but brisk.
-        sim.tick();
-        sim.tick();
-        d.positions.clone_from(&sim.pos);
-        true
-    }
-
-    /// Drag node `i` of the scene to surface point `px`, pinned to the pointer; `start` (the
-    /// first move of a drag) reheats the graph so its neighbours follow.
-    pub fn drag_node(&mut self, i: usize, px: [f32; 2], start: bool) {
-        let Some(cam) = self.camera() else { return };
-        let Some(d) = self.doc.as_mut() else { return };
-        let Some(sim) = d.sim.as_mut() else { return };
-        let p = cam.to_world(px);
-        if start {
-            sim.drag_start(i);
-        }
-        sim.drag_to(i, p);
-        if i < d.positions.len() {
-            d.positions[i] = p;
-        }
-    }
-
-    /// Drop the dragged node `i`: it stays pinned (also when returning to this level).
-    pub fn drop_node(&mut self, i: usize) {
-        let Some(d) = self.doc.as_mut() else { return };
-        let Some(sim) = d.sim.as_mut() else { return };
-        sim.drag_end();
-        if let (Some(n), Some(p)) = (d.scene.nodes.get(i), sim.pos.get(i)) {
-            d.pins.insert((d.focus.clone(), n.id.clone()), *p);
-        }
-    }
-
-    /// Release the pins at this level and let the graph lay itself out again (key R).
-    pub fn relayout(&mut self) {
-        let Some(d) = self.doc.as_mut() else { return };
-        let focus = d.focus.clone();
-        d.pins.retain(|(f, _), _| *f != focus);
-        if let Some(sim) = d.sim.as_mut() {
-            sim.unpin_all();
-        }
-    }
-
     // ---- actions -------------------------------------------------------------------------
 
     #[cfg(test)]
@@ -1691,9 +1576,6 @@ impl Session {
                 return self.push_selection(p);
             }
         }
-        let Some(profile) = self.profile().cloned() else {
-            return Patch::new();
-        };
         let reg = &self.loaded.registry;
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
@@ -1713,23 +1595,17 @@ impl Session {
         } else {
             d.selection = vec![id.to_owned()];
         }
-        let visible = d.scene.nodes.iter().any(|n| n.id == id);
-        let is_node = profile.profile.nodes.iter().any(|r| {
-            d.acf
-                .blocks
-                .iter()
-                .any(|b| b.id == id && reg.is_a(&b.ty, &r.ty))
-        });
-        if is_node && !visible {
-            // Navigate the graph to the level where this block is a node.
-            d.focus = scene::enter_parent(&d.acf, reg, &profile.profile, id);
-            d.exploded.clear();
-            d.view = ViewState::default();
-        }
         for k in pw_ui::tree::reveal(&d.acf, reg, id) {
             d.expanded.insert(k);
         }
-        self.reproject();
+        // The graph goes to the level where this block is a node, if it is one not drawn here.
+        self.push_view(
+            ViewSlot::Graph,
+            pw_render::Push::Command {
+                name: "reveal",
+                id: Some(id),
+            },
+        );
         self.replan();
         let p = self.patch_selection();
         self.push_selection(p)
@@ -1751,11 +1627,15 @@ impl Session {
             _ => vec![],
         };
         self.island_view = self.island_plan.as_ref().map(|p| {
-            let mut v = pw_render::view::IslandView::default();
+            let mut v = canvas::Island::default();
             for i in &p.islands {
                 v.members.extend(i.members.iter().cloned());
                 v.inbound.extend(i.inbound.iter().map(|c| c.key()));
                 v.outbound.extend(i.outbound.iter().map(|c| c.key()));
+            }
+            for set in [&mut v.members, &mut v.inbound, &mut v.outbound] {
+                set.sort();
+                set.dedup();
             }
             v
         });
@@ -1956,10 +1836,7 @@ impl Session {
                 }
             };
         }
-        let enterable = self
-            .doc
-            .as_ref()
-            .is_some_and(|d| d.scene.nodes.iter().any(|n| n.id == id && n.enterable));
+        let enterable = self.shown(id).is_some_and(|n| n.container);
         if !enterable {
             return Patch::new();
         }
@@ -1975,7 +1852,6 @@ impl Session {
         };
         d.focus = id;
         d.exploded.clear();
-        d.view = ViewState::default();
         self.reproject();
         self.patch_selection()
     }
@@ -1983,12 +1859,12 @@ impl Session {
     /// Show what node `id` contains (its sub-Systems, a group's Systems) in its place, one level
     /// down — an outside neighbour or a node of this level — until the level changes.
     pub fn explode(&mut self, id: &str) -> Patch {
+        if !self.shown(id).is_some_and(|n| n.container) {
+            return Patch::new();
+        }
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
-        if !d.scene.nodes.iter().any(|n| n.id == id && n.enterable) {
-            return Patch::new();
-        }
         d.exploded.push(id.to_owned());
         self.reproject();
         self.patch_selection()
@@ -1997,50 +1873,36 @@ impl Session {
     /// Fold an exploded node back into `id`, the node it was drawn in place of (and anything
     /// exploded inside it).
     pub fn collapse(&mut self, id: &str) -> Patch {
-        let Some(profile) = self.profile().cloned() else {
-            return Patch::new();
-        };
-        let reg = &self.loaded.registry;
-        let Some(d) = self.doc.as_mut() else {
-            return Patch::new();
-        };
-        let exploded = d.exploded.clone();
-        let within = |x: &str| {
-            let mut cur = Some(x.to_owned());
-            for _ in 0..d.acf.blocks.len() {
-                match cur {
-                    Some(c) if c == id => return true,
-                    Some(c) => {
-                        cur = scene::exploded_parent(&d.acf, reg, &profile.profile, &exploded, &c)
-                            .filter(|p| p != &c)
-                            .or_else(|| scene::owner_of(&d.acf, reg, &profile.profile, &c))
-                    }
-                    None => return false,
-                }
-            }
-            false
-        };
-        let keep: Vec<String> = d.exploded.iter().filter(|x| !within(x)).cloned().collect();
-        d.exploded = keep;
-        if d.selected.as_deref().is_some_and(|s| s != id && within(s)) {
+        self.push_view(
+            ViewSlot::Graph,
+            pw_render::Push::Command {
+                name: "collapse",
+                id: Some(id),
+            },
+        );
+        // A selection folded away moves to what it folded into.
+        let gone = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.selected.clone())
+            .is_some_and(|s| s != id && self.shown(&s).is_none());
+        if let (true, Some(d)) = (gone, self.doc.as_mut()) {
             d.selected = Some(id.to_owned());
             d.selection = vec![id.to_owned()];
         }
-        self.reproject();
         self.patch_selection()
     }
 
     /// Block Details for a selected outside neighbour: explode it one level down, or fold it
     /// back into the abstraction it was exploded from.
     fn context_html(&self, id: &str) -> String {
-        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+        let Some(d) = self.doc.as_ref() else {
             return String::new();
         };
-        let Some(n) = d.scene.nodes.iter().find(|n| n.id == id && n.outside) else {
+        let Some(n) = self.shown(id).filter(|n| n.context) else {
             return String::new();
         };
-        let owner = scene::owner_of(&d.acf, &self.loaded.registry, &profile.profile, id)
-            .filter(|o| d.exploded.contains(o));
+        let owner = n.parent.clone().filter(|o| d.exploded.contains(o));
         let name = |i: &str| {
             d.acf
                 .blocks
@@ -2050,7 +1912,7 @@ impl Session {
                 .to_owned()
         };
         let mut rows = String::new();
-        if n.enterable {
+        if n.container {
             rows.push_str(&format!(
                 r#"<button class="btn" {}>Expand one level</button>"#,
                 pw_ui::cmd("scene_explode", serde_json::json!({ "id": id }))
@@ -2127,7 +1989,6 @@ impl Session {
         if focus != d.focus {
             d.focus = focus;
             d.exploded.clear();
-            d.view = ViewState::default();
         }
         d.selection = place.selection.into_iter().filter(exists).collect();
         d.selected = place
@@ -2182,14 +2043,29 @@ impl Session {
             ViewSlot::Graph => self.graph_view = view,
             ViewSlot::Text => self.text_view = view,
         }
-        (taken, self.apply_view_calls(calls))
+        let p = self.apply_view_calls(calls);
+        if slot == ViewSlot::Graph {
+            self.pull_canvas(None);
+            // A selection the view's calls changed reaches it once they are applied.
+            let ids = self.doc.as_ref().map(|d| d.selection.clone());
+            if ids.as_ref().is_some_and(|i| *i != self.selection_pushed) {
+                let ids = ids.unwrap_or_default();
+                self.selection_pushed.clone_from(&ids);
+                self.push_view(ViewSlot::Graph, pw_render::Push::Selection { ids: &ids });
+            }
+        }
+        (taken, p)
     }
 
     fn apply_view_calls(&mut self, c: ViewCalls) -> Patch {
         self.pushing = true;
         let mut p = Patch::new();
-        for id in c.select {
-            p.extend(self.select_with(&id, false));
+        for (id, additive) in c.select {
+            if id.is_empty() {
+                p.extend(self.click_with(None, false));
+            } else {
+                p.extend(self.select_with(&id, additive));
+            }
         }
         for path in c.open {
             p.extend(self.open_path(&path));
@@ -2216,6 +2092,7 @@ impl Session {
             .as_ref()
             .map(|d| d.selection.clone())
             .unwrap_or_default();
+        self.selection_pushed.clone_from(&ids);
         p.extend(
             self.push_view(ViewSlot::Graph, pw_render::Push::Selection { ids: &ids })
                 .1,
@@ -2514,7 +2391,12 @@ impl Session {
         let Some(d) = self.doc.as_ref() else {
             return Patch::new();
         };
-        let crumbs = &d.scene.breadcrumb;
+        let crumbs = d
+            .canvas
+            .info
+            .as_ref()
+            .map(|i| i.breadcrumb.as_slice())
+            .unwrap_or_default();
         let parent = if crumbs.len() >= 2 {
             Some(crumbs[crumbs.len() - 2].clone())
         } else {
@@ -2528,8 +2410,7 @@ impl Session {
 
     pub fn fit(&mut self) {
         if let Some(d) = self.doc.as_mut() {
-            d.view = ViewState::default();
-            d.frame.clone_from(&d.positions);
+            d.canvas.fit();
         }
     }
 
@@ -2839,11 +2720,11 @@ impl Session {
                     items.push(block_item(key, &format!("calls to {}", pw_ui::label(e))));
                 }
             }
-            MenuTarget::Hit(Hit::Edge(k)) => {
-                let Some(edge) = d.scene.edges.get(*k) else {
+            MenuTarget::Pick(pick) if self.link(pick).is_some() => {
+                let Some(edge) = self.link(pick) else {
                     return String::new();
                 };
-                if let [stitch] = edge.blocks.as_slice() {
+                if let [stitch] = edge.ids.as_slice() {
                     items.push(MenuItem::new(
                         format!("Select {}", name(stitch)),
                         Icon::Link,
@@ -2882,36 +2763,30 @@ impl Session {
             }
             // Handled above, before an ACF is needed.
             MenuTarget::File(_) => {}
-            MenuTarget::Hit(Hit::Node(i)) => {
-                let Some(n) = d.scene.nodes.get(*i) else {
+            MenuTarget::Pick(pick) => {
+                let Some(n) = self.shown(pick) else {
                     return String::new();
                 };
-                let profile = self.profile();
                 items.push(MenuItem::new(
                     format!("Select {}", n.label),
                     Icon::Link,
                     cmd("select_block", json!({ "id": n.id })),
                 ));
-                if n.enterable && !n.outside {
+                if n.container && !n.context {
                     items.push(MenuItem::new(
                         "Enter",
                         Icon::Graph,
                         cmd("set_focus", json!({ "id": n.id })),
                     ));
                 }
-                if n.enterable {
+                if n.container {
                     items.push(MenuItem::new(
                         "Explode",
                         Icon::Explode,
                         cmd("scene_explode", json!({ "id": n.id })),
                     ));
                 }
-                let parent = profile.and_then(|p| {
-                    scene::exploded_parent(acf, reg, &p.profile, &d.exploded, &n.id).or_else(|| {
-                        scene::owner_of(acf, reg, &p.profile, &n.id)
-                            .filter(|o| d.exploded.contains(o))
-                    })
-                });
+                let parent = n.parent.clone().filter(|o| d.exploded.contains(o));
                 if let Some(o) = parent {
                     items.push(MenuItem::new(
                         format!("Collapse to {}", name(&o)),
@@ -3453,7 +3328,8 @@ impl Session {
         let Some(id) = d.selected.as_deref() else {
             return p;
         };
-        let related = scene::related(&d.acf, &self.loaded.registry, &profile.profile, id);
+        let related =
+            pw_plugins::render::related(&d.acf, &self.loaded.registry, &profile.profile, id);
         let (bodies, row_actions, titles) = self.inline_bodies(&d.acf, id);
         let rows = self.function_rows(&d.acf);
         let links = pw_ui::details::LinkState {
@@ -3489,12 +3365,12 @@ impl Session {
             d.profile = id.to_owned();
             d.focus = None;
             d.exploded.clear();
-            d.view = ViewState::default();
+            d.canvas.clear();
         }
         self.graph_view = self
             .profile()
             .and_then(|p| self.host.render_plugin(&p.profile.plugin));
-        self.reproject();
+        self.overlays_sent = None;
         let path = self.doc.as_ref().map(|d| d.path.clone());
         let mut p = match path {
             Some(path) => {
@@ -3704,7 +3580,6 @@ impl Session {
                     self.island_view = None;
                     self.island_code.clear();
                     self.membership = None;
-                    self.node_reach.clear();
                 }
             } else if let Some(i) = self.code_tabs.iter().position(|c| c.path == t.path) {
                 self.code_tabs.remove(i);
@@ -3981,25 +3856,38 @@ impl Session {
     }
 
     /// Render-window click (already hit-tested).
-    pub fn click(&mut self, hit: Option<Hit>) -> Patch {
-        self.click_with(hit, false)
+    pub fn click(&mut self, picked: Option<&str>) -> Patch {
+        self.click_with(picked, false)
     }
 
-    /// Render-window click; `additive` is Ctrl-click (toggle in the multi-selection).
-    pub fn click_with(&mut self, hit: Option<Hit>, additive: bool) -> Patch {
-        let Some(d) = self.doc.as_mut() else {
+    /// What a connector pick (`edge:<k>`) stands for, as the view says.
+    fn link(&self, pick: &str) -> Option<&canvas::ViewLink> {
+        self.doc
+            .as_ref()?
+            .canvas
+            .info
+            .as_ref()?
+            .links
+            .iter()
+            .find(|l| l.pick == pick)
+    }
+
+    /// Canvas click on what was picked; `additive` is Ctrl-click (toggle in the
+    /// multi-selection). A node selects its block, a connector its first block, nothing clears.
+    pub fn click_with(&mut self, picked: Option<&str>, additive: bool) -> Patch {
+        if self.doc.is_none() {
             return Patch::new();
-        };
-        match hit {
-            Some(Hit::Node(i)) => {
-                let id = d.scene.nodes[i].id.clone();
-                self.select_with(&id, additive)
-            }
-            Some(Hit::Edge(k)) => match d.scene.edges[k].blocks.first().cloned() {
-                Some(id) => self.select_with(&id, additive),
-                None => Patch::new(),
+        }
+        let id = match picked {
+            Some(p) => match self.link(p) {
+                Some(l) => l.ids.first().cloned(),
+                None => Some(p.to_owned()),
             },
-            None if additive => Patch::new(),
+            None => None,
+        };
+        match id {
+            Some(id) => self.select_with(&id, additive),
+            None if picked.is_some() || additive => Patch::new(),
             None => {
                 self.remember();
                 let Some(d) = self.doc.as_mut() else {
@@ -4007,7 +3895,6 @@ impl Session {
                 };
                 d.selected = None;
                 d.selection.clear();
-                self.reproject();
                 self.replan();
                 let p = self.patch_selection();
                 self.push_selection(p)
@@ -4015,27 +3902,27 @@ impl Session {
         }
     }
 
-    pub fn double_click(&mut self, hit: Option<Hit>) -> Patch {
-        match (hit, self.doc.as_ref()) {
-            (Some(Hit::Node(i)), Some(d)) => {
-                let id = d.scene.nodes[i].id.clone();
+    pub fn double_click(&mut self, picked: Option<&str>) -> Patch {
+        match picked {
+            Some(id) if self.shown(id).is_some() => {
+                let id = id.to_owned();
                 self.enter(&id)
             }
             _ => Patch::new(),
         }
     }
 
-    // ---- render-window geometry --------------------------------------------------------------
+    // ---- canvas geometry -----------------------------------------------------------------
 
-    pub fn camera(&self) -> Option<view::Camera> {
-        let d = self.doc.as_ref()?;
-        Some(view::camera(self.region, &d.frame, d.view))
+    pub fn camera(&self) -> Option<canvas::Camera> {
+        Some(self.doc.as_ref()?.canvas.camera(self.region))
     }
 
-    pub fn hit(&self, px: [f32; 2]) -> Option<Hit> {
+    /// What the canvas picks at lane pixel `px`.
+    pub fn pick(&self, px: [f32; 2]) -> Option<String> {
         let d = self.doc.as_ref()?;
-        let cam = self.camera()?;
-        view::hit_test(&d.scene, &d.positions, cam, px)
+        let t = self.clock.elapsed().as_secs_f32();
+        d.canvas.pick(self.region, px, t).map(str::to_owned)
     }
 
     // ---- fragments ------------------------------------------------------------------------
@@ -4309,7 +4196,7 @@ impl Session {
                     .as_deref()
                     .zip(self.profile())
                     .and_then(|(id, p)| {
-                        scene::related(&d.acf, &self.loaded.registry, &p.profile, id)
+                        pw_plugins::render::related(&d.acf, &self.loaded.registry, &p.profile, id)
                     });
                 let here = d.selected.as_deref().and_then(|id| {
                     let ids = pw_isolate::island(&d.acf, &self.loaded.registry, &[id]);
@@ -4426,7 +4313,8 @@ impl Session {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
             d.map(|d| &d.acf),
-            d.map(|d| &d.scene),
+            d.and_then(|d| d.canvas.info.as_ref()),
+            d.map_or("", |d| d.profile.as_str()),
             d.and_then(|d| d.selected.as_deref()),
         );
         if let Some(p) = &self.island_plan {
@@ -4606,29 +4494,146 @@ impl Session {
     }
 }
 
-fn empty_scene() -> Scene {
-    Scene {
-        profile: String::new(),
-        plugin: String::new(),
-        focus: None,
-        breadcrumb: vec![],
-        outside_cut: 0,
-        nodes: vec![],
-        edges: vec![],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A stand-in for a render plugin the Work Space's profiles name. PatchWork never links a
-    /// plugin's code (the plugins test themselves in their own repository); its tests register
-    /// stand-ins under the same ids so the session can be exercised on PatchWork's own ACF:
-    /// a live force layout (the render core's simulation) or the core's plain grid.
+    /// plugin's code (the plugins test themselves in their own repository: the `acf` plugin's
+    /// graph engine projects, lays out and draws); its tests register stand-ins under the same
+    /// ids that speak the canvas protocol with the least projection the session needs: a
+    /// level's nodes are the blocks of the profile's node rules under the focus's `enter` link
+    /// (the top: those no `enter` link reaches), on a grid, one picking disc each, no edges.
     struct StandIn {
         id: &'static str,
-        live: bool,
+        acf: Option<ConceptFile>,
+        profile: Option<pw_plugins::render::RenderProfile>,
+        registry: Option<pw_core::registry::Registry>,
+        focus: Option<String>,
+        expanded: Vec<String>,
+        pending: Option<canvas::Update>,
+    }
+
+    impl StandIn {
+        fn new(id: &'static str) -> StandIn {
+            StandIn {
+                id,
+                acf: None,
+                profile: None,
+                registry: None,
+                focus: None,
+                expanded: vec![],
+                pending: None,
+            }
+        }
+
+        /// The `enter` targets of `id` under the profile, if it is a node.
+        fn enter(&self, id: &str) -> Option<Vec<String>> {
+            let (acf, profile, reg) = (
+                self.acf.as_ref()?,
+                self.profile.as_ref()?,
+                self.registry.as_ref()?,
+            );
+            let b = acf.blocks.iter().find(|b| b.id == id)?;
+            let rule = profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty))?;
+            Some(
+                rule.enter
+                    .as_ref()
+                    .and_then(|l| b.links.get(l))
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        }
+
+        fn level(&self) -> Vec<String> {
+            let Some(acf) = &self.acf else { return vec![] };
+            match &self.focus {
+                Some(f) => self.enter(f).unwrap_or_default(),
+                None => {
+                    let reached: HashSet<String> = acf
+                        .blocks
+                        .iter()
+                        .flat_map(|b| self.enter(&b.id).unwrap_or_default())
+                        .collect();
+                    acf.blocks
+                        .iter()
+                        .filter(|b| self.enter(&b.id).is_some() && !reached.contains(&b.id))
+                        .map(|b| b.id.clone())
+                        .collect()
+                }
+            }
+        }
+
+        fn draw(&mut self) {
+            let Some(acf) = &self.acf else { return };
+            let ids = self.level();
+            let label = |id: &str| {
+                acf.blocks
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map_or(id, pw_ui::label)
+                    .to_owned()
+            };
+            let nodes: Vec<canvas::ViewNode> = ids
+                .iter()
+                .map(|id| canvas::ViewNode {
+                    id: id.clone(),
+                    label: label(id),
+                    container: self.enter(id).is_some_and(|t| !t.is_empty()),
+                    context: false,
+                    parent: None,
+                })
+                .collect();
+            let groups = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| canvas::Group {
+                    id: id.clone(),
+                    z: 0,
+                    items: vec![canvas::Item::from(canvas::Shape::Disc {
+                        at: i as u32,
+                        r: canvas::Len::px(20.0),
+                        color: [1.0; 4],
+                    })
+                    .pick(id.clone())],
+                })
+                .collect();
+            let mut breadcrumb = vec![];
+            let mut cur = self.focus.clone();
+            while let Some(c) = cur.take() {
+                if breadcrumb.len() > acf.blocks.len() {
+                    break;
+                }
+                breadcrumb.insert(0, c.clone());
+                cur = acf
+                    .blocks
+                    .iter()
+                    .find(|b| self.enter(&b.id).is_some_and(|t| t.contains(&c)))
+                    .map(|b| b.id.clone());
+            }
+            self.pending = Some(canvas::Update {
+                list: Some(canvas::List {
+                    anchors: vec![canvas::Radius::default(); ids.len()],
+                    groups,
+                }),
+                positions: Some(
+                    (0..ids.len())
+                        .map(|i| [(i % 8) as f32 * 120.0, (i / 8) as f32 * 120.0])
+                        .collect(),
+                ),
+                fit: true,
+                live: Some(false),
+                view: Some(canvas::ViewInfo {
+                    focus: self.focus.clone(),
+                    expanded: self.expanded.clone(),
+                    breadcrumb,
+                    nodes,
+                    links: vec![],
+                    cut: 0,
+                }),
+                ..Default::default()
+            });
+        }
     }
 
     impl pw_render::RenderPlugin for StandIn {
@@ -4636,18 +4641,69 @@ mod tests {
             self.id
         }
 
-        fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
-            if !self.live {
-                return pw_render::grid_layout(scene);
+        fn push(&mut self, push: &pw_render::Push, core: &mut dyn pw_render::RenderCore) -> bool {
+            match push {
+                pw_render::Push::Open { path } | pw_render::Push::Changed { path } => {
+                    let ctx = core.view_context();
+                    let loaded = pw_plugins::load(&ctx.plugin_dirs);
+                    let Ok(acf) = std::fs::read(path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|b| pw_core::encoding::read_acf(&b).map_err(|e| e.to_string()))
+                    else {
+                        return false;
+                    };
+                    self.profile = loaded
+                        .profiles
+                        .iter()
+                        .find(|p| Some(&p.id) == ctx.profile.as_ref())
+                        .map(|p| p.profile.clone());
+                    self.registry = Some(loaded.registry);
+                    if matches!(push, pw_render::Push::Open { .. }) {
+                        self.focus = None;
+                        self.expanded.clear();
+                    }
+                    self.acf = Some(acf);
+                    self.draw();
+                }
+                pw_render::Push::Place { focus, expanded } => {
+                    // A focus that is not a level of this profile is the top.
+                    self.focus = focus
+                        .map(str::to_owned)
+                        .filter(|f| self.enter(f).is_some_and(|t| !t.is_empty()));
+                    self.expanded = expanded.to_vec();
+                    self.draw();
+                }
+                pw_render::Push::Command {
+                    name: "reveal",
+                    id: Some(id),
+                } => {
+                    let is_node = self.enter(id).is_some();
+                    if is_node && !self.level().iter().any(|x| x == id) {
+                        self.focus = self.acf.as_ref().and_then(|acf| {
+                            acf.blocks
+                                .iter()
+                                .find(|b| {
+                                    self.enter(&b.id).is_some_and(|t| t.iter().any(|t| t == id))
+                                })
+                                .map(|b| b.id.clone())
+                        });
+                        self.draw();
+                    }
+                }
+                pw_render::Push::Command {
+                    name: "collapse",
+                    id: Some(id),
+                } => {
+                    self.expanded.retain(|x| x != id);
+                    self.draw();
+                }
+                _ => {}
             }
-            let p = pw_render::sim::Params::default();
-            let mut s = pw_render::sim::Simulation::new(scene, None, &[], p);
-            s.precompute(p.alpha_min, 400);
-            s.pos
+            false
         }
 
-        fn live(&self) -> Option<pw_render::sim::Params> {
-            self.live.then(pw_render::sim::Params::default)
+        fn canvas(&mut self, _tick: Option<f32>) -> Result<Option<canvas::Update>, String> {
+            Ok(self.pending.take())
         }
     }
 
@@ -4663,9 +4719,9 @@ mod tests {
         }
 
         fn load(&self, r: &mut pw_host::Registrar) -> Result<(), String> {
-            for (id, label, priority, live) in [
-                ("knowledge-graph@1", "Knowledge graph", 10, true),
-                ("block-graph@1", "Block graph", 0, false),
+            for (id, label, priority) in [
+                ("knowledge-graph@1", "Knowledge graph", 10),
+                ("block-graph@1", "Block graph", 0),
             ] {
                 r.render_plugin(pw_host::RenderPluginDecl::new(
                     id,
@@ -4673,11 +4729,45 @@ mod tests {
                     &["*.acf"],
                     pw_host::Accepts::Profiles,
                     priority,
-                    move || Box::new(StandIn { id, live }),
+                    move || Box::new(StandIn::new(id)),
                 ))?;
             }
             Ok(())
         }
+    }
+
+    /// Say, as a renderer would, that the view shows `nodes` and `links` (what the IDE's menus
+    /// and details read; the stand-in draws no context nodes or connectors).
+    fn shows(
+        s: &mut Session,
+        nodes: &[(&str, bool, bool, Option<&str>)],
+        links: Vec<canvas::ViewLink>,
+    ) {
+        let d = s.doc.as_mut().unwrap();
+        let info = d.canvas.info.get_or_insert_with(Default::default);
+        for &(id, container, context, parent) in nodes {
+            info.nodes.retain(|n| n.id != id);
+            info.nodes.push(canvas::ViewNode {
+                id: id.into(),
+                label: id.into(),
+                container,
+                context,
+                parent: parent.map(str::to_owned),
+            });
+        }
+        info.links.extend(links);
+    }
+
+    /// The ids of what the graph's renderer says it shows, sorted.
+    fn shown_ids(s: &Session) -> Vec<String> {
+        let mut v: Vec<String> = s
+            .doc
+            .as_ref()
+            .and_then(|d| d.canvas.info.as_ref())
+            .map(|i| i.nodes.iter().map(|n| n.id.clone()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
     }
 
     /// PatchWork's own Work Space and its plugins' data, with stand-ins for their render
@@ -4774,53 +4864,19 @@ mod tests {
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.profile, "acf:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
-        let ids = |s: &Session| -> Vec<String> {
-            let mut v: Vec<String> = s
-                .doc
-                .as_ref()
-                .unwrap()
-                .scene
-                .nodes
-                .iter()
-                .map(|n| n.id.clone())
-                .collect();
-            v.sort();
-            v
-        };
-        let edges = |s: &Session| -> Vec<(String, String)> {
-            s.doc
-                .as_ref()
-                .unwrap()
-                .scene
-                .edges
-                .iter()
-                .map(|e| (e.from.clone(), e.to.clone()))
-                .collect()
-        };
-        // The Work Space's own block is hidden: its groups are the top level, and the
-        // repositories' Stitches lift onto them.
-        assert_eq!(ids(&s), ["grp.patchwork", "grp.plugins", "grp.references"]);
-        assert_eq!(
-            edges(&s),
-            [("grp.plugins".to_owned(), "grp.patchwork".to_owned())]
-        );
-        // A group shows its repository, the other one as context.
-        s.enter("grp.plugins");
-        assert_eq!(ids(&s), ["patchwork", "plugins"]);
-        assert_eq!(edges(&s), [("plugins".to_owned(), "patchwork".to_owned())]);
+        // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
+        // shows a level's `enter` targets.) A group shows its repository.
+        s.set_focus(Some("grp.plugins".into()));
+        assert!(shown_ids(&s).contains(&"plugins".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let node = |s: &Session, id: &str| {
-            let d = s.doc.as_ref().unwrap();
-            d.scene.nodes.iter().position(|n| n.id == id).unwrap()
-        };
-        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(node(&s, "plugins"))));
+        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
         assert!(m.contains(&esc(r#""repos":["plugins"]"#)), "{m}");
         s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "plugins".into()];
-        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(node(&s, "plugins"))));
+        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
         assert!(
             m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
             "{m}"
@@ -4853,7 +4909,7 @@ mod tests {
         assert!(s.tab_page().contains("Load order"));
         // A repository shows its ACFs; entering one opens it.
         s.enter("plugins");
-        assert_eq!(ids(&s), ["plugins.architecture"]);
+        assert_eq!(shown_ids(&s), ["plugins.architecture"]);
         s.enter("plugins.architecture");
         let d = s.doc.as_ref().unwrap();
         assert!(
@@ -4934,89 +4990,6 @@ mod tests {
     }
 
     #[test]
-    fn the_knowledge_graph_is_live_and_nodes_can_be_dragged_and_pinned() {
-        let mut s = session();
-        s.region = [0.0, 0.0, 1000.0, 800.0];
-        let root = s.roots[0].clone();
-        s.open(&root.join("architecture/patchwork.acf")).unwrap();
-        s.enter("sys.patchwork");
-        // The remainder of the cooling animates, then stops; the camera holds still meanwhile.
-        let cam = s.camera().unwrap();
-        let mut frames = 0;
-        while s.step_layout() {
-            frames += 1;
-            assert!(frames < 1000, "the layout keeps moving");
-        }
-        assert!(frames > 0, "the first frames animate");
-        assert_eq!(
-            s.camera().unwrap(),
-            cam,
-            "the view does not rescale while nodes move"
-        );
-
-        // Drag the Model & Plugins group 300 px right: it follows the pointer, a neighbour follows it.
-        let d = s.doc.as_ref().unwrap();
-        let i = d
-            .scene
-            .nodes
-            .iter()
-            .position(|n| n.id == "grp.model")
-            .unwrap();
-        let neighbour = d
-            .scene
-            .edges
-            .iter()
-            .find_map(|e| {
-                let other = if e.from == "grp.model" {
-                    &e.to
-                } else if e.to == "grp.model" {
-                    &e.from
-                } else {
-                    return None;
-                };
-                d.scene.nodes.iter().position(|n| &n.id == other)
-            })
-            .unwrap();
-        let (before, nb_before) = (d.positions[i], d.positions[neighbour]);
-        let from = cam.to_screen(before);
-        let to = [from[0] + 300.0, from[1]];
-        s.drag_node(i, [from[0] + 5.0, from[1]], true);
-        for k in 1..=30 {
-            s.drag_node(i, [from[0] + 10.0 * k as f32, from[1]], false);
-            s.step_layout();
-        }
-        let d = s.doc.as_ref().unwrap();
-        let at = d.positions[i];
-        assert!(
-            (cam.to_screen(at)[0] - to[0]).abs() < 0.5,
-            "the node is under the pointer"
-        );
-        let moved = ((d.positions[neighbour].x - nb_before.x).powi(2)
-            + (d.positions[neighbour].y - nb_before.y).powi(2))
-        .sqrt();
-        assert!(moved > 5.0, "a linked neighbour followed ({moved})");
-
-        // Drop: it stays pinned while the graph cools, and when coming back to this level.
-        s.drop_node(i);
-        while s.step_layout() {}
-        assert_eq!(s.doc.as_ref().unwrap().positions[i], at);
-        s.up();
-        s.enter("sys.patchwork");
-        let d = s.doc.as_ref().unwrap();
-        let i = d
-            .scene
-            .nodes
-            .iter()
-            .position(|n| n.id == "grp.model")
-            .unwrap();
-        assert_eq!(d.positions[i], at, "pins survive leaving the level");
-        // R: release the pins and lay out again.
-        s.relayout();
-        assert!(s.doc.as_ref().unwrap().pins.is_empty());
-        assert!(s.step_layout(), "the graph lays itself out again");
-    }
-
-    #[test]
     fn calls_tab_shows_both_directions_between_two_systems() {
         let mut s = session();
         let root = s.roots[0].clone();
@@ -5070,7 +5043,7 @@ mod tests {
 
     #[test]
     fn a_run_highlights_problem_systems_and_fills_their_errors_tab() {
-        use pw_render::view::Status;
+        use pw_render::canvas::Status;
         let mut s = session();
         let path = s.roots[0].join("architecture/patchwork.acf");
         s.open(&path).unwrap();
@@ -5141,12 +5114,16 @@ mod tests {
         s.enter("sys.patchwork");
         s.select("sys.isolate");
         assert!(
-            s.stale_nodes().contains("sys.isolate"),
-            "its halo greys at its own level"
+            s.overlays(std::time::Instant::now())
+                .stale
+                .contains(&"sys.isolate".to_owned()),
+            "the renderer is told its evidence is stale (it greys its halo)"
         );
         let p = s.set_details_tab(Tab::Errors);
         assert!(
-            p["details"].contains("Errors · 1") && p["details"].contains("Hang in fuzz target")
+            p["details"].contains("Errors · 1") && p["details"].contains("Hang in fuzz target"),
+            "{}",
+            p["details"]
         );
         assert!(p["details"].contains("Stale: code in Isolation changed after this run"));
         assert!(p["details"].contains("crates/pw-isolate/src/code.rs:129"));
@@ -5195,7 +5172,8 @@ mod tests {
         assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
         let view = s.island_view.as_ref().unwrap();
         assert!(
-            view.members.contains("sys.index") && view.inbound.contains("stitch.cli.index@sys.cli")
+            view.members.iter().any(|m| m == "sys.index")
+                && view.inbound.iter().any(|k| k == "stitch.cli.index@sys.cli")
         );
 
         let p = s.set_iso_mode(pw_isolate::Mode::Separately);
@@ -5276,15 +5254,6 @@ mod tests {
             s.poll_acf().is_none() && s.poll_acf().is_none(),
             "nothing changed"
         );
-        let at = |s: &Session, id: &str| {
-            let d = s.doc.as_ref().unwrap();
-            d.scene
-                .nodes
-                .iter()
-                .position(|n| n.id == id)
-                .map(|i| d.positions[i])
-        };
-
         // An edit made elsewhere: a new group at this level, and a renamed one.
         let edited = pw_core::edit::upsert(
             &text,
@@ -5306,10 +5275,9 @@ mod tests {
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.focus.as_deref(), Some("sys.patchwork"), "level kept");
         assert_eq!(d.selection, ["grp.model"], "selection kept");
-        assert!(d.scene.nodes.iter().any(|n| n.id == "grp.tools"));
         assert!(
-            at(&s, "sys.tooling").is_none(),
-            "the new group stands in for Tooling"
+            shown_ids(&s).contains(&"grp.tools".to_owned()),
+            "the renderer was told: it drew the new group"
         );
         assert!(p["tree"].contains("Code Insight"));
         assert!(s.notice.as_deref().is_some_and(|n| n.contains("Reloaded")));
@@ -5331,16 +5299,11 @@ mod tests {
             .iter()
             .any(|b| b.id == "grp.tools"));
 
-        // Fixed again: reloads; nodes that stay keep their place.
+        // Fixed again: reloads.
         std::fs::write(&path, &edited).unwrap();
         s.poll_acf();
         assert!(s.poll_acf().is_some());
         assert!(s.last_error.is_none());
-        let model = at(&s, "grp.model").unwrap();
-        std::fs::write(&path, edited.replace("Code Insight", "Code Insights")).unwrap();
-        s.poll_acf();
-        s.poll_acf().expect("reloaded");
-        assert_eq!(at(&s, "grp.model"), Some(model), "unchanged nodes stay put");
 
         // The desktop's own write (Save session) is not read back.
         s.select("sys.workspace");
@@ -5352,7 +5315,7 @@ mod tests {
     #[test]
     fn code_changes_light_the_nodes_and_stitches_that_own_them() {
         use pw_isolate::code::Touch;
-        use pw_render::view::Pulse;
+        use pw_render::canvas::Pulse;
         let mut s = session();
         let path = s.roots[0].join("architecture/patchwork.acf");
         s.open(&path).unwrap();
@@ -5388,23 +5351,24 @@ mod tests {
             p["status"].contains("Changed: Isolation") && p["status"].contains("no System owns")
         );
         assert!(p["status"].contains("could affect CLI"));
-        let v = s.activity_view(std::time::Instant::now());
-        // At PatchWork's level, Isolation is drawn inside Verification & Evidence.
+        // The renderer gets the activity by block, in canvas time (the `acf` plugin lifts it
+        // onto the nodes that contain each block: its tests).
+        let v = s.overlays(std::time::Instant::now()).activity;
         assert!(matches!(
-            v.nodes.get("grp.evidence"),
+            v.changed.get("sys.isolate"),
             Some((_, Pulse::Change))
         ));
-        assert!(!v.nodes.contains_key("grp.model"));
+        assert!(!v.changed.contains_key("grp.model"));
         assert!(matches!(
-            v.blocks.get("stitch.cli.isolate"),
+            v.crossed.get("stitch.cli.isolate"),
             Some((_, Pulse::Boundary))
         ));
-        // The blast radius: CLI could be affected (it lives in Desktop & Agents here).
-        assert!(v.reach_nodes.contains_key("grp.surfaces"));
-        assert!(v.reach_blocks.contains_key("stitch.cli.isolate"));
+        // The blast radius: CLI could be affected, one call step away.
+        assert!(matches!(v.reach.get("sys.cli"), Some((_, d)) if *d > 0.0));
+        assert!(v.reach_crossed.contains_key("stitch.cli.isolate"));
         // Long after, nothing glows.
         let later = std::time::Instant::now() + std::time::Duration::from_secs(600);
-        assert!(s.activity_view(later).nodes.is_empty());
+        assert!(s.overlays(later).activity.changed.is_empty());
         // Block Details lists the change under the System in its Changes tab, with its code
         // location.
         let p = s.select("sys.isolate");
@@ -5492,32 +5456,28 @@ mod tests {
         let path = s.roots[0].join("architecture/patchwork.acf");
         s.open(&path).unwrap();
         s.set_focus(Some("grp.plugins".into()));
-        let outside = |s: &Session| -> Vec<String> {
-            let d = s.doc.as_ref().unwrap();
-            d.scene
-                .nodes
-                .iter()
-                .filter(|n| n.outside)
-                .map(|n| n.id.clone())
-                .collect()
-        };
-        // Runs and Structured Fuzzing are drawn as Verification by default.
-        assert!(outside(&s).contains(&"sys.verify".to_owned()));
-        assert!(!outside(&s).contains(&"sys.run".to_owned()));
-        let p = s.select("sys.verify");
-        assert!(p["details"].contains("Expand one level"));
+        // The renderer draws Verification as context from outside (what it draws is the `acf`
+        // plugin's: its tests); its details offer to expand it one level.
+        s.select("sys.verify");
+        shows(&mut s, &[("sys.verify", true, true, None)], vec![]);
+        assert!(s.details_html().contains("Expand one level"));
         s.explode("sys.verify");
-        assert!(outside(&s).contains(&"sys.run".to_owned()));
-        assert!(!outside(&s).contains(&"sys.verify".to_owned()));
-        let p = s.select("sys.run");
-        assert!(p["details"].contains("Collapse to Verification"));
+        assert_eq!(s.doc.as_ref().unwrap().exploded, ["sys.verify"]);
+        // Its sub-System, drawn in its place, folds back into it.
+        s.select("sys.run");
+        shows(
+            &mut s,
+            &[("sys.run", false, true, Some("sys.verify"))],
+            vec![],
+        );
+        assert!(s.details_html().contains("Collapse to Verification"));
         s.collapse("sys.verify");
-        assert!(outside(&s).contains(&"sys.verify".to_owned()));
+        assert!(s.doc.as_ref().unwrap().exploded.is_empty());
         // Not persistent: changing level forgets it.
         s.explode("sys.verify");
         s.set_focus(None);
         s.set_focus(Some("grp.plugins".into()));
-        assert!(!outside(&s).contains(&"sys.run".to_owned()));
+        assert!(s.doc.as_ref().unwrap().exploded.is_empty());
     }
 
     #[test]
@@ -5613,16 +5573,9 @@ mod tests {
         assert!(m.contains(r#"data-copy="pw_isolate::plan""#) && m.contains("Block calls to plan"));
         // The render window: a System at its level offers Explode and blocking all its callers.
         s.set_focus(Some("grp.evidence".into()));
-        let i = s
-            .doc
-            .as_ref()
-            .unwrap()
-            .scene
-            .nodes
-            .iter()
-            .position(|n| n.id == "sys.isolate")
-            .unwrap();
-        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(i)));
+        assert!(shown_ids(&s).contains(&"sys.isolate".to_owned()));
+        let isolate = MenuTarget::Pick("sys.isolate".into());
+        let m = s.context_menu(&isolate);
         assert!(
             m.contains("Select Isolation") && m.contains("Block all callers of Isolation"),
             "{m}"
@@ -5633,53 +5586,46 @@ mod tests {
             !into.is_empty() && into.iter().all(|k| k.contains("isolate")),
             "{into:?}"
         );
-        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(i)));
+        let m = s.context_menu(&isolate);
         assert!(m.contains("Unblock all callers of Isolation"));
         s.block_callers("sys.isolate", false);
         assert!(s.blocked_keys().is_empty());
-        // An edge offers its directions to block.
-        let k = s
-            .doc
-            .as_ref()
-            .unwrap()
-            .scene
-            .edges
-            .iter()
-            .position(|e| !e.keys.is_empty())
-            .unwrap();
-        assert!(s
-            .context_menu(&MenuTarget::Hit(Hit::Edge(k)))
-            .contains(">Block "));
-        // Explode works on a node of this level: what it contains takes its place.
+        // A connector offers its directions to block (what it stands for, as the view says).
+        let key = pw_isolate::direction_key("stitch.cli.isolate", "sys.cli");
+        shows(
+            &mut s,
+            &[],
+            vec![canvas::ViewLink {
+                pick: "edge:0".into(),
+                from: "sys.cli".into(),
+                to: "sys.isolate".into(),
+                ids: vec!["stitch.cli.isolate".into()],
+                keys: vec![key],
+            }],
+        );
+        let m = s.context_menu(&MenuTarget::Pick("edge:0".into()));
+        assert!(m.contains(">Block ") && m.contains("Show Calls"), "{m}");
+        // Clicking it selects its Stitch.
+        s.click(Some("edge:0"));
+        assert_eq!(
+            s.doc.as_ref().unwrap().selected.as_deref(),
+            Some("stitch.cli.isolate")
+        );
+        // Explode works on a container of this level; what it was drawn in place of folds back.
         s.set_focus(Some("sys.patchwork".into()));
         let group = "grp.evidence";
         s.explode(group);
-        let ids: Vec<String> = s
-            .doc
-            .as_ref()
-            .unwrap()
-            .scene
-            .nodes
-            .iter()
-            .map(|n| n.id.clone())
-            .collect();
-        assert!(
-            !ids.contains(&group.to_owned()) && ids.contains(&"sys.isolate".to_owned()),
-            "{ids:?}"
+        assert_eq!(s.doc.as_ref().unwrap().exploded, [group]);
+        shows(
+            &mut s,
+            &[("sys.isolate", false, false, Some(group))],
+            vec![],
         );
-        let i = ids.iter().position(|x| x == "sys.isolate").unwrap();
         assert!(s
-            .context_menu(&MenuTarget::Hit(Hit::Node(i)))
+            .context_menu(&MenuTarget::Pick("sys.isolate".into()))
             .contains("Collapse to Verification &amp; Evidence"));
         s.collapse(group);
-        assert!(s
-            .doc
-            .as_ref()
-            .unwrap()
-            .scene
-            .nodes
-            .iter()
-            .any(|n| n.id == group));
+        assert!(s.doc.as_ref().unwrap().exploded.is_empty());
     }
 
     #[test]
@@ -5928,13 +5874,14 @@ mod tests {
             subject: "sys.cli".into(),
             message: "its code is not in the Work Space".into(),
         });
-        s.refresh_missing();
-        // CLI is drawn inside its Group at PatchWork's level: the Group carries the marker.
+        // The renderer is told which block holds it and what is missing (the `acf` plugin rings
+        // the node that contains it: its tests).
+        let o = s.overlays(std::time::Instant::now());
         assert_eq!(
-            s.missing_view.get("grp.surfaces").map(String::as_str),
-            Some("code missing")
+            o.missing.get("sys.cli").map(Vec::as_slice),
+            Some(["code missing".to_owned()].as_slice())
         );
-        assert!(!s.missing_view.contains_key("grp.model"));
+        assert!(!o.missing.contains_key("grp.model"));
         s.select("sys.cli");
         s.set_details_tab(Tab::Errors);
         let html = s.details_html();
@@ -5987,9 +5934,6 @@ mod tests {
         fn id(&self) -> &'static str {
             "probe@1"
         }
-        fn layout(&self, scene: &pw_render::scene::Scene) -> Vec<pw_render::scene::Point> {
-            vec![pw_render::scene::Point { x: 0.0, y: 0.0 }; scene.nodes.len()]
-        }
         fn push(&mut self, push: &pw_render::Push, core: &mut dyn pw_render::RenderCore) -> bool {
             let mut log = self.0.lock().unwrap();
             match push {
@@ -6003,7 +5947,7 @@ mod tests {
                     log.push(format!("selection {}", ids.join(",")));
                     false
                 }
-                pw_render::Push::Input(_) => {
+                pw_render::Push::Input(_) | pw_render::Push::Pointer { .. } => {
                     log.push("input".into());
                     true
                 }
@@ -6097,34 +6041,19 @@ mod tests {
         assert!(p["status"].contains("patchwork.acf"));
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
-        // PatchWork and what it depends on outside the Work Space.
-        let top: Vec<&str> = d.scene.nodes.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(top, ["sys.patchwork", "sys.external"]);
-
-        // PatchWork's level shows its groups in place of the Systems they include (ADR 0011).
-        // Its outside neighbours are the external Systems the groups use.
+        // (What each level draws is the `acf` plugin's: its tests. The core enters what the view
+        // says is a container, and keeps the level the view reports.)
+        assert!(shown_ids(&s).contains(&"sys.patchwork".to_owned()));
         s.enter("sys.patchwork");
-        let d = s.doc.as_ref().unwrap();
-        let inside = |d: &Doc| d.scene.nodes.iter().filter(|n| !n.outside).count();
-        assert_eq!(inside(d), 6);
-        assert!(d.scene.nodes.iter().any(|n| n.id == "grp.surfaces"));
-        assert!(!d.scene.nodes.iter().any(|n| n.id == "sys.cli"));
-        assert!(d
-            .scene
-            .nodes
-            .iter()
-            .filter(|n| n.outside)
-            .all(|n| n.id == "sys.external"));
-        s.enter("grp.surfaces");
-        let d = s.doc.as_ref().unwrap();
-        assert_eq!(inside(d), 4);
-        assert!(
-            d.scene
-                .edges
-                .iter()
-                .any(|e| e.from == "sys.ui" && e.to == "sys.external"),
-            "Desktop UI uses External (Tauri among it)"
+        assert_eq!(
+            s.doc.as_ref().unwrap().focus.as_deref(),
+            Some("sys.patchwork")
         );
+        assert!(p["info"].contains("Top") || s.info_html().contains("Top"));
+        assert!(s
+            .info_html()
+            .contains("patchwork-architecture:knowledge-graph"));
+        s.set_focus(Some("grp.surfaces".into()));
 
         // A System's Stitches are in Block Details' Connections (the Stitches it calls listed
         // first, by the profile's related links), not a render-window card.
@@ -6164,7 +6093,7 @@ mod tests {
         assert!(full["tree"].contains("CLI ↔ Render Core"));
         s.set_tree_full(false);
         let p = s.select("stitch.cli.render");
-        assert!(p["details"].contains("pw_render::scene::project"));
+        assert!(p["details"].contains("pw_render::canvas"));
         assert!(
             !p["details"].contains("&quot;related&quot;"),
             "Stitches have no related tab"
@@ -6178,29 +6107,21 @@ mod tests {
         assert!(p["details"].contains(">Systems<") && p["details"].contains(">Endpoints<"));
 
         // Tree search narrows to matching blocks.
-        // (Two callers once meant two call-level Stitches; now it is one Endpoint.)
-        let p = s.tree_search("type:endpoint name:project");
+        let p = s.tree_search("type:endpoint name:canvas");
         assert_eq!(p["tree"].matches("tree-row").count(), 1);
         s.tree_search("");
 
         // Picking a deeper System from the tree navigates the graph to its level.
         s.select("sys.ui.tree");
-        let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.focus.as_deref(), Some("sys.ui"));
-        assert!(d.scene.nodes.iter().any(|n| n.id == "sys.ui.tree"));
-
-        s.up();
-        assert_eq!(
-            s.doc.as_ref().unwrap().focus.as_deref(),
-            Some("grp.surfaces"),
-            "up goes to the group the System is drawn in"
-        );
-        s.up();
-        assert_eq!(
-            s.doc.as_ref().unwrap().focus.as_deref(),
-            Some("sys.patchwork")
-        );
-        s.up();
+        assert!(s.doc.as_ref().unwrap().focus.is_some());
+        assert!(shown_ids(&s).contains(&"sys.ui.tree".to_owned()));
+        // Up follows the view's breadcrumb to the top.
+        for _ in 0..8 {
+            if s.doc.as_ref().unwrap().focus.is_none() {
+                break;
+            }
+            s.up();
+        }
         assert_eq!(s.doc.as_ref().unwrap().focus, None);
     }
 }

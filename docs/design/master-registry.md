@@ -160,9 +160,11 @@ unstable layout:
 | **Stable-ABI layer** (`abi_stable` / `stabby`) | Rust types across the boundary, versioned | ties plugins to Rust and that crate |
 | **WASM components** (`wasmtime`) | sandboxed, no `unsafe` | GPU drawing must go back through host calls; slower |
 
-Recommendation: a C-ABI host table for functions and registration, with render plugins drawing
-through a host-provided draw interface (primitives and labels, as `pw_render::view` produces
-today) rather than owning raw wgpu objects — so a render plugin owns *what* it draws and its
+Recommendation (built, ABI 2 — the canvas protocol, design `ide-canvas-and-acf-plugin.md` §2):
+a C-ABI host table for functions and registration, with render plugins drawing through a
+host-provided draw interface — a display list of world-anchored primitives and labels they
+retain in the host and update by delta and binary position frames — rather than owning raw wgpu
+objects — so a render plugin owns *what* it draws and its
 rail, while the host owns the device. `unsafe` lives only in the loader module (the single
 exception to the safe-Rust rule).
 
@@ -183,7 +185,8 @@ exception to the safe-Rust rule).
    owns the right rail; opening a file goes through its views; the rail's **Views** chips open
    it in another (`open_with`). Still in the core for now: drawing (the graph views' primitives
    come from `pw_render::view`) and the default lane input handling, which runs when a view does
-   not take the input.
+   not take the input. (Phase C2 moved the drawing behind the canvas protocol: the graph views'
+   primitives are the `acf` plugin's display list; the core keeps camera, picking, pan and zoom.)
 3. **Native loading with admission.** ✅ **3a:** the C-ABI loader (`pw_host::native`,
    `pw-plugin-abi`: JSON over a C ABI), exact-byte admission in the user's data with Allow /
    Deny in the Warnings dropdown and `patchwork plugins allow|deny`, the hash-named library
