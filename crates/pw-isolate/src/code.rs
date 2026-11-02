@@ -2105,7 +2105,11 @@ mod tests {
             .iter()
             .filter(|u| u.block.starts_with("ep.external."))
             .collect();
-        assert_eq!(ext.len(), 13, "one per System that uses anything external");
+        assert_eq!(
+            ext.len(),
+            15,
+            "one per endpoint each System that uses anything external calls (PatchScript: serde, serde_json)"
+        );
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
         assert!(matches!(
