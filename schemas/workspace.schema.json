@@ -1,0 +1,196 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "GroupDecl": {
+      "additionalProperties": false,
+      "description": "A named group of roots: one top-level dropdown in the Explorer. Its roots, and the roots a reference manifest expands to, are listed under it.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "description": "Any name, shown as written.",
+          "type": "string"
+        },
+        "referenceManifest": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReferenceManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "roots": {
+          "items": {
+            "$ref": "#/definitions/RootDecl"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ReferenceManifest": {
+      "additionalProperties": false,
+      "description": "Expand a reference-library manifest into reference roots.",
+      "properties": {
+        "clones": {
+          "description": "Where the clones live, relative to the definition file; `PW_REFERENCES_DIR` overrides.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The manifest (`references/manifest.json`), relative to the definition file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "clones",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "oneOf": [
+        {
+          "description": "Code under development: plugins and ACFs are discovered here; writes are allowed.",
+          "enum": [
+            "primary"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Read-only material: browsable and searchable, never written, no plugin discovery.",
+          "enum": [
+            "reference"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "RootDecl": {
+      "additionalProperties": false,
+      "description": "A root as written in the definition file.",
+      "properties": {
+        "architecture": {
+          "description": "The root's own ACFs, relative to the root.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "build": {
+          "description": "How Rebuild builds it (a repository's `build` field, ADR 0018)."
+        },
+        "description": {
+          "type": "string"
+        },
+        "exclude": {
+          "description": "Root-relative paths (`/`-separated) hidden from this root: e.g. `references` when those are mounted as their own reference roots, or build output.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute, or relative to the definition file.",
+          "type": "string"
+        },
+        "remote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/definitions/Role"
+        },
+        "vcs": {
+          "description": "A repository's version control (`jj`, `git`, `none`); `None` for a plain folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "role"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "`patchwork.workspace.json` (`schemas/workspace.schema.json`).",
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "groups": {
+      "description": "The roots, by group, in the order the Explorer shows them.",
+      "items": {
+        "$ref": "#/definitions/GroupDecl"
+      },
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "referenceManifest": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ReferenceManifest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Ungrouped reference manifest (the older form): its roots go to `References`."
+    },
+    "roots": {
+      "description": "Ungrouped roots (the older form): each primary root is its own group, named after it; reference roots go to `References`.",
+      "items": {
+        "$ref": "#/definitions/RootDecl"
+      },
+      "type": "array"
+    },
+    "stitches": {
+      "description": "The ACF holding the Stitches between repositories (ids qualified by root id), relative to the definition: its root is a `core.workspace` block linking only `stitches`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tests": {
+      "description": "The test root: versioned builds, `New`, `Base` (ADR 0018), relative to the definition.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workspaceVersion": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "workspaceVersion"
+  ],
+  "title": "Definition",
+  "type": "object"
+}

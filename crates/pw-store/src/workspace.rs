@@ -1,7 +1,8 @@
 //! Work Space definitions (ADR 0007, ADR 0018).
 //!
-//! A `patchwork.workspace.acf` (or, in the older form, `patchwork.workspace.json`) names the
-//! roots worked on together. **Primary** roots are the
+//! A `patchwork.workspace.json` names the roots worked on together: a plain, versioned,
+//! bounded config file, as Nif Kit's Work Space profiles are (ADR 0018 amendment 1). The Work
+//! Space's ACF view is built from it in memory ([`Workspace::view`]). **Primary** roots are the
 //! code under development: plugins and ACF files are discovered there, and edits go there.
 //! **Reference** roots are read-only material — the reference library (`references/manifest.json`
 //! expands to one root per repository, carrying its purpose and area), a sibling project, docs.
@@ -11,20 +12,34 @@
 //! `External Dependencies`): the Explorer's top-level dropdowns, in definition order. A group is
 //! placement only — what a root *is* (primary or reference) is its `role`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use pw_core::acf::{Block, ConceptFile};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The Work Space definition: an ACF of the built-in `core.*` types (ADR 0018).
-pub const FILE_NAME: &str = "patchwork.workspace.acf";
-/// The older JSON form, read when a folder has no `patchwork.workspace.acf`.
-pub const JSON_FILE_NAME: &str = "patchwork.workspace.json";
+/// The Work Space definition: a config file (ADR 0018 amendment 1).
+pub const FILE_NAME: &str = "patchwork.workspace.json";
+/// The retired W1a form, an ACF of the built-in `core.*` types: still read when a folder has no
+/// `patchwork.workspace.json` (reported), converted by `patchwork workspace --migrate`.
+pub const RETIRED_ACF_NAME: &str = "patchwork.workspace.acf";
+/// Where `--migrate` puts the Stitches between repositories, relative to the definition.
+pub const STITCHES_FILE: &str = "architecture/workspace.acf";
 pub const WORKSPACE_VERSION: u32 = 1;
 
-/// The Work Space definition in `dir`: the ACF, else the older JSON form.
+/// Definition files larger than this are refused.
+pub const MAX_FILE_BYTES: u64 = 1 << 20;
+/// At most this many groups are read; the rest are reported.
+pub const MAX_GROUPS: usize = 256;
+/// At most this many declared roots are read (reference-manifest roots not counted).
+pub const MAX_ROOTS: usize = 4096;
+/// At most this many `architecture` entries per root.
+pub const MAX_ARCHITECTURE: usize = 64;
+
+/// The Work Space definition in `dir`: the config file, else the retired ACF.
 pub fn definition_in(dir: &Path) -> Option<PathBuf> {
-    [FILE_NAME, JSON_FILE_NAME]
+    [FILE_NAME, RETIRED_ACF_NAME]
         .iter()
         .map(|n| dir.join(n))
         .find(|f| f.is_file())
@@ -33,7 +48,7 @@ pub fn definition_in(dir: &Path) -> Option<PathBuf> {
 /// Whether `path` names a Work Space definition (either form).
 pub fn is_definition(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-        n.eq_ignore_ascii_case(FILE_NAME) || n.eq_ignore_ascii_case(JSON_FILE_NAME)
+        n.eq_ignore_ascii_case(FILE_NAME) || n.eq_ignore_ascii_case(RETIRED_ACF_NAME)
     })
 }
 
@@ -47,15 +62,15 @@ pub enum Role {
 }
 
 /// A root as written in the definition file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RootDecl {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Absolute, or relative to the definition file.
     pub path: String,
     pub role: Role,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Root-relative paths (`/`-separated) hidden from this root: e.g. `references` when those
@@ -76,7 +91,7 @@ pub struct RootDecl {
 }
 
 /// Expand a reference-library manifest into reference roots.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReferenceManifest {
     /// The manifest (`references/manifest.json`), relative to the definition file.
@@ -87,7 +102,7 @@ pub struct ReferenceManifest {
 
 /// A named group of roots: one top-level dropdown in the Explorer. Its roots, and the roots a
 /// reference manifest expands to, are listed under it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupDecl {
     /// Any name, shown as written.
@@ -100,11 +115,21 @@ pub struct GroupDecl {
     pub reference_manifest: Option<ReferenceManifest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `patchwork.workspace.json` (`schemas/workspace.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Definition {
     pub workspace_version: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The test root: versioned builds, `New`, `Base` (ADR 0018), relative to the definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<String>,
+    /// The ACF holding the Stitches between repositories (ids qualified by root id), relative to
+    /// the definition: its root is a `core.workspace` block linking only `stitches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitches: Option<String>,
     /// The roots, by group, in the order the Explorer shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupDecl>,
@@ -115,9 +140,6 @@ pub struct Definition {
     /// Ungrouped reference manifest (the older form): its roots go to `References`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_manifest: Option<ReferenceManifest>,
-    /// The test root: versioned builds, `New`, `Base` (ADR 0018), relative to the definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tests: Option<String>,
 }
 
 /// The group ungrouped reference roots fall into.
@@ -179,6 +201,7 @@ pub struct Group {
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub name: String,
+    pub description: String,
     /// Groups in the order the Explorer shows them.
     pub groups: Vec<Group>,
     /// The definition file, or `None` for an implicit single-root Work Space.
@@ -190,6 +213,13 @@ pub struct Workspace {
     /// versioned builds and the `New` and `Base` copies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tests: Option<PathBuf>,
+    /// The Stitches ACF (`stitches`), resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stitches: Option<PathBuf>,
+    /// The definition as read, groups normalized (the older ungrouped form folded in): what
+    /// [`Workspace::view`] is built from.
+    #[serde(skip)]
+    pub definition: Option<Definition>,
 }
 
 /// Whether `dir` directly holds plugin folders (sub-folders with a `plugin.json`).
@@ -231,6 +261,7 @@ impl Workspace {
             .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned());
         Workspace {
             name: name.clone(),
+            description: String::new(),
             groups: vec![Group {
                 name: name.clone(),
                 description: String::new(),
@@ -254,11 +285,13 @@ impl Workspace {
             }],
             problems: vec![],
             tests: None,
+            stitches: None,
+            definition: None,
         }
     }
 
-    /// The definition in `dir` (`patchwork.workspace.acf`, else `patchwork.workspace.json`),
-    /// else an implicit Work Space of `dir`.
+    /// The definition in `dir` (`patchwork.workspace.json`, else the retired
+    /// `patchwork.workspace.acf`), else an implicit Work Space of `dir`.
     pub fn discover(dir: &Path) -> Workspace {
         match definition_in(dir) {
             Some(file) => Workspace::load(&file).unwrap_or_else(|e| {
@@ -270,19 +303,30 @@ impl Workspace {
         }
     }
 
-    /// Load a definition: an ACF (`.acf`) or the older JSON form.
+    /// Load a definition: the config file, or the retired ACF form (`.acf`, reported).
     pub fn load(file: &Path) -> Result<Workspace, String> {
+        let len = std::fs::metadata(file)
+            .map_err(|e| format!("{}: {e}", file.display()))?
+            .len();
+        if len > MAX_FILE_BYTES {
+            return Err(format!(
+                "{}: {len} bytes exceeds the {MAX_FILE_BYTES}-byte limit",
+                file.display()
+            ));
+        }
         let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let is_acf = file
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("acf"));
-        let (def, mut problems) = if is_acf {
-            // Either encoding (ADR 0019's dual reader): the binary one decodes without plugins,
-            // which the Work Space must, since it is read before any plugin is found.
-            let acf = pw_core::encoding::read_acf(&bytes)
+        let (mut def, mut problems) = if is_acf {
+            let (mut def, mut problems) = definition_from_acf_bytes(&bytes)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
-            let text = serde_json::to_string(&acf).map_err(|e| e.to_string())?;
-            definition_from_acf(&text).map_err(|e| format!("{}: {e}", file.display()))?
+            problems.insert(0, format!(
+                "{RETIRED_ACF_NAME} is the retired form of the Work Space definition (ADR 0018 amendment 1): run `patchwork workspace --migrate` to write {FILE_NAME}"
+            ));
+            // Its Stitches are still where W1c put them: in the file itself.
+            def.stitches = file.file_name().map(|n| n.to_string_lossy().into_owned());
+            (def, problems)
         } else {
             let def: Definition =
                 serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -296,6 +340,39 @@ impl Workspace {
             (def, Vec::new())
         };
         let base = file.parent().unwrap_or(Path::new("."));
+        // Bounded (AGENTS rule 6): what is beyond a limit is reported, never read silently.
+        if def.groups.len() > MAX_GROUPS {
+            problems.push(format!(
+                "{} groups: only the first {MAX_GROUPS} are read",
+                def.groups.len()
+            ));
+            def.groups.truncate(MAX_GROUPS);
+        }
+        let mut budget = MAX_ROOTS;
+        for roots in def
+            .groups
+            .iter_mut()
+            .map(|g| &mut g.roots)
+            .chain(std::iter::once(&mut def.roots))
+        {
+            if roots.len() > budget {
+                problems.push(format!(
+                    "more than {MAX_ROOTS} roots: the rest are not read"
+                ));
+                roots.truncate(budget);
+            }
+            budget -= roots.len();
+            for r in roots.iter_mut() {
+                if r.architecture.len() > MAX_ARCHITECTURE {
+                    problems.push(format!(
+                        "root `{}` names {} ACFs: only the first {MAX_ARCHITECTURE} are read",
+                        r.id,
+                        r.architecture.len()
+                    ));
+                    r.architecture.truncate(MAX_ARCHITECTURE);
+                }
+            }
+        }
         // The older, ungrouped form becomes groups: each primary root its own, references in
         // `References`.
         let mut groups = def.groups.clone();
@@ -384,8 +461,17 @@ impl Workspace {
                 ));
             }
         }
+        let stitches = def.stitches.as_deref().map(|s| resolve(base, s));
+        let tests = def.tests.as_deref().map(|t| resolve(base, t));
+        let definition = Definition {
+            groups: groups.clone(),
+            roots: vec![],
+            reference_manifest: None,
+            ..def.clone()
+        };
         Ok(Workspace {
             name: def.name,
+            description: def.description,
             groups: groups
                 .iter()
                 .map(|g| Group {
@@ -396,7 +482,9 @@ impl Workspace {
             file: Some(file.to_path_buf()),
             roots,
             problems,
-            tests: def.tests.as_deref().map(|t| resolve(base, t)),
+            tests,
+            stitches,
+            definition: Some(definition),
         })
     }
 
@@ -530,7 +618,7 @@ fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> 
         .collect())
 }
 
-/// The built-in types a Work Space ACF is written in (`crates/pw-core/src/core-blocks.json`).
+/// The built-in view types the Work Space is shown in (`crates/pw-core/src/core-blocks.json`).
 const WORKSPACE: &str = "core.workspace";
 const GROUP: &str = "core.group";
 const ROOT: &str = "core.root";
@@ -538,8 +626,237 @@ const REPO: &str = "core.repo";
 const ACF: &str = "core.acf";
 /// How deep groups may nest inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
+/// The view's Work Space block when there is no Stitches ACF to take the id from.
+const VIEW_ID: &str = "ws";
 
-/// A Work Space ACF (ADR 0018) as the definition the JSON form gives: its `core.workspace`
+/// Whether `ty` is one of the view types the Work Space view synthesizes itself.
+fn is_view_type(ty: &str) -> bool {
+    matches!(ty, WORKSPACE | GROUP | ROOT | REPO | ACF)
+}
+
+/// `grp.<name>`: lowercase ASCII letters and digits, `-` for the rest.
+fn group_id(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    format!("grp.{}", if slug.is_empty() { "group" } else { slug })
+}
+
+impl Workspace {
+    /// The Work Space as an ACF of the built-in view types (ADR 0018 amendment 1), built in
+    /// memory from the definition: what the `workspace` render profile draws and `patchwork
+    /// check` validates. The Stitches ACF (`stitches`) gives its Work Space block's id and
+    /// `stitches`, and every block it holds that is not a view type. Read-only: it is never
+    /// written back. Problems reading the Stitches ACF are returned beside it.
+    pub fn view(&self) -> (ConceptFile, Vec<String>) {
+        let mut problems = Vec::new();
+        let stitches = self.stitches.as_deref().and_then(|p| {
+            crate::mount::read_bounded(p)
+                .and_then(|b| {
+                    pw_core::encoding::read_acf(&b).map_err(|e| format!("{}: {e}", p.display()))
+                })
+                .map_err(|e| problems.push(e))
+                .ok()
+        });
+        let empty = Definition {
+            workspace_version: WORKSPACE_VERSION,
+            name: self.name.clone(),
+            description: String::new(),
+            groups: vec![],
+            roots: vec![],
+            reference_manifest: None,
+            tests: None,
+            stitches: None,
+        };
+        let def = self.definition.as_ref().unwrap_or(&empty);
+        let owner = stitches.as_ref().and_then(|s| {
+            s.roots
+                .iter()
+                .filter_map(|r| s.blocks.iter().find(|b| &b.id == r))
+                .find(|b| b.ty == WORKSPACE)
+        });
+        if stitches.is_some() && owner.is_none() {
+            problems.push(format!(
+                "the Stitches ACF has no `{WORKSPACE}` root block to own its Stitches"
+            ));
+        }
+        let ws_id = owner.map_or_else(|| VIEW_ID.to_owned(), |b| b.id.clone());
+        let block = |id: &str, ty: &str, name: Option<&str>| Block {
+            id: id.to_owned(),
+            ty: ty.to_owned(),
+            name: name.map(str::to_owned),
+            fields: serde_json::Map::new(),
+            links: BTreeMap::new(),
+        };
+        let text = |v: &str| serde_json::Value::String(v.to_owned());
+        let mut ws = block(&ws_id, WORKSPACE, Some(&def.name));
+        if !def.description.is_empty() {
+            ws.fields.insert("summary".into(), text(&def.description));
+        }
+        if let Some(t) = &def.tests {
+            ws.fields.insert("tests".into(), text(t));
+        }
+        let mut blocks = Vec::new();
+        let (mut roots, mut groups) = (Vec::new(), Vec::new());
+        for g in &def.groups {
+            let mut id = group_id(&g.name);
+            let mut n = 2;
+            while groups.contains(&id) {
+                id = format!("{}-{n}", group_id(&g.name));
+                n += 1;
+            }
+            let mut gb = block(&id, GROUP, Some(&g.name));
+            if !g.description.is_empty() {
+                gb.fields.insert("summary".into(), text(&g.description));
+            }
+            let mut includes = Vec::new();
+            let mut members = Vec::new();
+            for r in &g.roots {
+                let ty = if r.vcs.is_some() { REPO } else { ROOT };
+                let mut rb = block(&r.id, ty, r.name.as_deref());
+                rb.fields.insert("path".into(), text(&r.path));
+                let role = match r.role {
+                    Role::Primary => "primary",
+                    Role::Reference => "reference",
+                };
+                rb.fields.insert("role".into(), text(role));
+                if !r.exclude.is_empty() {
+                    rb.fields
+                        .insert("exclude".into(), serde_json::json!(r.exclude));
+                }
+                if !r.description.is_empty() {
+                    rb.fields.insert("summary".into(), text(&r.description));
+                }
+                for (k, v) in [("vcs", &r.vcs), ("remote", &r.remote)] {
+                    if let Some(v) = v {
+                        rb.fields.insert(k.into(), text(v));
+                    }
+                }
+                if let Some(b) = &r.build {
+                    rb.fields.insert("build".into(), b.clone());
+                }
+                let mut arch = Vec::new();
+                for (i, a) in r.architecture.iter().enumerate() {
+                    let aid = match i {
+                        0 => format!("{}.architecture", r.id),
+                        _ => format!("{}.architecture.{}", r.id, i + 1),
+                    };
+                    let name = Path::new(a).file_name().map(|n| n.to_string_lossy());
+                    let mut ab = block(&aid, ACF, name.as_deref());
+                    ab.fields.insert("path".into(), text(a));
+                    arch.push(aid);
+                    members.push(ab);
+                }
+                if !arch.is_empty() {
+                    rb.links.insert("architecture".into(), arch);
+                }
+                includes.push(r.id.clone());
+                roots.push(r.id.clone());
+                members.insert(0, rb);
+                blocks.append(&mut members);
+            }
+            if let Some(m) = &g.reference_manifest {
+                let mid = format!("{id}.manifest");
+                let mut mb = block(&mid, ACF, Some(&g.name));
+                mb.fields.insert("path".into(), text(&m.path));
+                mb.fields
+                    .insert("format".into(), text("reference-manifest"));
+                mb.fields.insert("clones".into(), text(&m.clones));
+                includes.push(mid);
+                blocks.push(mb);
+            }
+            gb.links.insert("includes".into(), includes);
+            groups.push(id);
+            blocks.push(gb);
+        }
+        ws.links.insert("roots".into(), roots);
+        ws.links.insert("groups".into(), groups);
+        if let Some(o) = owner {
+            if let Some(st) = o.links.get("stitches") {
+                ws.links.insert("stitches".into(), st.clone());
+            }
+        }
+        blocks.insert(0, ws);
+        if let Some(s) = stitches {
+            blocks.extend(s.blocks.into_iter().filter(|b| !is_view_type(&b.ty)));
+        }
+        (
+            ConceptFile {
+                schema_version: pw_core::acf::ACF_SCHEMA_VERSION,
+                roots: vec![ws_id],
+                blocks,
+            },
+            problems,
+        )
+    }
+}
+
+/// A retired Work Space ACF converted (`patchwork workspace --migrate`): the definition, and the
+/// Stitches ACF when it declares any (written to [`STITCHES_FILE`], which `definition` names).
+pub struct Migrated {
+    pub definition: Definition,
+    pub stitches: Option<ConceptFile>,
+    /// What the W1a reader could not place.
+    pub problems: Vec<String>,
+}
+
+/// Convert a retired `patchwork.workspace.acf` (either encoding).
+pub fn migrate(acf_file: &Path) -> Result<Migrated, String> {
+    let bytes = crate::mount::read_bounded(acf_file)?;
+    let (mut definition, problems) =
+        definition_from_acf_bytes(&bytes).map_err(|e| format!("{}: {e}", acf_file.display()))?;
+    let acf =
+        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", acf_file.display()))?;
+    let ws = acf
+        .roots
+        .iter()
+        .filter_map(|r| acf.blocks.iter().find(|b| &b.id == r))
+        .chain(acf.blocks.iter())
+        .find(|b| b.ty == WORKSPACE);
+    let stitches = ws
+        .and_then(|w| {
+            w.links
+                .get("stitches")
+                .filter(|s| !s.is_empty())
+                .map(|s| (w, s))
+        })
+        .map(|(w, s)| {
+            let mut owner = w.clone();
+            owner.fields.clear();
+            owner.links = BTreeMap::from([("stitches".to_owned(), s.clone())]);
+            let mut blocks = vec![owner];
+            blocks.extend(acf.blocks.iter().filter(|b| !is_view_type(&b.ty)).cloned());
+            ConceptFile {
+                schema_version: acf.schema_version,
+                roots: vec![w.id.clone()],
+                blocks,
+            }
+        });
+    if stitches.is_some() {
+        definition.stitches = Some(STITCHES_FILE.to_owned());
+    }
+    Ok(Migrated {
+        definition,
+        stitches,
+        problems,
+    })
+}
+
+/// [`definition_from_acf`] on either encoding (ADR 0019's dual reader): the binary one decodes
+/// without plugins, which the Work Space must, since it is read before any plugin is found.
+fn definition_from_acf_bytes(bytes: &[u8]) -> Result<(Definition, Vec<String>), String> {
+    let acf = pw_core::encoding::read_acf(bytes)?;
+    let text = serde_json::to_string(&acf).map_err(|e| e.to_string())?;
+    definition_from_acf(&text)
+}
+
+/// A retired Work Space ACF (ADR 0018 W1a) as the definition the config file gives: its `core.workspace`
 /// block, the `core.group`s it lists (in order) with the `core.root` / `core.repo` blocks they
 /// include, and `core.acf` blocks in the `reference-manifest` format as reference manifests.
 /// Read structurally, since these types are built in; `patchwork check` validates the file
@@ -703,10 +1020,12 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
         Definition {
             workspace_version: WORKSPACE_VERSION,
             name: ws["name"].as_str().unwrap_or("Work Space").to_owned(),
+            description: text_field(ws, "summary").unwrap_or_default(),
             groups,
             roots: loose,
             reference_manifest: None,
             tests: text_field(ws, "tests"),
+            stitches: None,
         },
         problems,
     ))
@@ -728,8 +1047,13 @@ mod tests {
         let ws = Workspace::discover(&repo());
         assert_eq!(ws.name, "PatchWork");
         assert!(ws.problems.is_empty(), "{:?}", ws.problems);
-        // Defined by the Work Space ACF (ADR 0018), not the older JSON form.
+        // Defined by the config file (ADR 0018 amendment 1); its Stitches in an ACF it names.
         assert!(ws.file.as_deref().is_some_and(|f| f.ends_with(FILE_NAME)));
+        assert!(ws
+            .stitches
+            .as_deref()
+            .is_some_and(|f| f.ends_with(STITCHES_FILE) && f.is_file()));
+        assert_eq!(ws.tests, Some(resolve(&repo(), "../PatchWork-Test")));
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
@@ -754,14 +1078,14 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_acf_places_repos_in_groups_and_reports_what_it_cannot_place() {
+    fn a_retired_workspace_acf_places_repos_in_groups_and_reports_what_it_cannot_place() {
         let dir = std::env::temp_dir().join(format!("pw-store-ws-acf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["app", "lib", "loose", "notes"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         std::fs::write(
-            dir.join(FILE_NAME),
+            dir.join(RETIRED_ACF_NAME),
             r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
                 { "id": "ws", "type": "core.workspace", "name": "T",
                   "links": { "roots": ["app", "lib", "loose", "notes"], "groups": ["g.code", "g.docs", "g.bad"] } },
@@ -805,7 +1129,8 @@ mod tests {
         );
         assert!(app.architecture[0].ends_with("architecture/app.acf"));
         assert!(ws.root("notes").unwrap().read_only);
-        assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
+        assert_eq!(ws.problems.len(), 4, "{:?}", ws.problems);
+        assert!(ws.problems[0].contains("--migrate"), "{:?}", ws.problems);
         assert!(ws
             .problems
             .iter()
@@ -821,27 +1146,138 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_workspace_acf_loads_like_its_json_form() {
-        let json = std::fs::read(repo().join(FILE_NAME)).unwrap();
-        let mut acf = pw_core::encoding::read_acf(&json).unwrap();
-        // Only the built-in blocks: what the loader reads, and all a core-only registry can
-        // encode here (the Stitches between repositories are a plugin's type). Decoding needs no
-        // plugin at all, which is what lets the Work Space load before plugins are found.
+    fn the_view_is_the_w1_workspace_acf_built_from_the_config() {
+        let ws = Workspace::discover(&repo());
+        let (acf, problems) = ws.view();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(acf.roots, ["ws"]);
+        let b = |id: &str| acf.blocks.iter().find(|b| b.id == id).unwrap();
+        let w = b("ws");
+        assert_eq!(w.ty, "core.workspace");
+        assert_eq!(
+            w.links["groups"],
+            ["grp.patchwork", "grp.plugins", "grp.references"]
+        );
+        assert_eq!(w.links["roots"], ["patchwork", "plugins"]);
+        assert_eq!(w.links["stitches"].len(), 7);
+        assert_eq!(w.fields["tests"], "../PatchWork-Test");
+        let me = b("patchwork");
+        assert_eq!(me.ty, "core.repo");
+        assert_eq!(me.links["architecture"], ["patchwork.architecture"]);
+        assert_eq!(
+            b("patchwork.architecture").fields["path"],
+            "architecture/patchwork.acf"
+        );
+        assert!(me.fields["build"]["steps"].is_array());
+        assert_eq!(
+            b("grp.references").links["includes"],
+            ["grp.references.manifest"]
+        );
+        assert_eq!(
+            b("grp.references.manifest").fields["format"],
+            "reference-manifest"
+        );
+        // Valid against the built-in types, but for the Stitches (a plugin's type): the view
+        // is checked against the full registry by `patchwork check`.
+        let reg = pw_core::registry::Registry::with_core();
+        let core_only = ConceptFile {
+            blocks: acf
+                .blocks
+                .iter()
+                .filter(|b| b.ty.starts_with("core."))
+                .cloned()
+                .map(|mut b| {
+                    b.links.remove("stitches");
+                    b
+                })
+                .collect(),
+            ..acf.clone()
+        };
+        assert!(
+            core_only.validate(&reg).is_empty(),
+            "{:?}",
+            core_only.validate(&reg)
+        );
+    }
+
+    #[test]
+    fn a_retired_acf_migrates_to_the_same_workspace_and_loads_in_binary() {
+        let ws = Workspace::discover(&repo());
+        let (view, _) = ws.view();
+        // The view is what W1a wrote by hand: written out (binary, core blocks only, which a
+        // core-only registry can encode) it loads as a retired definition with the same roots.
+        let mut acf = view.clone();
         acf.blocks.retain(|b| b.ty.starts_with("core."));
+        for b in &mut acf.blocks {
+            b.links.remove("stitches");
+        }
         let reg = pw_core::registry::Registry::with_core();
         let bytes = pw_core::encoding::encode(&acf, &reg, &std::collections::BTreeMap::new(), None)
             .unwrap();
-        // The same definition, in the binary encoding, beside the original (its root paths are
-        // relative to it).
         let file = repo().join(format!(".ws-bin-{}.acf", std::process::id()));
         std::fs::write(&file, &bytes).unwrap();
         let bin = Workspace::load(&file);
         let _ = std::fs::remove_file(&file);
         let bin = bin.unwrap();
-        let text = Workspace::discover(&repo());
         let ids = |w: &Workspace| w.roots.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&bin), ids(&text));
-        assert_eq!(bin.groups, text.groups);
+        assert_eq!(ids(&bin), ids(&ws));
+        assert_eq!(bin.groups, ws.groups);
+        assert!(bin.problems[0].contains("retired"));
+        // Migrating the JSON view (Stitches included) gives back the definition and Stitches.
+        let file = repo().join(format!(".ws-mig-{}.acf", std::process::id()));
+        std::fs::write(&file, pw_core::edit::canonical(&view)).unwrap();
+        let m = migrate(&file);
+        let _ = std::fs::remove_file(&file);
+        let m = m.unwrap();
+        assert!(m.problems.is_empty(), "{:?}", m.problems);
+        assert_eq!(m.definition.stitches.as_deref(), Some(STITCHES_FILE));
+        assert_eq!(m.definition.groups, ws.definition.as_ref().unwrap().groups);
+        assert_eq!(m.definition.tests, ws.definition.as_ref().unwrap().tests);
+        let st = m.stitches.unwrap();
+        let on_disk: ConceptFile =
+            pw_core::encoding::read_acf(&std::fs::read(ws.stitches.as_ref().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(st.blocks.len(), on_disk.blocks.len());
+        assert_eq!(st.roots, on_disk.roots);
+    }
+
+    #[test]
+    fn a_definition_is_bounded() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-bounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let groups: Vec<_> = (0..MAX_GROUPS + 2)
+            .map(|i| serde_json::json!({ "name": format!("g{i}") }))
+            .collect();
+        let arch: Vec<_> = (0..MAX_ARCHITECTURE + 1)
+            .map(|i| format!("a{i}.acf"))
+            .collect();
+        let def = serde_json::json!({
+            "workspaceVersion": 1, "name": "B",
+            "roots": [{ "id": "me", "path": ".", "role": "primary", "architecture": arch }],
+            "groups": groups,
+        });
+        std::fs::write(dir.join(FILE_NAME), def.to_string()).unwrap();
+        let ws = Workspace::discover(&dir);
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("groups: only the first")));
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("ACFs: only the first")));
+        assert_eq!(ws.root("me").unwrap().architecture.len(), MAX_ARCHITECTURE);
+        // Too large to read at all; an unknown key is refused.
+        std::fs::write(dir.join(FILE_NAME), vec![b' '; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(Workspace::load(&dir.join(FILE_NAME)).is_err());
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "B", "repos": [] }"#,
+        )
+        .unwrap();
+        assert!(Workspace::load(&dir.join(FILE_NAME)).is_err_and(|e| e.contains("unknown field")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -893,9 +1329,8 @@ mod tests {
         for d in ["main", "plugs", "dep"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        // The older JSON form still loads.
         std::fs::write(
-            dir.join(JSON_FILE_NAME),
+            dir.join(FILE_NAME),
             r#"{ "workspaceVersion": 1, "name": "W", "groups": [
                 { "name": "External Dependencies", "roots": [{ "id": "dep", "path": "dep", "role": "reference" }] },
                 { "name": "Patchwork", "roots": [{ "id": "main", "path": "main", "role": "primary" }] },

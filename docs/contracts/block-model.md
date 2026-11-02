@@ -30,7 +30,7 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 | Type | Purpose |
 |---|---|
 | `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
-| `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`. Written in `patchwork.workspace.acf` (ADR 0018). |
+| `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
 | `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
 | `core.repo` | A repository: extends `core.root` with `vcs` and `remote`. |
 | `core.group` | Placement only, for any block (`includes`); owns nothing. |
@@ -171,8 +171,9 @@ Nif Kit's grouped tree.
 ### Mounted ACFs (ADR 0018, W1c)
 
 A link target may name a block of **another ACF** by qualifier: `patchwork/sys.host` is block
-`sys.host` of the ACF mounted as `patchwork`. In a Work Space ACF the qualifier is a root's id,
-and the mounted file is that root's own ACFs (`architecture` → `core.acf`). Mounts are loaded
+`sys.host` of the ACF mounted as `patchwork`. In the Work Space's Stitches ACF (and its view)
+the qualifier is a root's id, and the mounted file is that root's own ACFs (its `architecture`
+in `patchwork.workspace.json`). Mounts are loaded
 lazily, only those a file names (`ConceptFile::qualifiers`). The rules run on the
 **composition** (`ConceptFile::compose`: each mounted block renamed `q/id`, its links to its own
 file renamed the same way) and report on the file's own blocks; each mounted file is checked on

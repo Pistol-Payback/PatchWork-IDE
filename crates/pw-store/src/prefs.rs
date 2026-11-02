@@ -28,7 +28,7 @@ const VERSION: u32 = 1;
 pub struct Preferences {
     pub version: u32,
     /// The Work Space opened when none is named on the command line: a definition file
-    /// (`patchwork.workspace.acf`) or a folder.
+    /// (`patchwork.workspace.json`) or a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<PathBuf>,
     /// Recently opened Work Spaces, newest first (at most `MAX_RECENT`).
