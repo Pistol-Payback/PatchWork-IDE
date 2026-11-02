@@ -313,11 +313,11 @@ Lean (`proofs/`) stays the proof system for PatchWork's own invariants (System g
 mounts, isolation closure). Bend 2 Laws are **pack-owned**: they ship with the pack, are checked
 in the pack's repository, and describe one language. A common-law signature that every pack
 instantiates lives with PatchWork's pack protocol, so the host can tell which laws a pack proved.
-Using a second proof system is a decision that needs an ADR (open question below).
+Using a second proof system is decided in [ADR 0020](../decisions/0020-pack-laws-in-bend2.md)
+(proposed).
 
 ### Open questions
 
-- An ADR for Bend 2 as the pack-law language (beside Lean for core invariants).
 - Where the common-law signature lives (PatchWork's protocol schema, or a shared Bend package on
   the Bend hub).
 - Whether the first Rust Law proves the free-function and method paths only (today's E1 facades)

@@ -21,7 +21,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
 | Runs: tests (repeated), structured fuzzing, ZAP, fault injection; findings on Systems | [evidence](docs/contracts/evidence.md#runs-adr-0008), ADR 0008 | `blast-radius` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
-| Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, `packs/rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
+| Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `packs/rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
 | Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | — |
