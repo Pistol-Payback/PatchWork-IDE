@@ -33,7 +33,8 @@
    accessors on every block (has / size / type / get / set), not per-type commands. Registration
    gives the compiler the schema, so it can check and optimize what NVSE resolves at run time.
 4. **Blocks are stored like traits**: interned keys, a small tagged union of primitive values,
-   small inline maps. This is the in-memory half of the binary ACF.
+   and, per block, a small vector of entries that becomes a map only once it outgrows a
+   threshold (Plugins Plus's `Fixed_TraitMap`). This is the in-memory half of the binary ACF.
 5. **Islanding is one step of a run, not the foundation.** When the user generates an island for a
    script, an ACF carries the island's location and mapping.
 6. **Registration, not extension.** Plugins register block types into the IDE's registry; no
@@ -269,14 +270,17 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
 - **Keys are slots.** A field or link is addressed by the dense slot its full `MemberRef` gets in
   the type's effective descriptor (permanent numbers come from the pack ledgers); names are looked
   up in the registry only for display, JSON and dynamic access.
-- **Per-type slot arrays are the expected shape** (Fable): the effective descriptor already
-  gives every member a dense slot, and two inline-8 keyed maps would cost about 512 bytes per
-  block even when empty.
-- **`Slots` is a prototype decision, not fixed.** Today's architecture ACF has 217 blocks: 183
-  hold at most one field and 110 have no links. Candidates to measure: a sparse sorted
-  `(slot, Values)` array per block; a dense array for types whose blocks fill most slots; and
-  Plugins Plus's inline-then-map (`Fixed_TraitMap`). Eight inline entries in each of two maps per
-  block would mostly hold nothing.
+- **`Slots` is Plugins Plus's trait map** (owner): a block holds one pointer-sized handle,
+  null when the block has no values; otherwise it points to a **small sorted vector** of
+  `(slot, Values)` entries, which is restructured into a **map** only when it exceeds a threshold
+  (8 entries in `Fixed_TraitMap`: `TraitMap.hpp`, a union of an array pointer and a map pointer
+  with an `isUsingArray` flag). Nothing is stored inline, so an empty block pays for one handle,
+  not for reserved entries. (The reviewers' objection, about 512 bytes for two inline-8 maps per
+  block, was to this design's earlier sketch, which reserved the entries inline; it does not apply
+  to the trait-map shape.) Today's architecture ACF fits it well: 183 of 217 blocks hold at most one
+  field and 110 have no links.
+- **Alternatives measured against it (S4):** a dense per-type slot array (Fable) for types whose
+  blocks fill most slots, and the threshold value itself.
 - **The registry decides the variant.** A field's `FieldType` (`String`, `Int`, `Float`, `Bool`,
   `StringList`, `Json`) fixes its value kind, checked once at decode or edit.
 - **Strings are interned** per document (Plugins Plus's `FixedString`, case-sensitive), matching
@@ -622,7 +626,7 @@ performance and compaction **6/10**. Adopted:
 | `Incoming` returns sources, not targets | §4 static types |
 | `code` role ≠ islandable ≠ testable; routing hard-coded | §11 capabilities per operation, routing by file type and dialect |
 | First `get` decodes the whole file | §5 selective reads, lazy incoming adjacency, checksummed pages |
-| Inline maps mostly empty; `Vec<Arc<Block>>` clone copies handles; `u64`, absent vs empty, mounted targets | §5 prototype `Slots`, base plus overlay, `UInt`, `Values::Absent`/`Empty`, `Target::Mounted` |
+| Inline maps mostly empty; `Vec<Arc<Block>>` clone copies handles; `u64`, absent vs empty, mounted targets | §5 `Slots` as Plugins Plus's trait map (a null handle when empty), base plus overlay, `UInt`, `Values::Absent`/`Empty`, `Target::Mounted` |
 | Small files pay for descriptors | §5 file boundaries follow ownership |
 
 Measured by Astra (release build, warm cache, `View::open` + first `get`): the 217-block
@@ -679,7 +683,7 @@ in the engine rather than a different store. Adopted:
 | The model, validator and clones are the cost, not JSON | §5 model costs; phase S4a |
 | Variable-width indexes prevent partial reads | §5 fixed-width indexes before cutover |
 | Descriptors make small files grow | §5 small files |
-| `Values` with a boxed slice is 24 bytes; keyed maps cost 512 bytes empty | §5 sketch uses arena indices; per-type slot arrays |
+| `Values` with a boxed slice is 24 bytes; keyed maps cost 512 bytes empty | §5 sketch uses arena indices; `Slots` as the trait map (nothing reserved inline), dense per-type arrays measured as the alternative |
 | Bytes values do not round-trip; the baseline keeps moving | §5 fixed before cutover; byte-pinned fixtures |
 | Budgets unnamed | §5 Fable's starting budgets |
 | The compiler has no registry | §7 |
