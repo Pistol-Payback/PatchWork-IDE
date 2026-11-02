@@ -12,6 +12,7 @@
 //! | `pw_render_new` / `pw_render_drop` | `(rid) -> *mut c_void` / `(inst)` | a render plugin instance |
 //! | `pw_render_push` | `(inst, push: PwStr, core: *const PwCore, out) -> i32` | a push; `out` is `true` if taken |
 //! | `pw_render_rail` | `(inst, core: *const PwCore, out) -> i32` | its rail |
+//! | `pw_render_panel` | `(inst, req: PwStr, out) -> i32` | a rail panel (`pw_render::panel`, JSON); `out` empty for none |
 //! | `pw_render_canvas` | `(inst, tick: f32, out) -> i32` | its canvas update since the last call (`tick` ≥ 0: advance a live animation by that many seconds first); `out` empty for none |
 //! | `pw_buf_free` | `(PwBuf)` | frees a buffer it returned |
 //!
@@ -27,7 +28,8 @@ use serde::{Deserialize, Serialize};
 
 /// The ABI version (the host's `HOST_API`): a library built for another is refused.
 /// 2: the canvas protocol (`pw_render_canvas`; pointer, overlay, place and command pushes;
-/// the view context); layout and simulation are the renderer's own (no `pw_render_layout`).
+/// the view context; the rail panels, `pw_render_panel`); layout and simulation are the
+/// renderer's own (no `pw_render_layout`).
 pub const ABI_VERSION: u32 = 2;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
@@ -44,6 +46,7 @@ pub mod symbols {
     pub const RENDER_PUSH: &[u8] = b"pw_render_push";
     pub const RENDER_RAIL: &[u8] = b"pw_render_rail";
     pub const RENDER_CANVAS: &[u8] = b"pw_render_canvas";
+    pub const RENDER_PANEL: &[u8] = b"pw_render_panel";
     pub const BUF_FREE: &[u8] = b"pw_buf_free";
 }
 

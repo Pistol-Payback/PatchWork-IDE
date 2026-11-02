@@ -102,6 +102,16 @@ macro_rules! export_plugin {
             unsafe { $crate::render_canvas(inst, tick, out) }
         }
         /// # Safety
+        /// `inst` from `pw_render_new`; buffers valid for the call.
+        #[no_mangle]
+        pub unsafe extern "C" fn pw_render_panel(
+            inst: *mut ::std::ffi::c_void,
+            req: $crate::abi::PwStr,
+            out: *mut $crate::abi::PwBuf,
+        ) -> i32 {
+            unsafe { $crate::render_panel(inst, req, out) }
+        }
+        /// # Safety
         /// `buf` was returned by this library, freed once.
         #[no_mangle]
         pub unsafe extern "C" fn pw_buf_free(buf: $crate::abi::PwBuf) {
@@ -470,6 +480,23 @@ pub unsafe fn render_canvas(inst: *mut c_void, tick: f32, out: *mut PwBuf) -> i3
         guard(|| {
             let tick = (tick >= 0.0).then_some(tick);
             Ok(p.canvas(tick)?.map(|u| u.encode()).unwrap_or_default())
+        })
+    });
+    unsafe { answer(out, r) }
+}
+
+/// # Safety
+/// As [`plugin`]; buffers valid for the call.
+pub unsafe fn render_panel(inst: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
+    let req = unsafe { bytes(req) };
+    let r = unsafe { plugin(inst) }.and_then(|p| {
+        guard(|| {
+            let req: pw_render::panel::PanelRequest =
+                serde_json::from_slice(req).map_err(|e| e.to_string())?;
+            match p.panel(&req) {
+                Some(panel) => serde_json::to_vec(&panel).map_err(|e| e.to_string()),
+                None => Ok(Vec::new()),
+            }
         })
     });
     unsafe { answer(out, r) }

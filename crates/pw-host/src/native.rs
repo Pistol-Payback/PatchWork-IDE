@@ -50,6 +50,7 @@ struct Lib {
     push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
     canvas: unsafe extern "C" fn(*mut c_void, f32, *mut PwBuf) -> i32,
+    panel: unsafe extern "C" fn(*mut c_void, PwStr, *mut PwBuf) -> i32,
     free: unsafe extern "C" fn(PwBuf),
 }
 
@@ -85,6 +86,7 @@ impl Lib {
             push: sym!(abi::symbols::RENDER_PUSH),
             rail: sym!(abi::symbols::RENDER_RAIL),
             canvas: sym!(abi::symbols::RENDER_CANVAS),
+            panel: sym!(abi::symbols::RENDER_PANEL),
             free: sym!(abi::symbols::BUF_FREE),
             _lib: lib,
         };
@@ -458,6 +460,18 @@ impl RenderPlugin for NativeRender {
 
     fn canvas(&mut self, tick: Option<f32>) -> Result<Option<Update>, String> {
         self.canvas_bytes(tick)
+    }
+
+    fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
+        let r = serde_json::to_vec(req).ok()?;
+        let mut out = PwBuf::EMPTY;
+        // SAFETY: a loaded library's entry point, with valid buffers for the call.
+        let code = unsafe { (self.lib.panel)(self.inst, PwStr::from_bytes(&r), &mut out) };
+        let bytes = self.lib.take(code, out).ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
     }
 
     fn rail(&self, core: &dyn RenderCore) -> Rail {

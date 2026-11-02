@@ -15,11 +15,14 @@
 //!   (ADR 0017 §3): the core pushes to it (its file, changes, input, selection, resize, overlays,
 //!   place, commands), it calls the core (select, open, redraw, status, problems, file facts,
 //!   view context), and it says what the right rail shows.
+//! - [`panel`]: the panel API: the rows and sections a renderer fills the IDE's tree and
+//!   details surfaces with (phase C3).
 //! - (feature `gpu`) [`gpu`]: wgpu drawing of realized primitives.
 
 pub mod canvas;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod panel;
 pub mod plugins;
 
 use std::path::{Path, PathBuf};
@@ -201,6 +204,11 @@ pub trait RenderPlugin: Send {
     /// error (a library's malformed update, say) is reported in Warnings, never drawn.
     fn canvas(&mut self, _tick: Option<f32>) -> Result<Option<canvas::Update>, String> {
         Ok(None)
+    }
+    /// The rail's panels (phase C3): the rows of the IDE's tree and the sections of its details
+    /// surface for the open file (`None`: this renderer fills no panel of that kind).
+    fn panel(&self, _req: &panel::PanelRequest) -> Option<panel::Panel> {
+        None
     }
 }
 

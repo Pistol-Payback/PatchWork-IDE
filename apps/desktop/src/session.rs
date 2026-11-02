@@ -1164,7 +1164,7 @@ impl Session {
             pending: None,
             hash: text_hash(&text),
         };
-        let mut doc = Doc {
+        let doc = Doc {
             source_seen: source.as_deref().and_then(file_meta),
             source,
             stamp,
@@ -1180,10 +1180,6 @@ impl Session {
             canvas: Canvas::default(),
             back: Vec::new(),
         };
-        // Expand the roots so the tree is not a single collapsed line.
-        for r in pw_ui::tree::roots(&doc.acf, &self.loaded.registry) {
-            doc.expanded.insert(r);
-        }
         self.doc = Some(doc);
         self.active_code = None;
         let run = self.run.take();
@@ -1198,6 +1194,11 @@ impl Session {
         let mut p = self
             .push_view(ViewSlot::Graph, pw_render::Push::Open { path })
             .1;
+        // Expand the roots so the tree is not a single collapsed line.
+        let roots = self.panel_keys(pw_render::panel::PanelRequest::Roots);
+        if let Some(d) = self.doc.as_mut() {
+            d.expanded.extend(roots);
+        }
         p.extend(self.patch_all());
         Ok(p)
     }
@@ -1284,6 +1285,31 @@ impl Session {
         });
         let extra = self.view_problems.len().saturating_sub(MAX_VIEW_PROBLEMS);
         self.view_problems.drain(..extra);
+    }
+
+    /// A rail panel from the graph's renderer (phase C3): the tree's rows, Block Details' own
+    /// sections, occurrence keys.
+    fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
+        self.graph_view.as_ref()?.panel(req)
+    }
+
+    /// Occurrence keys the renderer says to expand (to reveal `id`, or a file's roots).
+    fn panel_keys(&self, req: pw_render::panel::PanelRequest) -> Vec<String> {
+        match self.panel(&req) {
+            Some(pw_render::panel::Panel::Keys { keys }) => keys,
+            _ => vec![],
+        }
+    }
+
+    /// Block Details' own sections for `id`, from the renderer, with the groups' filters.
+    fn details_panel(&self, id: &str) -> Option<pw_render::panel::DetailsPanel> {
+        match self.panel(&pw_render::panel::PanelRequest::Details {
+            id: id.to_owned(),
+            filters: self.link_filters.clone(),
+        }) {
+            Some(pw_render::panel::Panel::Details(d)) => Some(*d),
+            _ => None,
+        }
     }
 
     /// Whether the graph's renderer draws `id` here (`Some(container)`), and what it says
@@ -1633,8 +1659,10 @@ impl Session {
         } else {
             d.selection = vec![id.to_owned()];
         }
-        for k in pw_ui::tree::reveal(&d.acf, reg, id) {
-            d.expanded.insert(k);
+        // The tree opens down to it.
+        let keys = self.panel_keys(pw_render::panel::PanelRequest::Reveal { id: id.to_owned() });
+        if let Some(d) = self.doc.as_mut() {
+            d.expanded.extend(keys);
         }
         // The graph goes to the level where this block is a node, if it is one not drawn here.
         self.push_view(
@@ -2001,7 +2029,6 @@ impl Session {
     /// browsers go back. Blocks removed since are dropped from it. The current place is
     /// skipped when it equals the remembered one (nothing would change).
     pub fn back(&mut self) -> Patch {
-        let reg = &self.loaded.registry;
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
@@ -2040,9 +2067,11 @@ impl Session {
             .selected
             .filter(|s| d.selection.contains(s))
             .or_else(|| d.selection.last().cloned());
-        if let Some(id) = d.selected.clone() {
-            for k in pw_ui::tree::reveal(&d.acf, reg, &id) {
-                d.expanded.insert(k);
+        let reveal = d.selected.clone();
+        if let Some(id) = reveal {
+            let keys = self.panel_keys(pw_render::panel::PanelRequest::Reveal { id });
+            if let Some(d) = self.doc.as_mut() {
+                d.expanded.extend(keys);
             }
         }
         self.reproject();
@@ -3402,14 +3431,15 @@ impl Session {
             self.link_filters.insert(key.to_owned(), query.to_owned());
         }
         let mut p = Patch::new();
-        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+        let Some(d) = self.doc.as_ref() else {
             return p;
         };
         let Some(id) = d.selected.as_deref() else {
             return p;
         };
-        let related =
-            pw_plugins::render::related(&d.acf, &self.loaded.registry, &profile.profile, id);
+        let Some(panel) = self.details_panel(id) else {
+            return p;
+        };
         let (bodies, row_actions, titles) = self.inline_bodies(&d.acf, id);
         let rows = self.function_rows(&d.acf);
         let links = pw_ui::details::LinkState {
@@ -3420,14 +3450,7 @@ impl Session {
             titles: Some(&titles),
             rows: Some(&rows),
         };
-        if let Some((dom, html)) = pw_ui::details::group_body(
-            &d.acf,
-            &self.loaded.registry,
-            id,
-            related.as_ref(),
-            &links,
-            key,
-        ) {
+        if let Some((dom, html)) = pw_ui::details::group_body(&panel, &links, key) {
             // One element of the page (`@fragment`): the group's rows, not its filter box.
             p.insert(
                 "@fragment",
@@ -4251,31 +4274,18 @@ impl Session {
                 icon(Icon::Folder, 32)
             ),
             Some(d) => {
-                let reg = &self.loaded.registry;
-                if !self.tree_query.trim().is_empty() {
-                    let hits = pw_ui::tree::search(&d.acf, reg, &self.tree_query);
-                    return pw_ui::tree::render_results(
-                        reg,
-                        &hits,
-                        d.selected.as_deref(),
-                        self.tree_full,
-                    );
+                let req = pw_render::panel::PanelRequest::Tree {
+                    expanded: d.expanded.iter().cloned().collect(),
+                    search: self.tree_query.clone(),
+                    full: self.tree_full,
+                };
+                match self.panel(&req) {
+                    Some(pw_render::panel::Panel::Tree(t)) => {
+                        pw_ui::tree::render(&t, d.selected.as_deref(), self.tree_full)
+                    }
+                    _ => r#"<div class="panel-empty">The view of this file fills no tree.</div>"#
+                        .into(),
                 }
-                let (rows, truncated) =
-                    pw_ui::tree::rows(&d.acf, reg, &d.expanded, !self.tree_full);
-                let title = d
-                    .path
-                    .file_name()
-                    .map_or_else(|| "ACF".into(), |n| n.to_string_lossy());
-                pw_ui::tree::render(
-                    &d.acf,
-                    reg,
-                    &title,
-                    &rows,
-                    truncated,
-                    d.selected.as_deref(),
-                    self.tree_full,
-                )
             }
         }
     }
@@ -4286,13 +4296,7 @@ impl Session {
                 r#"<div class="panel-empty">Select a block to inspect its details.</div>"#.into()
             }
             Some(d) => {
-                let related = d
-                    .selected
-                    .as_deref()
-                    .zip(self.profile())
-                    .and_then(|(id, p)| {
-                        pw_plugins::render::related(&d.acf, &self.loaded.registry, &p.profile, id)
-                    });
+                let panel = d.selected.as_deref().and_then(|id| self.details_panel(id));
                 let here = d.selected.as_deref().and_then(|id| {
                     let ids = pw_isolate::island(&d.acf, &self.loaded.registry, &[id]);
                     let mine: Vec<&Diagnostic> = d
@@ -4380,12 +4384,9 @@ impl Session {
                     .unwrap_or_default();
                 let rows = self.function_rows(&d.acf);
                 pw_ui::details::render(
-                    &d.acf,
-                    &self.loaded.registry,
-                    d.selected.as_deref(),
+                    panel.as_ref(),
                     self.details_tab,
                     &pw_ui::details::Extras {
-                        related: related.as_ref(),
                         actions: &actions,
                         calls: calls.as_deref(),
                         changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
@@ -4592,6 +4593,9 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pw_render::panel::{
+        DetailsPanel, Entry, Field, GroupRow, LinkGroup, Panel, PanelRequest, TreePanel, TreeRow,
+    };
 
     /// A stand-in for a render plugin the Work Space's profiles name. PatchWork never links a
     /// plugin's code (the plugins test themselves in their own repository: the `acf` plugin's
@@ -4799,6 +4803,140 @@ mod tests {
 
         fn canvas(&mut self, _tick: Option<f32>) -> Result<Option<canvas::Update>, String> {
             Ok(self.pending.take())
+        }
+
+        /// The least panels the session needs: every block as a flat row (search: text in id,
+        /// name or type), and a block's identity, fields and outgoing links as one group. The
+        /// real Concept Tree and Block Details are the `acf` plugin's (its tests).
+        fn panel(&self, req: &PanelRequest) -> Option<Panel> {
+            let (acf, reg) = (self.acf.as_ref()?, self.registry.as_ref()?);
+            let entry = |id: &str| {
+                let b = acf.blocks.iter().find(|b| b.id == id);
+                Entry {
+                    id: id.to_owned(),
+                    label: b.map_or(id, pw_ui::label).to_owned(),
+                    kind: b.map_or("missing".into(), |b| b.ty.clone()),
+                    missing: b.is_none(),
+                    ends: vec![],
+                    values: vec![],
+                }
+            };
+            let row = |b: &pw_core::acf::Block| TreeRow {
+                key: b.id.clone(),
+                depth: 0,
+                id: b.id.clone(),
+                label: pw_ui::label(b).to_owned(),
+                kind: reg
+                    .get(&b.ty)
+                    .map_or(b.ty.clone(), |t| t.decl.title.clone()),
+                kind_id: b.ty.clone(),
+                via: None,
+                expandable: false,
+                expanded: false,
+                cycle: false,
+            };
+            Some(match req {
+                PanelRequest::Tree { search, .. } => {
+                    let q = search.trim().to_lowercase();
+                    let rows: Vec<TreeRow> = acf
+                        .blocks
+                        .iter()
+                        .filter(|b| {
+                            q.is_empty()
+                                || q.split_whitespace().all(|t| {
+                                    let t = t.split_once(':').map_or(t, |(_, v)| v);
+                                    b.id.to_lowercase().contains(t)
+                                        || pw_ui::label(b).to_lowercase().contains(t)
+                                        || b.ty.to_lowercase().contains(t)
+                                })
+                        })
+                        .map(row)
+                        .collect();
+                    Panel::Tree(TreePanel {
+                        title: "stand-in".into(),
+                        count: rows.len(),
+                        rows,
+                        truncated: false,
+                        results: !q.is_empty(),
+                    })
+                }
+                PanelRequest::Reveal { .. } | PanelRequest::Roots => Panel::Keys { keys: vec![] },
+                PanelRequest::Details { id, .. } => {
+                    let b = acf.blocks.iter().find(|b| &b.id == id)?;
+                    let row = |t: &String, view: String| GroupRow {
+                        entry: entry(t),
+                        tag: None,
+                        view,
+                    };
+                    // One group per outgoing link; an inline link to crossings splits into
+                    // Calling / Callers by direction, as the `acf` plugin does.
+                    let dirs = pw_isolate::crossings(acf, reg);
+                    let mut groups = vec![];
+                    for (label, targets) in &b.links {
+                        let inline = reg.link(&b.ty, label).is_some_and(|l| l.inline);
+                        let crossing = targets.iter().any(|t| {
+                            acf.blocks
+                                .iter()
+                                .any(|x| &x.id == t && reg.crossing(&x.ty).is_some())
+                        });
+                        if inline && crossing {
+                            for (part, title, mine) in
+                                [("calling", "Calling", true), ("callers", "Callers", false)]
+                            {
+                                let rows: Vec<GroupRow> = targets
+                                    .iter()
+                                    .filter_map(|t| {
+                                        dirs.iter()
+                                            .find(|(s, p, c, _)| {
+                                                s == t && (if mine { c } else { p }) == &b.id
+                                            })
+                                            .map(|(s, _, c, _)| {
+                                                row(t, pw_isolate::direction_key(s, c))
+                                            })
+                                    })
+                                    .collect();
+                                groups.push(LinkGroup {
+                                    key: format!("out:{label}:{part}"),
+                                    title: title.into(),
+                                    open: true,
+                                    inline: true,
+                                    total: rows.len(),
+                                    rows,
+                                });
+                            }
+                            continue;
+                        }
+                        let mut title = label.clone();
+                        title[..1].make_ascii_uppercase();
+                        groups.push(LinkGroup {
+                            key: format!("out:{label}"),
+                            title,
+                            open: true,
+                            inline,
+                            total: targets.len(),
+                            rows: targets.iter().map(|t| row(t, t.clone())).collect(),
+                        });
+                    }
+                    Panel::Details(Box::new(DetailsPanel {
+                        id: b.id.clone(),
+                        label: pw_ui::label(b).to_owned(),
+                        kind: b.ty.clone(),
+                        kind_id: b.ty.clone(),
+                        fields: b
+                            .fields
+                            .iter()
+                            .map(|(k, v)| Field {
+                                name: k.clone(),
+                                hint: String::new(),
+                                value: Some(v.clone()),
+                            })
+                            .collect(),
+                        field_count: b.fields.len(),
+                        slots: vec![],
+                        groups,
+                    }))
+                }
+            })
         }
     }
 
@@ -6172,43 +6310,11 @@ mod tests {
             .contains("patchwork-architecture:knowledge-graph"));
         s.set_focus(Some("grp.surfaces".into()));
 
-        // A System's Stitches are in Block Details' Connections (the Stitches it calls listed
-        // first, by the profile's related links), not a render-window card.
-        s.select("sys.cli");
-        s.set_details_tab(Tab::Connections);
-        let p = s.toggle_link("in");
-        // Placed by its Group only (not by PatchWork, which owns it through its owner slot).
-        assert!(
-            p["details"].contains(">Referenced By<")
-                && !p["details"].contains(">Placed under</span>")
-                && p["details"].contains(">In groups</span>")
-                && p["details"].contains(">Render Core</button>"),
-            "{}",
-            p["details"]
-        );
-        assert!(
-            !p["details"].contains(">Stitches</button>"),
-            "no separate related tab"
-        );
-        // Incoming links read from this side; the Stitches joining it, already listed, are not
-        // repeated under Referenced By.
-        assert!(
-            !p["details"].contains(" of<")
-                && !p["details"].contains(r#"<span class="rel-tag">Systems</span>"#)
-        );
+        // (What Connections lists — related links first, Referenced By tags, a Stitch's Systems
+        // and Endpoints — is the `acf` plugin's panel content: its tests.)
 
-        // Selecting a Stitch shows it in Details. The Simple tree abstracts Stitches away (Nif
-        // Kit's concealed supporting blocks); the Full tree lists it under both of its Systems.
-        let p = s.select("stitch.cli.render");
-        assert!(!p["tree"].contains(r#"tree-row selected"#));
-        let full = s.set_tree_full(true);
-        assert_eq!(
-            full["tree"].matches(r#"tree-row selected"#).count(),
-            1,
-            "revealed once"
-        );
-        assert!(full["tree"].contains("CLI ↔ Render Core"));
-        s.set_tree_full(false);
+        // Selecting a Stitch shows it in Details (the Simple tree concealing it, the Full tree
+        // listing it under both Systems: the `acf` plugin's tree, its tests).
         let p = s.select("stitch.cli.render");
         assert!(p["details"].contains("pw_render::canvas"));
         assert!(
@@ -6219,9 +6325,6 @@ mod tests {
             p["details"].contains("fn-row fn-link"),
             "a Stitch opens on its Calls"
         );
-        // Its two Systems and its Endpoints are in Connections.
-        let p = s.set_details_tab(Tab::Connections);
-        assert!(p["details"].contains(">Systems<") && p["details"].contains(">Endpoints<"));
 
         // Tree search narrows to matching blocks.
         let p = s.tree_search("type:endpoint name:canvas");
