@@ -1,6 +1,7 @@
 # Contract: Console and process logs (planned)
 
-Status: **planned** (owner, 2026-11-02). Today's console (`pw_ui::console`, the bottom panel)
+Status: **K1 built** (`pw_store::console`, the built-in `console` plugin in `pw_host::console`,
+the desktop's jobs recording their sessions); K2–K4 planned (owner, 2026-11-02). Today's console (`pw_ui::console`, the bottom panel)
 runs shell lines and context-menu jobs and streams their output, but only the window that ran
 them can see it, and only while it is open. This contract makes everything run through PatchWork
 transparent to agents.
@@ -52,10 +53,14 @@ backs the desktop console, so the user and the agent see one record.
 
 | Phase | Delivers |
 |---|---|
-| **K1 Logs on disk** | sessions and output written under `.patchwork/console/` with redaction and bounds; `console:list`, `console:read`, `console:follow` |
+| **K1 Logs on disk** ✅ | sessions and output written under `.patchwork/console/` with redaction and bounds; `console:list`, `console:read`, `console:follow` |
 | **K2 Control** | `console:run`, `console:stop`, `console:input`; a running window takes requests through its inbox (as tab transfers do), else the CLI runs the session headless and records it the same way |
 | **K3 Interactive terminal** | a pseudo-terminal per session (input, Ctrl+C, colours), a Terminal tab beside Console; the log stays the line record |
 | **K4 Attribution** | log lines linked to the files and Systems they name (paths, `file:line`), and dev-server errors to the evidence of the Systems they hit |
+
+K1 records the desktop's jobs (typed lines and context-menu actions); a CLI invocation run
+outside the console is not recorded until K2. A session whose window died stays `running` until
+K2 checks its process.
 
 ## Rules (when built)
 

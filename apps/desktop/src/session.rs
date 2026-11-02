@@ -238,6 +238,9 @@ pub struct Job {
     stdout: String,
     /// Show stdout in the console too (a typed command), not only its outcome.
     echo: bool,
+    /// Its record on disk, which the CLI and agents read (`console:read`; contract
+    /// `console.md`), when the Work Space has a folder to keep it in.
+    record: Option<pw_store::console::Recorder>,
 }
 
 /// Stdout a job keeps for its envelope.
@@ -3111,7 +3114,27 @@ impl Session {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             c.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = c.spawn().map_err(|e| format!("{label}: {e}"))?;
+        // Recorded before it starts (`console.recorded`); a start that fails is recorded too.
+        let shown = match &run {
+            Run::Cli(args) => format!("patchwork {}", args.join(" ")),
+            Run::Shell(line) => line.clone(),
+        };
+        let mut record = pw_store::console::dir_for(&self.ws)
+            .and_then(|root| pw_store::console::Recorder::start(&root, label, &shown, &dir).ok());
+        let mut child = match c.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let e = format!("{label}: {e}");
+                if let Some(r) = record.as_mut() {
+                    r.line(true, "error", &e);
+                    r.finish("failed", None);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(r) = record.as_mut() {
+            r.set_pid(child.id());
+        }
         let (tx, lines) = std::sync::mpsc::channel();
         let readers: [(bool, Option<Box<dyn std::io::Read + Send>>); 2] = [
             (true, child.stdout.take().map(|o| Box::new(o) as _)),
@@ -3145,6 +3168,7 @@ impl Session {
             ended: false,
             stdout: String::new(),
             echo,
+            record,
         });
         Ok(())
     }
@@ -3159,6 +3183,9 @@ impl Session {
             loop {
                 match j.lines.try_recv() {
                     Ok((true, line)) => {
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(false, Level::Output.name(), &line);
+                        }
                         if j.stdout.len() + line.len() < MAX_JOB_STDOUT {
                             j.stdout.push_str(&line);
                             j.stdout.push('\n');
@@ -3168,7 +3195,11 @@ impl Session {
                         }
                     }
                     Ok((false, line)) => {
-                        self.console.push(Level::of_output(&line), &j.label, &line)
+                        let level = Level::of_output(&line);
+                        if let Some(r) = j.record.as_mut() {
+                            r.line(true, level.name(), &line);
+                        }
+                        self.console.push(level, &j.label, &line)
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -3185,7 +3216,7 @@ impl Session {
         }
         let finished = !done.is_empty();
         for (i, status) in done.into_iter().rev() {
-            let j = self.jobs.remove(i);
+            let mut j = self.jobs.remove(i);
             self.work.remove(&j.key);
             let envelope: Option<serde_json::Value> = serde_json::from_str(j.stdout.trim()).ok();
             let message = envelope
@@ -3198,6 +3229,13 @@ impl Session {
                 (false, None) => (Level::Error, format!("{} failed ({status})", j.label)),
             };
             self.console.push(level, &j.label, &line);
+            if let Some(r) = j.record.as_mut() {
+                r.line(false, level.name(), &line);
+                r.finish(
+                    if status.success() { "exited" } else { "failed" },
+                    status.code(),
+                );
+            }
             self.notice = Some(line.clone());
             self.logged_notice = Some(line);
         }
@@ -4736,6 +4774,15 @@ mod tests {
             out.contains("pw-console-ok") && out.contains("console finished"),
             "{out}"
         );
+        // Recorded on disk for the CLI and agents (`console:read`).
+        let root = pw_store::console::dir_for(&s.ws).unwrap();
+        let rec = pw_store::console::list(&root)
+            .into_iter()
+            .find(|r| r.line == "echo pw-console-ok")
+            .expect("recorded");
+        assert_eq!((rec.state.as_str(), rec.exit_code), ("exited", Some(0)));
+        let read = pw_store::console::read(&root, &rec.id, &Default::default()).unwrap();
+        assert_eq!(read.lines[0].text, "pw-console-ok");
         let p = s.console_run("clear");
         assert!(p["@console"].contains("No output."));
         assert!(s.console.is_empty() && s.poll_jobs().is_none());
