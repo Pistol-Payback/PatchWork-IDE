@@ -160,8 +160,8 @@ impl Plugin for Patchwork {
                 Ok(json!({ "default": default, "profiles": profiles }))
             }),
         )?;
-        // Rebuild, launch and promote the Work Space's test copies (ADR 0018 B1/L1): built in,
-        // so they work while every plugin library is still waiting for consent.
+        // Rebuild and launch the Work Space's repositories (ADR 0018 B1/L1) by their `build`
+        // recipes: built in, so they work while every plugin library waits for consent.
         let write =
             |name: &str, description: &str, params: Vec<Param>, returns: &str| FunctionDecl {
                 effects: Effects::Write,
@@ -177,12 +177,12 @@ impl Plugin for Patchwork {
         r.function(
             write(
                 "patchwork:rebuild",
-                "Rebuild repositories of the Work Space into a new versioned build under its test root, install it as New (its plugin libraries admitted in New's own consent store) and, with `launch`, start it. A failed build leaves New and Base unchanged.",
+                "Rebuild repositories of the Work Space by their `build` recipes into a new versioned build under its output root, install it as New (keeping what the recipes' `keep` names, then running their `install` steps) and, with `launch`, start it. A failed build leaves New unchanged; a running New is never replaced.",
                 vec![
                     Param::optional("repos", ParamType::List, "Repository ids (default: every one with a `build` recipe)."),
                     Param::optional("launch", ParamType::Bool, "Start New when the build succeeds."),
                 ],
-                "{ version, build, installed, repos, admitted, launched }",
+                "{ version, build, installed, repos, installSteps, launched }",
             )
             .with_actions(vec![
                 on_repos("Rebuild", json!({}), Some("repos")),
@@ -196,27 +196,47 @@ impl Plugin for Patchwork {
         r.function(
             write(
                 "patchwork:launch",
-                "Start a test copy (New or Base) on this Work Space, with its own plugins and consent store.",
-                vec![Param::optional("copy", ParamType::Text, "`new` (default) or `base`.")],
-                "{ copy, exe, pid }",
+                "Start the installed build (New): each repository whose recipe says how (`run`).",
+                vec![Param::optional(
+                    "repos",
+                    ParamType::List,
+                    "Repository ids (default: every one).",
+                )],
+                "{ started }",
             )
-            .with_actions(vec![
-                on_repos("Launch New", json!({ "copy": "new" }), None),
-                on_repos("Launch Base", json!({ "copy": "base" }), None),
-            ]),
+            .with_actions(vec![on_repos("Launch", json!({}), Some("repos"))]),
             Box::new(|ctx: &Context, a: &Args| {
-                crate::make::launch(ctx.workspace, text(a, "copy").unwrap_or("new"))
+                crate::make::launch(ctx.workspace, &crate::list(a, "repos"))
             }),
         )?;
         r.function(
             write(
-                "patchwork:promote",
-                "Make New the trusted Base (the copy to rebuild from when New is broken).",
-                vec![],
-                "{ promoted, base }",
-            )
-            .with_actions(vec![on_repos("Promote New to Base", json!({}), None)]),
-            Box::new(|ctx: &Context, _: &Args| crate::make::promote(ctx.workspace)),
+                "patchwork:preferences",
+                "This PatchWork's preferences (its data folder, `pw_store::prefs`), changed when arguments are given: the Work Space it opens and the plugin folders it loads instead of discovering them (an empty list: discovery).",
+                vec![
+                    Param::optional("workspace", ParamType::Text, "A Work Space definition or folder to open next time."),
+                    Param::optional("pluginDirs", ParamType::List, "Plugin folders to load."),
+                ],
+                "{ file, workspace, recent, pluginDirs }",
+            ),
+            Box::new(|_: &Context, a: &Args| {
+                let mut prefs = pw_store::prefs::load();
+                if let Some(w) = text(a, "workspace") {
+                    prefs.opened(std::path::Path::new(w));
+                }
+                if a.contains_key("pluginDirs") {
+                    prefs.plugin_dirs = crate::list(a, "pluginDirs").into_iter().map(Into::into).collect();
+                }
+                if a.contains_key("workspace") || a.contains_key("pluginDirs") {
+                    pw_store::prefs::save(&prefs)?;
+                }
+                Ok(json!({
+                    "file": pw_store::prefs::data_dir().join(pw_store::prefs::FILE),
+                    "workspace": prefs.workspace,
+                    "recent": prefs.recent,
+                    "pluginDirs": prefs.plugin_dirs,
+                }))
+            }),
         )?;
         Ok(())
     }

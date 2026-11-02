@@ -46,25 +46,31 @@ types, so it loads before any plugin is found
   places get a group of their own. What the loader cannot place (a missing block, a wrong
   type, an ACF the Explorer does not list yet) is a problem, and `patchwork check` reports it
   (`workspace.definition`) along with the block-model rules on the file.
-- **Rebuild, Launch, Promote** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
-  recipe — `steps` (`run` argv, per-platform `windows` / `unix` overrides, `env`) and `outputs`
-  (`{from, to}` files, or `{plugins: true}`: the repository's plugin folders without sources or
-  build folders), with `{target}` (its own cargo target folder in the test root), `{build}` and
-  `{exe}` expanded. The Work Space's `tests` field names the **test root**, which holds
-  `builds/<UTC version>/` (each with `build.json` and per-repository logs), `New`, `Base` and
-  `target/<repo>`. A test root carries a `.patchwork-test` marker; Rebuild refuses a non-empty
-  folder without it and deletes nothing outside it. Rebuild stages `builds/<v>.partial`, seeded
-  from New (else Base) so a partial rebuild is complete; a failure leaves `<v>.failed` and New
-  and Base untouched; success installs the build as New and admits its native plugins by exact
-  bytes in New's own consent store (`<copy>/data`) — the Rebuild click is that consent, in that
-  copy only. The first good build also seeds Base; after that only **Promote** (New over Base)
-  replaces it. **Launch** starts a copy's `patchwork-desktop` on this Work Space. A copy is
-  configured like any PatchWork install, by its portable data folder (below): Rebuild writes
-  its preferences — the Work Space it was built from (kept across rebuilds once set) and its
-  own `plugins` folder instead of discovery — so it never loads the repositories' freshly
-  built plugins, whether launched from the IDE or double-clicked. These are the
-  registered functions `patchwork:rebuild` / `patchwork:launch` / `patchwork:promote`, offered on
-  `core.repo` as context-menu actions.
+- **Rebuild and Launch** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
+  recipe, and nothing else knows what a repository builds. `steps` (`run` argv, per-platform
+  `windows` / `unix` overrides, `env`) and `outputs` (`{from, to}` files, or `{plugins: true}`:
+  the repository's plugin folders without sources or build folders) expand `{target}` (its own
+  build folder in the output root), `{build}` and `{exe}`; `run` (`program` inside the installed
+  build, `args`) is what Launch starts; `keep` names entries of the installed build an install
+  keeps; `install` steps run once the build is installed, with `{installed}` and `{workspace}`
+  (the Work Space's definition, else its folder). The Work Space's `tests` field names the
+  **output root**: `builds/<UTC version>/` (each with `build.json` and per-repository logs),
+  `New` (the installed build) and `target/<repo>`. An output root carries a `.patchwork-test`
+  marker; Rebuild refuses a non-empty folder without it and deletes nothing outside it.
+  Rebuild stages `builds/<v>.partial`, seeded from New so a partial rebuild is complete; a
+  failure leaves `<v>.failed` and New untouched; success installs the build as New, unless a
+  program is running from it (then nothing is deleted and the build waits in `builds/`), and
+  runs the `install` steps, streaming every line on stderr. **Launch** starts the selected
+  repositories' `run` programs from the Work Space folder, without PatchWork's own `PW_*`
+  variables. These are the registered functions `patchwork:rebuild` / `patchwork:launch`,
+  offered on `core.repo` as context-menu actions; `patchwork:preferences` reads or sets this
+  PatchWork's preferences (below).
+- **PatchWork building itself** is one such recipe, not a feature: PatchWork's `install` step
+  (`scripts/dev-copy.*`) gives the installed copy its own `plugins` folder and the Work Space,
+  and allows that build's plugin libraries by exact bytes in the copy's own consent store,
+  through the copy's own CLI (`keep: ["data"]` keeps that store and its preferences across
+  rebuilds). Iterating with a trusted `Base` beside `New` is development tooling:
+  `scripts/promote.*` copies New over Base (refusing a running Base) and configures it.
 - **Data folder and preferences** (Nif Kit's rule, built: `pw_store::prefs`): every copy of
   PatchWork keeps its data in a portable `data` folder beside its executable (`PW_DATA_DIR`
   names another, with no fallback; only when the portable folder is not writable does

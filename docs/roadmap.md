@@ -96,8 +96,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1a–W1d
   ✅ (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts,
   Stitches between repositories, the Work Space in the render window), V1,
-  C1–C2, M1–M2, B1–B2, L1, R1. B1/B2/L1 first cut ✅: right-click Rebuild / Launch / Promote on
-  repositories over versioned builds and the New/Base test copies; known gaps: context-menu
+  C1–C2, M1–M2, B1–B2, L1, R1. B1/B2/L1 first cut ✅: right-click Rebuild / Launch on repositories by
+  their `build` recipes, versioned builds installed as New (PatchWork's own New/Base iteration
+  is scripts, not product); known gaps: context-menu
   actions do not cross the native plugin ABI, builds are not Runs yet, a launched copy cannot be
   stopped from the IDE.
 

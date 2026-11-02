@@ -48,12 +48,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn store_file() -> PathBuf {
-    store_file_in(&data_dir())
-}
-
-/// The store file inside a given data folder (a test copy's own store, ADR 0018).
-pub fn store_file_in(dir: &Path) -> PathBuf {
-    dir.join("plugin-admission.json")
+    data_dir().join("plugin-admission.json")
 }
 
 /// Where allowed libraries are copied before loading, named by their hash: the built file is
@@ -83,23 +78,14 @@ pub fn fingerprint(path: &Path) -> Result<(String, u64), String> {
 
 impl Store {
     pub fn load() -> Store {
-        Store::load_from(&data_dir())
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        self.save_to(&data_dir())
-    }
-
-    /// The store of a given data folder (a test copy's own; never the user's by accident).
-    pub fn load_from(dir: &Path) -> Store {
-        std::fs::read_to_string(store_file_in(dir))
+        std::fs::read_to_string(store_file())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default()
     }
 
-    pub fn save_to(&self, dir: &Path) -> Result<(), String> {
-        let f = store_file_in(dir);
+    pub fn save(&self) -> Result<(), String> {
+        let f = store_file();
         if let Some(d) = f.parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }

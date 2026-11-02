@@ -4599,13 +4599,7 @@ mod tests {
             d.scene.nodes.iter().position(|n| n.id == id).unwrap()
         };
         let m = s.context_menu(&MenuTarget::Hit(Hit::Node(node(&s, "plugins"))));
-        for label in [
-            "Rebuild",
-            "Rebuild and Launch",
-            "Launch New",
-            "Launch Base",
-            "Promote New to Base",
-        ] {
+        for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
         assert!(m.contains(&esc(r#""repos":["plugins"]"#)), "{m}");

@@ -124,11 +124,13 @@ a block, and any block can be placed in a group.
   fixed args, and the `selection` parameter that receives the selected keys);
   `Host::actions_for(type)` lists them and the desktop's context menu shows them on any node.
   Clicking one runs `patchwork call <fn>` in the background from the Work Space folder, shown
-  as activity, with its result as a notice. The built-in actions on `core.repo` are Rebuild,
-  Rebuild and Launch, Launch New, Launch Base and Promote New to Base, over test copies
-  ([workspace-store](../contracts/workspace-store.md#work-space-definition-built)). Not yet:
-  actions across the native plugin ABI, a streamed Run per build, stopping a launched copy, and
-  pack-derived targets.
+  as activity, its output streaming into the console. The built-in actions on `core.repo` are
+  Rebuild, Rebuild and Launch, and Launch, driven only by each repository's `build` recipe
+  (`steps`, `outputs`, `run`, `keep`, `install`;
+  [workspace-store](../contracts/workspace-store.md#work-space-definition-built)). PatchWork
+  building itself adds nothing to the product: its recipe's `install` step and the
+  `scripts/promote.*` New → Base copy are its own development tooling. Not yet: actions across
+  the native plugin ABI, a Run per build, stopping a launched program, and pack-derived targets.
 - `patchwork.workspace.json` keeps loading when no `.acf` is present (an older form).
 
 ## 4. Clone
@@ -304,9 +306,9 @@ never allows (`patchwork plugins allow` stays a user command).
 | **C2 Clone apply** | materialise, `clone.json` with `snapshot-json-v1` digest, Work Space root, first change, prove Run | A clone of one PatchWork System builds and passes its tests in its own root |
 | **M1 Merge preview** | three-way per item (Rust merge plugin) and per file; architecture and evidence layers | A preview of an edited clone shows item conflicts, a new crossing and the stale runs |
 | **M2 Merge apply** | land as a new change; stale evidence; base advance; merge-into-clone | Round trip: clone, edit, merge back, re-run passes; no recorded change rewritten |
-| **B1 Make** (first cut ✅: repo `build` recipes, versioned builds, New/Base test copies, `patchwork:rebuild`) | pack `targets` / `build_plan`; ordered multi-root build as a Run; owned outputs; `appliesTo` on functions; per-repo build settings | `make --select` builds PatchWork's CLI and both native plugins in order, into owned folders |
+| **B1 Make** (first cut ✅: repo `build` recipes with `run` / `keep` / `install`, versioned builds installed as New, `patchwork:rebuild`) | pack `targets` / `build_plan`; ordered multi-root build as a Run; owned outputs; `appliesTo` on functions; per-repo build settings | `make --select` builds PatchWork's CLI and both native plugins in order, into owned folders |
 | **B2 Make in the UI** (first cut ✅: right-click Rebuild on selected repos, background job, notice) | multi-select build from the tree and render window; streamed Run; Allow-this-build offer | Building `block-graph` from the IDE ends with the plugin pending and the offer shown |
-| **L1 Launch** (first cut ✅: Launch New / Base, Promote; not yet: stop, owned processes) | owned processes; self-build restart; plugin reload | Launch the built desktop app from the IDE and stop it |
+| **L1 Launch** (first cut ✅: Launch from the recipe's `run`; not yet: stop, owned processes) | owned processes; self-build restart; plugin reload | Launch the built desktop app from the IDE and stop it |
 | **R1 Modfolio remote** | after Modfolio's Source design gate: remote config, push/pull via JJ backend, clone as fork | Decided with Modfolio's gate; nothing before it |
 
 ## 10. Rules to add (contracts when built)
