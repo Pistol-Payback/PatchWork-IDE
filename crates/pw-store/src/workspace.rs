@@ -70,6 +70,9 @@ pub struct RootDecl {
     /// The root's own ACFs, relative to the root.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub architecture: Vec<String>,
+    /// How Rebuild builds it (a repository's `build` field, ADR 0018).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<serde_json::Value>,
 }
 
 /// Expand a reference-library manifest into reference roots.
@@ -112,6 +115,9 @@ pub struct Definition {
     /// Ungrouped reference manifest (the older form): its roots go to `References`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_manifest: Option<ReferenceManifest>,
+    /// The test root: versioned builds, `New`, `Base` (ADR 0018), relative to the definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<String>,
 }
 
 /// The group ungrouped reference roots fall into.
@@ -141,6 +147,9 @@ pub struct Root {
     /// The root's own ACFs (`core.acf` blocks it links as `architecture`), resolved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub architecture: Vec<PathBuf>,
+    /// How Rebuild builds it (`steps`, `outputs`; ADR 0018).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<serde_json::Value>,
     /// The folder exists (a reference may not be cloned yet).
     pub exists: bool,
 }
@@ -177,6 +186,10 @@ pub struct Workspace {
     pub roots: Vec<Root>,
     /// Problems found while resolving (unreadable manifest, duplicate ids, …).
     pub problems: Vec<String>,
+    /// The test root, resolved (`tests` on the Work Space; ADR 0018): where Rebuild puts
+    /// versioned builds and the `New` and `Base` copies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<PathBuf>,
 }
 
 /// Whether `dir` directly holds plugin folders (sub-folders with a `plugin.json`).
@@ -237,8 +250,10 @@ impl Workspace {
                 vcs: None,
                 remote: None,
                 architecture: vec![],
+                build: None,
             }],
             problems: vec![],
+            tests: None,
         }
     }
 
@@ -333,6 +348,7 @@ impl Workspace {
                     exclude: r.exclude.clone(),
                     vcs: r.vcs.clone(),
                     remote: r.remote.clone(),
+                    build: r.build.clone(),
                 });
             }
             if let Some(m) = &g.reference_manifest {
@@ -380,6 +396,7 @@ impl Workspace {
             file: Some(file.to_path_buf()),
             roots,
             problems,
+            tests: def.tests.as_deref().map(|t| resolve(base, t)),
         })
     }
 
@@ -414,8 +431,14 @@ impl Workspace {
 
     /// Plugin folders: a **primary** root that directly holds plugin folders (a plugins
     /// repository), else every directory named `plugins` within two levels of it (excluded
-    /// paths skipped). Reference roots never contribute plugins.
+    /// paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
+    /// replaces all of it.
     pub fn plugin_dirs(&self) -> Vec<PathBuf> {
+        // A test copy launched by Rebuild (ADR 0018) loads only its own plugins, never the
+        // repositories' freshly built ones: `PW_PLUGIN_DIRS` replaces discovery.
+        if let Some(dirs) = std::env::var_os("PW_PLUGIN_DIRS").filter(|d| !d.is_empty()) {
+            return std::env::split_paths(&dirs).collect();
+        }
         let mut out = Vec::new();
         for root in self.primary() {
             // A root that is itself a folder of plugin folders (a plugins repository).
@@ -496,6 +519,7 @@ fn reference_roots(manifest: &Path, clones: &Path) -> Result<Vec<Root>, String> 
                 vcs: None,
                 remote: None,
                 architecture: vec![],
+                build: None,
             })
         })
         .collect())
@@ -586,6 +610,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             exclude: strings(b, "exclude"),
             vcs: text_field(b, "vcs"),
             remote: text_field(b, "remote"),
+            build: b["fields"].get("build").cloned(),
             architecture,
             id,
             path,
@@ -676,6 +701,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             groups,
             roots: loose,
             reference_manifest: None,
+            tests: text_field(ws, "tests"),
         },
         problems,
     ))

@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 
 pub mod admission;
 pub mod builtin;
+pub mod make;
 pub mod native;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
@@ -112,6 +113,30 @@ pub struct FunctionDecl {
     /// What it returns, in words (`List<Diagnostic>`).
     pub returns: String,
     pub effects: Effects,
+    /// Right-click actions it offers on blocks (ADR 0018: Rebuild on a repository). Any render
+    /// plugin's context menu lists the actions that apply to the clicked block.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
+}
+
+impl FunctionDecl {
+    pub fn with_actions(mut self, actions: Vec<Action>) -> Self {
+        self.actions = actions;
+        self
+    }
+}
+
+/// A context-menu action a function offers: its label, the block types it applies to (subtypes
+/// included), the arguments it passes as they are, and the parameter that receives the keys of
+/// the blocks it was invoked on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Action {
+    pub label: String,
+    pub applies_to: Vec<String>,
+    pub args: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
 }
 
 /// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
@@ -507,6 +532,57 @@ impl Host {
             .collect()
     }
 
+    /// Why `base` is not registered, said plainly: when its plugin's native code is waiting for
+    /// the user's decision, was denied, is not built or failed to load, the function would come
+    /// from that code (ADR 0017).
+    fn why_missing(&self, base: &str) -> String {
+        let plugin = base.split(':').next().unwrap_or(base);
+        let reason = self
+            .natives()
+            .iter()
+            .filter(|n| n.plugin == plugin)
+            .find_map(|n| match n.state {
+                "pending" => Some(format!(
+                    "`{plugin}`'s native code is waiting for your decision (it was never allowed, or its bytes changed since): allow it in the Warnings dropdown, or run `patchwork plugins allow {plugin}` yourself"
+                )),
+                "denied" => Some(format!(
+                    "you denied `{plugin}`'s native code as it is now; `patchwork plugins allow {plugin}` changes that"
+                )),
+                "missing" => Some(format!(
+                    "`{plugin}`'s native library is not built ({}); build its plugins repository",
+                    n.library.display()
+                )),
+                "failed" => Some(format!(
+                    "`{plugin}`'s native library failed to load: {}",
+                    n.message.clone().unwrap_or_default()
+                )),
+                _ => None,
+            });
+        match reason {
+            Some(r) => format!("no function `{base}`: {r}"),
+            None => format!("no function `{base}` (see `patchwork functions`)"),
+        }
+    }
+
+    /// The context-menu actions that apply to a block of type `ty`: `(function, action)`, in
+    /// function-name order (each function's newest version).
+    pub fn actions_for(
+        &self,
+        ty: &str,
+        reg: &pw_core::registry::Registry,
+    ) -> Vec<(String, Action)> {
+        let mut out = Vec::new();
+        for (name, versions) in &self.functions {
+            let Some(f) = versions.last() else { continue };
+            for a in &f.decl.actions {
+                if a.applies_to.iter().any(|t| reg.is_a(ty, t)) {
+                    out.push((name.clone(), a.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// Call `name` (or `name@version`; the newest when none is named) with `args`, checked
     /// against its declaration: unknown and missing arguments are refused, text is converted to
     /// the declared types.
@@ -515,7 +591,7 @@ impl Host {
         let versions = self
             .functions
             .get(base)
-            .ok_or_else(|| format!("no function `{base}` (see `patchwork functions`)"))?;
+            .ok_or_else(|| self.why_missing(base))?;
         let f = match version {
             Some(v) => versions
                 .iter()

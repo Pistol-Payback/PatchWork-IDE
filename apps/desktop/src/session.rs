@@ -222,6 +222,16 @@ impl CodeTab {
     }
 }
 
+/// A registered function running through the CLI in the background (`Session::run_action`).
+pub struct Job {
+    key: String,
+    pub function: String,
+    child: std::process::Child,
+    /// Its stdout (the CLI's JSON envelope) and stderr.
+    out: PathBuf,
+    log: PathBuf,
+}
+
 pub struct Session {
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
     /// read-only material shown in the Explorer's References group.
@@ -323,6 +333,10 @@ pub struct Session {
     /// A run started elsewhere (the CLI, an agent) that this window is following: its id and
     /// the last progress line shown.
     pub cli_run: Option<(String, String)>,
+    /// Registered functions running in the background through the CLI (context-menu actions
+    /// such as Rebuild, ADR 0018), oldest first, and how many were ever started.
+    pub jobs: Vec<Job>,
+    jobs_started: u64,
     pub last_error: Option<String>,
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
@@ -512,6 +526,8 @@ impl Session {
             running: false,
             run_log: vec![],
             cli_run: None,
+            jobs: vec![],
+            jobs_started: 0,
             last_error,
             dismissed_warnings: HashMap::new(),
             reports: Default::default(),
@@ -2668,6 +2684,45 @@ impl Session {
                         cmd("scene_collapse", json!({ "id": o })),
                     ));
                 }
+                // Actions registered functions offer on this block's type (Rebuild on a
+                // repository, ADR 0018). The selection parameter gets the selected blocks the
+                // action applies to when this node is among them, else just this one.
+                if let Some(b) = acf.blocks.iter().find(|b| b.id == n.id) {
+                    let actions = self.host.actions_for(&b.ty, reg);
+                    if !actions.is_empty() {
+                        items.push(MenuItem::separator());
+                    }
+                    for (function, a) in actions {
+                        let mut args = a.args.clone();
+                        if let Some(param) = &a.selection {
+                            let applies = |id: &String| {
+                                acf.blocks.iter().any(|x| {
+                                    &x.id == id && a.applies_to.iter().any(|t| reg.is_a(&x.ty, t))
+                                })
+                            };
+                            let keys: Vec<&str> = if d.selection.contains(&n.id) {
+                                d.selection
+                                    .iter()
+                                    .filter(|id| applies(id))
+                                    .map(String::as_str)
+                                    .collect()
+                            } else {
+                                vec![n.id.as_str()]
+                            };
+                            args.insert(param.clone(), json!(keys));
+                        }
+                        let busy = self.jobs.iter().any(|j| j.function == function);
+                        items.push(MenuItem::new(
+                            if busy {
+                                format!("{} (running)", a.label)
+                            } else {
+                                a.label.clone()
+                            },
+                            Icon::Play,
+                            cmd("run_action", json!({ "function": function, "args": args })),
+                        ));
+                    }
+                }
                 // Block every caller of this System (the directions into it), for isolated
                 // testing of everything that depends on it.
                 let callers: Vec<String> = pw_isolate::crossings(acf, reg)
@@ -2696,6 +2751,108 @@ impl Session {
             }
         }
         pw_ui::context_menu("Actions", &items)
+    }
+
+    /// Run registered function `function` with `args` in the background through the CLI
+    /// (`patchwork call`, from the Work Space folder): a context-menu action. It shows as
+    /// activity until `poll_jobs` sees it finish.
+    pub fn run_action(&mut self, function: &str, args: serde_json::Value) -> Patch {
+        if let Err(e) = self.start_job(function, &args) {
+            self.notice = Some(e);
+        }
+        let mut p = self.patch_activity();
+        p.insert("status", self.status_html());
+        p
+    }
+
+    fn start_job(&mut self, function: &str, args: &serde_json::Value) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        if self.jobs.iter().any(|j| j.function == function) {
+            return Err(format!("`{function}` is already running"));
+        }
+        // The CLI built beside this app (a test copy has both; so does a cargo build).
+        let exe = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name(format!("patchwork{}", std::env::consts::EXE_SUFFIX));
+        if !exe.is_file() {
+            return Err(format!(
+                "{} is missing: build patchwork-cli beside the app",
+                exe.display()
+            ));
+        }
+        let dir = self
+            .ws
+            .file
+            .as_ref()
+            .and_then(|f| f.parent())
+            .map(Path::to_path_buf)
+            .or_else(|| self.roots.first().cloned())
+            .ok_or("no Work Space folder")?;
+        let logs = std::env::temp_dir().join("patchwork-jobs");
+        std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+        self.jobs_started += 1;
+        let out = logs.join(format!("{}-{}.json", std::process::id(), self.jobs_started));
+        let err = out.with_extension("log");
+        let file = |p: &Path| std::fs::File::create(p).map_err(|e| format!("{}: {e}", p.display()));
+        let mut c = Command::new(&exe);
+        c.arg("call")
+            .arg(function)
+            .arg("--args")
+            .arg(args.to_string())
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(file(&out)?)
+            .stderr(file(&err)?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        let key = format!("job-{}", self.jobs_started);
+        self.work.insert(key.clone(), format!("Running {function}"));
+        self.jobs.push(Job {
+            key,
+            function: function.to_owned(),
+            child,
+            out,
+            log: err,
+        });
+        Ok(())
+    }
+
+    /// Finished background jobs: each leaves a notice with its result (the CLI envelope's
+    /// `message` on error). Polled with the ACF.
+    pub fn poll_jobs(&mut self) -> Option<Patch> {
+        let mut done = vec![];
+        for (i, j) in self.jobs.iter_mut().enumerate() {
+            if let Ok(Some(status)) = j.child.try_wait() {
+                done.push((i, status.success()));
+            }
+        }
+        if done.is_empty() {
+            return None;
+        }
+        for (i, ok) in done.into_iter().rev() {
+            let j = self.jobs.remove(i);
+            self.work.remove(&j.key);
+            let envelope: Option<serde_json::Value> = std::fs::read_to_string(&j.out)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+            let message = envelope
+                .as_ref()
+                .and_then(|e| e["data"]["message"].as_str())
+                .map(str::to_owned);
+            self.notice = Some(match (ok, message) {
+                (true, _) => format!("{} finished", j.function),
+                (false, Some(m)) => format!("{} failed: {m}", j.function),
+                (false, None) => format!("{} failed: see {}", j.function, j.log.display()),
+            });
+        }
+        let mut p = self.patch_activity();
+        p.insert("status", self.status_html());
+        Some(p)
     }
 
     /// Block (or unblock) every direction into System `id`: no other System calls it in their
@@ -4075,6 +4232,29 @@ mod tests {
         s.enter("grp.plugins");
         assert_eq!(ids(&s), ["patchwork", "plugins"]);
         assert_eq!(edges(&s), [("plugins".to_owned(), "patchwork".to_owned())]);
+        // Right-click on a repository offers the actions registered functions declare for
+        // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
+        let node = |s: &Session, id: &str| {
+            let d = s.doc.as_ref().unwrap();
+            d.scene.nodes.iter().position(|n| n.id == id).unwrap()
+        };
+        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(node(&s, "plugins"))));
+        for label in [
+            "Rebuild",
+            "Rebuild and Launch",
+            "Launch New",
+            "Launch Base",
+            "Promote New to Base",
+        ] {
+            assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
+        }
+        assert!(m.contains(&esc(r#""repos":["plugins"]"#)), "{m}");
+        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "plugins".into()];
+        let m = s.context_menu(&MenuTarget::Hit(Hit::Node(node(&s, "plugins"))));
+        assert!(
+            m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
+            "{m}"
+        );
         // A repository shows its ACFs; entering one opens it.
         s.enter("plugins");
         assert_eq!(ids(&s), ["plugins.architecture"]);

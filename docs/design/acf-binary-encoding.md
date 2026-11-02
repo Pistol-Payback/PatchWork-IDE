@@ -5,7 +5,10 @@
   [encoding contract](../contracts/acf-encoding.md), permanent numbers on every pack and the
   allocation ledgers (`pw_core::ledger`, `patchwork plugins ledger`). **E1 built:** the codec
   (`pw_core::encoding`), frozen blocks, pack identities, the dual reader in every ACF reader,
-  `patchwork acf convert`. E2 next.
+  `patchwork acf convert`. **E2 built:** the session machinery (`pw_store::mount`: views, mounts,
+  revisions, handles, frozen blocks, save tokens) and the `acf` plugin (PatchWork-Plugins)
+  registering `acf:info/get/find/walk/links/pull/push/set/remove/convert`; the hand-written `acf`
+  subcommands stay transitional (§5). Next: E2b (tree and renderer into `acf`), E3 (diff, merge).
 - **Date:** 2026-11-01
 - **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
   NIF encoding (too heavy to store and modify); files are mounted (loaded into memory) to be
@@ -208,7 +211,10 @@ crate like the others):
   `acf:info`, `acf:get` (a block by key), `acf:find`, `acf:walk` (link kinds, depth, budgets),
   `acf:links` (outgoing and incoming), `acf:pull` (a file, block or subtree as JSON, bound to its
   base), `acf:push`, `acf:set`, `acf:remove`, `acf:convert`, and later `acf:diff`, `acf:merge`,
-  `acf:rekey`. They replace `patchwork acf set / remove / convert`.
+  `acf:rekey`. They replace `patchwork acf set / remove / convert`, which stay meanwhile: the `acf`
+  plugin is native, so it loads only once the user allows its bytes, and PatchWork's own gate runs
+  no plugin code; architecture edits (AGENTS rule 4) must work without it until it ships allowed
+  by default or the subcommands become thin forwards to it.
 - **The concept tree view** (today `pw-ui`'s tree) and **the generic ACF render plugin**
   (block-graph moves into it, with the Work Space profile): it owns the render window and the
   right rail for ACFs like any render plugin.

@@ -187,6 +187,8 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             } else {
                 Effects::Read
             },
+            // Context-menu actions do not cross the plugin ABI yet.
+            actions: vec![],
         };
         let handler = move |ctx: &Context, args: &Args| -> Result<Value, String> {
             let call_ctx = abi::CallContext {

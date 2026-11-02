@@ -41,6 +41,11 @@
           "number": 4,
           "name": "stitches",
           "kind": "link"
+        },
+        {
+          "number": 5,
+          "name": "tests",
+          "kind": "field"
         }
       ]
     },
@@ -92,6 +97,11 @@
         {
           "number": 2,
           "name": "remote",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "build",
           "kind": "field"
         }
       ]

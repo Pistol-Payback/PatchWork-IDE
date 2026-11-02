@@ -16,7 +16,8 @@
       "title": "Workspace",
       "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. Written in patchwork.workspace.acf.",
       "fields": [
-        { "name": "summary", "number": 1, "type": "string" }
+        { "name": "summary", "number": 1, "type": "string" },
+        { "name": "tests", "number": 5, "type": "string", "description": "The test root (ADR 0018 B1/L1): versioned builds in builds/, the launched copy in New/, the trusted backup in Base/. Relative to the Work Space file, or absolute." }
       ],
       "links": [
         { "label": "roots", "number": 2, "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
@@ -46,7 +47,8 @@
       "extends": "core.root",
       "fields": [
         { "name": "vcs", "number": 1, "type": "string", "description": "jj | git | none." },
-        { "name": "remote", "number": 2, "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." }
+        { "name": "remote", "number": 2, "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." },
+        { "name": "build", "number": 3, "type": "json", "description": "How Rebuild builds it: { steps: [{ run: [program, args…], env: {…} }], outputs: [{ from, to } | { plugins: true }] }, with {target} (its build folder under the test root), {build} (the versioned build folder) and {exe} (the platform's executable suffix)." }
       ]
     },
     {

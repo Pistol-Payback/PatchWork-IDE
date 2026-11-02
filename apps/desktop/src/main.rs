@@ -219,6 +219,11 @@ fn show_block(app: Cmd, id: String, tab: String) -> Out {
 }
 
 #[tauri::command]
+fn run_action(app: Cmd, function: String, args: serde_json::Value) -> Out {
+    Ok(with(&app, |s| s.run_action(&function, args)))
+}
+
+#[tauri::command]
 fn block_callers(app: Cmd, id: String, block: bool) -> Out {
     Ok(with(&app, |s| s.block_callers(&id, block)))
 }
@@ -555,6 +560,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_init,
+            run_action,
             refresh,
             select_block,
             iso_mode,
@@ -641,18 +647,19 @@ fn main() {
                     let mut published: Option<transfer::WindowRecord> = None;
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        let (acf, moved, arrived, runs, root) = {
+                        let (acf, moved, arrived, runs, jobs, root) = {
                             let mut s = s.lock().unwrap();
                             (
                                 s.poll_acf(),
                                 s.finish_transfers(),
                                 s.poll_inbox(),
                                 s.poll_runs(),
+                                s.poll_jobs(),
                                 s.roots.first().map(|r| pw_run::plain(r)),
                             )
                         };
                         let came = arrived.is_some();
-                        for p in [acf, moved, arrived, runs].into_iter().flatten() {
+                        for p in [acf, moved, arrived, runs, jobs].into_iter().flatten() {
                             let _ = handle.emit("patch", p);
                         }
                         let Some(window) = handle.get_webview_window("main") else {

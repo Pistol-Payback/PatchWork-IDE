@@ -46,6 +46,23 @@ types, so it loads before any plugin is found
   places get a group of their own. What the loader cannot place (a missing block, a wrong
   type, an ACF the Explorer does not list yet) is a problem, and `patchwork check` reports it
   (`workspace.definition`) along with the block-model rules on the file.
+- **Rebuild, Launch, Promote** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
+  recipe — `steps` (`run` argv, per-platform `windows` / `unix` overrides, `env`) and `outputs`
+  (`{from, to}` files, or `{plugins: true}`: the repository's plugin folders without sources or
+  build folders), with `{target}` (its own cargo target folder in the test root), `{build}` and
+  `{exe}` expanded. The Work Space's `tests` field names the **test root**, which holds
+  `builds/<UTC version>/` (each with `build.json` and per-repository logs), `New`, `Base` and
+  `target/<repo>`. A test root carries a `.patchwork-test` marker; Rebuild refuses a non-empty
+  folder without it and deletes nothing outside it. Rebuild stages `builds/<v>.partial`, seeded
+  from New (else Base) so a partial rebuild is complete; a failure leaves `<v>.failed` and New
+  and Base untouched; success installs the build as New and admits its native plugins by exact
+  bytes in New's own consent store (`<copy>/data`) — the Rebuild click is that consent, in that
+  copy only. The first good build also seeds Base; after that only **Promote** (New over Base)
+  replaces it. **Launch** starts a copy's `patchwork-desktop` on this Work Space with
+  `PW_DATA_DIR=<copy>/data` and `PW_PLUGIN_DIRS=<copy>/plugins`, which replaces plugin
+  discovery, so a copy never loads the repositories' freshly built plugins. These are the
+  registered functions `patchwork:rebuild` / `patchwork:launch` / `patchwork:promote`, offered on
+  `core.repo` as context-menu actions.
 - **Stitches between repositories** (W1c): `core.workspace` owns them (`stitches`); their links
   name blocks of the repositories' ACFs by qualifier (`patchwork/sys.plugins`), checked on the
   composition ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)).
@@ -75,6 +92,33 @@ types, so it loads before any plugin is found
   `truncated` and `rootsMissing`. CLI and desktop call the same function. Credential files
   (`.env*`, `.npmrc`, `.netrc`, private keys and certificates: `pw_store::search::is_secret`)
   match by path only; their contents are never read, so no secret reaches a result or an agent.
+
+## Mounted ACFs (ADR 0019, built: `pw_store::mount`)
+
+The session machinery every reader and editor of ACF files shares (the desktop, the CLI, the
+`acf` plugin's registered functions); Nif Kit's `DocumentSession` for ACF files.
+
+- **View:** a bounded read-only look at an ACF (either encoding), indexed by key with incoming
+  links; never the basis of a save.
+- **Mount:** an editable session. A binary file is promoted only if it re-encodes to its exact
+  bytes (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
+  revision it is based on, is validated as a whole candidate (the block model with the
+  repositories its links reach, `mounts_for`), and is admitted atomically or not at all. Blocks the
+  installed plugins cannot interpret are frozen: never upserted, and nothing is removed while any
+  exist (they pin the block order). Session handles (slot, generation) survive saves and other
+  blocks' removal and go stale when their own block is removed.
+- **Save:** two-phase. `prepare_save` encodes the current revision in the file's encoding (JSON
+  line-preserving against the text last read, binary with its recorded tables) into a token bound
+  to that revision and the disk baseline; `complete_save` writes only if the file on disk is still
+  that baseline, through a temporary file and a rename, never in a reference root, then makes the
+  bytes the new baseline. Edits made after the prepare stay unsaved.
+
+| Rule | Statement |
+|---|---|
+| `session.stale-revision` | An edit based on an older revision is refused. |
+| `session.frozen` | A frozen block is never edited, and nothing is removed while frozen blocks exist. |
+| `session.unknown-key` | A removal names existing blocks. |
+| `workspace.optimistic-concurrency` (applies) | A save is refused when the file changed on disk since it was mounted. |
 
 ## Rules
 

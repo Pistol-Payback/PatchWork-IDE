@@ -11,5 +11,6 @@
 //! The revisioned, content-addressed source store (Phase 1) builds on these.
 
 pub mod files;
+pub mod mount;
 pub mod search;
 pub mod workspace;

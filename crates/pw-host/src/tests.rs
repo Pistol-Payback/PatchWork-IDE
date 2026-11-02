@@ -36,6 +36,7 @@ impl Plugin for Toy {
             ],
             returns: "Text".into(),
             effects: Effects::Read,
+            actions: vec![],
         };
         r.function(
             echo(1),
@@ -155,4 +156,28 @@ fn the_built_in_plugin_is_patchwork_with_the_text_viewer_for_every_file() {
         .diagnostics
         .iter()
         .any(|d| d.rule == "renderer.plugin-known"));
+}
+
+#[test]
+fn a_function_whose_plugin_code_is_not_loaded_says_why() {
+    // A plugin whose native library is not built: its functions cannot exist, and a call says so.
+    let dir = std::env::temp_dir().join(format!("pw-host-ghost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ghost")).unwrap();
+    std::fs::write(
+        dir.join("ghost/plugin.json"),
+        r#"{ "manifestVersion": 1, "id": "ghost", "title": "Ghost", "version": "0.1.0",
+             "components": [{ "kind": "native", "id": "native", "title": "Ghost code", "library": "bin/ghost" }] }"#,
+    )
+    .unwrap();
+    let host = Host::with_plugins(std::slice::from_ref(&dir));
+    let err = with_ctx(|ctx| host.call("ghost:haunt", &Args::new(), ctx)).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        err.starts_with("no function `ghost:haunt`: `ghost`'s native library is not built"),
+        "{err}"
+    );
+    // A function of no plugin with code keeps the plain message.
+    let err = with_ctx(|ctx| host.call("nobody:here", &Args::new(), ctx)).unwrap_err();
+    assert!(err.contains("see `patchwork functions`"), "{err}");
 }

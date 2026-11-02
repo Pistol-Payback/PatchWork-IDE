@@ -32,6 +32,7 @@ impl Plugin for Probe {
                 params: vec![Param::required("word", ParamType::Text, "A word.")],
                 returns: "{ word, cwd }".into(),
                 effects: Effects::Read,
+                actions: vec![],
             },
             Box::new(|ctx, a| Ok(json!({ "word": text(a, "word"), "cwd": ctx.cwd }))),
         )?;

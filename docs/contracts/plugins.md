@@ -55,6 +55,7 @@ stand-ins for their render plugins, as no plugin code runs in PatchWork's tests 
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
+| `acf` | — | No block types: ACF files' registered functions (`acf:info`, `acf:get`, `acf:find`, `acf:walk`, `acf:links`, `acf:pull`, `acf:push`, `acf:set`, `acf:remove`, `acf:convert`) over the host's mounted sessions, reached by `patchwork call` and PatchScript (ADR 0019 E2); later the concept tree view and the generic ACF render plugin |
 | `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; `knowledge-graph` render profile |
 | `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |

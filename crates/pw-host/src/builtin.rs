@@ -32,6 +32,7 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         params,
         returns: returns.to_owned(),
         effects: Effects::Read,
+        actions: vec![],
     }
 }
 
@@ -158,6 +159,64 @@ impl Plugin for Patchwork {
                 let (profiles, default) = ctx.plugins.admissions(&acf);
                 Ok(json!({ "default": default, "profiles": profiles }))
             }),
+        )?;
+        // Rebuild, launch and promote the Work Space's test copies (ADR 0018 B1/L1): built in,
+        // so they work while every plugin library is still waiting for consent.
+        let write =
+            |name: &str, description: &str, params: Vec<Param>, returns: &str| FunctionDecl {
+                effects: Effects::Write,
+                ..decl(name, description, params, returns)
+            };
+        // Offered on repositories in the Work Space view (right-click).
+        let on_repos = |label: &str, args: Value, selection: Option<&str>| crate::Action {
+            label: label.to_owned(),
+            applies_to: vec!["core.repo".to_owned()],
+            args: args.as_object().cloned().unwrap_or_default(),
+            selection: selection.map(str::to_owned),
+        };
+        r.function(
+            write(
+                "patchwork:rebuild",
+                "Rebuild repositories of the Work Space into a new versioned build under its test root, install it as New (its plugin libraries admitted in New's own consent store) and, with `launch`, start it. A failed build leaves New and Base unchanged.",
+                vec![
+                    Param::optional("repos", ParamType::List, "Repository ids (default: every one with a `build` recipe)."),
+                    Param::optional("launch", ParamType::Bool, "Start New when the build succeeds."),
+                ],
+                "{ version, build, installed, repos, admitted, launched }",
+            )
+            .with_actions(vec![
+                on_repos("Rebuild", json!({}), Some("repos")),
+                on_repos("Rebuild and Launch", json!({ "launch": true }), Some("repos")),
+            ]),
+            Box::new(|ctx: &Context, a: &Args| {
+                let launch = a.get("launch").and_then(Value::as_bool).unwrap_or(false);
+                crate::make::rebuild(ctx.workspace, &crate::list(a, "repos"), launch)
+            }),
+        )?;
+        r.function(
+            write(
+                "patchwork:launch",
+                "Start a test copy (New or Base) on this Work Space, with its own plugins and consent store.",
+                vec![Param::optional("copy", ParamType::Text, "`new` (default) or `base`.")],
+                "{ copy, exe, pid }",
+            )
+            .with_actions(vec![
+                on_repos("Launch New", json!({ "copy": "new" }), None),
+                on_repos("Launch Base", json!({ "copy": "base" }), None),
+            ]),
+            Box::new(|ctx: &Context, a: &Args| {
+                crate::make::launch(ctx.workspace, text(a, "copy").unwrap_or("new"))
+            }),
+        )?;
+        r.function(
+            write(
+                "patchwork:promote",
+                "Make New the trusted Base (the copy to rebuild from when New is broken).",
+                vec![],
+                "{ promoted, base }",
+            )
+            .with_actions(vec![on_repos("Promote New to Base", json!({}), None)]),
+            Box::new(|ctx: &Context, _: &Args| crate::make::promote(ctx.workspace)),
         )?;
         Ok(())
     }

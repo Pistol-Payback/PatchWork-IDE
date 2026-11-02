@@ -87,7 +87,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   string tables in the header, positional links with permanent keys on every authored block;
   read-only views and mounted sessions (Nif Kit's `DocumentSession`), JSON as lossless
   import/export, typed diff and three-way merge by key, CLI exploration; one ACF per repository;
-  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks.
+  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec, dual reader), E2 (mounted sessions, the `acf` plugin's registered functions).
 
 - [Clone, merge, build and launch](design/clone-merge-build.md) (accepted direction, ADR 0018):
   the Work Space as an ACF; clone selected Systems to a root with its own history and exact-byte
@@ -96,7 +96,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Modfolio's Source system (JJ-first) later; PatchWork builds no version control. Phases W1a–W1d
   ✅ (the Work Space as `patchwork.workspace.acf`: repos, groups, lazily loaded ACF mounts,
   Stitches between repositories, the Work Space in the render window), V1,
-  C1–C2, M1–M2, B1–B2, L1, R1.
+  C1–C2, M1–M2, B1–B2, L1, R1. B1/B2/L1 first cut ✅: right-click Rebuild / Launch / Promote on
+  repositories over versioned builds and the New/Base test copies; known gaps: context-menu
+  actions do not cross the native plugin ABI, builds are not Runs yet, a launched copy cannot be
+  stopped from the IDE.
 
 - [Language packs](design/language-packs.md) (accepted, ADR 0006): per-language *cut*, *build* and *flow*
   behind one plugin protocol wrapping tree-sitter, SCIP indexers, Charon, Clang, Joern. Phases L1–L6.
