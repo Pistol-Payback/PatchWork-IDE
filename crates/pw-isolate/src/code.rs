@@ -171,6 +171,12 @@ pub struct CallCrossing {
     /// The target item's kind (`fn`, `method`, `macro`, `struct`, `const`, …).
     #[serde(default)]
     pub target_kind: String,
+    /// When no Stitch declares this crossing: Stitches that exist nearby but do not cover it,
+    /// with why: `other direction` (a Stitch lets the provider use the consumer, not this way)
+    /// or `parent level` (a Stitch joins Systems that contain these two, but a crossing between
+    /// sub-Systems needs its own Stitch). Empty when there is no Stitch near at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<(String, String)>,
     /// Crossing blocks (Stitches) declared between the two Systems; empty = undeclared.
     pub declared_by: Vec<String>,
     /// The Endpoint (referenced by a declared Stitch) whose symbol is exactly this item, if any.
@@ -438,6 +444,10 @@ pub struct Membership {
     pub unbound: Vec<(String, String)>,
     /// Item selectors that bind to several items (with a pack).
     pub multi_bound: Vec<MultiBound>,
+    /// Stitches whose referenced Endpoints are all methods, at the syntax tier: the pack does
+    /// not resolve receivers, so whether the other side really uses them cannot be established
+    /// (`stitch.unverifiable`, reported, not a violation; a semantic tier resolves it).
+    pub unverifiable_stitches: Vec<String>,
     /// Crossing ends (Systems) placed under another crossing end by a forward link but owned by
     /// nothing: (orphan, placed under). Placement never brings them into an island
     /// (`island.owner-missing`).
@@ -1352,6 +1362,23 @@ fn items(
             .filter(|(_, p, c)| providers.contains(p) && consumers.contains(c))
             .map(|(id, _, _)| id.clone())
             .collect();
+        // Nothing declares it: say whether a Stitch exists in the other direction or between
+        // the Systems that contain these two, so "no Stitch" is not said when there is one.
+        let near: Vec<(String, String)> = if declared_by.is_empty() {
+            let mut near = Vec::new();
+            for (id, p, c) in declared {
+                if consumers.contains(p) && providers.contains(c) {
+                    near.push((id.clone(), "other direction".to_owned()));
+                } else if subtree(p).contains(b) && subtree(c).contains(a) {
+                    near.push((id.clone(), "parent level".to_owned()));
+                }
+            }
+            near.sort();
+            near.dedup();
+            near
+        } else {
+            vec![]
+        };
         let (endpoint, stitch) = symbol_of
             .get(&target.path)
             .and_then(|es| {
@@ -1372,6 +1399,7 @@ fn items(
             kind: r.kind.clone(),
             kinds: vec![r.kind.clone()],
             target_kind: target.kind.clone(),
+            near,
             declared_by,
             endpoint,
             stitch,
@@ -1519,6 +1547,23 @@ fn items(
             },
             sites: sites.into_iter().take(SITES).collect(),
         });
+    }
+    // Unverifiable at this tier: every resolved Endpoint the Stitch references is a method.
+    let syntax_tier = m.pack.as_deref().is_some_and(|p| p.contains("(syntax)"));
+    if syntax_tier {
+        let mut by_stitch: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for u in &uses {
+            let e = by_stitch.entry(u.stitch.as_str()).or_default();
+            e.0 += 1;
+            if f.entity(&u.symbol).is_some_and(|x| x.kind == "method") {
+                e.1 += 1;
+            }
+        }
+        m.unverifiable_stitches = by_stitch
+            .into_iter()
+            .filter(|(_, (all, methods))| *all > 0 && all == methods)
+            .map(|(s, _)| s.to_owned())
+            .collect();
     }
     m.endpoint_use = uses;
 }
@@ -2093,6 +2138,22 @@ pub fn baseline_write(
     Ok((next, added, removed))
 }
 
+/// Why no Stitch covers crossing `c`: none at all, or one at another level or direction.
+pub fn no_stitch_reason(c: &CallCrossing) -> String {
+    if c.near.is_empty() {
+        return "no Stitch is declared between them".to_owned();
+    }
+    let near: Vec<String> = c
+        .near
+        .iter()
+        .map(|(s, why)| format!("`{s}` ({why})"))
+        .collect();
+    format!(
+        "no Stitch declares this direction between these two Systems; nearby: {}",
+        near.join(", ")
+    )
+}
+
 /// Violations for `patchwork check`.
 pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
     let d = |rule: &'static str, subject: &str, message: String| Diagnostic {
@@ -2127,8 +2188,15 @@ pub fn diagnostics(m: &Membership) -> Vec<Diagnostic> {
             "stitch.crossing-declared",
             &c.consumer,
             format!(
-                "`{}` ({}) {}s `{}` ({}) at {}:{} but no Stitch is declared between them",
-                c.from, c.consumer, c.kind, c.to, c.provider, c.file, c.line
+                "`{}` ({}) {}s `{}` ({}) at {}:{} but {}",
+                c.from,
+                c.consumer,
+                c.kind,
+                c.to,
+                c.provider,
+                c.file,
+                c.line,
+                no_stitch_reason(c)
             ),
         ));
     }
@@ -3337,6 +3405,71 @@ mod tests {
         assert!(endpoint_missing(&m)
             .iter()
             .any(|g| g.items.iter().any(|(i, _, _)| i == "b::LIMIT")));
+    }
+
+    #[test]
+    fn a_stitch_at_another_level_or_direction_is_named_not_reported_as_none() {
+        let fx = Fixture::new(
+            "near",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+        );
+        // The Stitch lets B use A, not A use B: A's calls into B are undeclared, but the message
+        // names the Stitch in the other direction instead of saying there is none.
+        let mut acf = Fixture::acf(None);
+        for b in &mut acf.blocks {
+            if b.id == "stitch.a.b" {
+                b.links.insert("endpoints".into(), vec!["ep.a.run".into()]);
+            }
+            if b.id == "sys.b" {
+                b.links.insert("endpoints".into(), vec![]);
+            }
+            if b.id == "sys.a" {
+                b.links.insert("endpoints".into(), vec!["ep.a.run".into()]);
+            }
+        }
+        acf.blocks.retain(|b| b.id != "ep.b.write");
+        acf.blocks.push(
+            serde_json::from_value(serde_json::json!({ "id": "ep.a.run", "type": "fx.endpoint", "name": "run", "fields": { "symbol": "a::run" } })).unwrap(),
+        );
+        let m = fx.membership(&acf, &BTreeMap::new());
+        let c = m.calls.iter().find(|c| c.to == "b::write").unwrap();
+        assert!(c.declared_by.is_empty(), "{c:#?}");
+        assert_eq!(
+            c.near,
+            [("stitch.a.b".to_owned(), "other direction".to_owned())]
+        );
+        let d = diagnostics(&m);
+        let msg = &d
+            .iter()
+            .find(|d| d.rule == "stitch.crossing-declared" && d.message.contains("b::write"))
+            .unwrap()
+            .message;
+        assert!(msg.contains("`stitch.a.b` (other direction)"), "{msg}");
+    }
+
+    #[test]
+    fn a_stitch_whose_endpoints_are_all_methods_is_unverifiable_at_the_syntax_tier() {
+        let fx = Fixture::new(
+            "methods",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+        );
+        // Stitch A ↔ B through `write` (a function) and `S::go` (a method): verifiable.
+        let mut acf = Fixture::acf(None);
+        Fixture::add_endpoint(&mut acf, "ep.b.go", "b::S::go");
+        let m = fx.membership(&acf, &BTreeMap::new());
+        assert!(
+            m.unverifiable_stitches.is_empty(),
+            "{:?}",
+            m.unverifiable_stitches
+        );
+        // Only the method: unverifiable.
+        for b in &mut acf.blocks {
+            if b.id == "stitch.a.b" {
+                b.links.insert("endpoints".into(), vec!["ep.b.go".into()]);
+            }
+        }
+        let m = fx.membership(&acf, &BTreeMap::new());
+        assert_eq!(m.unverifiable_stitches, ["stitch.a.b"]);
     }
 
     #[test]

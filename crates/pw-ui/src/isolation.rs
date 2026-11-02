@@ -164,10 +164,20 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
         ));
     }
     let why = |c: &pw_isolate::code::CallCrossing| {
-        if c.declared_by.is_empty() {
+        if !c.declared_by.is_empty() {
+            format!("not an Endpoint of {}", esc(&c.declared_by.join(", ")))
+        } else if c.near.is_empty() {
             "no Stitch".to_owned()
         } else {
-            format!("not an Endpoint of {}", esc(&c.declared_by.join(", ")))
+            let near: Vec<String> = c
+                .near
+                .iter()
+                .map(|(s, why)| format!("{} ({why})", esc(s)))
+                .collect();
+            format!(
+                "no Stitch at this level or direction; nearby: {}",
+                near.join(", ")
+            )
         }
     };
     for (list, label) in [
@@ -441,6 +451,7 @@ mod tests {
                 kind: "call".into(),
                 kinds: vec!["call".into()],
                 target_kind: "fn".into(),
+                near: vec![],
                 declared_by: vec!["s".into()],
                 endpoint: None,
                 stitch: None,

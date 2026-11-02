@@ -152,6 +152,14 @@ architecture pack's fields with those roles.
   the islands holding that file or crate; an inventory-wide one reaches every island, whose
   coverage is then incomplete, so a selector that binds to nothing because the pack failed is not
   blamed on the ACF, and a shrinking baseline cannot mean the mapper simply saw less.
+- **Nearby Stitches.** When no Stitch declares a crossing, `stitch.crossing-declared` names any
+  Stitch near it (`near`): one in the **other direction** (it lets the provider use the
+  consumer), or one at the **parent level** (it joins Systems that contain these two; a crossing
+  between sub-Systems needs its own Stitch), so "no Stitch" is said only when there is none.
+- **Unverifiable Stitches.** At the syntax tier, a Stitch whose referenced Endpoints are all
+  methods is listed as `unverifiableStitches` (rule id `stitch.unverifiable`, reported, not a
+  violation): the pack does not resolve receivers, so whether the other side uses them cannot be
+  established there.
 - **Orphans and unclaimed Systems.** A crossing end (a System) placed under another by a forward
   link but owned by nothing is an orphan: `island.owner-missing` (a violation), and placement
   alone never brings it into an island (island closure follows ownership; it takes forward

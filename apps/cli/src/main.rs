@@ -1151,6 +1151,7 @@ fn run(
                     "emptyGlobs": m.empty_globs,
                     "truncated": m.truncated,
                     "orphans": m.orphans,
+                    "unverifiableStitches": m.unverifiable_stitches,
                     "unclaimedSystems": m.unclaimed,
                 }))
             } else {
