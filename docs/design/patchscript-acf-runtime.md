@@ -1,6 +1,8 @@
 # Design (for review): PatchScript over delivered ACFs — traits-style values, compact blocks, islands
 
 - **Status:** proposed, for the owner's review. Nothing here is built unless marked ✅.
+  Reviewed by Astra (2026-11-02, at `aa4ad8b`); the changes adopted from that review are folded
+  in and listed in §12.
 - **Date:** 2026-11-02
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
   (PatchScript over ACF), [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md) §6 (the code
@@ -64,14 +66,20 @@ accept               validate (block model) → scope check (below) → pending 
 apply                admitted through the session (revision current, disk baseline unchanged) → Undo
 ```
 
-- **Scope check (restored from Nif Kit).** Acceptance rejects a candidate that changes blocks
-  outside an explicit block scope, or the roots or topology under that scope
-  (`script.scope-violation`). Traversal may read outside the selection; it grants no write.
-  The port dropped this check; it comes back with this design.
-- **Registered functions read the candidate.** Today a read function such as `acf:info(Path)`
-  reads the saved file, so a script that edited a block and then calls it sees stale data. A
-  function parameter of kind `path` that names the run's document resolves to the candidate (the
-  host hands the function a read view of the candidate instead of reopening the file).
+- **Scope check (restored from Nif Kit; first, S0).** The captured scope is either
+  `AllBlocks` (a file or Work Space run) or `Selected(keys)`, and `Selected([])` stays empty: it
+  never widens to the whole file (today `pw-host::scripts` turns an empty block selection into
+  every block). Before a candidate is offered for Apply, its **complete delta** against the
+  session revision is checked: a change to a block outside `Selected(keys)`, or to the roots or
+  topology under that scope, refuses the candidate (`script.scope-violation`). Traversal may read
+  outside the selection; it grants no write. Astra reproduced the gap on today's VM: selecting
+  only `f1`, following its `calls` link to `u2` and setting `u2.label` is accepted.
+- **Registered functions read the candidate (S0).** Today a read function such as `acf:info(Path)`
+  opens the saved file, so a script that edited a block and then calls it sees stale data. The
+  host passes a **host-owned read view** of the run's candidate (with its revision) through the
+  function boundary; a function never reopens the run's document by path. Mandatory acceptance
+  test: edit a link, call a registered read function, and check that it sees that exact candidate
+  and revision.
 - **One writable document per invocation** (unchanged from acf-binary-encoding §6); documents of
   a multi-document run still run one at a time, each its own candidate.
 
@@ -124,14 +132,18 @@ NVSE resolves a trait name at run time; PatchScript knows the schema at compile 
 - **Static block types.** A block expression has a static type when the compiler can know it:
   - `this` in `Scope Block`: the action's `blockTypes` (their closest common ancestor; `All` gives
     `core.abstract`), or an explicit `Scope Block architecture.system`;
-  - `B.Link(l, i)`, `B.GetLinks(l)`, `B.Incoming(l)`: the link's declared `targets` (closest
-    common ancestor);
+  - `B.Link(l, i)`, `B.GetLinks(l)`: the link's declared `targets` (closest common ancestor);
+  - `B.Incoming(l)`: the **sources**, not the targets (`column.Incoming("columns")` returns
+    tables): the closest common ancestor of every type that declares a link `l` whose targets
+    admit `B`'s type; with no declaring type known, `core.abstract`;
   - `file.NewBlock(t, id)` with a literal `t`: `t`;
   - inside `if B.Is("t")` (literal), `B` is narrowed to `t` in that branch.
   Otherwise its type is `core.abstract`, and every access is checked at run time.
 - **Field resolution.** With a literal field name and a known static type, the compiler resolves
-  the name to its permanent member (`MemberRef`: declaring plugin, type number, member number) and
-  emits a direct access op. An unknown name is a compile error (`script.unknown-field`); a value
+  the name to its permanent member (`MemberRef`: declaring plugin, declaring type number, member
+  number; a member number alone is not unique: `code.symbol.qualifiedName` and its subtype
+  `code.function`'s `signature` are both member 1), then to that member's **dense slot** in the
+  type's effective descriptor, and emits a direct access op on the slot. An unknown name is a compile error (`script.unknown-field`); a value
   of the wrong type passed to `Set` is a compile error (`script.field-type`); `Get` returns the
   declared type instead of `json`. Inherited fields resolve through ancestry.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type
@@ -161,34 +173,58 @@ strings, and a script run clones the whole document.
 ### Proposed (safe Rust; no `union`)
 
 ```rust
-/// 16 bytes, Plugins Plus's AuxValue: a tag and an 8-byte payload.
-enum Value { Bool(bool), Int(i64), Float(f64 /* exact bits */), Str(Sym), Block(BlockIx),
+/// 16 bytes, Plugins Plus's AuxValue: a tag and an 8-byte payload. Covers every wire value tag
+/// (acf-encoding): signed and unsigned (values above i64::MAX), exact float bits, null.
+enum Value { Null, Bool(bool), Int(i64), UInt(u64), Float(f64 /* exact bits */), Str(Sym),
              Bytes(BlobIx), Json(JsonIx) }
+/// A link target: a block of this document, or a qualified block in a mounted repository.
+enum Target { Local(BlockIx), Mounted(MountIx, Sym /* key */) }
 
 struct Block {
     key: Sym,                 // the authored key, interned
     ty: TypeIx,               // index into the document's type table (u64 identity on disk)
     name: Option<Sym>,
-    fields: SlotMap<Member, Values>,   // Fixed_TraitMap: inline sorted (≤ 8), then a map
-    links:  SlotMap<Member, Targets>,  // member = permanent link number; targets = BlockIx
-    open:   Option<Box<SlotMap<Sym, Values>>>,   // openFields only
+    members: Slots,           // indexed by the type's dense slot (MemberRef -> slot, §4)
+    open: Option<Box<[(Sym, Values)]>>,   // openFields only
 }
-/// One field's values: inline for 0–1 values (scalars), a boxed slice past that.
-enum Values { None, One(Value), Many(Box<[Value]>) }
+/// One member's values. Absent and empty stay distinct (absent, present-with-default and null
+/// are distinct on the wire).
+enum Values { Absent, Empty, One(Value), Many(Box<[Value]>), Links(Box<[Target]>) }
 
-struct Document { strings: Interner, types: TypeTable, blocks: Vec<Arc<Block>>,
-                  roots: Vec<BlockIx>, json: Vec<serde_json::Value>, blobs: Vec<Box<[u8]>> }
+/// The resident model: an immutable shared base plus a small edit overlay per candidate.
+struct Document { base: Arc<Base>, overlay: BTreeMap<BlockIx, Arc<Block>>, added: Vec<Arc<Block>>,
+                  removed: BTreeSet<BlockIx> }
+struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: Box<[BlockIx]>,
+              json: Vec<serde_json::Value>, blobs: Vec<Box<[u8]>> }
 ```
 
-- **Keys are numbers.** A field or link is addressed by its permanent member number, which
-  registration already allocates (pack ledgers); names are looked up in the registry only for
-  display, JSON and dynamic access.
+- **Keys are slots.** A field or link is addressed by the dense slot its full `MemberRef` gets in
+  the type's effective descriptor (permanent numbers come from the pack ledgers); names are looked
+  up in the registry only for display, JSON and dynamic access.
+- **`Slots` is a prototype decision, not fixed.** Today's architecture ACF has 217 blocks: 183
+  hold at most one field and 110 have no links. Candidates to measure: a sparse sorted
+  `(slot, Values)` array per block; a dense array for types whose blocks fill most slots; and
+  Plugins Plus's inline-then-map (`Fixed_TraitMap`). Eight inline entries in each of two maps per
+  block would mostly hold nothing.
 - **The registry decides the variant.** A field's `FieldType` (`String`, `Int`, `Float`, `Bool`,
   `StringList`, `Json`) fixes its value kind, checked once at decode or edit.
 - **Strings are interned** per document (Plugins Plus's `FixedString`, case-sensitive), matching
   the binary file's string table (acf-binary-encoding §2): equality is an index compare.
-- **Copy-on-write sharing** (`Fixed_TraitMap`'s `isCopy`, as `Arc::make_mut`): a script
-  candidate, an undo snapshot or an island's ACF copies only the blocks it changes.
+- **Shared base, small overlay** (`Fixed_TraitMap`'s `isCopy`): a script candidate, an undo
+  snapshot or an island's ACF is the session's immutable base plus an overlay of the blocks it
+  changed, added or removed. Cloning a `Vec<Arc<Block>>` still copies one handle per block;
+  the overlay copies nothing for unchanged blocks.
+- **Selective reads.** Today `View::open` reads every byte, decodes every block and scans every
+  link to build incoming adjacency, so a first `get` costs the same as a full load (Astra: about
+  32 ms for a synthetic 20,000-block graph in either encoding, though binary is 0.83 MB against
+  2.14 MB). Read views use the block directory and key index to decode only what `get` and forward
+  traversal touch, and build incoming adjacency on first use. A verified selective read needs an
+  integrity unit smaller than the one checksum on the Blocks section: **checksummed pages** of
+  block records (format version 2).
+- **File boundaries follow ownership.** Self-describing descriptors cost a fixed amount per type
+  per file (the 12-block AWS example is 157% of its JSON; the 217-block architecture graph is
+  50%). Keep one ACF per repository (acf-binary-encoding decision 7) and do not split one graph
+  into many small files.
 - **JSON stays at the edges**: projection, `acf:pull` / `push`, `Field` / `SetField`, and open
   JSON values (atomic, in the `json` arena).
 - **Cost of the change.** Everything that reads `Block.fields` or `links` today switches to
@@ -210,13 +246,20 @@ requires one), islanding is one more step before the run:
    **island record**: one block of a type in the IDE's built-in pack (proposed `core.island`):
    fields `folder`, `mode`, `originRoot`, `originChange`, `base` (the `snapshot-json-v1`
    manifest's identity); links `members` → the Systems; and per member System its cloned paths
-   and items. The origin's ACF is not touched: a run never churns the real architecture file.
+   and items. Planning and enforcement are recorded **separately**, because they differ (today
+   the Rust pack carves items out of files, but its build unit is the whole library package;
+   methods on re-exported types stay reachable; function-level extraction is unsupported):
+   `selectedItems`, `buildClosure` (what the build actually includes), `configuration` (features,
+   target, pack and tier), `enforced` (boundaries the build or sandbox enforces, with tier),
+   `unresolved` (crossings the pack could not resolve), `setAside` (tests not run, and why).
+   The origin's ACF is not touched: a run never churns the real architecture file.
 4. **Run.** The script receives the island's ACF like any other (§2). File access inside the
    island folder (read and write text, list, create, remove; confined to the folder, bounded) is
    a later handle (§8, S6), not part of the first island step.
-5. **Apply = merge.** Bringing the island back is ADR 0018's three-way merge with its preview
-   (conflicts, new crossings, stale evidence, tests to re-run); then the code system re-cuts so
-   the origin's claims stay current. Discard deletes the island folder; nothing reached the origin.
+5. **Apply = merge.** Bringing the island back is ADR 0018's three-way merge with its preview.
+   The preview **re-cuts the prospective merged bytes** before anything lands, so a newly
+   undeclared crossing refuses the merge (conflicts, new crossings, stale evidence, tests to
+   re-run); after Apply the index is refreshed. Discard deletes the island folder; nothing reached the origin.
 
 ## 7. Engine changes (against what is built)
 
@@ -227,7 +270,7 @@ requires one), islanding is one more step before the run:
 | `pw-script/src/vm.rs` | `GetMember` / `SetMember` / `SizeMember` and their `…Dyn` forms; per-run name interning and (type, name) cache |
 | `pw-script` walk | Calls `pw_core::traversal`; the `acf` plugin's `acf:walk` does too |
 | `pw-host/src/scripts.rs` | Runs open the document's session (`pw_store::mount`) and take a candidate from it; scope check at acceptance; read functions get the candidate for the run's document |
-| `pw_core` | New `traversal` module; later (with the cutover) the §5 model behind accessor methods |
+| `pw_core` | New `traversal` module; field roles in the effective descriptor or an analysis-schema identity (`encoding.rs`, S3); later (with the cutover) the §5 model behind accessor methods |
 | `pw-isolate` + VCS adapter | Island plan → clone → island ACF with its record (§6) |
 | Contracts | `patchscript.md` (handles table, runs, diagnostics), `block-model.md` (the island type), `acf-encoding.md` (in-memory model note); Lean: the scope check as an invariant on accepted candidates |
 
@@ -235,13 +278,14 @@ requires one), islanding is one more step before the run:
 
 | Phase | Delivers | Depends on |
 |---|---|---|
-| **S1 Accessors** | §3 members over today's model; static types and field resolution (§4); tests ported from Nif Kit's typed-field tests | — |
+| **S0 Scope and candidate reads** | `AllBlocks` / `Selected(keys)` with `Selected([])` empty; complete-delta scope check before Apply; runs on session candidates; host-owned read views through the function boundary; the mandatory acceptance test (§2) | — |
+| **S1 Accessors** | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
 | **S2 One traversal** | `pw_core::traversal`; `walk`, `acf:walk` and ownership on it | — |
-| **S3 Sessions and scope** | runs on session candidates; scope check restored; functions read the candidate | S1 |
-| **S4 Compact blocks** | §5 model and direct ops without JSON; measured under cutover gate 4 | the binary cutover (E3) |
+| **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
+| **S4 Compact blocks** | prototype `Slots` layouts, the base-plus-overlay model and selective reads with checksummed pages (§5), measured against today's implementation; then direct ops without JSON | the binary cutover (E3) |
 | **S5 Islands** | plan → clone → island ACF with record → run → merge preview | ADR 0018 clone and merge phases |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
-| **S7 Pack routing** | packs declare file types, ecosystems and selector prefixes; the IDE routes through the registry (§11) | — |
+| **S7 Pack routing and capabilities** | packs declare file types, dialects, ecosystems, selector prefixes and the operations they support; the IDE routes through the registry (§11) | — |
 
 ## 9. Not doing
 
@@ -287,8 +331,54 @@ expands claims into files, routes each file to its language pack (cut: items, sy
 references, calls; binding item selectors), and derives membership and crossings from the
 results without language knowledge. A qualified selector names its pack by prefix (`rust:`).
 
-**Gap.** Routing is hard-coded today (`.rs` → the Rust pack: `crates/pw-isolate/src/code.rs`,
-`crates/pw-index/src/lib.rs`), and only Rust has a pack; other files map by whole file. Proposed:
-a pack's manifest declares its file extensions, ecosystems (`cargo`, `npm`) and selector prefix,
-and the IDE routes files and selectors through the registry, as it routes files to render
-plugins. Phase **S7**, independent of S1–S6.
+**Gap: routing.** Routing is hard-coded today (`.rs` → the Rust pack: `crates/pw-index/src/lib.rs`;
+the selector parser knows `rust:` explicitly: `crates/pw-isolate/src/code.rs`), and only Rust has
+a pack; other files map by whole file. Proposed: a pack's manifest declares its file types,
+dialects (a SQL file is PostgreSQL or SQLite by project configuration, not by extension),
+ecosystems (`cargo`, `npm`) and selector prefix, and the IDE routes files and selectors through
+the registry, as it routes files to render plugins. Phase **S7**.
+
+**Capabilities per operation.** A `code` role makes a field discoverable for membership; it
+does not make a System islandable (island roots separately need a crossing-side type or a group
+holding one: `pw_isolate`'s `can_root`) or testable. A pack declares, per operation, what it
+supports: **map** (bind claims to items), **resolve** (dependencies and crossings), **reproduce**
+(build or recreate the unit: a crate, a database schema) and **isolate** (run tests with
+boundaries enforced). The IDE offers each feature only where the needed operations exist: a
+database schema diagram works with map and resolve alone.
+
+**Semantic identity (S3).** The effective descriptor's hash covers value kinds and requiredness
+but not field roles: two registries differing only in whether a `stringList` field is `code` or
+`packages` encode identical descriptors (Astra), yet the code system reads them differently.
+Roles, and any other semantics analysis depends on, go into a versioned descriptor or a separate
+analysis-schema identity; a change invalidates bindings, island plans and the evidence that
+relied on them (rule 5: stale evidence is marked stale).
+
+**Stress case: databases.** A database pack declares `db.schema`, `db.table`, `db.column`,
+`db.foreign-key` (a block with source and target column links, ordering and delete behaviour),
+`db.trigger`, and so on; the VM names none of them, and generic scripts traverse them at once. A
+PostgreSQL pack binds them to DDL files, migrations and catalog identities (map, resolve); a
+schema that lives in a running database rather than in files is a claim the pack resolves
+against a connection, recorded with its source like any derived fact. Reproducing or testing a
+particular database configuration is a separate capability, claimed only when the pack has it.
+
+## 12. Review: Astra, 2026-11-02 (at `aa4ad8b`)
+
+Ratings: code tracing and isolation **7/10**, block extension and flexibility **8/10**,
+performance and compaction **6/10**. Adopted:
+
+| Finding | Where it changed |
+|---|---|
+| Writes outside the selected block are accepted; an empty selection widens to the whole file | §2 scope check; phase S0 first |
+| Read functions open the saved file, not the candidate | §2 host-owned read views; mandatory acceptance test |
+| A role change does not change the descriptor hash | §11 semantic identity; phase S3 |
+| Island planning and enforcement differ (package build unit, reachable re-exported methods) | §6 record fields; merge preview re-cuts merged bytes |
+| A member number is not unique across a subtype | §4 `MemberRef` → dense slot; §5 keys are slots |
+| `Incoming` returns sources, not targets | §4 static types |
+| `code` role ≠ islandable ≠ testable; routing hard-coded | §11 capabilities per operation, routing by file type and dialect |
+| First `get` decodes the whole file | §5 selective reads, lazy incoming adjacency, checksummed pages |
+| Inline maps mostly empty; `Vec<Arc<Block>>` clone copies handles; `u64`, absent vs empty, mounted targets | §5 prototype `Slots`, base plus overlay, `UInt`, `Values::Absent`/`Empty`, `Target::Mounted` |
+| Small files pay for descriptors | §5 file boundaries follow ownership |
+
+Measured by Astra (release build, warm cache, `View::open` + first `get`): the 217-block
+architecture graph 0.50 / 0.53 ms JSON vs 0.57 / 0.59 ms binary (p50 / p95); a synthetic
+20,000-block graph 31.9 / 36.2 ms vs 32.4 / 38.4 ms. All four current ACFs round-trip exactly.
