@@ -2,90 +2,90 @@
   "namespace": "core",
   "types": [
     {
-      "id": "abstract",
+      "id": "abstract", "number": 1,
       "title": "Abstract block",
       "description": "The base of every block type. Instantiate it directly to map any concept that no plugin models yet; it accepts free-form fields and links to any block.",
       "openFields": true,
       "links": [
-        { "label": "children", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "incoming": "Parent" },
-        { "label": "references", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" }
+        { "label": "children", "number": 1, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "incoming": "Parent" },
+        { "label": "references", "number": 2, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" }
       ]
     },
     {
-      "id": "workspace",
+      "id": "workspace", "number": 2,
       "title": "Workspace",
       "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. Written in patchwork.workspace.acf.",
       "fields": [
-        { "name": "summary", "type": "string" }
+        { "name": "summary", "number": 1, "type": "string" }
       ],
       "links": [
-        { "label": "roots", "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
-        { "label": "groups", "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
-        { "label": "stitches", "kind": "stitch", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Work Space" }
+        { "label": "roots", "number": 2, "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
+        { "label": "groups", "number": 3, "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
+        { "label": "stitches", "number": 4, "kind": "stitch", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Work Space" }
       ]
     },
     {
-      "id": "root",
+      "id": "root", "number": 3,
       "title": "Root folder",
       "description": "A folder in the Work Space: the code being built (`primary`) or read-only material (`reference`).",
       "fields": [
-        { "name": "path", "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
-        { "name": "role", "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
-        { "name": "exclude", "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." },
-        { "name": "summary", "type": "string" }
+        { "name": "path", "number": 1, "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
+        { "name": "role", "number": 2, "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
+        { "name": "exclude", "number": 3, "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." },
+        { "name": "summary", "number": 4, "type": "string" }
       ],
       "links": [
-        { "label": "architecture", "kind": "child", "targets": ["core.acf"], "role": "forward", "delete": "owned", "incoming": "Architecture of" },
-        { "label": "entries", "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
+        { "label": "architecture", "number": 5, "kind": "child", "targets": ["core.acf"], "role": "forward", "delete": "owned", "incoming": "Architecture of" },
+        { "label": "entries", "number": 6, "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
       ]
     },
     {
-      "id": "repo",
+      "id": "repo", "number": 4,
       "title": "Repository",
       "description": "A root with history: a version-controlled repository (ADR 0018).",
       "extends": "core.root",
       "fields": [
-        { "name": "vcs", "type": "string", "description": "jj | git | none." },
-        { "name": "remote", "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." }
+        { "name": "vcs", "number": 1, "type": "string", "description": "jj | git | none." },
+        { "name": "remote", "number": 2, "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." }
       ]
     },
     {
-      "id": "group",
+      "id": "group", "number": 5,
       "title": "Group",
       "description": "Placement only, for any block: where blocks show for people (the Explorer's root groups, the render window). It owns nothing; a block may be in several groups.",
       "fields": [
-        { "name": "summary", "type": "string" }
+        { "name": "summary", "number": 1, "type": "string" }
       ],
       "links": [
-        { "label": "includes", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back", "incoming": "In groups" }
+        { "label": "includes", "number": 2, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back", "incoming": "In groups" }
       ]
     },
     {
-      "id": "acf",
+      "id": "acf", "number": 6,
       "title": "ACF reference",
       "description": "Another ACF file, loaded lazily: read only when entered or when a check needs it. With format reference-manifest it is a reference library manifest (references/manifest.json), one reference root per entry.",
       "fields": [
-        { "name": "path", "type": "string", "required": true, "description": "Relative to the root that owns it, or to the Work Space file." },
-        { "name": "format", "type": "string", "description": "acf (default) | reference-manifest." },
-        { "name": "clones", "type": "string", "description": "With format reference-manifest: where the clones live, relative to the Work Space file (PW_REFERENCES_DIR overrides)." },
-        { "name": "summary", "type": "string" }
+        { "name": "path", "number": 1, "type": "string", "required": true, "description": "Relative to the root that owns it, or to the Work Space file." },
+        { "name": "format", "number": 2, "type": "string", "description": "acf (default) | reference-manifest." },
+        { "name": "clones", "number": 3, "type": "string", "description": "With format reference-manifest: where the clones live, relative to the Work Space file (PW_REFERENCES_DIR overrides)." },
+        { "name": "summary", "number": 4, "type": "string" }
       ]
     },
     {
-      "id": "folder",
+      "id": "folder", "number": 7,
       "title": "Folder",
-      "fields": [{ "name": "path", "type": "string", "required": true, "description": "Path relative to its root." }],
+      "fields": [{ "name": "path", "number": 1, "type": "string", "required": true, "description": "Path relative to its root." }],
       "links": [
-        { "label": "entries", "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
+        { "label": "entries", "number": 2, "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
       ]
     },
     {
-      "id": "file",
+      "id": "file", "number": 8,
       "title": "File",
       "fields": [
-        { "name": "path", "type": "string", "required": true, "description": "Path relative to its root." },
-        { "name": "sha256", "type": "string", "description": "Lowercase SHA-256 of the exact bytes (ADR 0018: the exact-byte identity, with byteLength)." },
-        { "name": "byteLength", "type": "int", "description": "Length of the exact bytes." }
+        { "name": "path", "number": 1, "type": "string", "required": true, "description": "Path relative to its root." },
+        { "name": "sha256", "number": 2, "type": "string", "description": "Lowercase SHA-256 of the exact bytes (ADR 0018: the exact-byte identity, with byteLength)." },
+        { "name": "byteLength", "number": 3, "type": "int", "description": "Length of the exact bytes." }
       ]
     }
   ]

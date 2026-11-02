@@ -1,13 +1,13 @@
 {
   "namespace": "aws",
   "types": [
-    { "id": "region", "title": "AWS Region", "extends": "distributed.zone", "fields": [{ "name": "regionCode", "type": "string", "required": true }] },
-    { "id": "lambda", "title": "Lambda function", "extends": "distributed.function",
-      "fields": [{ "name": "memoryMb", "type": "int" }, { "name": "timeoutSeconds", "type": "int" }] },
-    { "id": "sqs-queue", "title": "SQS queue", "extends": "distributed.channel",
-      "fields": [{ "name": "fifo", "type": "bool" }, { "name": "deadLetterQueue", "type": "string" }] },
-    { "id": "dynamodb-table", "title": "DynamoDB table", "extends": "distributed.datastore",
-      "fields": [{ "name": "partitionKey", "type": "string", "required": true }] },
-    { "id": "api-route", "title": "API Gateway route", "extends": "distributed.endpoint" }
+    { "id": "region", "number": 1, "title": "AWS Region", "extends": "distributed.zone", "fields": [{ "name": "regionCode", "number": 1, "type": "string", "required": true }] },
+    { "id": "lambda", "number": 2, "title": "Lambda function", "extends": "distributed.function",
+      "fields": [{ "name": "memoryMb", "number": 1, "type": "int" }, { "name": "timeoutSeconds", "number": 2, "type": "int" }] },
+    { "id": "sqs-queue", "number": 3, "title": "SQS queue", "extends": "distributed.channel",
+      "fields": [{ "name": "fifo", "number": 1, "type": "bool" }, { "name": "deadLetterQueue", "number": 2, "type": "string" }] },
+    { "id": "dynamodb-table", "number": 4, "title": "DynamoDB table", "extends": "distributed.datastore",
+      "fields": [{ "name": "partitionKey", "number": 1, "type": "string", "required": true }] },
+    { "id": "api-route", "number": 5, "title": "API Gateway route", "extends": "distributed.endpoint" }
   ]
 }

@@ -1,0 +1,179 @@
+{
+  "ledgerVersion": 1,
+  "namespace": "core",
+  "types": [
+    {
+      "number": 1,
+      "id": "abstract",
+      "members": [
+        {
+          "number": 1,
+          "name": "children",
+          "kind": "link"
+        },
+        {
+          "number": 2,
+          "name": "references",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "id": "workspace",
+      "members": [
+        {
+          "number": 1,
+          "name": "summary",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "roots",
+          "kind": "link"
+        },
+        {
+          "number": 3,
+          "name": "groups",
+          "kind": "link"
+        },
+        {
+          "number": 4,
+          "name": "stitches",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "id": "root",
+      "members": [
+        {
+          "number": 1,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "role",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "exclude",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "summary",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "architecture",
+          "kind": "link"
+        },
+        {
+          "number": 6,
+          "name": "entries",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "id": "repo",
+      "members": [
+        {
+          "number": 1,
+          "name": "vcs",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "remote",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "id": "group",
+      "members": [
+        {
+          "number": 1,
+          "name": "summary",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "includes",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "id": "acf",
+      "members": [
+        {
+          "number": 1,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "format",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "clones",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "summary",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 7,
+      "id": "folder",
+      "members": [
+        {
+          "number": 1,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "entries",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 8,
+      "id": "file",
+      "members": [
+        {
+          "number": 1,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "sha256",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "byteLength",
+          "kind": "field"
+        }
+      ]
+    }
+  ]
+}

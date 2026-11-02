@@ -22,6 +22,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
 | Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, `packs/rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
+| Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | — |
 
 ## Hard rules
@@ -37,7 +38,9 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
    `architecture/patchwork.acf` — with `patchwork acf set` / `acf remove`, which keep it one
-   block per line and refuse invalid edits; `patchwork check` must pass.
+   block per line (until the binary ACF cutover, ADR 0019) and refuse invalid edits;
+   `patchwork check` must pass. Block types, fields and links carry permanent `number`s;
+   publish a pack's allocations with `patchwork plugins ledger <plugin> --publish`.
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
    their unknowns; stale evidence is marked stale.
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.

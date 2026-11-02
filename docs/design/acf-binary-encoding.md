@@ -1,7 +1,9 @@
 # Design (agreed direction): binary ACF, mounted sessions, PatchScript traversal, code as blocks
 
-- **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0); becomes
-  ADR 0019 in phase E0. Nothing built.
+- **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0);
+  [ADR 0019](../decisions/0019-binary-acf.md). **E0 built:** ADR 0019, the
+  [encoding contract](../contracts/acf-encoding.md), permanent numbers on every pack and the
+  allocation ledgers (`pw_core::ledger`, `patchwork plugins ledger`). E1 next.
 - **Date:** 2026-11-01
 - **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
   NIF encoding (too heavy to store and modify); files are mounted (loaded into memory) to be
@@ -81,7 +83,16 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
 - **Plugin table:** `pluginIdStr, versionStr, packRawSha256[32], packRawByteLength:u64`. Index 0
   is PatchWork's built-in `core`.
 - **String table:** UTF-8 (identifiers and property names must be valid UTF-8; other bytes go in
-  `bytes` values).
+  `bytes` values). Modelled on the two string designs the owner's projects already use:
+  - **In memory, interned** (Plugins Plus's `FixedString`, `J:\MSVC repos\VP-Private    nvse_plugin_example\FixedString.hpp`: `FixedStringPool::intern` returns a `FixedStringPtr`
+    handle compared by identity, its hash computed once and cached). A mounted session interns
+    every string once; keys, names and field values are handles, so equality is a handle compare.
+    Unlike `FixedString`, ACF strings are **case-sensitive** (keys such as `sys.workspace` are
+    exact).
+  - **On disk, indexed** (Nif Kit's `NiString` / NifSkope's header string table: blocks hold
+    indices into the header's table). While a file is mounted the table only grows; it is
+    **compacted at save**, when the generic codec knows every string slot from the descriptors
+    and can remap them exhaustively, except the slots frozen records pin.
 - **Type table:** `localType:u64le` (plugin index << 32 | permanent type number),
   `qualifiedNameStr`, `descriptorEncodingVersion`, the **effective descriptor** bytes and their
   `sha256`. The effective descriptor flattens inheritance (each member keeps its declaring
@@ -248,7 +259,8 @@ its evidence (rule 5).
 
 ## 9. Open questions
 
-1. When the string table is compacted (every save, or on request for more stable VCS deltas), and
-   whether block order is canonical (by key) to keep diffs small.
+1. Whether the compacted string table and the blocks are written in a **canonical order** (strings
+   by first use in key order, blocks by key) so a one-field edit changes few bytes in version
+   control, or in session order (faster saves). Compaction itself happens at save (§2).
 2. Generated key format for new blocks (readable slug from the name, or opaque).
 3. Where PatchScript's syntax departs from Nif Script (link kinds, mounts, keys).

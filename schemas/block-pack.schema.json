@@ -5,12 +5,12 @@
     "BlockTypeDecl": {
       "additionalProperties": false,
       "properties": {
-        "description": {
-          "type": "string"
-        },
         "concealInSimple": {
           "description": "The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's `concealSupporting`, as for material blocks): no row of their own, their forward-link children shown in their place. Full mode shows them. Inherited by subtypes.",
           "type": "boolean"
+        },
+        "description": {
+          "type": "string"
         },
         "distinctLinks": {
           "description": "Groups of `one`-cardinality links whose targets must all differ on a block. Inherited by subtypes.",
@@ -44,6 +44,15 @@
             "$ref": "#/definitions/LinkDecl"
           },
           "type": "array"
+        },
+        "number": {
+          "description": "Permanent number within the pack (ADR 0019): a binary ACF names this type by it, so it keeps its meaning forever (`pw_core::ledger`). Required for plugins' packs.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "openFields": {
           "description": "Accept fields that are not declared (not inherited by subtypes).",
@@ -101,6 +110,15 @@
         "name": {
           "type": "string"
         },
+        "number": {
+          "description": "Permanent member number within the declaring type (ADR 0019), shared with its links.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "required": {
           "type": "boolean"
         },
@@ -152,7 +170,7 @@
           "$ref": "#/definitions/DeletePolicy"
         },
         "incoming": {
-          "description": "The name of this link seen from its targets: how Block Details tags the blocks that link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without one, the link's own label.",
+          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` â†’ `Placed under`, `owner` â†’ `Owns`, `includes` â†’ `In groups`). Without one, Nif Kit's `Referenced by`.",
           "type": [
             "string",
             "null"
@@ -169,8 +187,17 @@
         "label": {
           "type": "string"
         },
+        "number": {
+          "description": "Permanent member number within the declaring type (ADR 0019), shared with its fields.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "owner": {
-          "description": "The owner slot (Nif Skope's `Ptr`): a back link to the one block that owns this one. Ownership without placement: where a block shows in the tree (its forward links, e.g. a Group's `includes`) is for people; who owns it (scope, isolation, delete) is this slot. Role `back`, cardinality `one`, at most one per type.",
+          "description": "The **owner slot** (Nif Skope's `Ptr`): a back link to the one block that owns this one. Ownership without placement: where a block shows in the tree (its forward links, e.g. a Group's `includes`) is for people; who owns it (scope, isolation, delete) is this slot. Role `back`, cardinality `one`, at most one per type.",
           "type": "boolean"
         },
         "required": {
@@ -224,6 +251,5 @@
     "namespace"
   ],
   "title": "BlockPack",
-  "type": "object",
-  "$id": "https://patchwork.local/schemas/block-pack.schema.json"
+  "type": "object"
 }

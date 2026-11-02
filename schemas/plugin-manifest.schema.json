@@ -5,7 +5,7 @@
     "Component": {
       "oneOf": [
         {
-          "description": "Block types: `source` is a block pack (`schemas/block-pack.schema.json`).",
+          "description": "Block types: `source` is a block pack (`schemas/block-pack.schema.json`); `ledger` its published allocation ledger (ADR 0019, `pw_core::ledger`), when it has one.",
           "properties": {
             "id": {
               "type": "string"
@@ -15,6 +15,12 @@
                 "blocks"
               ],
               "type": "string"
+            },
+            "ledger": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "source": {
               "type": "string"
@@ -54,6 +60,33 @@
             "id",
             "kind",
             "source",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Native code (ADR 0017): a library the host loads â€” only after the user allowed its exact bytes â€” which registers functions and render plugins. `library` is the path inside the plugin without the platform's prefix and extension (`bin/block_graph_native` â†’ `bin/block_graph_native.dll`, `bin/libblock_graph_native.so`).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "native"
+              ],
+              "type": "string"
+            },
+            "library": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "library",
             "title"
           ],
           "type": "object"
@@ -137,6 +170,5 @@
     "version"
   ],
   "title": "Manifest",
-  "type": "object",
-  "$id": "https://patchwork.local/schemas/plugin-manifest.schema.json"
+  "type": "object"
 }

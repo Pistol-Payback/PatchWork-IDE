@@ -157,6 +157,15 @@ enum PluginsAction {
     Allow { plugin: String },
     /// Refuse this plugin's native libraries, as their bytes are now.
     Deny { plugin: String },
+    /// Check this plugin's block packs against their published allocation ledgers (ADR 0019):
+    /// numbering problems, broken published numbers, and allocations not published yet.
+    /// `--publish` records the packs' current allocations (new numbers added, numbers no longer
+    /// declared retired) in each ledger file.
+    Ledger {
+        plugin: String,
+        #[arg(long)]
+        publish: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -547,6 +556,64 @@ fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// `patchwork plugins ledger`: each block pack of `plugin` against its ledger; with `publish`,
+/// write each ledger (named by the component's `ledger`, else `<pack>.ledger.json` beside it,
+/// which the manifest must then name).
+fn ledger_command(
+    plugin: &str,
+    publish: bool,
+    plugin_dirs: &[PathBuf],
+) -> Result<(bool, Value), String> {
+    let loaded = pw_plugins::load(plugin_dirs);
+    let p = loaded
+        .plugins
+        .iter()
+        .find(|p| p.manifest.id == plugin)
+        .ok_or_else(|| format!("no plugin `{plugin}` in the Work Space's plugin folders"))?;
+    let components = p.manifest.components.iter().filter_map(|c| match c {
+        pw_plugins::Component::Blocks {
+            id, source, ledger, ..
+        } => Some((id, source, ledger)),
+        _ => None,
+    });
+    let mut ok = true;
+    let mut packs = Vec::new();
+    for (((id, source, ledger_rel), pack), ledger) in components.zip(&p.packs).zip(&p.ledgers) {
+        let mut problems = pw_core::ledger::check_numbers(plugin, pack);
+        if let Some(l) = ledger {
+            problems.extend(pw_core::ledger::check(pack, l));
+        }
+        let unpublished = pw_core::ledger::unpublished(pack, ledger.as_ref());
+        let mut written = None;
+        if publish {
+            match pw_core::ledger::publish(plugin, pack, ledger.as_ref()) {
+                Ok(next) => {
+                    let rel = ledger_rel.clone().unwrap_or_else(|| {
+                        let stem = Path::new(source)
+                            .file_stem()
+                            .map_or_else(|| "blocks".into(), |s| s.to_string_lossy().into_owned());
+                        format!("{stem}.ledger.json")
+                    });
+                    let path = p.path.join(&rel);
+                    let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, format!("{text}\n"))
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    written = Some(json!({ "path": path, "nameInManifest": ledger_rel.is_some() }));
+                    problems.clear();
+                }
+                Err(d) => problems = d,
+            }
+        }
+        ok &= problems.is_empty() && (written.is_some() || !publish);
+        packs.push(json!({
+            "component": id, "namespace": pack.namespace,
+            "ledger": ledger_rel, "published": ledger.is_some(),
+            "unpublished": unpublished, "violations": problems, "written": written,
+        }));
+    }
+    Ok((ok, json!({ "plugin": plugin, "packs": packs })))
+}
+
 /// A root's own ACFs (its `architecture` in the Work Space ACF) as one file: what mounting the
 /// root names `root/<id>` (ADR 0018). `None` when the root declares none.
 fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, String> {
@@ -851,10 +918,14 @@ fn run(
             "render-profile" => Ok((true, json!(schemars::schema_for!(RenderProfile)))),
             other => Err(format!("unknown schema `{other}` (expected {SCHEMAS})")),
         },
+        Command::Plugins {
+            action: Some(PluginsAction::Ledger { plugin, publish }),
+        } => ledger_command(&plugin, publish, plugin_dirs),
         Command::Plugins { action: Some(a) } => {
             let (plugin, allow) = match a {
                 PluginsAction::Allow { plugin } => (plugin, true),
                 PluginsAction::Deny { plugin } => (plugin, false),
+                PluginsAction::Ledger { .. } => unreachable!("handled above"),
             };
             let entries = pw_host::Host::decide(&plugin, allow, plugin_dirs)?;
             Ok((true, json!({ "plugin": plugin, "decisions": entries })))

@@ -127,6 +127,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Known gaps
 
+- Permanent numbers and allocation ledgers (ADR 0019, E0) have no Lean model; the rules are
+  checked by `pw_core::ledger` and its tests. The binary encoding itself (E1) is a contract only.
 - `workspace.definition` (ADR 0018, W1a) has no Lean model: the Work Space ACF loader is
   checked by Rust tests and `patchwork check` only. `workspace.crossing-declared` (W1c) works at
   crate level from Cargo manifests; which items cross is not checked across repositories (a

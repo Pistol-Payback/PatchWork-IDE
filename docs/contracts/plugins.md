@@ -18,7 +18,8 @@ concept tree with their own.
   "version": "0.1.0",
   "context": ["README.md"],
   "components": [
-    { "kind": "blocks",  "id": "types", "title": "Systems and Stitches", "source": "blocks.json" },
+    { "kind": "blocks",  "id": "types", "title": "Systems and Stitches", "source": "blocks.json",
+      "ledger": "blocks.ledger.json" },
     { "kind": "scripts", "id": "core",  "title": "Architecture scripts",
       "functions": ["scripts/lib.pws"],
       "actions": [{ "id": "undeclared-stitches", "title": "Undeclared stitches",

@@ -31,6 +31,10 @@ pub struct BlockPack {
 pub struct BlockTypeDecl {
     /// Local id; the registered id is `<namespace>.<id>`.
     pub id: String,
+    /// Permanent number within the pack (ADR 0019): a binary ACF names this type by it, so it
+    /// keeps its meaning forever (`pw_core::ledger`). Required for plugins' packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -59,6 +63,9 @@ pub struct BlockTypeDecl {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FieldDecl {
     pub name: String,
+    /// Permanent member number within the declaring type (ADR 0019), shared with its links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     #[serde(rename = "type")]
     pub ty: FieldType,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -83,6 +90,9 @@ pub enum FieldType {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkDecl {
     pub label: String,
+    /// Permanent member number within the declaring type (ADR 0019), shared with its fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     /// Edge class for UI and walks: `child`, `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, ...
     pub kind: String,
     /// Allowed target types (qualified); a target may be any subtype of one of them.

@@ -1,6 +1,7 @@
 # ADR 0003 — ACF files and render profiles
 
-- **Status:** accepted
+- **Status:** accepted; **amended by ADR 0019** (ACF becomes a binary encoding from the
+  cutover on; until then ACF stays JSON as below)
 - **Date:** 2026-10-31
 
 ## Context

@@ -39,11 +39,14 @@ pub struct Manifest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Component {
-    /// Block types: `source` is a block pack (`schemas/block-pack.schema.json`).
+    /// Block types: `source` is a block pack (`schemas/block-pack.schema.json`); `ledger` its
+    /// published allocation ledger (ADR 0019, `pw_core::ledger`), when it has one.
     Blocks {
         id: String,
         title: String,
         source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ledger: Option<String>,
     },
     /// A render profile (`schemas/render-profile.schema.json`) for the render window.
     Renderer {
@@ -79,6 +82,9 @@ pub struct LoadedPlugin {
     pub manifest: Manifest,
     #[serde(skip)]
     pub packs: Vec<BlockPack>,
+    /// Each pack's published ledger, in the same order as `packs`.
+    #[serde(skip)]
+    pub ledgers: Vec<Option<pw_core::ledger::Ledger>>,
     #[serde(skip)]
     pub profiles: Vec<RenderProfile>,
     /// Its native components, with their libraries resolved for this platform.
@@ -205,9 +211,22 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
         }
     }
-    let packs = plugins
-        .iter()
-        .flat_map(|p| p.packs.iter().map(|k| (p.manifest.id.clone(), k.clone())));
+    // A pack without permanent numbers, or one that breaks its published ledger, is rejected as
+    // a whole like any pack rule (ADR 0019).
+    let mut packs = Vec::new();
+    for p in &plugins {
+        for (k, ledger) in p.packs.iter().zip(&p.ledgers) {
+            let mut d = pw_core::ledger::check_numbers(&p.manifest.id, k);
+            if let Some(l) = ledger {
+                d.extend(pw_core::ledger::check(k, l));
+            }
+            if d.is_empty() {
+                packs.push((p.manifest.id.clone(), k.clone()));
+            } else {
+                diagnostics.extend(d);
+            }
+        }
+    }
     let (registry, pack_diags) = Registry::build(packs);
     diagnostics.extend(pack_diags);
 
@@ -264,6 +283,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         ));
     }
     let mut packs = Vec::new();
+    let mut ledgers = Vec::new();
     let mut profiles = Vec::new();
     let mut natives = Vec::new();
     for c in &manifest.components {
@@ -295,8 +315,30 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
             )
         })?;
         match c {
-            Component::Blocks { .. } => {
-                packs.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?)
+            Component::Blocks { ledger, .. } => {
+                packs.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?);
+                let ledger = match ledger {
+                    None => None,
+                    Some(l) => {
+                        let lp = contained(folder, l).ok_or_else(|| {
+                            diag(
+                                "plugin.paths-contained",
+                                &manifest.id,
+                                format!("`{l}` must be a relative path inside the plugin"),
+                            )
+                        })?;
+                        // Named but not written yet: nothing is published (the first
+                        // `patchwork plugins ledger --publish` writes it).
+                        match lp.is_file() {
+                            true => Some(
+                                read_json(&lp)
+                                    .map_err(|m| diag("ledger.valid-json", &manifest.id, m))?,
+                            ),
+                            false => None,
+                        }
+                    }
+                };
+                ledgers.push(ledger);
             }
             _ => profiles.push(read_json(&path).map_err(|m| diag(rule, &manifest.id, m))?),
         }
@@ -305,6 +347,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         path: folder.to_path_buf(),
         manifest,
         packs,
+        ledgers,
         profiles,
         natives,
     })

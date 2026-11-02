@@ -104,6 +104,34 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.
 
+### Permanent numbers and the allocation ledger (ADR 0019)
+
+Every type in a pack has a permanent `number` (≥ 1, unique in the pack), and every field and link
+a type declares has one (≥ 1, unique among that type's own fields and links; inherited members
+keep their declaring type's number). A binary ACF names a type as `(plugin index << 32) | number`
+and a member by its number, so numbers never follow declaration order: moving a declaration
+changes nothing.
+
+A pack's **allocation ledger** (`<pack>.ledger.json`, named by the manifest component's
+`ledger`; the built-in pack's is `crates/pw-core/src/core-blocks.ledger.json`) is its published
+record of every number it allocated: per type its number, local id and members (number, name,
+kind), plus retired types and members. `patchwork plugins ledger <plugin>` reports the pack
+against it; `--publish` adds new allocations and retires numbers the pack no longer declares.
+Rust: `pw_core::ledger`. Lean: none (a named proof gap).
+
+| Rule | Statement |
+|---|---|
+| `pack.numbers-assigned` | Every type and every member it declares has a number (≥ 1). Required for plugins' packs and the built-in pack. |
+| `type.number-unique` | Type numbers are unique in the pack. |
+| `type.member-number-unique` | A type's own fields and links have unique numbers. |
+| `ledger.type-kept` | A published type number still names the same local id, unless the ledger retired it. |
+| `ledger.member-kept` | A published member number still names the same member and kind, unless retired. |
+| `ledger.number-not-reused` | A retired type or member number is never used again. |
+| `ledger.version`, `ledger.namespace` | The ledger is version 1 and for the pack's namespace. |
+
+A numbering or ledger violation rejects the pack as a whole, like the rules above. Numbers the
+ledger does not know yet are new allocations, reported as unpublished, not violations.
+
 ## ACF files
 
 An **ACF (Abstract Concept File)**, extension `.acf`, is a JSON file of blocks — what a NIF is
