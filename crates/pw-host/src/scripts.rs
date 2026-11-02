@@ -138,6 +138,22 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
             metadata.insert(a.id.clone(), m);
         }
     }
+    // An action whose form does not check against its inputs is left out too (Nif Kit).
+    let mut kept = vec![];
+    for a in std::mem::take(&mut catalogue.actions) {
+        let bad = match (&a.form, metadata.get(&a.id)) {
+            (Some(form), Some(m)) => pw_script::form_html::html_form(m, form).err(),
+            _ => None,
+        };
+        match bad {
+            Some(d) => catalogue.problems.push(Problem {
+                plugin: a.plugin.clone(),
+                message: format!("`{}`: form: {}", a.id, describe(&d)),
+            }),
+            None => kept.push(a),
+        }
+    }
+    catalogue.actions = kept;
     if let Some(dir) = saved {
         let (copies, problems) = catalogue::saved(dir);
         catalogue.problems.extend(problems);
