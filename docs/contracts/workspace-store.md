@@ -25,7 +25,8 @@ its version control detected (`.jj`, then `.git`), and its **dedicated ACF**,
 `architecture/workspace.acf`, empty, which the definition names as `acf`. A Work Space has one
 dedicated ACF; any other ACF in it is the user's, for any abstraction, in the same format.
 Creation is refused where a definition already is, and an ACF already at that path is adopted,
-never overwritten.
+never overwritten. Creators of one folder are serialized by the definition's save lock, so a
+failed creation only ever removes the ACF it made itself.
 
 `patchwork.workspace.json` at the Work Space folder: a plain, versioned config file, as Nif
 Kit's Work Space profiles are (ADR 0007, ADR 0016; ADR 0018 amendment 1,
@@ -232,7 +233,12 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 (git-ignored: local derived data, never committed). Lean model:
 `proofs/PatchWorkProofs/Facts.lean`.
 
-- **Inputs:** the SHA-256 of every file's bytes as read (never length and time), the pack's name,
+- **Inputs:** only the files the pack declares it reads (`initialize`'s `inputs`: the Rust pack's
+  `*.rs`, `Cargo.toml`, `Cargo.lock`, toolchain and cargo config files) are analysis inputs and
+  are handed to the pack, so an ACF, its change log, a note, a doc or a script beside the code is
+  never one (a claim-only edit re-runs no analysis); a file the pack reads otherwise
+  (`include_str!`) is not tracked, a stated limit. Of those: the SHA-256 of every file's bytes as
+  read (never length and time), the pack's name,
   version and source digest (its sources, manifest and the workspace lock file), the tools it
   names, the build configuration, and the digest of each claims file: the ACF and every file its
   mounts read. What is recorded today and what is not: the tools are the names and versions the

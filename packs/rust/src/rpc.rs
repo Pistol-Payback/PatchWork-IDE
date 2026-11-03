@@ -30,6 +30,13 @@ pub fn capabilities() -> Value {
             "limit": "code.limit",
             "segment": "code.segment"
         },
+        // The files a cut reads (ADR 0021): only these are its analysis inputs, so an edit of an
+        // ACF, a note or a script never re-cuts. A file it reads otherwise (`include_str!`) is
+        // not tracked: a stated limit.
+        "inputs": {
+            "names": ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"],
+            "suffixes": [".rs", ".cargo/config.toml", ".cargo/config"]
+        },
         "languages": ["rust"],
         "capabilities": {
             "cut": {

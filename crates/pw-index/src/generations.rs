@@ -289,9 +289,66 @@ pub fn rust_pack_identity() -> (String, Vec<String>) {
                     .flatten()
                     .filter_map(|t| t.as_str().map(str::to_owned)),
             );
+            // Which files are inputs is part of the analysis: another declaration re-cuts.
+            tools.push(format!("inputs {}", i["inputs"]));
             (pack, tools)
         }
         Err(e) => (format!("unavailable: {e}"), Vec::new()),
+    }
+}
+
+/// The files a pack's cut reads, as it declares them (`initialize`'s `inputs`): by file name or
+/// path suffix. A pack declaring none reads every file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackInputs {
+    pub declared: bool,
+    pub names: Vec<String>,
+    pub suffixes: Vec<String>,
+}
+
+impl PackInputs {
+    pub fn of(caps: &serde_json::Value) -> PackInputs {
+        let list = |k: &str| -> Vec<String> {
+            caps["inputs"][k]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        PackInputs {
+            declared: caps["inputs"].is_object(),
+            names: list("names"),
+            suffixes: list("suffixes"),
+        }
+    }
+
+    /// The Rust pack's.
+    pub fn rust() -> PackInputs {
+        crate::rust_capabilities()
+            .map(|c| PackInputs::of(&c))
+            .unwrap_or_default()
+    }
+
+    pub fn admits(&self, rel: &str) -> bool {
+        if !self.declared {
+            return true;
+        }
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        self.names.iter().any(|n| n == name)
+            || self.suffixes.iter().any(|s| rel.ends_with(s.as_str()))
+    }
+
+    /// `parts` with only the files the pack reads: what it is handed and what is digested, so
+    /// claims, notes, docs and scripts are never analysis inputs.
+    pub fn filter(&self, parts: &[RootFiles]) -> Vec<RootFiles> {
+        parts
+            .iter()
+            .map(|p| RootFiles {
+                files: p.files.iter().filter(|f| self.admits(f)).cloned().collect(),
+                ..p.clone()
+            })
+            .collect()
     }
 }
 
@@ -1488,7 +1545,10 @@ pub fn open(
     claims: &[ClaimFile],
     rediscover: &dyn Fn() -> Discovery,
 ) -> Result<Opened, String> {
-    let parts = &found.parts[..];
+    // Only the files the pack reads are analysis inputs (and what it is handed).
+    let inputs_of = PackInputs::rust();
+    let admitted = inputs_of.filter(&found.parts);
+    let parts = &admitted[..];
     let started = Instant::now();
     let mut timings = Vec::new();
     let mut lap = |name: &'static str, t: &mut Instant| {
@@ -1645,7 +1705,15 @@ pub fn open(
         claims: claim_bytes,
         coverage,
     };
-    let recheck = || read_inputs(&pack, &rediscover().parts, claims, &store.limits).0;
+    let recheck = || {
+        read_inputs(
+            &pack,
+            &inputs_of.filter(&rediscover().parts),
+            claims,
+            &store.limits,
+        )
+        .0
+    };
     let pinned = match store.publish(candidate, &recheck)? {
         Outcome::Published {
             generation,
@@ -2375,6 +2443,48 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn claims_docs_and_scripts_beside_the_code_are_not_analysis_inputs() {
+        // ADR 0021: a claim-only edit never re-runs analysis. The Work Space ACF, its change log
+        // and a README live among the code; editing them re-cuts nothing.
+        let (dir, mut parts) = crate::tests::two_roots("not-inputs");
+        for (f, body) in [
+            ("architecture/workspace.acf", "{}"),
+            ("architecture/workspace.changes.jsonl", ""),
+            ("README.md", "# one"),
+        ] {
+            let p = parts[0].root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+            parts[0].files.push(f.into());
+        }
+        let s = Store::open(&dir.join("facts"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        let found = Discovery {
+            parts: parts.clone(),
+            truncated: false,
+        };
+        let first = open(&s, &found, &[], &|| found.clone()).unwrap();
+        let g = first.pinned.as_ref().unwrap().generation();
+        assert!(first.pinned.as_ref().unwrap().manifest.inputs.roots[0]
+            .files
+            .iter()
+            .all(|f| f.path.ends_with(".rs") || f.path.ends_with("Cargo.toml")));
+        drop(first);
+        std::fs::write(
+            parts[0].root.join("architecture/workspace.acf"),
+            "{\"edited\": 1}",
+        )
+        .unwrap();
+        std::fs::write(parts[0].root.join("README.md"), "# two").unwrap();
+        let again = open(&s, &found, &[], &|| found.clone()).unwrap();
+        assert!(again.recut.is_empty(), "{:?}", again.recut);
+        assert_eq!(again.pinned.as_ref().unwrap().generation(), g);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -924,10 +924,14 @@ pub struct Created {
 /// definition names (`acf`). A Work Space has exactly one; every other ACF in it is the user's,
 /// for whatever abstraction they model, in the same format. Refused when `dir` already has a
 /// definition; an ACF already at [`ACF_FILE`] is adopted, never overwritten. The root's version
-/// control is detected (`.jj`, then `.git`).
+/// control is detected (`.jj`, then `.git`). Creators are serialized by the definition's save
+/// lock, so a rollback only ever removes the ACF its own call created.
 pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let definition = dir.join(FILE_NAME);
+    // One creator at a time (P1's lock on the definition's name): another cannot adopt the ACF
+    // this one is about to create and then lose it to this one's rollback.
+    let _lock = crate::mount::SaveLock::take(&definition)?;
     if let Some(d) = definition_in(dir) {
         return Err(format!(
             "{} is already a Work Space ({}): nothing was written",
@@ -1331,6 +1335,19 @@ mod tests {
         let c = create(&other, Some("Kept")).unwrap();
         assert!(c.adopted);
         assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), mine);
+        // Concurrent creators of one folder: one wins, the rest are refused, and the winner's
+        // definition and ACF are both there.
+        let race = dir.join("race");
+        let results: Vec<Result<Created, String>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..6).map(|_| s.spawn(|| create(&race, None))).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(race.join(FILE_NAME).is_file() && race.join(ACF_FILE).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
