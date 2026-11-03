@@ -63,6 +63,6 @@ Step 'fact catalogue: warm open within budget (release)' {
 Step 'shared editor snapshot' { node vendor/shared-text-editor/scripts/verify-snapshot.mjs }
 Step 'reference index' { python -I scripts/check_reference_index.py }
 Step 'lean (lake build)' { Push-Location proofs; & $lake build; $code = $LASTEXITCODE; Pop-Location; $global:LASTEXITCODE = $code }
-Step 'bend kernels' { Get-ChildItem analysis/bend -Filter *.bend | ForEach-Object { bend run-rs $_.FullName; if ($LASTEXITCODE -ne 0) { return } } }
+Step 'bend kernels' { foreach ($kernel in Get-ChildItem analysis/bend -Filter *.bend) { bend run-rs $kernel.FullName; if ($LASTEXITCODE -ne 0) { break } } }
 
 Write-Host 'All checks passed.' -ForegroundColor Green

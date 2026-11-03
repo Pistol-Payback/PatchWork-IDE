@@ -248,7 +248,20 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
             // The same baseline rule as `check` (skipped while serve maps at the syntax tier:
             // without pack facts there are no calls to compare).
             violations.extend(pw_isolate::code::baseline_report(&m, &state.acf_path).diagnostics);
-            ok(json!({ "acf": state.acf_path, "violations": violations }))
+            // The CLI envelope's status: violations are not `ok`.
+            let status = if violations.is_empty() {
+                "ok"
+            } else {
+                "violations"
+            };
+            Response {
+                status: 200,
+                content_type: "application/json",
+                body: envelope(
+                    status,
+                    json!({ "acf": state.acf_path, "violations": violations }),
+                ),
+            }
         }
         "/api/plan" => {
             let select: Vec<String> = need("select")?
@@ -386,6 +399,13 @@ mod tests {
         let (code, v) = get(&s, "/api/openapi.json");
         assert_eq!((code, v["openapi"].as_str()), (200, Some("3.0.3")));
         assert_eq!(v["paths"].as_object().unwrap().len(), ROUTES.len());
+    }
+
+    #[test]
+    fn check_says_violations_in_the_envelope_status() {
+        let (_, v) = get(&state(), "/api/check");
+        let any = !v["data"]["violations"].as_array().unwrap().is_empty();
+        assert_eq!(v["status"], if any { "violations" } else { "ok" });
     }
 
     #[test]

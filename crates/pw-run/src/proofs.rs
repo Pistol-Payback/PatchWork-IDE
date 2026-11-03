@@ -48,6 +48,34 @@ struct Verification {
     status: String,
 }
 
+/// The 1-based line declaring `theorem` in a Lean file: the exact name, as a `theorem` or `lemma`
+/// (a `def` proves nothing), so `foo` never matches `foo_bar`.
+fn declaration_line(text: &str, theorem: &str) -> Option<usize> {
+    text.lines()
+        .position(|l| {
+            let mut words = l.split_whitespace();
+            while let Some(w) = words.next() {
+                if w == "theorem" || w == "lemma" {
+                    let name = words.next().unwrap_or_default();
+                    let name = name.split(['(', '{', '[', ':']).next().unwrap_or_default();
+                    return name == theorem;
+                }
+            }
+            false
+        })
+        .map(|i| i + 1)
+}
+
+/// Whether `lake build`'s log says the declaration on `line` of `file` (relative to the Lean
+/// project) uses `sorry`. Lean names no declaration, only its position:
+/// ``warning: Mod/A.lean:5:8: declaration uses `sorry` ``.
+fn uses_sorry(log: &str, file: &str, line: usize) -> bool {
+    let at = format!("{file}:{line}:");
+    log.lines()
+        .map(|l| l.replace('\\', "/"))
+        .any(|l| l.contains(&at) && l.contains("declaration uses") && l.contains("sorry"))
+}
+
 /// `proofs/PatchWorkProofs/Isolation.lean#a.b` → (`proofs`, `PatchWorkProofs.Isolation`, file, `b`).
 fn parse_ref(r: &str) -> Option<(String, String, String, String)> {
     let (file, name) = r.split_once('#')?;
@@ -176,17 +204,16 @@ pub fn run(
         }
         let (ok, log) = &built[&module];
         let text = std::fs::read_to_string(opts.root.join(&file)).unwrap_or_default();
-        let declared = ["theorem", "lemma", "def", "instance"].iter().any(|k| {
-            text.contains(&format!("{k} {theorem}")) || text.contains(&format!("{k} {theorem} "))
-        });
-        p.status = if !ok {
-            "failing".into()
-        } else if !declared {
-            "missing".into()
-        } else if log.contains("declaration uses 'sorry'") && log.contains(&theorem) {
-            "incomplete".into()
-        } else {
-            "passing".into()
+        let declared = declaration_line(&text, &theorem);
+        let rel = file
+            .strip_prefix(&format!("{project}/"))
+            .unwrap_or(&file)
+            .to_owned();
+        p.status = match declared {
+            _ if !ok => "failing".into(),
+            None => "missing".into(),
+            Some(line) if uses_sorry(log, &rel, line) => "incomplete".into(),
+            Some(_) => "passing".into(),
         };
         let _ = ctx;
         for s in &p.systems {
@@ -263,5 +290,32 @@ mod tests {
         let theorems: Vec<&str> = t.iter().map(|p| p.theorem.as_str()).collect();
         assert!(theorems.contains(&"island_mono_sel"), "{theorems:?}");
         assert!(t.iter().all(|p| p.module == "PatchWorkProofs.Isolation"));
+    }
+
+    #[test]
+    fn a_sorry_is_found_on_the_theorems_own_line() {
+        let text = "namespace X\n\ntheorem fine : 1 = 1 := rfl\n\ntheorem bad : 2 = 3 := by\n  sorry\n\nprivate theorem bad_too (n : Nat) : n = n := rfl\ndef notProof : Nat := 1\n";
+        assert_eq!(declaration_line(text, "fine"), Some(3));
+        assert_eq!(declaration_line(text, "bad"), Some(5), "not bad_too");
+        assert_eq!(declaration_line(text, "bad_too"), Some(8));
+        assert_eq!(declaration_line(text, "ba"), None, "the exact name");
+        assert_eq!(
+            declaration_line(text, "notProof"),
+            None,
+            "a def proves nothing"
+        );
+        // The message as Lean 4.35's `lake build` prints it, fresh or replayed.
+        let log = "\u{26a0} [2/4] Replayed Sorry.A\nwarning: Sorry/A.lean:5:8: declaration uses `sorry`\n";
+        assert!(uses_sorry(log, "Sorry/A.lean", 5));
+        assert!(
+            !uses_sorry(log, "Sorry/A.lean", 3),
+            "another theorem's line"
+        );
+        assert!(!uses_sorry(log, "Sorry/B.lean", 5), "another file");
+        assert!(uses_sorry(
+            "warning: Sorry\\A.lean:5:8: declaration uses 'sorry'",
+            "Sorry/A.lean",
+            5
+        ));
     }
 }

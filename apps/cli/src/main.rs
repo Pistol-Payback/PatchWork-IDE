@@ -634,8 +634,20 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
             .map(|c| Ok(pw_store::workspace::Workspace::discover(Path::new(c))))
             .unwrap_or_else(|| workspace(ws_arg)),
     };
-    let Ok(ws) = ws else {
-        return ExitCode::SUCCESS;
+    // A definition that can't be read says nothing about what is pending: fail closed too.
+    let ws = match ws {
+        Ok(ws) if ws.definition.is_none() && !ws.problems.is_empty() => {
+            eprintln!(
+                "the Work Space definition cannot be read, so pending proposals cannot be checked: {}",
+                ws.problems.join("; ")
+            );
+            return ExitCode::from(2);
+        }
+        Ok(ws) => ws,
+        Err(e) => {
+            eprintln!("the Work Space cannot be read, so pending proposals cannot be checked: {e}");
+            return ExitCode::from(2);
+        }
     };
     // Fails closed: a Work Space with influence state whose edits ACF cannot be read cannot say
     // what is pending, so the write waits (a Work Space without one has nothing to hold).

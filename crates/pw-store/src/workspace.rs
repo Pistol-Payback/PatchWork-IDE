@@ -331,10 +331,10 @@ impl Workspace {
         }
     }
 
-    /// The definition in `dir` (`patchwork.workspace.json`, else the retired
-    /// `patchwork.workspace.acf`), else an implicit Work Space of `dir`.
+    /// The definition at or above `dir` (ADR 0007 D4: `patchwork.workspace.json`, else the
+    /// retired `patchwork.workspace.acf`), else an implicit Work Space of `dir`.
     pub fn discover(dir: &Path) -> Workspace {
-        match definition_in(dir) {
+        match dir.ancestors().find_map(definition_in) {
             Some(file) => Workspace::load(&file).unwrap_or_else(|e| {
                 let mut ws = Workspace::implicit(dir);
                 ws.problems.push(e);
