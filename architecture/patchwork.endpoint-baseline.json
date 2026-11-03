@@ -368,13 +368,6 @@
     {
       "consumer": "sys.plugins",
       "caller": "pw_host::builtin::Patchwork::load",
-      "provider": "sys.core",
-      "target": "pw_core::acf::owners",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::Patchwork::load",
       "provider": "sys.script",
       "target": "pw_script::check_inputs",
       "kind": "call"
@@ -433,13 +426,6 @@
       "caller": "pw_host::builtin::script_categories",
       "provider": "sys.workspace",
       "target": "pw_store::script_categories::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::script_run",
-      "provider": "sys.script",
-      "target": "pw_script::bind_arguments",
       "kind": "call"
     },
     {

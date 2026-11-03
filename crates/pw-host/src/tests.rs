@@ -190,3 +190,263 @@ fn a_function_whose_plugin_code_is_not_loaded_says_why() {
     let err = with_ctx(|ctx| host.call("nobody:here", &Args::new(), ctx)).unwrap_err();
     assert!(err.contains("see `patchwork functions`"), "{err}");
 }
+
+/// S0: a function that says its answer was cut short.
+struct Cut;
+
+impl Plugin for Cut {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            id: "cut".into(),
+            version: "1".into(),
+            api: HOST_API,
+        }
+    }
+
+    fn load(&self, r: &mut Registrar) -> Result<(), String> {
+        r.function(
+            FunctionDecl {
+                name: "cut:list".into(),
+                version: 1,
+                description: "A truncated listing".into(),
+                params: vec![],
+                returns: "{ items, truncated }".into(),
+                effects: Effects::Read,
+                actions: vec![],
+                highlights: vec![],
+            },
+            Box::new(|_, _| Ok(json!({ "items": [], "truncated": true }))),
+        )
+    }
+}
+
+const S0_DOC: &str = r#"{"schemaVersion": 1, "roots": ["a", "b"], "blocks": [
+  {"id": "a", "type": "core.abstract", "name": "A", "links": {"children": ["c"]}},
+  {"id": "b", "type": "core.abstract", "name": "B", "links": {"children": ["d"]}},
+  {"id": "c", "type": "core.abstract", "name": "C"},
+  {"id": "d", "type": "core.abstract", "name": "D"}]}
+"#;
+
+/// Run `body` (in `Scope File`) on a fresh copy of `doc` with `select` as the write authority
+/// (`None`: every block), then try to apply it. Returns the run, Apply's answer and the file
+/// as it is afterwards.
+fn s0_on(
+    name: &str,
+    doc: &str,
+    body: &str,
+    select: Option<&[&str]>,
+    structural: bool,
+) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+    let dir = std::env::temp_dir().join(format!("pw-host-s0-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("doc.acf");
+    std::fs::write(&file, doc).unwrap();
+    let ws = Workspace::implicit(&dir);
+    let mut host = Host::builtin();
+    host.load(&Cut);
+    let loaded = host.load_plugins(&[]);
+    let dirs: Vec<PathBuf> = vec![];
+    let ctx = Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: &dir,
+    };
+    let s = scripts::load(&loaded, &host, None);
+    let functions = scripts::HostFunctions {
+        host: &host,
+        ctx: Some(&ctx),
+    };
+    let env = pw_script::Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &s.namespace,
+    };
+    let source = format!("Scope File\n{body}\nend");
+    let v = pw_script::validate(&source, &env);
+    assert!(v.valid, "{body}: {:?}", v.diagnostics);
+    let args = pw_script::bind_arguments(&source, "{}", &env).unwrap();
+    let selected: Vec<String> = select
+        .unwrap_or_default()
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let on = match select {
+        Some(_) => scripts::RunOn::File {
+            path: &file,
+            selected: &selected,
+        },
+        None => scripts::RunOn::AllBlocks { path: &file },
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut run = scripts::run_document(
+        &source,
+        &args,
+        on,
+        &env,
+        &loaded,
+        &ws,
+        &pw_script::Limits::default(),
+        &cancel,
+        structural,
+    )
+    .unwrap();
+    let applied = scripts::apply(&mut run, &ws, &loaded);
+    let after: ConceptFile =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (run, applied, after)
+}
+
+fn s0(
+    name: &str,
+    body: &str,
+    select: Option<&[&str]>,
+    structural: bool,
+) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+    s0_on(name, S0_DOC, body, select, structural)
+}
+
+fn refused(run: &scripts::DocumentRun) -> Vec<(&'static str, String)> {
+    run.refused
+        .iter()
+        .map(|d| (d.rule, d.subject.clone()))
+        .collect()
+}
+
+fn name_of<'a>(acf: &'a ConceptFile, id: &str) -> Option<&'a str> {
+    acf.blocks
+        .iter()
+        .find(|b| b.id == id)
+        .and_then(|b| b.name.as_deref())
+}
+
+#[test]
+fn a_run_edits_fields_and_names_of_its_selected_blocks_only() {
+    let body = "this.Block(\"a\").Name = \"A2\"\nthis.Block(\"a\").SetField(\"note\", 1)";
+    let (run, applied, after) = s0("scalar", body, Some(&["a"]), false);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(name_of(&after, "a"), Some("A2"));
+    // Outside the selection: refused, and the file is untouched.
+    let (run, applied, after) = s0(
+        "outside",
+        "this.Block(\"b\").Name = \"B2\"",
+        Some(&["a"]),
+        false,
+    );
+    assert_eq!(refused(&run), [("script.scope-violation", "b".to_owned())]);
+    assert!(applied.unwrap_err().contains("outside the run's selection"));
+    assert_eq!(name_of(&after, "b"), Some("B"));
+}
+
+#[test]
+fn structural_edits_need_structural_true() {
+    let add = "block n = this.NewBlock(\"core.abstract\", \"n\")\nthis.Block(\"a\").AddLink(\"children\", n)";
+    let (run, applied, _) = s0("add-scalar", add, Some(&["a"]), false);
+    let r = refused(&run);
+    assert!(
+        r.contains(&("script.scope-violation", "n".to_owned())),
+        "{r:?}"
+    );
+    assert!(
+        r.contains(&("script.scope-violation", "a".to_owned())),
+        "{r:?}"
+    );
+    assert!(applied.is_err());
+    // With `structural`, a block owned by a selected block may be added…
+    let (run, applied, after) = s0("add", add, Some(&["a"]), true);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
+    assert!(applied.is_ok(), "{applied:?}");
+    assert!(after.blocks.iter().any(|b| b.id == "n"));
+    // …but not one owned by an unselected block.
+    let under_b = "block n = this.NewBlock(\"core.abstract\", \"n\")\nthis.Block(\"b\").AddLink(\"children\", n)";
+    let (run, _, _) = s0("add-b", under_b, Some(&["a"]), true);
+    assert!(refused(&run).contains(&("script.scope-violation", "n".to_owned())));
+    // Removing and creating again under the same key is a new block, not an edit.
+    let recreate = "this.Remove(this.Block(\"c\"))\nblock n = this.NewBlock(\"core.abstract\", \"c\")\nthis.Block(\"a\").AddLink(\"children\", n)";
+    let (run, applied, _) = s0("recreate", recreate, Some(&["a", "c"]), false);
+    assert!(
+        run.refused
+            .iter()
+            .any(|d| d.subject == "c" && d.message.contains("removes and creates again")),
+        "{:?}",
+        run.refused
+    );
+    assert!(applied.is_err());
+    // Removing a selected root drops it from the roots as a consequence; removing an
+    // unselected one is refused.
+    let drop_b = "this.Remove(this.Block(\"d\"))\nthis.Remove(this.Block(\"b\"))";
+    let (run, applied, after) = s0("roots", drop_b, Some(&["b", "d"]), true);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(after.roots, ["a"]);
+    let (run, _, _) = s0("roots-other", drop_b, Some(&["d"]), true);
+    assert!(refused(&run).contains(&("script.scope-violation", "b".to_owned())));
+}
+
+#[test]
+fn registered_reads_see_the_runs_candidate() {
+    let body = "this.Block(\"a\").Name = \"Seen\"\njson r = patchwork:block(this.Path, \"a\")\nreport(r.GetString(\"/block/name\"))";
+    let (run, _, _) = s0("read", body, None, false);
+    assert!(run.result.error.is_none(), "{:?}", run.result.error);
+    assert_eq!(run.result.reports, ["Seen"]);
+    assert_eq!(run.result.reads.len(), 1);
+    assert!(run.result.reads[0].generation > 0 && run.result.reads[0].complete);
+}
+
+#[test]
+fn a_change_after_an_incomplete_read_is_refused() {
+    let body = "json r = cut:list()\nthis.Block(\"a\").Name = \"A2\"";
+    let (run, applied, after) = s0("cut", body, None, false);
+    assert_eq!(
+        refused(&run),
+        [("script.incomplete-read", "cut:list".to_owned())]
+    );
+    assert!(applied.unwrap_err().contains("incompletely"));
+    assert_eq!(name_of(&after, "a"), Some("A"));
+}
+
+#[test]
+fn a_problem_traded_for_another_of_the_same_rule_is_new() {
+    // `d` starts with two owners. Moving `b`'s child from `d` to `c` fixes that and gives `c`
+    // two owners instead: one `block.single-owner` before and after, so a count passes it; by
+    // identity the new one is caught.
+    let doc = r#"{"schemaVersion": 1, "roots": ["a", "b"], "blocks": [
+  {"id": "a", "type": "core.abstract", "name": "A", "links": {"children": ["c", "d"]}},
+  {"id": "b", "type": "core.abstract", "name": "B", "links": {"children": ["d"]}},
+  {"id": "c", "type": "core.abstract", "name": "C"},
+  {"id": "d", "type": "core.abstract", "name": "D"}]}
+"#;
+    let body = "this.Block(\"b\").SetLinks(\"children\", [this.Block(\"c\")])";
+    let (run, applied, _) = s0_on("trade", doc, body, None, true);
+    let e = run
+        .result
+        .error
+        .as_ref()
+        .expect("the new problem is caught");
+    assert_eq!(e.code, "script.invalid-candidate", "{e:?}");
+    assert!(e.message.contains('c'), "{e:?}");
+    assert!(applied.is_err());
+    // A run that leaves the old problem alone and fixes nothing else is admitted.
+    let (run, applied, _) = s0_on("keep", doc, "this.Block(\"c\").Name = \"C2\"", None, false);
+    assert!(
+        run.result.error.is_none() && run.refused.is_empty(),
+        "{:?}",
+        run.result.error
+    );
+    assert!(applied.is_ok(), "{applied:?}");
+}
+
+#[test]
+fn a_candidate_view_lives_only_for_its_call() {
+    let path = std::env::temp_dir().join("pw-host-s0-view.acf");
+    let acf: ConceptFile = serde_json::from_str(S0_DOC).unwrap();
+    let during = candidate::with(path.clone(), 3, &acf, || candidate::of(&path).is_some());
+    assert!(during);
+    // After the call, and after the run clears it, an expired view is never reused.
+    assert!(candidate::of(&path).is_none());
+    candidate::clear();
+    assert!(candidate::of(&path).is_none());
+}

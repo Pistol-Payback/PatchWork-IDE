@@ -4,7 +4,7 @@
 //! admitted like any other edit — revision-checked, validated as a whole, saved only if the file
 //! on disk is still the one read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -59,6 +59,36 @@ impl pw_script::Functions for HostFunctions<'_> {
             .ok_or_else(|| format!("`{name}` cannot be called while validating"))?;
         self.host.call(name, &args, ctx)
     }
+
+    /// The run's document reads as its candidate (S0): a host function that reads the run's
+    /// file through `Context::acf` gets the candidate at this generation.
+    fn call_on(
+        &self,
+        name: &str,
+        args: Map<String, Value>,
+        doc: pw_script::DocView<'_>,
+    ) -> Result<Value, String> {
+        let Some(ctx) = self.ctx else {
+            return self.call(name, args);
+        };
+        if doc.path.is_empty() {
+            return self.host.call(name, &args, ctx);
+        }
+        let path = doc_path(ctx.workspace, doc.path);
+        crate::candidate::with(path, doc.generation, doc.acf, || {
+            self.host.call(name, &args, ctx)
+        })
+    }
+}
+
+/// A run's document path (`<root id>/<path in the root>`, or a plain path) on disk.
+fn doc_path(ws: &Workspace, rel: &str) -> PathBuf {
+    if let Some((id, rest)) = rel.split_once('/') {
+        if let Some(r) = ws.roots.iter().find(|r| r.id == id) {
+            return r.path.join(rest);
+        }
+    }
+    PathBuf::from(rel)
 }
 
 /// The scripts PatchWork knows: the plugins' actions and the user's saved copies, the
@@ -199,6 +229,10 @@ pub struct DocumentRun {
     /// `None` for a `Scope Run` script's scratch document.
     pub mount: Option<Mount>,
     pub result: pw_script::RunResult,
+    /// Why the candidate cannot be applied (S0): changes outside the run's write authority
+    /// (`script.scope-violation`), or a mutation after an incomplete read
+    /// (`script.incomplete-read`). Empty when it can be offered for Apply.
+    pub refused: Vec<Diagnostic>,
 }
 
 impl DocumentRun {
@@ -273,11 +307,18 @@ pub fn edit_between(before: &ConceptFile, after: &ConceptFile) -> Vec<Edit> {
     edits
 }
 
-/// What a run may run on: one file's blocks, a whole file, or the scratch document.
+/// What a run may run on: one file's blocks, a whole file, or the scratch document. The host
+/// never widens a selection (S0): `Blocks` with nothing selected runs on nothing; callers that
+/// mean every block say `AllBlocks`.
 pub enum RunOn<'a> {
+    /// These blocks (`Selected(keys)`): the run may change only them.
     Blocks {
         path: &'a Path,
         selected: &'a [String],
+    },
+    /// Every block of the file (`AllBlocks`).
+    AllBlocks {
+        path: &'a Path,
     },
     /// A whole file; `selected` is its `SelectedBlocks` (every block when empty).
     File {
@@ -299,6 +340,7 @@ pub fn run_document(
     ws: &Workspace,
     limits: &pw_script::Limits,
     cancel: &AtomicBool,
+    structural: bool,
 ) -> Result<DocumentRun, String> {
     let rel = |p: &Path| {
         ws.roots
@@ -310,25 +352,34 @@ pub fn run_document(
             )
     };
     let packs = loaded.pack_identities();
+    // The write authority: `None` = every block (`AllBlocks`).
+    let mut scope: Option<std::collections::BTreeSet<String>> = None;
     let (path, mount, target) = match on {
         RunOn::Scratch => (PathBuf::new(), None, pw_script::Target::Scratch),
         RunOn::Blocks { path, selected } => {
             let m = Mount::open(path, &loaded.registry, &packs)?;
-            // No selection is the whole file: every block is in scope.
-            let selected = if selected.is_empty() {
-                m.acf.blocks.iter().map(|b| b.id.clone()).collect()
-            } else {
-                selected.to_vec()
-            };
+            scope = Some(selected.iter().cloned().collect());
             let t = pw_script::Target::Blocks {
                 acf: m.acf.clone(),
                 path: rel(path),
-                selected,
+                selected: selected.to_vec(),
+            };
+            (path.to_path_buf(), Some(m), t)
+        }
+        RunOn::AllBlocks { path } => {
+            let m = Mount::open(path, &loaded.registry, &packs)?;
+            let t = pw_script::Target::Blocks {
+                selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
+                acf: m.acf.clone(),
+                path: rel(path),
             };
             (path.to_path_buf(), Some(m), t)
         }
         RunOn::File { path, selected } => {
             let m = Mount::open(path, &loaded.registry, &packs)?;
+            if !selected.is_empty() {
+                scope = Some(selected.iter().cloned().collect());
+            }
             let t = pw_script::Target::File {
                 acf: m.acf.clone(),
                 path: rel(path),
@@ -337,28 +388,241 @@ pub fn run_document(
             (path.to_path_buf(), Some(m), t)
         }
     };
+    crate::candidate::clear();
     let result = pw_script::run(source, arguments, target, env, limits, cancel);
+    crate::candidate::clear();
+    let mut refused = Vec::new();
+    if let (Some(m), true) = (&mount, result.changed) {
+        refused = scope_violations(
+            &loaded.registry,
+            &m.acf,
+            &result,
+            scope.as_ref(),
+            structural,
+        );
+        if let Some(r) = result.reads.iter().find(|r| !r.complete) {
+            refused.push(Diagnostic {
+                rule: "script.incomplete-read",
+                subject: r.function.clone(),
+                message: format!(
+                    "`{}` answered incompletely (truncated) at edit {}; a change that may depend on it is not applied (S0, v1)",
+                    r.function, r.generation
+                ),
+            });
+        }
+    }
     Ok(DocumentRun {
         path,
         mount,
         result,
+        refused,
     })
 }
 
-/// Rule counts of a document's problems: a candidate may not break a rule more often than its
-/// base did (the VM's own rule, checked again where it is admitted).
-fn rule_counts(d: &[Diagnostic]) -> BTreeMap<&'static str, usize> {
-    let mut out = BTreeMap::new();
-    for x in d {
-        *out.entry(x.rule).or_insert(0) += 1;
+/// What a run may change (S0, design §2 decision 1). Under `Selected(keys)` (`selected` is
+/// `Some`): fields and names of selected blocks. With `structural`, also: adding blocks owned
+/// (directly, or through other added blocks) by a selected block, removing or rekeying selected
+/// blocks, and changing selected blocks' links and types; roots only under `AllBlocks`. A block
+/// removed and created again under its key is a new block, never the removed one. Another
+/// block may change only as the consequence of an authorized removal or rekey (links to the
+/// removed block dropped, links to the rekeyed block renamed, and likewise in the roots); any
+/// other change to the roots needs the whole file. Under `AllBlocks`: any field or
+/// name; structural changes need `structural`.
+pub fn scope_violations(
+    reg: &pw_core::registry::Registry,
+    base: &ConceptFile,
+    run: &pw_script::RunResult,
+    selected: Option<&std::collections::BTreeSet<String>>,
+    structural: bool,
+) -> Vec<Diagnostic> {
+    const MAX: usize = 50;
+    let cand = &run.candidate;
+    // Original id → final id, through every rename in order.
+    let mut fwd: BTreeMap<String, String> = BTreeMap::new();
+    for (from, to) in &run.renames {
+        let orig = fwd
+            .iter()
+            .find(|(_, v)| *v == from)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| from.clone());
+        fwd.insert(orig, to.clone());
+    }
+    let recreated: std::collections::BTreeSet<&str> =
+        run.recreated.iter().map(String::as_str).collect();
+    let final_of = |id: &str| fwd.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let cand_by: HashMap<&str, &pw_core::acf::Block> =
+        cand.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let allowed = |orig: &str| selected.is_none_or(|s| s.contains(orig));
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let mut push = |subject: &str, message: String| {
+        if out.len() < MAX {
+            out.push(Diagnostic {
+                rule: "script.scope-violation",
+                subject: subject.to_owned(),
+                message,
+            });
+        }
+    };
+    let structural_ok = |orig: &str| structural && allowed(orig);
+    let removed: std::collections::BTreeSet<String> = base
+        .blocks
+        .iter()
+        .filter(|b| {
+            recreated.contains(b.id.as_str()) || !cand_by.contains_key(final_of(&b.id).as_str())
+        })
+        .map(|b| b.id.clone())
+        .collect();
+    let why = |orig: &str| {
+        if !allowed(orig) {
+            "it is outside the run's selection"
+        } else {
+            "the action does not declare `structural: true`"
+        }
+    };
+    for b in &base.blocks {
+        let orig = b.id.as_str();
+        if removed.contains(orig) {
+            if !structural_ok(orig) {
+                let what = if recreated.contains(orig) {
+                    "removes and creates again"
+                } else {
+                    "removes"
+                };
+                push(orig, format!("the run {what} `{orig}`, but {}", why(orig)));
+            }
+            continue;
+        }
+        let fin = final_of(orig);
+        let Some(c) = cand_by.get(fin.as_str()) else {
+            continue;
+        };
+        if fin != orig && !structural_ok(orig) {
+            push(
+                orig,
+                format!("the run rekeys `{orig}` to `{fin}`, but {}", why(orig)),
+            );
+        }
+        if (c.name != b.name || c.fields != b.fields) && !allowed(orig) {
+            push(
+                orig,
+                format!("the run changes `{orig}`'s fields or name, but it is outside the run's selection"),
+            );
+        }
+        if c.ty != b.ty && !structural_ok(orig) {
+            push(
+                orig,
+                format!("the run changes `{orig}`'s type, but {}", why(orig)),
+            );
+        }
+        // Links, with the consequences of authorized removals and rekeys applied to the base.
+        let normalized: BTreeMap<String, Vec<String>> = b
+            .links
+            .iter()
+            .map(|(label, targets)| {
+                let ts: Vec<String> = targets
+                    .iter()
+                    .filter(|t| !removed.contains(t.as_str()) || !structural_ok(t))
+                    .map(|t| {
+                        if structural_ok(t) {
+                            final_of(t)
+                        } else {
+                            t.clone()
+                        }
+                    })
+                    .collect();
+                (label.clone(), ts)
+            })
+            .filter(|(_, ts)| !ts.is_empty())
+            .collect();
+        if normalized != c.links && !structural_ok(orig) {
+            push(
+                orig,
+                format!("the run changes `{orig}`'s links, but {}", why(orig)),
+            );
+        }
+    }
+    // Added blocks: owned, through other added blocks, by a selected block.
+    let from_base: std::collections::BTreeSet<String> = base
+        .blocks
+        .iter()
+        .filter(|b| !removed.contains(&b.id))
+        .map(|b| final_of(&b.id))
+        .collect();
+    let back: HashMap<String, String> = fwd.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+    let owners = pw_core::acf::owners(reg, cand);
+    for c in cand.blocks.iter().filter(|c| !from_base.contains(&c.id)) {
+        if !structural {
+            push(
+                &c.id,
+                format!(
+                    "the run adds `{}`, but the action does not declare `structural: true`",
+                    c.id
+                ),
+            );
+            continue;
+        }
+        if selected.is_none() {
+            continue;
+        }
+        let mut cur = c.id.as_str();
+        let mut ok = false;
+        for _ in 0..=cand.blocks.len() {
+            let Some(o) = owners.get(cur) else { break };
+            if from_base.contains(*o) {
+                let orig = back.get(*o).map(String::as_str).unwrap_or(o);
+                ok = allowed(orig);
+                break;
+            }
+            cur = o;
+        }
+        if !ok {
+            push(
+                &c.id,
+                format!(
+                    "the run adds `{}`, which is not owned by a selected block",
+                    c.id
+                ),
+            );
+        }
+    }
+    // The roots, with the consequences of authorized removals and rekeys applied.
+    let base_roots: Vec<String> = base
+        .roots
+        .iter()
+        .filter(|r| !(removed.contains(*r) && structural_ok(r)))
+        .map(|r| {
+            if structural_ok(r) {
+                final_of(r)
+            } else {
+                r.clone()
+            }
+        })
+        .collect();
+    if base_roots != cand.roots && !(structural && selected.is_none()) {
+        push(
+            "acf",
+            "the run changes the file's roots, which needs `structural: true` and the whole file"
+                .to_owned(),
+        );
     }
     out
 }
 
-/// Admit a run's candidate through its mount (the revision it was read at must be current, the
-/// candidate must break no rule more often than the base) and save it (the file on disk must
-/// still be the one read). All or nothing. Returns the document's prior bytes, for Undo.
+/// Admit a run's candidate through its mount in **one** step (S0): refused if the run was
+/// refused (scope, incomplete reads); otherwise the revision it was read at must be current,
+/// the candidate must have no problem the base did not have (compared by identity, the run's
+/// renames applied), and the file on disk must still be the one read. All or nothing. Returns
+/// the document's prior bytes, for Undo.
 pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<Vec<u8>, String> {
+    if !run.refused.is_empty() {
+        return Err(run
+            .refused
+            .iter()
+            .take(5)
+            .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
     let m = run
         .mount
         .as_mut()
@@ -368,34 +632,25 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     }
     let prior = std::fs::read(&m.path).map_err(|e| format!("{}: {e}", m.path.display()))?;
     let reg = &loaded.registry;
-    // Mounted ACFs are read once for this Apply, not once per edit's check.
-    let cache = std::cell::RefCell::new(pw_store::mount::MountCache::new());
-    let base = rule_counts(
-        &m.acf
-            .validate_mounted(reg, &cache.borrow_mut().mounts_for(ws, &m.acf)),
-    )
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v))
-    .collect::<BTreeMap<String, usize>>();
+    // Mounted ACFs are read once for this Apply.
+    let mut cache = pw_store::mount::MountCache::new();
+    let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &m.acf));
+    let before = pw_script::vm::problem_identities(&base_problems, &run.result.renames);
+    let mounts = cache.mounts_for(ws, &run.result.candidate);
     let check = |acf: &ConceptFile| -> Vec<Diagnostic> {
-        let d = acf.validate_mounted(reg, &cache.borrow_mut().mounts_for(ws, acf));
-        let counts = rule_counts(&d);
-        d.into_iter()
-            .filter(|x| counts[x.rule] > base.get(x.rule).copied().unwrap_or(0))
+        acf.validate_mounted(reg, &mounts)
+            .into_iter()
+            .filter(|x| !before.contains(&(x.rule, x.subject.clone(), x.message.clone())))
             .collect()
     };
-    let mut revision = m.revision;
-    // The edits are computed before applying them, so the document is not copied for it.
-    let edits = edit_between(&m.acf, &run.result.candidate);
-    for edit in edits {
-        revision = m.apply(revision, edit, check).map_err(|d| {
+    m.admit(m.revision, run.result.candidate.clone(), check)
+        .map_err(|d| {
             d.iter()
                 .take(5)
                 .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-    }
     m.save(ws, reg, &loaded.pack_identities())?;
     Ok(prior)
 }

@@ -89,6 +89,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   references and method Endpoints carry over to the Rust pack's semantic tier. ✅ S4a: validation
   linear in blocks and links, frozen keys a set, mounts cached per session, fewer document copies,
   synthetic fixtures with a byte-pinned binary, and a release benchmark (`scripts/bench.ps1`).
+  ✅ S0: runs hold a write authority (scalar edits by default, structural with `structural: true`,
+  an empty selection stays empty), registered functions read the run's candidate at its edit
+  generation, a change after an incomplete read is refused, and each file is admitted in one step
+  with problems compared by identity.
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).
@@ -211,6 +215,13 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   crossings, missing data, the island, activity) are ACF-agnostic per-id data, computed by the
   IDE's code system, which reads fields by role (C6). A plugin
   that exceeds a frame budget is not yet reported (only a refused update is).
+
+- PatchScript write authority and admission (S0) have no Lean model: the scope check on a
+  candidate's delta (`pw_host::scripts::scope_violations`), problem identity
+  (`pw_script::vm::problem_identities`) and `Mount::admit` are checked by Rust tests only. Read
+  dependencies record registered calls and their completeness, not yet the mounts, registry,
+  indexes or shared acceptances a run consulted; native plugin functions read files themselves
+  and do not see the candidate.
 
 - Permanent numbers and allocation ledgers (ADR 0019, E0) have no Lean model; the rules are
   checked by `pw_core::ledger` and its tests. The binary encoding itself (E1) is a contract only.

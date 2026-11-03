@@ -188,6 +188,14 @@ pub(crate) struct Document {
     /// Bytes the run's edits wrote, against `max_written`.
     written: usize,
     max_written: usize,
+    /// Bumped by every edit: registered functions read the candidate at a generation (S0).
+    pub generation: u64,
+    /// Every rename, in order: `(from, to)`.
+    pub renames: Vec<(String, String)>,
+    /// Ids removed during the run.
+    pub removed: HashSet<String>,
+    /// Ids removed and then created again: new identities, never the removed blocks' (S0).
+    pub recreated: Vec<String>,
 }
 
 /// Breadth-first walk bounds: blocks visited, edges followed and depth.
@@ -207,6 +215,10 @@ impl Document {
             index: HashMap::new(),
             written: 0,
             max_written,
+            generation: 0,
+            renames: Vec::new(),
+            removed: HashSet::new(),
+            recreated: Vec::new(),
         };
         doc.reindex();
         let wanted: HashSet<String> = selected.into_iter().collect();
@@ -246,6 +258,7 @@ impl Document {
     }
     /// Charges an edit's bytes against the run's edit budget.
     fn charge(&mut self, bytes: usize) -> Result<(), Diagnostic> {
+        self.generation += 1;
         self.written = self.written.saturating_add(bytes);
         if self.written > self.max_written {
             return Err(error(
@@ -386,6 +399,7 @@ impl Document {
                 self.charge(to.len())?;
                 let from = this.to_owned();
                 self.rename(&from, &to);
+                self.renames.push((from.clone(), to.clone()));
                 return Ok((RuntimeValue::Null, Some((from, to))));
             }
             Op::Path => RuntimeValue::Str(self.path.clone()),
@@ -404,6 +418,9 @@ impl Document {
                 }
                 self.new_id(&id)?;
                 self.charge(ty.len() + id.len())?;
+                if self.removed.contains(&id) {
+                    self.recreated.push(id.clone());
+                }
                 self.index.insert(id.clone(), self.acf.blocks.len());
                 self.acf.blocks.push(Block {
                     id: id.clone(),
@@ -417,6 +434,8 @@ impl Document {
             Op::Remove => {
                 let id = args[0].block()?.to_owned();
                 let at = self.position(&id)?;
+                self.generation += 1;
+                self.removed.insert(id.clone());
                 self.acf.blocks.remove(at);
                 self.acf.roots.retain(|r| *r != id);
                 self.selected.retain(|s| *s != id);

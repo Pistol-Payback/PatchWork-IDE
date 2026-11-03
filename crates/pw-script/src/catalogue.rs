@@ -56,6 +56,10 @@ struct ActionDecl {
     scope: ActionScope,
     #[serde(default)]
     block_types: Vec<String>,
+    /// Whether the action may change structure (add, remove or rekey blocks, links, roots;
+    /// S0). Without it a run changes only fields and names.
+    #[serde(default)]
+    structural: bool,
 }
 
 /// A runnable script: a plugin's action or a saved copy.
@@ -73,6 +77,9 @@ pub struct Action {
     pub scope: ActionScope,
     /// `All` and/or qualified block types; empty means none (Batch only, never recommended).
     pub block_types: Vec<String>,
+    /// Write authority (S0): `true` lets a run add, remove or rekey blocks and change links,
+    /// types and roots; otherwise only fields and names change. Saved copies have none yet.
+    pub structural: bool,
     /// Where the source was read from.
     pub source_path: PathBuf,
     pub source: String,
@@ -224,6 +231,7 @@ pub fn read(components: &[Component]) -> Catalogue {
                     description: d.description,
                     scope: d.scope,
                     block_types: d.block_types,
+                    structural: d.structural,
                     source_path,
                     source,
                     form_path,
@@ -422,6 +430,7 @@ pub fn read_saved(dir: &Path, id: &str) -> Result<Action, String> {
         description: String::new(),
         scope: ActionScope::File,
         block_types: vec![ALL.into()],
+        structural: false,
         source_path,
         form_path: form.as_ref().map(|_| form_path),
         source,
@@ -583,6 +592,7 @@ mod tests {
             description: String::new(),
             scope,
             block_types: types.iter().map(|t| (*t).to_owned()).collect(),
+            structural: false,
             source_path: PathBuf::new(),
             source: id.into(),
             form_path: None,

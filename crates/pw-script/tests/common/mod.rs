@@ -87,6 +87,10 @@ impl Functions for TestFunctions {
                 params: vec![],
                 write: false,
             },
+            "test:view" | "test:cut" => FunctionSig {
+                params: vec![],
+                write: false,
+            },
             _ => return None,
         })
     }
@@ -96,6 +100,24 @@ impl Functions for TestFunctions {
             "test:echo" => Ok(Value::Object(args)),
             "test:fail" => Err("it failed".into()),
             _ => Err(format!("{name} is not registered")),
+        }
+    }
+    /// `test:view` reads the run's candidate (its path, generation and `f1`'s name);
+    /// `test:cut` answers incompletely.
+    fn call_on(
+        &self,
+        name: &str,
+        args: Map<String, Value>,
+        doc: pw_script::DocView<'_>,
+    ) -> Result<Value, String> {
+        match name {
+            "test:view" => Ok(json!({
+                "path": doc.path,
+                "generation": doc.generation,
+                "f1": doc.acf.blocks.iter().find(|b| b.id == "f1").and_then(|b| b.name.clone()),
+            })),
+            "test:cut" => Ok(json!({ "truncated": true })),
+            _ => self.call(name, args),
         }
     }
 }
@@ -158,6 +180,9 @@ impl Fixture {
                 return RunResult {
                     candidate,
                     changed: false,
+                    reads: vec![],
+                    renames: vec![],
+                    recreated: vec![],
                     reports: vec![],
                     reports_dropped: 0,
                     error: Some(d[0].clone()),

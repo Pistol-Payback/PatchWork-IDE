@@ -1078,6 +1078,9 @@ impl Session {
         for (path, selected) in &targets {
             let on = match (path, a.scope) {
                 (None, _) => RunOn::Scratch,
+                (Some(p), ActionScope::Block) if selected.is_empty() => {
+                    RunOn::AllBlocks { path: p }
+                }
                 (Some(p), ActionScope::Block) => RunOn::Blocks { path: p, selected },
                 (Some(p), _) => RunOn::File { path: p, selected },
             };
@@ -1094,6 +1097,7 @@ impl Session {
                 &self.ws,
                 &limits,
                 &cancel,
+                a.structural,
             ) {
                 Err(e) => {
                     lines.push((Level::Error, format!("{name}: {e}")));
@@ -1117,6 +1121,17 @@ impl Session {
                             let e = host::describe(e);
                             lines.push((Level::Error, format!("{name}: {e} (left unchanged)")));
                             failed.push((name, e));
+                        }
+                        None if run.result.changed && !run.refused.is_empty() => {
+                            let why = run
+                                .refused
+                                .iter()
+                                .take(3)
+                                .map(|x| x.message.clone())
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            lines.push((Level::Error, format!("{name}: refused: {why}")));
+                            failed.push((name, why));
                         }
                         None if run.result.changed && run.mount.is_some() => {
                             lines.push((
@@ -1687,6 +1702,7 @@ mod tests {
             description: String::new(),
             scope: ActionScope::File,
             block_types: vec![],
+            structural: false,
             source_path: PathBuf::new(),
             source: String::new(),
             form_path: None,

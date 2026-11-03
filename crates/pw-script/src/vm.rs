@@ -2,7 +2,7 @@
 //! script with the functions it calls, and steps it over a private candidate of one ACF; it
 //! never touches disk and returns the candidate for the caller to admit. Every step checks the
 //! cancel flag and the run's budgets: steps, storage, calls, walks, reports and edits.
-use std::collections::HashMap;
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -76,12 +76,30 @@ impl Default for Limits {
     }
 }
 
+/// One registered-function call a run made: what it read and whether the answer was complete
+/// (S0, read dependencies). A result that says it was cut (`truncated: true`) or incomplete
+/// (`complete: false`) is incomplete; a mutation that may depend on it is refused at Apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRecord {
+    pub function: String,
+    /// The candidate's edit generation when it was called.
+    pub generation: u64,
+    pub complete: bool,
+}
+
 /// What a run produced: the candidate (the target's document unchanged when it failed),
 /// whether it changed, its report lines and the first error.
 #[derive(Debug, Clone)]
 pub struct RunResult {
     pub candidate: ConceptFile,
     pub changed: bool,
+    /// Registered-function calls, in order (read dependencies).
+    pub reads: Vec<ReadRecord>,
+    /// Renames, in order: `(from, to)`.
+    pub renames: Vec<(String, String)>,
+    /// Ids removed and created again during the run.
+    pub recreated: Vec<String>,
     /// `print` and `report` lines, at most [`Limits::report_lines`]; kept on failure too.
     pub reports: Vec<String>,
     pub reports_dropped: usize,
@@ -146,6 +164,8 @@ pub(crate) struct Script<'a> {
     pub configured: Vec<(String, RuntimeValue)>,
     /// `choices(Input, values, labels)` in a configuration handler.
     pub choices: Vec<(String, Vec<String>, Vec<String>)>,
+    /// Registered-function calls, in order.
+    pub reads: Vec<ReadRecord>,
     started: Instant,
 }
 
@@ -171,6 +191,7 @@ impl<'a> Script<'a> {
             report_bytes: 0,
             configured: Vec::new(),
             choices: Vec::new(),
+            reads: Vec::new(),
             started: Instant::now(),
         }
     }
@@ -451,11 +472,25 @@ impl<'a> Script<'a> {
             map.insert(param.clone(), self.resolve(value)?.to_json()?);
         }
         self.count_call()?;
+        let view = crate::DocView {
+            path: &self.doc.path,
+            acf: &self.doc.acf,
+            generation: self.doc.generation,
+        };
         let result = self
             .env
             .functions
-            .call(name, map)
+            .call_on(name, map, view)
             .map_err(|e| error("script.function", format!("{name}: {e}")))?;
+        let incomplete = |v: &serde_json::Value| {
+            v.get("truncated") == Some(&serde_json::Value::Bool(true))
+                || v.get("complete") == Some(&serde_json::Value::Bool(false))
+        };
+        self.reads.push(ReadRecord {
+            function: name.to_owned(),
+            generation: self.doc.generation,
+            complete: !incomplete(&result),
+        });
         functions::json_value(result)
     }
 
@@ -845,11 +880,34 @@ fn prepare(
     Ok((compiled, values))
 }
 
+/// Problems as identities (rule, subject, message), with the run's renames applied to subjects
+/// and messages, so a problem that only followed a renamed block keeps its identity.
+pub fn problem_identities(
+    problems: &[pw_core::registry::Diagnostic],
+    renames: &[(String, String)],
+) -> std::collections::HashSet<(&'static str, String, String)> {
+    let rename = |text: &str| {
+        let mut t = text.to_owned();
+        for (from, to) in renames {
+            if t == *from {
+                t = to.clone();
+            } else {
+                t = t.replace(&format!("`{from}`"), &format!("`{to}`"));
+            }
+        }
+        t
+    };
+    problems
+        .iter()
+        .map(|d| (d.rule, rename(&d.subject), rename(&d.message)))
+        .collect()
+}
+
 /// Runs `source` with `arguments` (from [`crate::bind_arguments`]) over `target`. Never
 /// touches disk: the result carries the candidate, and the caller admits it. An invalid
 /// script loads nothing; a failed, cancelled or invalid run returns the document unchanged.
-/// A changed candidate must break no block-model rule more often than the original did
-/// (`script.invalid-candidate`).
+/// A changed candidate must have no block-model problem the original did not have, compared
+/// by identity with renames applied (`script.invalid-candidate`).
 pub fn run(
     source: &str,
     arguments: &Arguments,
@@ -877,6 +935,9 @@ pub fn run(
     let mut result = RunResult {
         candidate: acf,
         changed: false,
+        reads: Vec::new(),
+        renames: Vec::new(),
+        recreated: Vec::new(),
         reports: Vec::new(),
         reports_dropped: 0,
         error: None,
@@ -949,6 +1010,9 @@ pub fn run(
     result.calls = script.calls;
     result.reports = std::mem::take(&mut script.reports);
     result.reports_dropped = script.reports_dropped;
+    result.reads = std::mem::take(&mut script.reads);
+    result.renames = std::mem::take(&mut script.doc.renames);
+    result.recreated = std::mem::take(&mut script.doc.recreated);
     if let Err(d) = outcome {
         result.error = Some(d);
         return result;
@@ -957,20 +1021,14 @@ pub fn run(
     if candidate == base {
         return result;
     }
-    // A rule the candidate breaks more often than the original did is a new problem; ids
-    // may change (`Rename`), so problems are counted by rule.
-    let mut before: HashMap<&str, usize> = HashMap::new();
-    for d in base.validate(env.registry) {
-        *before.entry(d.rule).or_default() += 1;
-    }
+    // A problem the candidate has that the original did not is new (S0: compared by identity,
+    // rule, subject and message, with renames applied to the original's, so trading one
+    // problem for another of the same rule is caught).
+    let before = problem_identities(&base.validate(env.registry), &result.renames);
     let after = candidate.validate(env.registry);
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for d in &after {
-        *counts.entry(d.rule).or_default() += 1;
-    }
     if let Some(d) = after
         .iter()
-        .find(|d| counts[d.rule] > before.get(d.rule).copied().unwrap_or(0))
+        .find(|d| !before.contains(&(d.rule, d.subject.clone(), d.message.clone())))
     {
         result.error = Some(error(
             "script.invalid-candidate",

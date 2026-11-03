@@ -182,9 +182,14 @@ impl Context<'_> {
         }
     }
 
-    /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`].
+    /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
+    /// function, the run's own document reads as the run's candidate (S0), never the saved
+    /// file.
     pub fn acf(&self, rel: &str) -> Result<ConceptFile, String> {
         let path = self.path(rel);
+        if let Some(acf) = candidate::of(&path) {
+            return Ok(acf);
+        }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .len();
@@ -751,3 +756,76 @@ pub fn list(args: &Args, name: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The run's candidate for registered functions a script calls (S0): set only around one call
+/// on the calling thread, keyed by the document's path and edit generation, so `Context::acf`
+/// reads the candidate a script sees. Native plugin functions read files themselves and do not
+/// see it (their ACF functions move into the IDE, design §1).
+pub(crate) mod candidate {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use pw_core::acf::ConceptFile;
+
+    struct Current {
+        path: PathBuf,
+        generation: u64,
+        acf: Arc<ConceptFile>,
+        active: bool,
+    }
+
+    thread_local! {
+        static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+    }
+
+    fn same(a: &Path, b: &Path) -> bool {
+        a == b
+            || match (a.canonicalize(), b.canonicalize()) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => false,
+            }
+    }
+
+    /// Forget the last run's candidate: every run starts and ends with this, so a copy is never
+    /// reused by a later run whose generation happens to match.
+    pub fn clear() {
+        CURRENT.with(|c| *c.borrow_mut() = None);
+    }
+
+    /// `f` with `acf` (at `generation`) standing in for the file at `path`. The copy is reused
+    /// within one run while the generation does not change.
+    pub fn with<R>(path: PathBuf, generation: u64, acf: &ConceptFile, f: impl FnOnce() -> R) -> R {
+        CURRENT.with(|c| {
+            let mut c = c.borrow_mut();
+            let fresh = !matches!(&*c, Some(x) if x.generation == generation && x.path == path);
+            if fresh {
+                *c = Some(Current {
+                    path,
+                    generation,
+                    acf: Arc::new(acf.clone()),
+                    active: true,
+                });
+            } else if let Some(x) = c.as_mut() {
+                x.active = true;
+            }
+        });
+        let out = f();
+        CURRENT.with(|c| {
+            if let Some(x) = c.borrow_mut().as_mut() {
+                x.active = false;
+            }
+        });
+        out
+    }
+
+    /// The candidate standing in for `path`, during a call.
+    pub fn of(path: &Path) -> Option<ConceptFile> {
+        CURRENT.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|x| x.active && same(&x.path, path))
+                .map(|x| (*x.acf).clone())
+        })
+    }
+}

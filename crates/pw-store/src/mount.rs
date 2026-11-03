@@ -341,6 +341,101 @@ impl Mount {
         self.revision != self.saved_revision
     }
 
+    /// Admit a whole candidate in one step (S0): one revision for the whole change. The
+    /// revision it was based on must be current; frozen blocks must come back unchanged, and none
+    /// may be removed while any are frozen (they pin the block order); `check` must accept it.
+    /// Handles of removed blocks are retired; new blocks get handles.
+    pub fn admit(
+        &mut self,
+        expected: u64,
+        candidate: ConceptFile,
+        check: impl Fn(&ConceptFile) -> Vec<Diagnostic>,
+    ) -> Result<u64, Vec<Diagnostic>> {
+        let refuse = |rule: &'static str, subject: &str, m: String| {
+            Err(vec![Diagnostic {
+                rule,
+                subject: subject.to_owned(),
+                message: m,
+            }])
+        };
+        if expected != self.revision {
+            return refuse(
+                "session.stale-revision",
+                "acf",
+                format!(
+                    "the change is based on revision {expected}; the mount is at {}",
+                    self.revision
+                ),
+            );
+        }
+        let after: HashMap<&str, &Block> = candidate
+            .blocks
+            .iter()
+            .map(|b| (b.id.as_str(), b))
+            .collect();
+        for b in self
+            .acf
+            .blocks
+            .iter()
+            .filter(|b| self.frozen.contains(&b.id))
+        {
+            if after.get(b.id.as_str()) != Some(&b) {
+                return refuse(
+                    "session.frozen",
+                    &b.id,
+                    format!(
+                        "`{}` is frozen: its type's plugin is missing or changed",
+                        b.id
+                    ),
+                );
+            }
+        }
+        let removed: Vec<String> = self
+            .acf
+            .blocks
+            .iter()
+            .filter(|b| !after.contains_key(b.id.as_str()))
+            .map(|b| b.id.clone())
+            .collect();
+        if !self.frozen.is_empty() && !removed.is_empty() {
+            return refuse(
+                "session.frozen",
+                "acf",
+                format!(
+                    "{} frozen block(s) pin this file's block order; nothing can be removed until their plugins are installed",
+                    self.frozen.len()
+                ),
+            );
+        }
+        let problems = check(&candidate);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let added: Vec<String> = {
+            let before: std::collections::HashSet<&str> =
+                self.acf.blocks.iter().map(|b| b.id.as_str()).collect();
+            candidate
+                .blocks
+                .iter()
+                .filter(|b| !before.contains(b.id.as_str()))
+                .map(|b| b.id.clone())
+                .collect()
+        };
+        self.acf = candidate;
+        for k in removed {
+            if let Some(s) = self.by_key.remove(&k) {
+                let slot = &mut self.slots[s as usize];
+                slot.0 = None;
+                slot.1 += 1;
+            }
+        }
+        for k in &added {
+            self.slot_for(k);
+        }
+        self.revision += 1;
+        Ok(self.revision)
+    }
+
     fn slot_for(&mut self, key: &str) -> u32 {
         if let Some(s) = self.by_key.get(key) {
             return *s;
@@ -721,6 +816,56 @@ mod tests {
         .unwrap();
         assert!(m.resolve(hc).is_none());
         assert_eq!(m.resolve(hb).unwrap().id, "b");
+    }
+
+    #[test]
+    fn a_candidate_is_admitted_in_one_step_or_not_at_all() {
+        let f = fx("admit");
+        let reg = Registry::with_core();
+        let packs = BTreeMap::new();
+        let mut m = Mount::open(&f.dir.join("doc.acf"), &reg, &packs).unwrap();
+        let hb = m.handle("b").unwrap();
+        // Rename `a`, drop `b`, add `c`: one revision for the whole change.
+        let mut cand = m.acf.clone();
+        cand.blocks[0].name = Some("A2".into());
+        cand.blocks[0].links.clear();
+        cand.blocks.retain(|b| b.id != "b");
+        cand.blocks
+            .push(block(r#"{"id":"c","type":"core.abstract","name":"C"}"#));
+        cand.roots.push("c".into());
+        // A problem `check` reports refuses it whole.
+        let mut bad = cand.clone();
+        bad.blocks[0]
+            .links
+            .insert("children".into(), vec!["nope".into()]);
+        assert!(m.admit(0, bad, check(&reg)).is_err());
+        assert_eq!((m.revision, m.acf.blocks.len()), (0, 2));
+        assert_eq!(m.admit(0, cand.clone(), check(&reg)).unwrap(), 1);
+        assert!(
+            m.resolve(hb).is_none(),
+            "the removed block's handle is retired"
+        );
+        let hc = m.handle("c").unwrap();
+        assert_eq!(m.resolve(hc).unwrap().id, "c");
+        // A candidate read at an older revision is stale.
+        assert_eq!(
+            m.admit(0, cand.clone(), check(&reg)).unwrap_err()[0].rule,
+            "session.stale-revision"
+        );
+        // A frozen block must come back unchanged, and pins the order against removals.
+        m.frozen.insert("c".into());
+        let mut touched = m.acf.clone();
+        touched.blocks[1].name = Some("C2".into());
+        let e = m.admit(1, touched, check(&reg)).unwrap_err();
+        assert_eq!((e[0].rule, e[0].subject.as_str()), ("session.frozen", "c"));
+        let mut shrunk = m.acf.clone();
+        shrunk.blocks.retain(|b| b.id == "c");
+        shrunk.roots = vec!["c".into()];
+        assert_eq!(
+            m.admit(1, shrunk, check(&reg)).unwrap_err()[0].rule,
+            "session.frozen"
+        );
+        assert_eq!(m.revision, 1);
     }
 
     #[test]

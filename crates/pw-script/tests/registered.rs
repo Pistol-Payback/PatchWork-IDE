@@ -147,3 +147,42 @@ fn a_loop_variable_against_its_collection_is_not_a_qualified_name() {
         ["ab"]
     );
 }
+
+#[test]
+fn a_function_reads_the_runs_candidate_at_its_edit_generation() {
+    // S0: after an edit, a registered function sees the edited candidate, not the saved file,
+    // and the generation it was called at; the run records each call as a read.
+    let f = Fixture::new();
+    let result = f.run(
+        concat!(
+            "Scope File\n",
+            "json a = test:view()\n",
+            "report(a.GetInt(\"/generation\"))\n",
+            "block b = this.Block(\"f1\")\n",
+            "b.Name = \"Renamed\"\n",
+            "json c = test:view()\n",
+            "report(c.GetString(\"/f1\"))\n",
+            "report(c.GetInt(\"/generation\") > a.GetInt(\"/generation\"))\n",
+            "json d = test:cut()\n",
+            "end"
+        ),
+        json!({}),
+        file(),
+    );
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(result.reports, ["0", "Renamed", "true"]);
+    let reads: Vec<(&str, bool)> = result
+        .reads
+        .iter()
+        .map(|r| (r.function.as_str(), r.complete))
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            ("test:view", true),
+            ("test:view", true),
+            ("test:cut", false)
+        ]
+    );
+    assert!(result.reads[1].generation > result.reads[0].generation);
+}

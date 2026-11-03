@@ -122,9 +122,17 @@ documents through its handles and candidate, never through a function that write
 run's budgets. The host supplies signatures and calls through a trait; the CLI and agents call
 the same functions with `patchwork call`.
 
+During a run, a function reading the run's own document reads the **candidate**, never the saved
+file (`Functions::call_on` gets a `DocView`: the document's path, the candidate and its **edit
+generation**, bumped by every edit; a host function reading the file through `Context::acf` gets
+that candidate). The view lives for one call only. Every call is recorded on the run's result as
+a **read** (`reads`: function, generation, `complete`); an answer saying `truncated: true` or
+`complete: false` is incomplete, and in v1 a change made in a run that read an incomplete answer
+is refused (`script.incomplete-read`).
+
 Proposed next (not normative until accepted): [patchscript-acf-runtime](../design/patchscript-acf-runtime.md)
-— indexed, registry-typed field accessors (`Has`, `Size`, `TypeOf`, `Get`, `Set`, …), runs on
-session candidates with Nif Kit's scope check, and islands as a run step.
+— indexed, registry-typed field accessors (`Has`, `Size`, `TypeOf`, `Get`, `Set`, …) and
+islands as a run step.
 
 ### Not carried over (yet)
 
@@ -138,10 +146,31 @@ The scope is captured once when Run starts: the selected blocks of the open ACF,
 ACF, else every ACF of the Work Space's primary roots (the Concepts list); `Scope Run` runs once
 on a scratch document. Source and arguments are validated first; an invalid run loads nothing.
 Each document runs as one candidate and is validated against the block model; documents run one
-at a time, a failure is reported and the run continues. A changed document is **admitted**
-through its `pw_store::mount::Mount` (the revision it was read at must be current) and saved
-with the two-phase save (the file on disk must still be the one read), all or nothing per
-document; the desktop asks before applying (Apply / Discard), and Undo restores a document's
+at a time, a failure is reported and the run continues. A candidate must have no block-model
+problem its document did not have, compared **by identity** (rule, subject, message, with the
+run's renames applied), so trading one problem for another of the same rule is refused
+(`script.invalid-candidate`).
+
+**Write authority (S0).** A run holds either `AllBlocks` (a file run with no selection) or
+`Selected(keys)`; an empty block selection stays empty (the host never widens it; callers that
+mean every block say so). The candidate's whole delta is checked before it is offered for Apply
+(`script.scope-violation`, refused, at most 50 listed):
+- **scalar edits** (fields and name) of selected blocks are allowed by default;
+- **structural edits** need the action's `structural: true` ([plugins](plugins.md); a plain
+  `.pws` file: `patchwork:script_run`'s `structural`): adding blocks owned (directly or through
+  other added blocks) by a selected block, removing or rekeying selected blocks, changing their
+  links or type;
+- a block removed and created again under its key is a **new** block, never the removed one;
+- another block changes only as the consequence of an authorized removal or rekey (links to it
+  dropped or renamed, and likewise in the roots); any other change to the roots needs
+  `structural` and `AllBlocks`.
+
+A changed document is **admitted** in **one step** through its `pw_store::mount::Mount`
+(`Mount::admit`: the revision it was read at must be current, frozen blocks unchanged, the
+graph rules checked on the final candidate, then published as one revision) and saved with the
+two-phase save (the file on disk must still be the one read), all or nothing per document; a
+refused run (`refused` on the result) is never admitted. The desktop asks before applying
+(Apply / Discard), and Undo restores a document's
 prior bytes while the file is unchanged since. Each document lists at most 200
 `print`/`report` lines. Output goes to the console. One run at a time; Cancel stops at the next
 VM step and admits nothing further.

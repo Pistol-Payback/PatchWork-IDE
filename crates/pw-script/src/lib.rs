@@ -36,7 +36,7 @@ pub use inputs::{
     FunctionInputMetadata, FunctionMetadata, InputMetadata, ScriptArgument, ScriptMetadata,
     StructMetadata,
 };
-pub use vm::{run, Limits, RunResult, Target};
+pub use vm::{run, Limits, ReadRecord, RunResult, Target};
 
 /// A problem with a script, its arguments or its run. Codes are `script.*`; parse errors carry
 /// their line (column 1, as Nif Kit's), and binding errors the input they concern.
@@ -84,6 +84,16 @@ pub struct FunctionSig {
     pub write: bool,
 }
 
+/// The run's document as a registered function may read it (S0): its Work Space path, the
+/// candidate as it is at the call, and its **edit generation** (bumped by every edit), so a read
+/// is bound to the exact candidate it saw. Valid only for the call.
+#[derive(Debug, Clone, Copy)]
+pub struct DocView<'a> {
+    pub path: &'a str,
+    pub acf: &'a pw_core::acf::ConceptFile,
+    pub generation: u64,
+}
+
 /// The registered functions a script may call (ADR 0017), supplied by the host. Names are
 /// qualified (`acf:info`); arguments arrive by parameter name, results are JSON.
 pub trait Functions {
@@ -93,6 +103,18 @@ pub trait Functions {
         name: &str,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Result<serde_json::Value, String>;
+    /// A call made during a run: `doc` is the run's candidate, so a function reading the run's
+    /// own document reads the candidate, never the saved file. Hosts that cannot honour it fall
+    /// back to [`Functions::call`].
+    fn call_on(
+        &self,
+        name: &str,
+        args: serde_json::Map<String, serde_json::Value>,
+        doc: DocView<'_>,
+    ) -> Result<serde_json::Value, String> {
+        let _ = doc;
+        self.call(name, args)
+    }
 }
 
 /// No registered functions: for hosts and tests that offer none.

@@ -302,8 +302,9 @@ impl Plugin for Patchwork {
                     Param::optional("select", ParamType::List, "Block ids to run on (with one file)."),
                     Param::optional("args", ParamType::Text, "Input values as a JSON object (strings or booleans)."),
                     Param::optional("apply", ParamType::Bool, "Admit and save each changed file."),
+                    Param::optional("structural", ParamType::Bool, "For a .pws file: let it add, remove or rekey blocks and change links and roots (an action's own `structural` is used otherwise)."),
                 ],
-                "{ script, scope, documents: List<{ path, changed, summary, reports, reportsDropped, error, applied }> }",
+                "{ script, scope, documents: List<{ path, changed, summary, reports, reportsDropped, error, refused, applied }> }",
             ),
             Box::new(|ctx: &Context, a: &Args| script_run(ctx, a)),
         )?;
@@ -321,7 +322,15 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
     use crate::scripts::{self, RunOn};
     let host = crate::Host::with_plugins(ctx.plugin_dirs);
     let s = scripts::load(ctx.plugins, &host, Some(&saved_dir()));
-    let (source, _) = scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+    let (source, action) = scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+    // Write authority (S0): the action's declaration, or, for a plain file, the caller's.
+    let structural = match &action {
+        Some(x) => x.structural,
+        None => a
+            .get("structural")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
     let functions = scripts::HostFunctions {
         host: &host,
         ctx: Some(ctx),
@@ -368,6 +377,8 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
     for t in targets.into_iter().take(10_000) {
         let on = match t {
             None => RunOn::Scratch,
+            // No selection asks for every block, explicitly (the host never widens one).
+            Some(p) if scope == "block" && select.is_empty() => RunOn::AllBlocks { path: p },
             Some(p) if scope == "block" => RunOn::Blocks {
                 path: p,
                 selected: &select,
@@ -387,6 +398,7 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
             ctx.workspace,
             &limits,
             &cancel,
+            structural,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -398,7 +410,7 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
         let mut doc = json!({
             "path": path, "changed": r.changed, "summary": run.summary(), "reports": r.reports,
             "reportsDropped": r.reports_dropped, "error": r.error.as_ref().map(scripts::describe),
-            "applied": false,
+            "refused": run.refused, "applied": false,
         });
         if apply && r.changed && r.error.is_none() {
             match scripts::apply(&mut run, ctx.workspace, ctx.plugins) {
