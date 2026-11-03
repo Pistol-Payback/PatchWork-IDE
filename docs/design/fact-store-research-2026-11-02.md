@@ -1,5 +1,10 @@
 # Fact-store research — 2026-11-02
 
+> **Status: research, not authority.** Astra's survey, input to [ADR 0021](../decisions/0021-fact-store.md)
+> (proposed), which adopts it with Fable's corrections (facts as blocks in our encoding, the
+> manifest before any engine, redb only as a later secondary index). Where this report and the ADR
+> or the contracts differ, they win.
+
 Research proposal for PatchWork. This document selects a prototype assembly and the experiments needed before an ADR. It does not approve dependency adoption or replace the existing contracts.
 
 ## 1. Recommendation and evidence boundary

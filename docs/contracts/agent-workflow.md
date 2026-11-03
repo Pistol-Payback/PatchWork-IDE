@@ -22,6 +22,12 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
 - Changing a rule in `docs/contracts/` means updating its Rust mirror and Lean model in the
   same change, or recording the gap in `docs/roadmap.md`.
 - New invariants get a Lean statement first when feasible (`skills: lean-proofs`).
+- **Reviews are pinned to a commit.** A review brief names the commit it reviews; the
+  implementing session does not merge into that branch until the review lands, so the reviewer
+  and the author read the same tree.
+- **Research documents say what they are.** A research report in `docs/design/` opens with its
+  status (research, not authority) and the ADR or contract that adopted or superseded it; the
+  contracts and accepted ADRs stay the only authority.
 - Greenfield until production (AGENTS rule 10): change formats, file layouts and APIs directly,
   with every caller and data file in the same change; add no compatibility shims, migrations or
   readers for retired forms. Existing ones may be removed when touched.

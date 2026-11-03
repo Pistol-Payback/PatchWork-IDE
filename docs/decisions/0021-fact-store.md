@@ -7,7 +7,9 @@
   design's I1 (inputs record), which this ADR makes the generation manifest.
 - **Research:** Astra, [fact-store research](../design/fact-store-research-2026-11-02.md) (ten
   layers, licences, process models, a benchmark plan; confidence 7/10). Fable's review of it
-  (2026-11-02), whose order and corrections this ADR adopts. The owner's origin conversation
+  (2026-11-02), whose order and corrections this ADR adopts, and Fable's additions to this draft
+  (2026-11-02): the predicate flag, tool versions, excluding changed files, resolution in the
+  generation, facts never versioned, seeking by type, and the gate. The owner's origin conversation
   ([provenance](../provenance.md)).
 
 ## Context
@@ -42,15 +44,26 @@ caches that trust metadata over bytes.
    descriptor model (the registry), one codec, one fuzz target, no second representation to keep
    in step (Fable). Claims and facts keep separate authority: claims are authored and edited
    through sessions; facts are published only by the analysis publisher and never edited.
+   **A type says it is a predicate** (`"predicate": true` in its pack; today types carry no kind,
+   only links do): the registry then knows which types are facts, so `acf:set`, `acf:push` and
+   script edits refuse to author one, render profiles and the Work Space view skip them, and the
+   claim rules (ownership, placement, code membership) never run on them. Keeping facts apart by
+   file is not enough once one registry describes both.
 
 3. **One generation manifest is the single freshness record.** A generation binds: the claims
    snapshot (each ACF's fingerprint, and each composed or mounted ACF's), the fact segments, the
    descriptor identities, and an **input token** per input unit. The input token covers exactly
    the set the H3 binding-history header and the N1 notes' `basis` cover: **source bytes**
-   (content digests, not length and time), the ACF fingerprint, pack identity and tier, and build
-   configuration (cargo features, cfg flags, target). One mechanism, three users: history, notes
+   (content digests, not length and time), the ACF fingerprint, pack identity and tier, the
+   **identity and version of every external tool the pack ran** (its grammar, rust-analyzer,
+   Charon), and build configuration (cargo features, cfg flags, target). One mechanism, three users: history, notes
    and facts never disagree about freshness (Fable). Length and time may only schedule work; they
    never establish that an input is unchanged.
+   **Claim-to-fact resolution is part of the generation:** the publisher derives, for each
+   generation, the record mapping every claim (an ACF key and member) to the fact it resolved to or
+   to an explicit unresolved state. That is where H3's bindings live from now on: the resolution
+   is per generation, and the binding history is the memory across generations (what a lost
+   claim resolved to before, for its rename candidates). This makes "one mechanism" concrete.
 
 4. **Publication and pinning reuse P1's owner.** The publisher captures an input token, analyses,
    writes a private segment, closes and validates it, then, under the publication lock, compares
@@ -66,8 +79,10 @@ caches that trust metadata over bytes.
    entry today, which conflicts with "a query sees one generation". Decided: a generation records
    the fingerprint of every claims file a query may reach (the home ACF and every file it composes
    or mounts, discovered when the generation is published); a query reads each composed file **at
-   the recorded fingerprint** (from the mount cache when it matches); a file whose bytes no longer
-   match is reported as changed since the generation, never silently reread mid-query.
+   the recorded fingerprint** (from the mount cache when it matches). A file whose bytes no longer
+   match is **excluded** from the query and the query's coverage is marked incomplete there, naming
+   the file: it never reads the new bytes into an answer built on the old generation, since mixed
+   versions give inconsistent results.
 
 6. **Incremental and demand-driven.** The syntax tier is cut eagerly; semantic and deep tiers
    (rust-analyzer, Charon, control and data flow) are computed **on request** for the units asked
@@ -85,7 +100,13 @@ caches that trust metadata over bytes.
    answer names its generation, coverage, consumed budget and unknowns.
 
 8. **An engine only when a measured target is missed.** The first store is sealed segment files of
-   today's facts in our encoding, read whole in safe Rust, with in-memory indexes per generation.
+   today's facts in our encoding, with in-memory indexes per generation. Reading a segment whole is
+   the **first implementation, not the format's limit**: the encoding's block directory (each
+   block's type entry, record offset and length) and sorted key table, read over `Read + Seek`,
+   already let a reader load one type's blocks, or one key, without the rest of the file (ADR 0019,
+   `acf-encoding.md`). A CLI call per agent query at 100x will need that; a per-type index is an
+   optional extension section (kind 0x8000 and above) if scanning the directory is measured too
+   slow.
    A storage engine is chosen only when a sealed-file scan misses a measured target; the first
    candidate then is **redb** (MIT/Apache, safe API, sealed multi-reader mode; Astra's ranking),
    as a secondary index, not the foundation. LMDB stays out (its open call is `unsafe` at our call
@@ -109,21 +130,26 @@ caches that trust metadata over bytes.
 
 ## Order of work
 
-1. **Correctness first** (they decide the design):
+1. **The publisher, with its correctness cases as acceptance tests** (one step: the cases are
+   written against the publisher as it is built, and they decide its design):
    - a stale analysis: A starts at input 7, B at input 8 finishes first, then A tries to publish;
    - a real child-process crash matrix on NTFS and a Linux filesystem, killing the publisher
      around segment close and manifest swap;
-   - a file whose bytes change while its length and modified time do not. This one already
-     applies to F1's cache, which trusts metadata.
-2. The input token and the generation manifest (decision 3) over sealed segment files of today's
-   facts, replacing F1's single-blob cache. The user-felt win (a fast reopen) and the research's
-   experiment zero are the same work.
-3. Coverage records and the pin protocol (decisions 4 and 7), then the bounded registered
+   - a file whose bytes change while its length and modified time do not (F1's cache, which
+     trusts metadata, fails this today);
+   built as the input token and generation manifest (decision 3) over sealed segment files of
+   today's facts, replacing F1's single-blob cache: the user-felt win (a fast reopen) and the
+   research's experiment zero are the same work. **The cases go into the gate**
+   (`scripts/check.ps1` and `check.sh`, so both platforms), with P1's publication races, so they
+   cannot regress silently.
+2. Coverage records and the pin protocol (decisions 4 and 7), then the bounded registered
    functions over a pinned generation (A1's code-fact reads: entities, references, units,
    including a file range as input).
-4. Facts as blocks (decision 2): the Rust pack's predicates declared as block types, facts
-   written in the ACF encoding.
-5. Throughput benchmarks, and an engine only if a target is missed (decision 8).
+3. Facts as blocks (decision 2): the predicate flag, the Rust pack's predicates declared as block
+   types, facts written in the ACF encoding, claim-to-fact resolution per generation.
+4. Throughput benchmarks, and an engine only if a target is missed (decision 8). With fast reopen
+   in place, **the gate gets a release-build open-time budget** for the Work Space ACF (rule 1:
+   performance is a feature; this is the number the owner felt).
 
 ## Consequences
 
@@ -136,6 +162,9 @@ caches that trust metadata over bytes.
 - F1's facts cache is replaced by the generation manifest. Until then it is known to trust
   length and modified time (a change that keeps both is missed); recorded in the roadmap's known
   gaps.
+- **Facts are local and never versioned.** Generations live under each root's `.patchwork/`,
+  which git ignores; a clone, a fresh checkout or CI re-analyses. Only claims (ACFs), their change
+  logs and baselines travel in version control.
 
 ## Open questions
 
