@@ -758,7 +758,12 @@ impl SaveLock {
                     let _ = writeln!(f, "{}", std::process::id());
                     return Ok(SaveLock(lock));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // On Windows a lock its holder is deleting refuses `create_new` with access
+                // denied, not "already exists": it is still held, so wait for it the same way.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) =>
+                {
                     if started.elapsed() > SAVE_LOCK_WAIT {
                         let age = std::fs::metadata(&lock)
                             .and_then(|m| m.modified())
@@ -1265,10 +1270,13 @@ mod tests {
             .map(|(n, _)| n)
             .collect();
         assert_eq!(won.len(), 1, "{results:?}");
-        assert!(results
-            .iter()
-            .filter_map(|(_, r)| r.as_ref().err())
-            .all(|e| e.starts_with("conflict:")));
+        assert!(
+            results
+                .iter()
+                .filter_map(|(_, r)| r.as_ref().err())
+                .all(|e| e.starts_with("conflict:")),
+            "{results:?}"
+        );
         let on_disk = std::fs::read_to_string(&path).unwrap();
         assert!(
             on_disk.contains(&format!(r#""name": "{}""#, won[0])),
