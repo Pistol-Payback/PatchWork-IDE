@@ -159,14 +159,27 @@ impl Codec {
     }
 
     /// `facts` as an ACF of fact blocks, in a deterministic order.
-    pub fn to_blocks(&self, facts: &Facts, scope: &Scope) -> ConceptFile {
+    /// Refused when two facts share a logical key but differ in another field: one block
+    /// would silently drop the other's data.
+    pub fn to_blocks(&self, facts: &Facts, scope: &Scope) -> Result<ConceptFile, String> {
         let p = &self.predicates;
         let mut blocks: Vec<Block> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
+        let mut conflicts: Vec<String> = Vec::new();
         let mut add = |ty: &str, fields: Map<String, Value>| {
             let id = self.key(scope, ty, &fields);
             match at.get(&id) {
                 Some(&i) => {
+                    let mut was = blocks[i].fields.clone();
+                    was.remove("supports");
+                    if was != fields {
+                        conflicts.push(format!(
+                            "`{ty}` {id}: {} and {} share a key",
+                            serde_json::Value::Object(was),
+                            serde_json::Value::Object(fields)
+                        ));
+                        return;
+                    }
                     let n = blocks[i]
                         .fields
                         .get("supports")
@@ -217,11 +230,17 @@ impl Codec {
                 obj(serde_json::to_value(l).unwrap_or(Value::Null)),
             );
         }
-        ConceptFile {
+        if let Some(c) = conflicts.first() {
+            return Err(format!(
+                "{} fact(s) share a logical key with another of different content (the pack's key fields do not identify them), first {c}",
+                conflicts.len()
+            ));
+        }
+        Ok(ConceptFile {
             schema_version: ACF_SCHEMA_VERSION,
             roots: Vec::new(),
             blocks,
-        }
+        })
     }
 
     /// The facts an ACF of fact blocks holds, and the scope its segment block names.
@@ -283,7 +302,7 @@ impl Codec {
     /// `facts` encoded as one fact segment (the ACF binary encoding), validated first: the
     /// schema and link rules run on facts as on claims.
     pub fn encode(&self, facts: &Facts, scope: &Scope) -> Result<Vec<u8>, String> {
-        let acf = self.to_blocks(facts, scope);
+        let acf = self.to_blocks(facts, scope)?;
         let d = acf.validate_facts(&self.registry);
         if !d.is_empty() {
             return Err(format!(
@@ -450,7 +469,7 @@ mod tests {
             references: vec![r.clone(), r.clone()],
             ..Facts::default()
         };
-        let acf = c.to_blocks(&facts, &scope());
+        let acf = c.to_blocks(&facts, &scope()).unwrap();
         let refs: Vec<&Block> = acf
             .blocks
             .iter()
@@ -462,20 +481,35 @@ mod tests {
         let resolved = Facts {
             references: vec![Reference {
                 resolved: Some("k::g".into()),
-                ..r
+                ..r.clone()
             }],
             ..Facts::default()
         };
-        let again = c.to_blocks(&resolved, &scope());
+        let again = c.to_blocks(&resolved, &scope()).unwrap();
         assert_eq!(again.blocks[1].id, refs[0].id);
         let (back, _) = c.from_blocks(&acf).unwrap();
         assert_eq!(back.references.len(), 2);
+        // The same key with other content is refused, never one of them dropped.
+        let two = Facts {
+            references: vec![
+                r.clone(),
+                Reference {
+                    resolved: Some("k::g".into()),
+                    ..r.clone()
+                },
+            ],
+            ..Facts::default()
+        };
+        assert!(c
+            .to_blocks(&two, &scope())
+            .unwrap_err()
+            .contains("share a logical key"));
     }
 
     #[test]
     fn claims_files_refuse_fact_blocks_and_segments_admit_them() {
         let c = test_codec();
-        let acf = c.to_blocks(&Facts::default(), &scope());
+        let acf = c.to_blocks(&Facts::default(), &scope()).unwrap();
         let d = acf.validate(&c.registry);
         assert!(
             d.iter().any(|x| x.rule == pw_core::acf::PREDICATE_AUTHORED),

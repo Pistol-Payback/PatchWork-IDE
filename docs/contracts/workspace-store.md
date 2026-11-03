@@ -225,8 +225,12 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 `proofs/PatchWorkProofs/Facts.lean`.
 
 - **Inputs:** the SHA-256 of every file's bytes as read (never length and time), the pack's name,
-  version and source digest, the tools it runs, the build configuration, and each claims file's
-  digest. **Projections:** a root's syntax segment depends on `root_analysis` (that root's files
+  version and source digest (its sources, manifest and the workspace lock file), the tools it
+  names, the build configuration, and the digest of each claims file: the ACF and every file its
+  mounts read. What is recorded today and what is not: the tools are the names and versions the
+  pack declares (the cargo on PATH is named, its version is not read); the configuration is the
+  host's architecture and OS and the note that no features are resolved (`cargo metadata
+  --no-deps`). An unreadable claims file refuses the open. **Projections:** a root's syntax segment depends on `root_analysis` (that root's files
   with the pack, tools and configuration), the facts on `analysis` (never on claims), claim
   resolution on `resolution` (the analysis plus the claims). A claim-only edit publishes a
   generation naming the same segments.
@@ -246,6 +250,10 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   Segments are encoded before the lock is taken, so publishers queue only for the file writes; a
   candidate equal to the current generation (the same resolution and the same sealed segments, as
   a concurrent identical analysis gives) is answered unchanged and publishes nothing.
+- **Effect:** the `patchwork:*` fact reads declare `derive` (they may publish and retire local
+  derived data, never sources, claims or settings): scripts and `patchwork mcp` without `--writes`
+  may call them. Where no catalogue can be kept (a read-only home root, or the code plugin's fact
+  types missing) they cut in memory and say so: generation 0, a cursor cuts again.
 - **Opening** (`generations::open`): the inputs are read; a root whose `root_analysis` matches the
   current generation's segment is reused without running the pack; another is re-cut (only its
   changed files when the generation holds its facts and the pack, tools and configuration are the
@@ -268,7 +276,9 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   answer repeat reads without decoding again. `generations::open` reports its phases' times.
 - **Budget:** the gate's release build reopens the Work Space's facts within 1500 ms, from the same
   generation (`scripts/check.ps1`, `check.sh`); a re-cut misses it, so it also catches a lost reuse.
-- **Bounds:** generations kept (the 3 newest besides pinned ones), segments per generation (4096),
+- **Bounds:** generations kept (every generation naming one of the 3 newest distinct sets of
+  segments, at most 64, besides pinned ones: a resolution record names its generation's segments,
+  so it never retires a cursor's generation), segments per generation (4096),
   bytes per file (256 MiB) and per generation (2 GiB), bytes of one input file read for its digest
   (64 MiB; a larger one is recorded unreadable and the coverage incomplete).
 

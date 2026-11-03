@@ -1,8 +1,9 @@
 //! `patchwork mcp`: the registered functions as Model Context Protocol tools over stdio (ADR
 //! 0021 decision 1). One JSON-RPC 2.0 message per line on stdin, one answer per line on stdout;
 //! logs on stderr. Tools are built at run time from the registry's declarations, the newest
-//! version of each function, named `<plugin>__<function>` (MCP tool names take no `:`). Only
-//! read functions are offered unless the server was started with `--writes`.
+//! version of each function, named `<plugin>__<function>` (MCP tool names take no `:`). Read and
+//! derive functions (those writing only local derived data, such as the fact catalogue) are
+//! offered; write functions only when the server was started with `--writes`.
 //!
 //! The protocol surface is the part agents use: `initialize`, `tools/list`, `tools/call` and
 //! `ping`; notifications are accepted and not answered. rmcp stays the candidate if more of the
@@ -54,7 +55,7 @@ pub fn tools(host: &pw_host::Host, writes: bool) -> Vec<Value> {
         if !seen.insert(f.decl.name.clone()) {
             continue;
         }
-        if !writes && f.decl.effects != pw_host::Effects::Read {
+        if !writes && f.decl.effects == pw_host::Effects::Write {
             continue;
         }
         out.push(json!({
@@ -62,6 +63,8 @@ pub fn tools(host: &pw_host::Host, writes: bool) -> Vec<Value> {
             "title": f.decl.name,
             "description": format!("{} Returns {}.", f.decl.description, f.decl.returns),
             "inputSchema": schema(&f.decl.params),
+            // A derive function writes local derived data only: not read-only, but it changes
+            // nothing anyone authored.
             "annotations": { "readOnlyHint": f.decl.effects == pw_host::Effects::Read },
         }));
     }

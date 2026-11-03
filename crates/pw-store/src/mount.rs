@@ -86,6 +86,20 @@ pub fn mounts_for(ws: &Workspace, acf: &ConceptFile) -> BTreeMap<String, Concept
     out
 }
 
+/// The files `acf`'s mounts read (each linked repository's architecture ACFs): with the ACF
+/// itself, the claims a fact generation binds (ADR 0021 decision 5).
+pub fn mounted_files(ws: &Workspace, acf: &ConceptFile) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for q in acf.qualifiers() {
+        if let Some(root) = ws.root(q) {
+            out.extend(root.architecture.iter().cloned());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Mounted ACFs kept between checks (S4a): a file is read and decoded again only when its size
 /// or modification time changed, so validating every edit of a session does not re-read every
 /// repository it links into.

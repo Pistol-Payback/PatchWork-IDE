@@ -116,7 +116,8 @@ A script calls the functions plugins register (ADR 0017) by their qualified name
 line: `json r = acf:info(Path)`. Arguments are positional in the declaration's order,
 checked at compile time against its parameter types (`text`/`path`/`block` → `string`,
 `int`, `bool`, `list` → `array<string>`); missing trailing optional ones are left out; the
-result is `json`. Only **read** functions may be called (`effects: read`): a script changes
+result is `json`. Only **read** functions may be called (`effects: read`, or `derive`: a read
+that may also write local derived data, such as the fact catalogue): a script changes
 documents through its handles and candidate, never through a function that writes on its own
 (`script.write-function`). A call is one VM step; its time and output size count against the
 run's budgets. The host supplies signatures and calls through a trait; the CLI and agents call

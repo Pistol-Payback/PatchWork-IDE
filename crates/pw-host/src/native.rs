@@ -182,10 +182,10 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             description: d.description,
             params,
             returns: d.returns,
-            effects: if d.effects == "write" {
-                Effects::Write
-            } else {
-                Effects::Read
+            effects: match d.effects.as_str() {
+                "write" => Effects::Write,
+                "derive" => Effects::Derive,
+                _ => Effects::Read,
             },
             // Context-menu actions do not cross the plugin ABI yet.
             actions: vec![],

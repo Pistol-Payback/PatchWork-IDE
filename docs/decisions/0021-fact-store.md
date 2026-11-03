@@ -105,7 +105,10 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
      demand-driven tier finishing against obsolete inputs is refused the same way.
    - **The input token describes the bytes actually analysed:** the publisher hashes what it hands
      the pack, or the pack reports digests of what it read; a tool that rereads a mutable file
-     after hashing is detected by comparing those digests.
+     after hashing is detected by comparing those digests. *(As built: the publisher brackets the
+     cut between two digests of the inputs, before the cut and again under the catalogue lock; any
+     change between them refuses publication. It misses only a file changed and changed back to
+     its original bytes while the pack read it; the pack reports no digests of its own.)*
    - **Restart and cleanup:** on start the publisher reads the newest valid manifest, removes
      temporary and unreferenced segment files no retained manifest names, and reports what it
      removed. A crash at any point leaves the previous complete generation readable.
@@ -258,6 +261,17 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   generation it opened; a record against a generation whose claims or facts have since changed is
   refused; compaction keeps the records, a generation with other inputs starts without them. H3's
   binding history beside the ACF stays the memory across generations (rename candidates).
+
+- **After Fable's review of 6573083:** retention counts distinct sets of segments, so resolution
+  records no longer retire a cursor's generation; every file the ACF's mounts read is bound as
+  claims (decision 5), so editing a mounted ACF changes the resolution projection; the fact reads
+  declare `derive` and cut in memory where no catalogue can be kept; two facts sharing a logical
+  key with different content are refused, never merged; the cursor's filter digest is a stable
+  encoding; an unreadable claims file refuses the open; the pack's source digest covers the
+  workspace lock file. Still as built and stated: decision 5 binds the ACF and its mounts' files,
+  not ACFs composed lazily inside a mounted root beyond its `architecture` list; build
+  configuration is the host triple and "no features resolved"; tool versions are the pack's
+  declared literals. The gate's budget step adds a release build to every gate run.
 
 ## Open questions
 

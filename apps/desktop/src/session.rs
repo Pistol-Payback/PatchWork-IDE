@@ -194,12 +194,15 @@ pub fn map_code(
     let fresh = match facts {
         Some(_) => None,
         None => {
+            // The open ACF and every file its mounts read (decision 5).
             let claims: Vec<_> = acf_path
-                .map(|p| pw_index::generations::ClaimFile {
-                    path: ws.acf_identity(p),
-                    file: p.to_path_buf(),
-                })
+                .map(Path::to_path_buf)
                 .into_iter()
+                .chain(pw_store::mount::mounted_files(ws, acf))
+                .map(|p| pw_index::generations::ClaimFile {
+                    path: ws.acf_identity(&p),
+                    file: p,
+                })
                 .collect();
             // Facts are written as the code plugin's predicate blocks: without its types the
             // catalogue cannot publish, and the fresh facts are not had either (said on stderr).

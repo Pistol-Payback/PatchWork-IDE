@@ -3,11 +3,16 @@
 //! Space's fact catalogue. A read without a cursor opens the catalogue (re-cutting only what
 //! changed, publishing the result); a cursor pins its own generation and continues there, or
 //! is refused when that generation is retired, never answered from another.
+//!
+//! Their effect is [`Effects::Derive`]: opening the catalogue may publish and retire local
+//! derived data under `.patchwork/facts`, never sources or claims. Where no catalogue can be
+//! kept (a read-only home root, or the code plugin's fact types not installed), the facts are cut
+//! in memory and the answer says so: generation 0, and a cursor re-cuts.
 
 use std::path::{Path, PathBuf};
 
 use pw_index::blocks::Codec;
-use pw_index::generations::{self, ClaimFile, Pinned, Store};
+use pw_index::generations::{self, ClaimFile, Coverage, Manifest, RootCoverage, Store};
 use pw_index::query::{self, Budget, Cursor, Filter, Kind};
 use serde_json::{json, Value};
 
@@ -20,7 +25,7 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         description: description.to_owned(),
         params,
         returns: returns.to_owned(),
-        effects: Effects::Read,
+        effects: Effects::Derive,
         actions: vec![],
         highlights: vec![],
     }
@@ -44,8 +49,19 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
     }
 }
 
-/// The catalogue and the roots `acf` describes.
-fn roots(ctx: &Context, acf: &Path) -> Result<(Store, Vec<pw_index::RootFiles>), String> {
+/// The catalogue (or why none can be kept), the roots `acf` describes and the claims files
+/// it binds: the ACF and every file its mounts read (decision 5).
+fn roots(
+    ctx: &Context,
+    acf: &Path,
+) -> Result<
+    (
+        Result<Store, String>,
+        Vec<pw_index::RootFiles>,
+        Vec<ClaimFile>,
+    ),
+    String,
+> {
     let file = ctx.acf(&acf.to_string_lossy())?;
     let claimed = pw_store::search::claimed_roots(&file, &ctx.plugins.registry);
     let (_, _, parts) = pw_store::search::code_files_for(
@@ -67,32 +83,83 @@ fn roots(ctx: &Context, acf: &Path) -> Result<(Store, Vec<pw_index::RootFiles>),
             files: p.rels,
         })
         .collect();
+    let claims = std::iter::once(acf.to_path_buf())
+        .chain(pw_store::mount::mounted_files(ctx.workspace, &file))
+        .map(|p| ClaimFile {
+            path: ctx.workspace.acf_identity(&p),
+            file: p,
+        })
+        .collect();
     // Facts are blocks of the predicate types the pack names (ADR 0021).
-    let codec = Codec::for_rust_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())?;
-    Ok((Store::for_home(&home)?.with_codec(codec), parts))
+    let store = Codec::for_rust_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())
+        .and_then(|codec| Ok(Store::for_home(&home)?.with_codec(codec)));
+    Ok((store, parts, claims))
 }
 
-/// The generation a read answers from, with its facts: the cursor's (pinned, never re-cut),
-/// else the current one after opening the catalogue.
-fn pinned(
-    ctx: &Context,
-    a: &Args,
-    cursor: Option<&Cursor>,
-) -> Result<(Pinned, pw_index::Facts, Vec<String>), String> {
+/// What a read answers from: a published generation, or (generation 0) facts cut in memory.
+struct Source {
+    generation: u64,
+    coverage: Coverage,
+    facts: pw_index::Facts,
+    manifest: Option<Manifest>,
+    notes: Vec<String>,
+}
+
+/// Facts cut in memory, when no catalogue can be kept.
+fn in_memory(parts: &[pw_index::RootFiles], why: &str) -> Result<Source, String> {
+    let facts = pw_index::workspace_facts(parts)?;
+    let coverage = Coverage {
+        roots: parts
+            .iter()
+            .map(|p| RootCoverage {
+                prefix: p.prefix.clone(),
+                indexed: true,
+                files: p.files.len(),
+                problems: Vec::new(),
+            })
+            .collect(),
+        tiers: Default::default(),
+        complete: facts.problems.is_empty(),
+    };
+    Ok(Source {
+        generation: 0,
+        coverage,
+        facts,
+        manifest: None,
+        notes: vec![format!(
+            "not published ({why}): these facts were cut in memory, and a cursor cuts them again"
+        )],
+    })
+}
+
+/// The generation a read answers from, with its facts: the cursor's (pinned while it is read,
+/// never re-cut), else the current one after opening the catalogue.
+fn source(ctx: &Context, a: &Args, cursor: Option<&Cursor>) -> Result<Source, String> {
     let acf = acf_path(ctx, a)?;
-    let (store, parts) = roots(ctx, &acf)?;
+    let (store, parts, claims) = roots(ctx, &acf)?;
+    let store = match store {
+        Ok(s) if cursor.is_none_or(|c| c.generation != 0) => s,
+        Ok(_) => return in_memory(&parts, "the cursor is from facts cut in memory"),
+        Err(why) => return in_memory(&parts, &why),
+    };
+    let from = |p: generations::Pinned, facts, notes| Source {
+        generation: p.generation(),
+        coverage: p.manifest.coverage.clone(),
+        facts,
+        manifest: Some(p.manifest.clone()),
+        notes,
+    };
     if let Some(c) = cursor {
         let p = store.pin(Some(c.generation)).map_err(|e| {
             format!("{e}: the cursor's generation is gone; start the read again without it")
         })?;
         let f = p.facts()?;
-        return Ok((p, f, Vec::new()));
+        return Ok(from(p, f, Vec::new()));
     }
-    let claims = vec![ClaimFile {
-        path: ctx.workspace.acf_identity(&acf),
-        file: acf.clone(),
-    }];
-    let o = generations::open(&store, &parts, &claims)?;
+    let o = match generations::open(&store, &parts, &claims) {
+        Ok(o) => o,
+        Err(e) => return in_memory(&parts, &e),
+    };
     let mut notes = o.notes;
     notes.push(format!(
         "opened in {}",
@@ -103,7 +170,7 @@ fn pinned(
             .join(", ")
     ));
     match o.pinned {
-        Some(p) => Ok((p, o.facts, notes)),
+        Some(p) => Ok(from(p, o.facts, notes)),
         // Unpublished (inputs moved while cutting): the current generation still answers,
         // and the answer says it is not the newest inputs.
         None => {
@@ -112,7 +179,7 @@ fn pinned(
             );
             let p = store.pin(None)?;
             let f = p.facts()?;
-            Ok((p, f, notes))
+            Ok(from(p, f, notes))
         }
     }
 }
@@ -159,18 +226,18 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         bytes: int(a, "bytes").map_or(Budget::default().bytes, |b| b.min(query::MAX_BYTES)),
         ..Budget::rows(int(a, "limit").unwrap_or(200))
     };
-    let (p, facts, notes) = pinned(ctx, a, cursor.as_ref())?;
+    let src = source(ctx, a, cursor.as_ref())?;
     let page = query::read(
-        &facts,
-        p.generation(),
-        &p.manifest.coverage,
+        &src.facts,
+        src.generation,
+        &src.coverage,
         kind,
         &f,
         cursor.map_or(0, |c| c.offset),
         &budget,
     );
     let mut v = query::page_json(&page);
-    v["notes"] = json!(notes);
+    v["notes"] = json!(src.notes);
     Ok(v)
 }
 
@@ -208,8 +275,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "{ generation, base, published, pack, tools, roots, claims, coverage, segments, resolutions, counts, notes }",
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let (p, facts, notes) = pinned(ctx, a, None)?;
-            let m = &p.manifest;
+            let src = source(ctx, a, None)?;
+            let counts = json!({ "entities": src.facts.entities.len(), "references": src.facts.references.len(), "units": src.facts.units.len() });
+            let Some(m) = &src.manifest else {
+                return Ok(json!({
+                    "generation": 0, "coverage": src.coverage, "counts": counts, "notes": src.notes,
+                }));
+            };
             Ok(json!({
                 "generation": m.generation, "base": m.base, "published": m.published,
                 "pack": m.inputs.pack, "tools": m.inputs.tools, "config": m.inputs.config,
@@ -219,8 +291,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 "coverage": m.coverage,
                 "segments": m.segments.len(),
                 "resolutions": m.resolutions.iter().map(|r| json!({ "acf": r.acf, "sha256": r.sha256, "bytes": r.bytes })).collect::<Vec<_>>(),
-                "counts": { "entities": facts.entities.len(), "references": facts.references.len(), "units": facts.units.len() },
-                "notes": notes,
+                "counts": counts,
+                "notes": src.notes,
             }))
         }),
     )?;

@@ -46,8 +46,12 @@ pub const SYNTAX: &str = "syntax";
 /// Bounds the store admits before opening anything (rule 6).
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// Newest generations kept besides pinned ones.
+    /// Newest distinct sets of segments kept besides pinned generations: every generation naming
+    /// one of them is kept, so recording a resolution (the same segments) never pushes a
+    /// cursor's generation out.
     pub keep: usize,
+    /// Most generations kept that way (pinned ones aside).
+    pub max_kept: usize,
     /// Segments one generation may name.
     pub max_segments: usize,
     /// Bytes of one segment, one claims file or one manifest.
@@ -64,6 +68,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             keep: 3,
+            max_kept: 64,
             max_segments: 4096,
             max_file_bytes: 256 << 20,
             max_generation_bytes: 2 << 30,
@@ -310,10 +315,15 @@ pub fn read_inputs(
     let claims = claims
         .iter()
         .map(|c| {
-            let b = std::fs::read(&c.file).unwrap_or_default();
+            // An unreadable claims file is recorded as such, never as empty bytes with a valid
+            // digest: `open` refuses it, and a recheck that meets one refuses publication.
+            let (sha256, b) = match std::fs::read(&c.file) {
+                Ok(b) => (digest(&b), b),
+                Err(e) => (format!("unreadable: {e}"), Vec::new()),
+            };
             let f = FileInput {
                 path: c.path.clone(),
-                sha256: digest(&b),
+                sha256,
                 bytes: b.len() as u64,
             };
             bytes.push(b);
@@ -1003,17 +1013,28 @@ impl Store {
         c
     }
 
-    /// Under the exclusive lock: every generation older than the newest `keep` whose pin is
-    /// free is retired (its manifest and pin removed), then the files it alone named.
+    /// Under the exclusive lock: every generation whose segments are not among the newest
+    /// `keep` distinct sets (or past `max_kept`) and whose pin is free is retired (its manifest
+    /// and pin removed), then the files it alone named.
     fn retire_locked(&self) -> Cleanup {
         let mut c = Cleanup::default();
-        let valid: Vec<u64> = self
-            .numbers()
-            .into_iter()
-            .filter(|g| self.manifest(*g).is_ok())
-            .collect();
-        let old = valid.len().saturating_sub(self.limits.keep.max(1));
-        for &g in &valid[..old] {
+        let mut sets: Vec<Vec<String>> = Vec::new();
+        let mut kept = 0usize;
+        let mut old = Vec::new();
+        for g in self.numbers().into_iter().rev() {
+            let Ok(m) = self.manifest(g) else { continue };
+            let set: Vec<String> = m.segments.iter().map(|s| s.sha256.clone()).collect();
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+            if sets.len() <= self.limits.keep.max(1) && kept < self.limits.max_kept.max(1) {
+                kept += 1;
+            } else {
+                old.push(g);
+            }
+        }
+        old.reverse();
+        for &g in &old {
             let pin = self.dir.join("pins").join(format!("{g:010}.pin"));
             let f = OpenOptions::new()
                 .read(true)
@@ -1458,6 +1479,13 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
     let pack = rust_pack_identity();
     let read = || read_inputs(&pack, parts, claims, &store.limits);
     let (inputs, claim_bytes) = read();
+    if let Some(c) = inputs
+        .claims
+        .iter()
+        .find(|c| c.sha256.starts_with("unreadable"))
+    {
+        return Err(format!("claims file {}: {}", c.path, c.sha256));
+    }
     let current = store.pin(None).ok();
     lap("inputs", &mut t);
     let mut notes = Vec::new();
@@ -1847,6 +1875,40 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn a_cursor_survives_resolution_records() {
+        // Page one pins nothing past its call; resolution records then publish generations
+        // naming the same segments, which must not retire the cursor's generation.
+        let mut s = Store::open(&scratch("cursor"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        s.limits.keep = 1;
+        let disk = RefCell::new(inputs("1", "c"));
+        let recheck = || disk.borrow().clone();
+        let g = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
+                .unwrap(),
+        );
+        let mut at = g;
+        for i in 0..6 {
+            at = published(
+                s.record_resolution(at, "workspace.acf", &serde_json::json!({ "n": i }))
+                    .unwrap(),
+            );
+        }
+        assert!(
+            s.pin(Some(g)).is_ok(),
+            "the cursor's generation is still there"
+        );
+        // New facts: with keep 1 the old segments' generations go.
+        *disk.borrow_mut() = inputs("2", "c");
+        published(
+            s.publish(candidate(&disk.borrow(), "two", "c", Some(at)), &recheck)
+                .unwrap(),
+        );
+        assert!(s.pin(Some(g)).is_err());
     }
 
     #[test]

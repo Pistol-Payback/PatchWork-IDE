@@ -101,6 +101,10 @@ impl Param {
 #[serde(rename_all = "camelCase")]
 pub enum Effects {
     Read,
+    /// Reads, and may write local derived data only (the fact catalogue under `.patchwork`):
+    /// never sources, claims or settings. Read-only callers (scripts' reads, `patchwork mcp`
+    /// without `--writes`) may call it; it is declared so they can tell.
+    Derive,
     Write,
 }
 
