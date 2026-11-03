@@ -755,35 +755,6 @@ impl Store {
     /// (under the catalogue lock); a candidate whose analysis or resolution projection differs
     /// from what is on disk now is refused.
     pub fn publish(&self, c: Candidate, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
-        let _l = self.lock(false)?;
-        let (newest, _) = self.newest();
-        // The current generation already is this candidate: nothing to publish or verify.
-        if let Some(n) = &newest {
-            let same_parts = c.parts.iter().all(|p| matches!(p, Part::Keep(_)))
-                && c.parts.len() == n.segments.len();
-            if n.resolution == c.inputs.resolution() && same_parts {
-                return Ok(Outcome::Unchanged {
-                    generation: n.generation,
-                });
-            }
-        }
-        let mut cleanup = self.clean_locked();
-        let now = recheck();
-        if now.analysis() != c.inputs.analysis() {
-            let changed = now.changed_files(&c.inputs);
-            return Ok(Outcome::Refused {
-                reason: format!(
-                    "inputs changed during analysis ({} file(s), first {}): the analysis is stale",
-                    changed.len(),
-                    changed.first().map_or("a pack or tool", String::as_str)
-                ),
-            });
-        }
-        if now.resolution() != c.inputs.resolution() {
-            return Ok(Outcome::Refused {
-                reason: "a claims file changed during analysis: the resolution is stale".into(),
-            });
-        }
         if c.parts.len() > self.limits.max_segments {
             return Ok(Outcome::Refused {
                 reason: format!(
@@ -793,11 +764,11 @@ impl Store {
                 ),
             });
         }
-        let mut segments = Vec::new();
-        let mut total = 0u64;
+        // Encoding is pure work, done before the lock: publishers queue only for the I/O.
+        let mut sealed: Vec<(SegmentRef, Option<Vec<u8>>)> = Vec::new();
         for p in c.parts {
-            let r = match p {
-                Part::Keep(r) => r,
+            match p {
+                Part::Keep(r) => sealed.push((r, None)),
                 Part::New {
                     prefix,
                     tier,
@@ -823,19 +794,60 @@ impl Store {
                         });
                     }
                     let sha = digest(&bytes);
-                    let file = format!("{sha}.acf");
-                    write_sealed(&self.dir.join("segments"), &file, &bytes, "segment-written")?;
-                    SegmentRef {
+                    let r = SegmentRef {
                         prefix,
                         tier,
                         unit,
-                        file,
+                        file: format!("{sha}.acf"),
                         sha256: sha,
                         bytes: bytes.len() as u64,
                         inputs,
-                    }
+                    };
+                    sealed.push((r, Some(bytes)));
                 }
-            };
+            }
+        }
+        let _l = self.lock(false)?;
+        let (newest, _) = self.newest();
+        // The current generation already is this candidate (the same resolution and the same
+        // sealed segments, as another publisher's identical analysis gives): nothing to do.
+        if let Some(n) = &newest {
+            let same = n.segments.len() == sealed.len()
+                && n.segments.iter().zip(&sealed).all(|(a, (b, _))| a == b);
+            if n.resolution == c.inputs.resolution() && same {
+                return Ok(Outcome::Unchanged {
+                    generation: n.generation,
+                });
+            }
+        }
+        let mut cleanup = self.clean_locked();
+        let now = recheck();
+        if now.analysis() != c.inputs.analysis() {
+            let changed = now.changed_files(&c.inputs);
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "inputs changed during analysis ({} file(s), first {}): the analysis is stale",
+                    changed.len(),
+                    changed.first().map_or("a pack or tool", String::as_str)
+                ),
+            });
+        }
+        if now.resolution() != c.inputs.resolution() {
+            return Ok(Outcome::Refused {
+                reason: "a claims file changed during analysis: the resolution is stale".into(),
+            });
+        }
+        let mut segments = Vec::new();
+        let mut total = 0u64;
+        for (r, bytes) in sealed {
+            if let Some(bytes) = bytes {
+                write_sealed(
+                    &self.dir.join("segments"),
+                    &r.file,
+                    &bytes,
+                    "segment-written",
+                )?;
+            }
             total += r.bytes;
             segments.push(r);
         }
@@ -1584,8 +1596,9 @@ mod tests {
         assert_eq!(p.generation(), g);
         assert_eq!(paths(&p.facts().unwrap()), ["k::eight", "k::other"]);
         drop(p);
-        // A claims file that changed while analysing refuses too.
-        let c = candidate(&inputs("8", "c"), "eight", "c", Some(g));
+        // A claims file that changed while analysing refuses too. (A candidate identical to the
+        // current generation is answered unchanged instead: nothing would be published.)
+        let c = candidate(&inputs("8", "c"), "eight-again", "c", Some(g));
         *disk.borrow_mut() = inputs("8", "d");
         assert!(matches!(
             s.publish(c, &|| disk.borrow().clone()).unwrap(),

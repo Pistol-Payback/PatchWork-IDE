@@ -241,6 +241,9 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 - **Locks:** the catalogue lock is an operating-system file lock, so a dead holder releases it:
   exclusive to publish, compact or retire, shared to pin; acquisition waits at most 30 s, then
   reports the lock held. Order: the catalogue lock, then a generation's pin, never the reverse.
+  Segments are encoded before the lock is taken, so publishers queue only for the file writes; a
+  candidate equal to the current generation (the same resolution and the same sealed segments, as
+  a concurrent identical analysis gives) is answered unchanged and publishes nothing.
 - **Opening** (`generations::open`): the inputs are read; a root whose `root_analysis` matches the
   current generation's segment is reused without running the pack; another is re-cut (only its
   changed files when the generation holds its facts and the pack, tools and configuration are the
