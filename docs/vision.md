@@ -4,6 +4,12 @@ PatchWork is an **AI-driven visual IDE**. It makes code architecture explicit, q
 verifiable so that humans and AI agents — including agents running in separate context
 windows — share one precise picture of how a repository is put together.
 
+In one sentence (owner, 2026-11-02): **PatchWork is a semantic code database that can be
+queried, with ACF files and their encoding as its visual form.** The ACF holds what people and
+AI *claim* (Systems, Stitches, Groups, notes, tags), language packs supply what the code *is*
+(items, references, build units), and the IDE keeps the two joined, checked and queryable
+through one set of registered functions, scripts and views.
+
 It rests on three ideas:
 
 1. **Everything is a block tree.** PatchWork is Nif Kit's architecture — Work Spaces, the
