@@ -150,11 +150,13 @@ fn the_built_in_plugins_are_patchwork_with_the_text_viewer_and_the_console() {
         ["text@1"],
         "without plugins, an ACF is text"
     );
-    // Each function is in its own plugin's namespace.
+    // Each function is in its own plugin's namespace, but for the IDE's own ACF functions
+    // (`acf:*`, reserved, H1).
     assert!(host
         .functions()
         .iter()
-        .all(|f| f.decl.name.starts_with(&format!("{}:", f.plugin))));
+        .all(|f| f.decl.name.starts_with(&format!("{}:", f.plugin))
+            || (f.plugin == "patchwork" && crate::acf::RESERVED.contains(&f.decl.name.as_str()))));
     // Without the plugin that registers knowledge-graph, its profile is left out.
     let loaded = host.load_plugins(&Workspace::discover(&repo()).plugin_dirs());
     assert!(!loaded
@@ -237,6 +239,18 @@ fn s0_on(
     select: Option<&[&str]>,
     structural: bool,
 ) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+    s0_between(name, doc, body, select, structural, &|_, _| {})
+}
+
+/// [`s0_on`], with `between` called after the run and before its Apply.
+fn s0_between(
+    name: &str,
+    doc: &str,
+    body: &str,
+    select: Option<&[&str]>,
+    structural: bool,
+    between: &dyn Fn(&Host, &Context),
+) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
     let dir = std::env::temp_dir().join(format!("pw-host-s0-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -292,6 +306,7 @@ fn s0_on(
         structural,
     )
     .unwrap();
+    between(&host, &ctx);
     let applied = scripts::apply(&mut run, &ws, &loaded);
     let after: ConceptFile =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -449,4 +464,160 @@ fn a_candidate_view_lives_only_for_its_call() {
     assert!(candidate::of(&path).is_none());
     candidate::clear();
     assert!(candidate::of(&path).is_none());
+}
+
+/// H1: a plugin that still registers the IDE's ACF functions (an older `acf` plugin binary).
+struct OldAcf;
+
+impl Plugin for OldAcf {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            id: "acf".into(),
+            version: "0".into(),
+            api: HOST_API,
+        }
+    }
+
+    fn load(&self, r: &mut Registrar) -> Result<(), String> {
+        let d = |name: &str| FunctionDecl {
+            name: name.into(),
+            version: 1,
+            description: "Old".into(),
+            params: vec![],
+            returns: "Text".into(),
+            effects: Effects::Read,
+            actions: vec![],
+            highlights: vec![],
+        };
+        r.function(d("acf:get"), Box::new(|_, _| Ok(json!("old"))))?;
+        r.function(d("acf:highlight"), Box::new(|_, _| Ok(json!("mine"))))
+    }
+}
+
+#[test]
+fn the_acf_foundation_functions_are_the_ides_and_a_plugin_cannot_take_them() {
+    let mut host = Host::builtin();
+    host.load(&OldAcf);
+    // The plugin's own function loads; its copy of `acf:get` is reported and ignored.
+    assert!(host
+        .diagnostics
+        .iter()
+        .any(|d| d.rule == "plugin.function-reserved" && d.message.contains("acf:get")));
+    let owner = |name: &str| {
+        host.functions()
+            .into_iter()
+            .find(|f| f.decl.name == name)
+            .map(|f| f.plugin)
+    };
+    assert_eq!(owner("acf:get").as_deref(), Some("patchwork"));
+    assert_eq!(owner("acf:highlight").as_deref(), Some("acf"));
+    for name in crate::acf::RESERVED {
+        assert_eq!(owner(name).as_deref(), Some("patchwork"), "{name}");
+    }
+}
+
+#[test]
+fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
+    let dir = std::env::temp_dir().join(format!("pw-host-h1-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doc.acf"), S0_DOC).unwrap();
+    let ws = Workspace::implicit(&dir);
+    let host = Host::builtin();
+    let loaded = host.load_plugins(&[]);
+    let dirs: Vec<PathBuf> = vec![];
+    let ctx = Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: &dir,
+    };
+    let args = |v: Value| v.as_object().unwrap().clone();
+    let set = |name: &str| {
+        host.call(
+            "acf:set",
+            &args(json!({ "file": "doc.acf", "blocks": format!(r#"{{"id":"a","type":"core.abstract","name":"{name}","links":{{"children":["c"]}}}}"#) })),
+            &ctx,
+        )
+    };
+    let first = set("A2").unwrap();
+    let second = set("A3").unwrap();
+    // One session for the file: the second edit is its next revision.
+    assert_eq!(
+        (first["revision"].as_u64(), second["revision"].as_u64()),
+        (Some(1), Some(2))
+    );
+    let text = std::fs::read_to_string(dir.join("doc.acf")).unwrap();
+    assert!(text.contains(r#""name": "A3""#), "{text}");
+    // Only the edited block's line changed.
+    assert!(
+        text.contains(r#"{"id": "d", "type": "core.abstract", "name": "D"}"#),
+        "{text}"
+    );
+    let got = host
+        .call(
+            "acf:get",
+            &args(json!({ "file": "doc.acf", "key": "a" })),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(got["block"]["name"], "A3");
+    // An invalid edit is refused whole; the file and the session are unchanged.
+    let bad = host.call(
+        "acf:set",
+        &args(json!({ "file": "doc.acf", "blocks": r#"{"id":"a","type":"core.abstract","links":{"children":["nope"]}}"# })),
+        &ctx,
+    );
+    assert!(bad.unwrap_err().contains("would make the ACF invalid"));
+    assert_eq!(std::fs::read_to_string(dir.join("doc.acf")).unwrap(), text);
+    // A stale base is a conflict.
+    let stale = host.call(
+        "acf:remove",
+        &args(json!({ "file": "doc.acf", "keys": "d", "base": "0000000000000000" })),
+        &ctx,
+    );
+    assert!(stale.unwrap_err().starts_with("conflict"));
+    crate::acf::sessions().close(&dir.join("doc.acf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scripts_candidate_is_what_every_acf_read_returns() {
+    // The decisive S0 test (Astra): edit a candidate, then read it through the IDE's `acf:*`
+    // functions as well as `patchwork:block`; both see the candidate, not the saved file.
+    let body = "this.Block(\"a\").Name = \"Seen\"\njson g = acf:get(this.Path, \"a\")\nreport(g.GetString(\"/block/name\"))\njson f = acf:find(this.Path, \"Seen\")\nreport(f.Count(\"/hits\"))";
+    let (run, _, after) = s0("acf-read", body, None, false);
+    assert!(run.result.error.is_none(), "{:?}", run.result.error);
+    assert_eq!(run.result.reports, ["Seen", "1"]);
+    // (`s0` applies the run afterwards.)
+    assert_eq!(name_of(&after, "a"), Some("Seen"));
+}
+
+#[test]
+fn an_apply_after_another_edit_of_the_file_is_refused_as_stale() {
+    // H1: the run and `acf:set` share the file's session, so an edit between the run and its
+    // Apply makes the run stale instead of being overwritten.
+    let edit = |host: &Host, ctx: &Context| {
+        let file = ctx.cwd.join("doc.acf").to_string_lossy().into_owned();
+        let args =
+            json!({ "file": file, "blocks": r#"{"id":"d","type":"core.abstract","name":"D2"}"# });
+        host.call("acf:set", args.as_object().unwrap(), ctx)
+            .unwrap();
+    };
+    let (_, applied, after) = s0_between(
+        "stale",
+        S0_DOC,
+        "this.Block(\"a\").Name = \"A2\"",
+        None,
+        false,
+        &edit,
+    );
+    let e = applied.unwrap_err();
+    assert!(e.contains("revision"), "{e}");
+    assert_eq!(name_of(&after, "d"), Some("D2"), "the other edit is kept");
+    assert_eq!(
+        name_of(&after, "a"),
+        Some("A"),
+        "the stale run is not applied"
+    );
 }

@@ -17,6 +17,7 @@ use pw_store::workspace::Workspace;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+pub mod acf;
 pub mod admission;
 pub mod builtin;
 pub mod console;
@@ -190,6 +191,10 @@ impl Context<'_> {
         if let Some(acf) = candidate::of(&path) {
             return Ok(acf);
         }
+        // An edit through this process's session is what it reads next (H1).
+        if acf::sessions().revision(&path).is_some() {
+            return acf::sessions().read(&path).map(|v| v.acf);
+        }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .len();
@@ -330,10 +335,31 @@ impl Registrar<'_> {
     /// Register a function. Its name must be `<this plugin>:<name>`; a name and version may be
     /// registered once.
     pub fn function(&mut self, decl: FunctionDecl, handler: Handler) -> Result<(), String> {
-        let local = decl
-            .name
-            .strip_prefix(&format!("{}:", self.plugin))
-            .ok_or_else(|| format!("`{}` is not in the namespace `{}:`", decl.name, self.plugin))?;
+        // The ACF foundation functions are the IDE's (H1): the built-in plugin registers them;
+        // another plugin's registration of one is reported and skipped, never fatal, so the
+        // rest of what it registers (an `acf` plugin's renderers) still loads.
+        let reserved = acf::RESERVED.contains(&decl.name.as_str());
+        if reserved && self.plugin != builtin::PLUGIN {
+            self.host.diagnostics.push(diag(
+                "plugin.function-reserved",
+                &self.plugin,
+                format!(
+                    "`{}` is the IDE's own function; this registration is ignored",
+                    decl.name
+                ),
+            ));
+            return Ok(());
+        }
+        let local = match decl.name.strip_prefix(&format!("{}:", self.plugin)) {
+            Some(l) => l,
+            None if reserved => decl.name.split_once(':').map_or("", |(_, l)| l),
+            None => {
+                return Err(format!(
+                    "`{}` is not in the namespace `{}:`",
+                    decl.name, self.plugin
+                ))
+            }
+        };
         if !valid_name(local) {
             return Err(format!(
                 "`{}`: names are lowercase letters, digits, `_`, `-`, `.`",

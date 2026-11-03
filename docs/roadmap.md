@@ -96,8 +96,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   ✅ W1: one Work Space ACF across both repositories, root-qualified System paths, every primary
   root indexed together, cross-repository calls checked against Stitches and Endpoints; after
   Astra's and Fable's reviews, crates in two roots left unbound and any ACF mapping the roots its
-  claims name. S0 is partial until H1 (one session owner: the `acf:*` functions in the host).
-  Next: H1, then H2 (the Work Space view as a script; view types a data pack), H3 (many
+  claims name. ✅ H1: one session owner; the `acf:*` foundation functions are the IDE's (no
+  native plugin needed), the CLI forwards to them, and scripts read and admit through the same
+  session, completing S0. Next: H2 (the Work Space view as a script; view types a data pack), H3 (many
   contextual ACFs), H4 (packs behind one interface), H5 (capabilities per input).
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay

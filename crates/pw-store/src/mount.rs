@@ -182,7 +182,8 @@ impl View {
         Ok(View::of(path, encoding, acf, bytes.len()))
     }
 
-    fn of(path: &Path, encoding: Encoding, acf: ConceptFile, bytes: usize) -> View {
+    /// A view of a document already in memory (a session's revision, a run's candidate).
+    pub fn of(path: &Path, encoding: Encoding, acf: ConceptFile, bytes: usize) -> View {
         let mut index = HashMap::new();
         let mut incoming: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for (i, b) in acf.blocks.iter().enumerate() {
@@ -692,6 +693,115 @@ impl Mount {
     pub fn view(&self) -> View {
         View::of(&self.path, self.encoding, self.acf.clone(), 0)
     }
+
+    /// Whether the file on disk is no longer the one this mount last read or wrote (changed
+    /// by another process); an unreadable file counts as changed.
+    pub fn stale(&self) -> bool {
+        read_bounded(&self.path).map_or(true, |b| fingerprint(&b) != self.baseline)
+    }
+}
+
+/// Every editable ACF of this process, one [`Mount`] per file (H1: one session owner). The
+/// host's `acf:*` functions, the CLI's `acf set` / `remove` and script Apply all edit through
+/// it, so two writers in one process never hold two copies of a file. Between processes the
+/// guard stays [`Mount::save`]'s baseline check: a save over a file changed elsewhere is refused.
+#[derive(Default)]
+pub struct Sessions {
+    open: std::sync::Mutex<HashMap<PathBuf, Mount>>,
+}
+
+/// At most this many files are kept open; the least recently opened unsaved-free one is closed.
+pub const MAX_SESSIONS: usize = 256;
+
+impl Sessions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn key(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// `f` on `path`'s session, opened when there is none, and opened again when the file changed
+    /// on disk while the session held no unsaved edit (another process wrote it). A session
+    /// with unsaved edits keeps them; its next save is refused as stale. When `f` fails the
+    /// session is closed if it was left with unsaved edits, so the next call starts from the
+    /// file and nothing half-applied is saved later.
+    pub fn with<R>(
+        &self,
+        path: &Path,
+        reg: &Registry,
+        packs: &BTreeMap<String, PackIdentity>,
+        f: impl FnOnce(&mut Mount) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let key = Self::key(path);
+        let mut open = self
+            .open
+            .lock()
+            .map_err(|_| "the session table is poisoned")?;
+        let fresh = match open.get(&key) {
+            Some(m) => !m.dirty() && m.stale(),
+            None => true,
+        };
+        if fresh {
+            let mut m = Mount::open(path, reg, packs)?;
+            // Reopened over a change made elsewhere: the revision keeps counting, so anything
+            // read at an older revision is stale, never mistaken for current.
+            if let Some(old) = open.get(&key) {
+                m.revision = old.revision + 1;
+                m.saved_revision = m.revision;
+            }
+            if open.len() >= MAX_SESSIONS && !open.contains_key(&key) {
+                if let Some(k) = open
+                    .iter()
+                    .find(|(_, m)| !m.dirty())
+                    .map(|(k, _)| k.clone())
+                {
+                    open.remove(&k);
+                }
+            }
+            open.insert(key.clone(), m);
+        }
+        let m = open.get_mut(&key).ok_or("the session vanished")?;
+        let out = f(m);
+        if out.is_err() && m.dirty() {
+            open.remove(&key);
+        }
+        out
+    }
+
+    /// The document at `path` as this process sees it: its session's revision when one is open
+    /// and current, else the file.
+    pub fn read(&self, path: &Path) -> Result<View, String> {
+        let key = Self::key(path);
+        if let Ok(open) = self.open.lock() {
+            if let Some(m) = open.get(&key).filter(|m| m.dirty() || !m.stale()) {
+                return Ok(m.view());
+            }
+        }
+        View::open(path)
+    }
+
+    /// The revision of `path`'s open session, if any.
+    pub fn revision(&self, path: &Path) -> Option<u64> {
+        let open = self.open.lock().ok()?;
+        open.get(&Self::key(path)).map(|m| m.revision)
+    }
+
+    /// Close `path`'s session (its unsaved edits are dropped).
+    pub fn close(&self, path: &Path) {
+        if let Ok(mut open) = self.open.lock() {
+            open.remove(&Self::key(path));
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.open.lock().map_or(0, |o| o.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[cfg(test)]
@@ -816,6 +926,56 @@ mod tests {
         .unwrap();
         assert!(m.resolve(hc).is_none());
         assert_eq!(m.resolve(hb).unwrap().id, "b");
+    }
+
+    #[test]
+    fn one_session_per_file_follows_other_writers_and_drops_failed_edits() {
+        let f = fx("sessions");
+        let reg = Registry::with_core();
+        let packs = BTreeMap::new();
+        let path = f.dir.join("doc.acf");
+        let s = Sessions::new();
+        let add = |id: &str| Edit::Upsert {
+            blocks: vec![block(&format!(r#"{{"id":"{id}","type":"core.abstract"}}"#))],
+            roots: vec![id.into()],
+        };
+        // Two edits through the table share one session: the revision counts both.
+        for id in ["c", "d"] {
+            s.with(&path, &reg, &packs, |m| {
+                m.apply(m.revision, add(id), check(&reg))
+                    .map_err(|d| d[0].message.clone())?;
+                m.save(&f.ws, &reg, &packs)
+            })
+            .unwrap();
+        }
+        assert_eq!((s.len(), s.revision(&path)), (1, Some(2)));
+        // Line-preserving: the untouched blocks keep their lines.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(r#"{"id": "b", "type": "core.abstract", "name": "B"}"#),
+            "{text}"
+        );
+        // Another process writes the file: the next read and edit see its bytes.
+        let other = text.replace(r#""name": "B""#, r#""name": "B2""#);
+        std::fs::write(&path, &other).unwrap();
+        assert_eq!(
+            s.read(&path).unwrap().get("b").unwrap().name.as_deref(),
+            Some("B2")
+        );
+        s.with(&path, &reg, &packs, |m| {
+            assert_eq!(m.revision, 3, "opened again from the file, counting on");
+            Ok(())
+        })
+        .unwrap();
+        // An edit that fails after applying (here: the save) leaves nothing half-applied behind.
+        let r = s.with(&path, &reg, &packs, |m| {
+            m.apply(m.revision, add("e"), check(&reg))
+                .map_err(|d| d[0].message.clone())?;
+            Err::<(), _>("the save failed".to_owned())
+        });
+        assert!(r.is_err());
+        assert_eq!(s.len(), 0);
+        assert!(s.read(&path).unwrap().get("e").is_none());
     }
 
     #[test]

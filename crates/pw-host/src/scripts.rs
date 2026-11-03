@@ -352,12 +352,17 @@ pub fn run_document(
             )
     };
     let packs = loaded.pack_identities();
+    // The run reads its document from the process's session for it (H1), at that session's
+    // revision; Apply admits into the same session.
+    let snapshot = |path: &Path| {
+        crate::acf::sessions().with(path, &loaded.registry, &packs, |m| Ok(m.clone()))
+    };
     // The write authority: `None` = every block (`AllBlocks`).
     let mut scope: Option<std::collections::BTreeSet<String>> = None;
     let (path, mount, target) = match on {
         RunOn::Scratch => (PathBuf::new(), None, pw_script::Target::Scratch),
         RunOn::Blocks { path, selected } => {
-            let m = Mount::open(path, &loaded.registry, &packs)?;
+            let m = snapshot(path)?;
             scope = Some(selected.iter().cloned().collect());
             let t = pw_script::Target::Blocks {
                 acf: m.acf.clone(),
@@ -367,7 +372,7 @@ pub fn run_document(
             (path.to_path_buf(), Some(m), t)
         }
         RunOn::AllBlocks { path } => {
-            let m = Mount::open(path, &loaded.registry, &packs)?;
+            let m = snapshot(path)?;
             let t = pw_script::Target::Blocks {
                 selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
                 acf: m.acf.clone(),
@@ -376,7 +381,7 @@ pub fn run_document(
             (path.to_path_buf(), Some(m), t)
         }
         RunOn::File { path, selected } => {
-            let m = Mount::open(path, &loaded.registry, &packs)?;
+            let m = snapshot(path)?;
             if !selected.is_empty() {
                 scope = Some(selected.iter().cloned().collect());
             }
@@ -625,7 +630,7 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     }
     let m = run
         .mount
-        .as_mut()
+        .as_ref()
         .ok_or("a scratch document has nothing to apply")?;
     if !run.result.changed {
         return Err("nothing changed".into());
@@ -643,15 +648,22 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
             .filter(|x| !before.contains(&(x.rule, x.subject.clone(), x.message.clone())))
             .collect()
     };
-    m.admit(m.revision, run.result.candidate.clone(), check)
-        .map_err(|d| {
+    // One admission into the file's session (H1): refused when anything in this process edited
+    // the file since the run read it (another revision), or another process did (the save's
+    // baseline check).
+    let packs = loaded.pack_identities();
+    let read_at = m.revision;
+    let candidate = run.result.candidate.clone();
+    crate::acf::sessions().with(&m.path, reg, &packs, |s| {
+        s.admit(read_at, candidate, check).map_err(|d| {
             d.iter()
                 .take(5)
                 .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-    m.save(ws, reg, &loaded.pack_identities())?;
+        s.save(ws, reg, &packs)
+    })?;
     Ok(prior)
 }
 

@@ -47,12 +47,17 @@ fn file_param() -> Param {
 
 pub struct Patchwork;
 
+/// The built-in plugin's id: the IDE's own functions (`patchwork:*`, and the reserved `acf:*`).
+pub const PLUGIN: &str = "patchwork";
+
 impl Plugin for Patchwork {
     fn info(&self) -> PluginInfo {
-        info("patchwork")
+        info(PLUGIN)
     }
 
     fn load(&self, r: &mut Registrar) -> Result<(), String> {
+        // ACF files' foundation functions (`acf:*`, H1): the IDE's own, no native code needed.
+        crate::acf::register(r)?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",

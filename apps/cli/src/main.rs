@@ -489,26 +489,25 @@ fn parse_blocks(arg: &str) -> Result<Vec<pw_core::acf::Block>, String> {
         .collect()
 }
 
-/// Remove `ids` from the ACF at `file`, line-preserving; refused when the result is invalid
-/// (e.g. another block still links to a removed one).
-/// The rules an edited ACF must keep: the block model, with the repository ACFs its links reach
-/// composed under their qualifiers when it names any (the Work Space's Stitches ACF, ADR 0018).
-fn edit_problems(
-    acf: &ConceptFile,
-    reg: &Registry,
+/// `acf set` / `acf remove` (H1): forwards to the IDE's own `acf:set` / `acf:remove`, which edit
+/// through the process's one session per file, validate with the repositories the file's links
+/// reach, and save two-phase (a JSON file stays one block per line). No native plugin is needed.
+fn acf_edit(
+    file: &Path,
+    plugin_dirs: &[PathBuf],
     ws_arg: &Option<PathBuf>,
-) -> Result<Vec<Diagnostic>, String> {
-    if acf.qualifiers().is_empty() {
-        return Ok(acf.validate(reg));
-    }
+    edit: pw_store::mount::Edit,
+) -> Result<Value, String> {
     let ws = workspace(ws_arg)?;
-    let mut mounts = BTreeMap::new();
-    for q in acf.qualifiers() {
-        if let Some(a) = ws.root(q).map(root_acf).transpose()?.flatten() {
-            mounts.insert(q.to_owned(), a);
-        }
-    }
-    Ok(acf.validate_mounted(reg, &mounts))
+    let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs,
+        cwd: &cwd,
+    };
+    pw_host::acf::edit(&ctx, &file.to_string_lossy(), None, edit)
 }
 
 fn remove_acf(
@@ -517,31 +516,16 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let before: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if let Some(missing) = ids
-        .iter()
-        .find(|id| !before.blocks.iter().any(|b| &b.id == *id))
-    {
+    let view = pw_store::mount::View::open(file)?;
+    if let Some(missing) = ids.iter().find(|id| view.get(id).is_none()) {
         return Err(format!("no block `{missing}`"));
     }
-    let out = pw_core::edit::remove(&text, ids)?;
-    let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_host::Host::with_plugins(plugin_dirs)
-        .load_plugins(plugin_dirs)
-        .registry;
-    let problems = edit_problems(&acf, &reg, ws_arg)?;
-    if !problems.is_empty() {
-        return Err(format!(
-            "the removal would make the ACF invalid: {}",
-            problems
-                .iter()
-                .map(|d| d.message.clone())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    std::fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))?;
+    acf_edit(
+        file,
+        plugin_dirs,
+        ws_arg,
+        pw_store::mount::Edit::Remove { keys: ids.to_vec() },
+    )?;
     Ok(json!({ "file": file, "removed": ids }))
 }
 
@@ -552,24 +536,15 @@ fn edit_acf(
     blocks: &[pw_core::acf::Block],
     roots: &[String],
 ) -> Result<Value, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let out = pw_core::edit::upsert(&text, blocks, roots)?;
-    let acf: ConceptFile = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    let reg = pw_host::Host::with_plugins(plugin_dirs)
-        .load_plugins(plugin_dirs)
-        .registry;
-    let problems = edit_problems(&acf, &reg, ws_arg)?;
-    if !problems.is_empty() {
-        return Err(format!(
-            "the edit would make the ACF invalid: {}",
-            problems
-                .iter()
-                .map(|d| d.message.clone())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    std::fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))?;
+    acf_edit(
+        file,
+        plugin_dirs,
+        ws_arg,
+        pw_store::mount::Edit::Upsert {
+            blocks: blocks.to_vec(),
+            roots: roots.to_vec(),
+        },
+    )?;
     Ok(json!({ "file": file, "blocks": blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>() }))
 }
 
@@ -688,14 +663,17 @@ fn convert_acf(
     };
     let out =
         out.ok_or("give --out: ACFs are not converted in place until the cutover (ADR 0019)")?;
-    let (_, acf, prev) = read(file)?;
-    let to = to.unwrap_or(if prev.is_some() { "json" } else { "binary" });
-    let bytes = match to {
-        "binary" => encode(&acf, prev.as_ref())?,
-        "json" => pw_core::edit::canonical(&acf).into_bytes(),
-        other => return Err(format!("--to `{other}`: expected binary or json")),
+    let (_, _, prev) = read(file)?;
+    // The write is the IDE's own `acf:convert` (H1); this command only reports.
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let ws = pw_store::workspace::Workspace::discover(&cwd);
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs,
+        cwd: &cwd,
     };
-    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (to, bytes) = pw_host::acf::convert(&ctx, file, out, to)?;
     Ok((
         true,
         json!({ "file": file, "out": out, "to": to, "bytes": bytes.len(),

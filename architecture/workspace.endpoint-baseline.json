@@ -87,13 +87,6 @@
     },
     {
       "consumer": "sys.cli",
-      "caller": "patchwork::remove_acf",
-      "provider": "sys.core",
-      "target": "pw_core::edit::remove",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
       "caller": "patchwork::run",
       "provider": "sys.index",
       "target": "pw_index::rust_capabilities",
@@ -339,13 +332,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "native::a_native_plugin_loads_only_once_allowed_and_works_both_ways",
-      "provider": "sys.workspace",
-      "target": "pw_store::workspace::Workspace::implicit",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_host::Host::load_natives",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::load",
@@ -479,13 +465,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "pw_host::scripts::run_document",
-      "provider": "sys.workspace",
-      "target": "pw_store::mount::Mount::open",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_native_probe::disc",
       "provider": "sys.render",
       "target": "pw_render::canvas::Item::from",
@@ -496,13 +475,6 @@
       "caller": "pw_native_probe::disc",
       "provider": "sys.render",
       "target": "pw_render::canvas::Len::px",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_plugin_sdk::call",
-      "provider": "sys.workspace",
-      "target": "pw_store::workspace::Workspace::discover",
       "kind": "call"
     },
     {
