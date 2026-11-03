@@ -143,6 +143,11 @@ understand the system. Everything else is an influence by default. Proposed shap
 - A direct edit is still logged (L1) with its author and time, so the AI sees it; it is never
   pending and never needs Apply. It is behaviour, not interpretation, so it is not part of the
   effective descriptor (ADR 0019) and changing it reinterprets no data.
+- Saving a direct field **applies it at once**: no separate human diff is kept, since the field
+  itself records who last edited it and when (N1's `author`, `updated`).
+- **Who the person is** (owner, deferred): user names are stored in the IDE's preferences and
+  default, optionally, from a linked GitHub or Modfolio account; an AI writes its model id. This
+  is the human half of the caller identity the review asks for; it is built later.
 
 **Pseudo-code realization** is described in the **ACF skill** (owner): the general guide to how the
 IDE is meant to be used, how ACFs are created and queried and what they are for, including how
@@ -282,4 +287,6 @@ ACF feeds nothing); and D10's "every write" (only host-mediated writes).
 
 ## Open questions for the owner
 
-The four answers above, and caller identity (who declares it, and how the host trusts it).
+The four answers above, and caller identity: for people, a user name in the IDE's preferences,
+optionally from a linked GitHub or Modfolio account (owner, deferred, D12); for agents, how the
+host trusts a declared model id.
