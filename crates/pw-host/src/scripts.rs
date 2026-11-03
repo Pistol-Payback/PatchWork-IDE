@@ -233,6 +233,8 @@ pub struct DocumentRun {
     /// (`script.scope-violation`), or a mutation after an incomplete read
     /// (`script.incomplete-read`). Empty when it can be offered for Apply.
     pub refused: Vec<Diagnostic>,
+    /// What ran (an action id or a script file), as the change log names it at Apply.
+    pub label: String,
 }
 
 impl DocumentRun {
@@ -421,6 +423,7 @@ pub fn run_document(
         mount,
         result,
         refused,
+        label: String::new(),
     })
 }
 
@@ -654,7 +657,8 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     let packs = loaded.pack_identities();
     let read_at = m.revision;
     let candidate = run.result.candidate.clone();
-    crate::acf::sessions().with(&m.path, reg, &packs, |s| {
+    let actor = pw_store::changes::Actor::Script(run.label.clone());
+    crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
         s.admit(read_at, candidate, check).map_err(|d| {
             d.iter()
                 .take(5)

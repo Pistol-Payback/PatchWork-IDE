@@ -1138,6 +1138,8 @@ impl Session {
                                 Level::Info,
                                 format!("{name}: {} (not applied yet)", run.summary()),
                             ));
+                            let mut run = run;
+                            run.label = a.id.clone();
                             pending.push(run);
                         }
                         None => lines.push((Level::Success, format!("{name}: unchanged"))),

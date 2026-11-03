@@ -1934,7 +1934,8 @@ impl Session {
     }
 
     /// Write the selection, mode, suites and drafted policies as a session into the open ACF
-    /// (line-preserving, through `pw_core::edit`), then reload the ACF. Returns the session id.
+    /// (through the file's session, line-preserving, logged as the user's change), then reload
+    /// the ACF. Returns the session id.
     pub fn save_session(&mut self) -> Result<String, String> {
         use pw_isolate::session::{policy_blocks, session_block};
         let selects = self.run_scope();
@@ -1964,37 +1965,53 @@ impl Session {
             .map(|s| s.name().to_owned())
             .collect();
         let path = d.path.clone();
-        let mut text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let block = session_block(
-            &d.acf,
+        // Through the process's session for the file (H1b), logged as the user's change (L1):
+        // the session block, then each drafted policy, admitted and saved as one change.
+        let packs = self.loaded.pack_identities();
+        let ws = &self.ws;
+        let mode = self.iso_mode;
+        let drafts = &self.draft_policies;
+        let acf = pw_host::acf::sessions().edit(
+            &path,
             reg,
-            &id,
-            Some(&name),
-            &selects,
-            self.iso_mode,
-            &suites,
+            &packs,
+            pw_store::changes::Actor::User,
+            Some(&format!("save isolation session {id}")),
+            |m| {
+                let check = |acf: &ConceptFile| {
+                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf))
+                };
+                let refused = |d: Vec<pw_core::registry::Diagnostic>| {
+                    format!(
+                        "the session would make the ACF invalid: {}",
+                        d.first().map(|p| p.message.as_str()).unwrap_or_default()
+                    )
+                };
+                let block = session_block(&m.acf, reg, &id, Some(&name), &selects, mode, &suites)?;
+                let roots = if m.acf.roots.contains(&id) {
+                    vec![]
+                } else {
+                    vec![id.clone()]
+                };
+                let edit = pw_store::mount::Edit::Upsert {
+                    blocks: vec![block],
+                    roots,
+                };
+                m.apply(m.revision, edit, check).map_err(refused)?;
+                for (stitch, policy) in drafts {
+                    let blocks = policy_blocks(&m.acf, reg, &id, stitch, policy, None)?;
+                    let edit = pw_store::mount::Edit::Upsert {
+                        blocks,
+                        roots: vec![],
+                    };
+                    m.apply(m.revision, edit, check).map_err(refused)?;
+                }
+                m.save(ws, reg, &packs)?;
+                Ok(m.acf.clone())
+            },
         )?;
-        let roots = if d.acf.roots.contains(&id) {
-            vec![]
-        } else {
-            vec![id.clone()]
-        };
-        text = pw_core::edit::upsert(&text, &[block], &roots)?;
-        for (stitch, policy) in &self.draft_policies {
-            let acf: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let blocks = policy_blocks(&acf, reg, &id, stitch, policy, None)?;
-            text = pw_core::edit::upsert(&text, &blocks, &[])?;
-        }
-        let acf: ConceptFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        let problems = acf.validate(reg);
-        if let Some(p) = problems.first() {
-            return Err(format!(
-                "the session would make the ACF invalid: {}",
-                p.message
-            ));
-        }
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Our own write: recorded so hot reload does not read it back.
         if let Some(d) = self.doc.as_mut() {
             d.stamp = Stamp {
@@ -2004,7 +2021,6 @@ impl Session {
             };
         }
         // Reload in place: the selection, focus and layout stay.
-        drop(problems);
         self.adopt(acf);
         self.active_session = Some(id.clone());
         Ok(id)

@@ -507,7 +507,14 @@ fn acf_edit(
         plugin_dirs,
         cwd: &cwd,
     };
-    pw_host::acf::edit(&ctx, &file.to_string_lossy(), None, edit)
+    pw_host::acf::edit(
+        &ctx,
+        &file.to_string_lossy(),
+        None,
+        pw_store::changes::Actor::Call("patchwork acf".into()),
+        None,
+        edit,
+    )
 }
 
 fn remove_acf(

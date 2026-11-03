@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::Role;
+use pw_store::changes::Actor;
 use pw_store::mount::{mounts_for, Edit, Encoding, Mount, Sessions, View};
 use serde_json::{json, Value};
 
@@ -114,9 +115,17 @@ fn base_of(path: &Path) -> Result<String, String> {
 }
 
 /// Apply one edit through the file's session, validated against the block model (with the
-/// repositories its links reach), and save. With `base`, refused unless the file is still the
+/// repositories its links reach), and save; the change is logged beside the file (L1) as made
+/// by `actor`, with `note` (why) when given. With `base`, refused unless the file is still the
 /// one pulled. Returns the revision saved and the file's encoding.
-pub fn edit(ctx: &Context, file: &str, base: Option<&str>, e: Edit) -> Result<Value, String> {
+pub fn edit(
+    ctx: &Context,
+    file: &str,
+    base: Option<&str>,
+    actor: Actor,
+    note: Option<&str>,
+    e: Edit,
+) -> Result<Value, String> {
     let path = ctx.path(file);
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
@@ -130,7 +139,7 @@ pub fn edit(ctx: &Context, file: &str, base: Option<&str>, e: Edit) -> Result<Va
         }
     }
     let ws = ctx.workspace;
-    sessions().with(&path, reg, &packs, |m: &mut Mount| {
+    sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
         m.apply(m.revision, e, |acf: &ConceptFile| {
             acf.validate_mounted(reg, &mounts_for(ws, acf))
         })
@@ -404,6 +413,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 file_param(),
                 Param::required("blocks", ParamType::Text, "JSON: one block or an array."),
                 Param::required("base", ParamType::Text, "The `base` the pull returned."),
+                Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -414,6 +424,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ctx,
                 text(a, "file").unwrap_or_default(),
                 text(a, "base"),
+                Actor::Call("acf:push".into()),
+                text(a, "note"),
                 Edit::Upsert {
                     blocks,
                     roots: vec![],
@@ -430,6 +442,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::required("blocks", ParamType::Text, "JSON: one block or an array."),
                 Param::optional("roots", ParamType::List, "Also make these keys roots."),
                 Param::optional("base", ParamType::Text, "Refuse unless the file is still the one with this `base` (from `acf:info` or `acf:pull`)."),
+                Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -440,6 +453,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ctx,
                 text(a, "file").unwrap_or_default(),
                 text(a, "base"),
+                Actor::Call("acf:set".into()),
+                text(a, "note"),
                 Edit::Upsert {
                     blocks,
                     roots: list(a, "roots"),
@@ -455,6 +470,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 file_param(),
                 Param::required("keys", ParamType::List, "Keys to remove (`a,b`)."),
                 Param::optional("base", ParamType::Text, "Refuse unless the file is still the one with this `base`."),
+                Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -464,6 +480,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ctx,
                 text(a, "file").unwrap_or_default(),
                 text(a, "base"),
+                Actor::Call("acf:remove".into()),
+                text(a, "note"),
                 Edit::Remove {
                     keys: list(a, "keys"),
                 },

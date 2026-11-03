@@ -418,6 +418,7 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
             "refused": run.refused, "applied": false,
         });
         if apply && r.changed && r.error.is_none() {
+            run.label = text(a, "script").unwrap_or_default().to_owned();
             match scripts::apply(&mut run, ctx.workspace, ctx.plugins) {
                 Ok(_) => doc["applied"] = json!(true),
                 Err(e) => doc["error"] = json!(e),

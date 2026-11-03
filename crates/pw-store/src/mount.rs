@@ -694,6 +694,11 @@ impl Mount {
         View::of(&self.path, self.encoding, self.acf.clone(), 0)
     }
 
+    /// The fingerprint of the file's bytes as last read or written.
+    pub fn fingerprint(&self) -> u64 {
+        self.baseline
+    }
+
     /// Whether the file on disk is no longer the one this mount last read or wrote (changed
     /// by another process); an unreadable file counts as changed.
     pub fn stale(&self) -> bool {
@@ -708,6 +713,41 @@ impl Mount {
 #[derive(Default)]
 pub struct Sessions {
     open: std::sync::Mutex<HashMap<PathBuf, Mount>>,
+}
+
+/// Record a change made outside PatchWork (L1): when `path` has a change log whose last entry
+/// is not the file now open as `m`, something that does not log changed it. With the state this
+/// process held before (`previous`), the entry lists the difference; without, it says the change
+/// is unknown. A file with no log has no history to keep and is left alone.
+fn note_outside(path: &Path, previous: Option<&ConceptFile>, m: &Mount) {
+    let now = crate::changes::fingerprint_text(m.fingerprint());
+    let Some(last) = crate::changes::last_fingerprint(path) else {
+        return;
+    };
+    if last == now {
+        return;
+    }
+    let (changes, truncated, unknown) = match previous {
+        Some(p) => {
+            let (c, t) = crate::changes::diff(p, &m.acf);
+            (c, t, false)
+        }
+        None => (Vec::new(), 0, true),
+    };
+    let entry = crate::changes::Entry {
+        v: crate::changes::LOG_VERSION,
+        at: crate::changes::now_ms(),
+        actor: crate::changes::Actor::Outside,
+        revision: (0, 0),
+        fingerprint: now,
+        changes,
+        truncated,
+        unknown,
+        note: None,
+    };
+    if let Err(e) = crate::changes::append(path, &entry) {
+        eprintln!("[changes] {e}");
+    }
 }
 
 /// At most this many files are kept open; the least recently opened unsaved-free one is closed.
@@ -751,6 +791,7 @@ impl Sessions {
                 m.revision = old.revision + 1;
                 m.saved_revision = m.revision;
             }
+            note_outside(path, open.get(&key).map(|o| &o.acf), &m);
             if open.len() >= MAX_SESSIONS && !open.contains_key(&key) {
                 if let Some(k) = open
                     .iter()
@@ -768,6 +809,43 @@ impl Sessions {
             open.remove(&key);
         }
         out
+    }
+
+    /// [`Sessions::with`] for an edit that is logged (L1): `f` applies and saves; when it saved,
+    /// the change is appended to the file's change log ([`crate::changes`]) with `actor` and
+    /// `note`. The edit stands even if the log cannot be written (reported on stderr).
+    pub fn edit<R>(
+        &self,
+        path: &Path,
+        reg: &Registry,
+        packs: &BTreeMap<String, PackIdentity>,
+        actor: crate::changes::Actor,
+        note: Option<&str>,
+        f: impl FnOnce(&mut Mount) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.with(path, reg, packs, |m| {
+            let before = m.acf.clone();
+            let (revision, saved) = (m.revision, m.saved_revision);
+            let out = f(m)?;
+            if m.saved_revision != saved {
+                let (changes, truncated) = crate::changes::diff(&before, &m.acf);
+                let entry = crate::changes::Entry {
+                    v: crate::changes::LOG_VERSION,
+                    at: crate::changes::now_ms(),
+                    actor,
+                    revision: (revision, m.revision),
+                    fingerprint: crate::changes::fingerprint_text(m.fingerprint()),
+                    changes,
+                    truncated,
+                    unknown: false,
+                    note: note.map(str::to_owned),
+                };
+                if let Err(e) = crate::changes::append(path, &entry) {
+                    eprintln!("[changes] {e}");
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// The document at `path` as this process sees it: its session's revision when one is open
@@ -976,6 +1054,81 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(s.len(), 0);
         assert!(s.read(&path).unwrap().get("e").is_none());
+    }
+
+    #[test]
+    fn saved_edits_are_logged_beside_the_file_and_outside_changes_are_noticed() {
+        use crate::changes::{read, Actor, Change};
+        let f = fx("changes");
+        let reg = Registry::with_core();
+        let packs = BTreeMap::new();
+        let path = f.dir.join("doc.acf");
+        let s = Sessions::new();
+        let rename = |m: &mut Mount, name: &str| {
+            let mut b = m.acf.blocks[1].clone();
+            b.name = Some(name.into());
+            m.apply(
+                m.revision,
+                Edit::Upsert {
+                    blocks: vec![b],
+                    roots: vec![],
+                },
+                check(&reg),
+            )
+            .map_err(|d| d[0].message.clone())?;
+            m.save(&f.ws, &reg, &packs)
+        };
+        s.edit(
+            &path,
+            &reg,
+            &packs,
+            Actor::User,
+            Some("clearer name"),
+            |m| rename(m, "B2"),
+        )
+        .unwrap();
+        // An edit that does not save is not logged.
+        s.edit(&path, &reg, &packs, Actor::User, None, |_| Ok(()))
+            .unwrap();
+        let (log, _, _) = read(&path, 100);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].actor, Actor::User);
+        assert_eq!(log[0].note.as_deref(), Some("clearer name"));
+        assert_eq!(
+            log[0].changes,
+            [Change::Renamed {
+                key: "b".into(),
+                from: Some("B".into()),
+                to: Some("B2".into())
+            }]
+        );
+        assert_eq!(
+            log[0].fingerprint,
+            crate::changes::fingerprint_text(fingerprint(&std::fs::read(&path).unwrap()))
+        );
+        // A text editor changes the file: the session sees it and logs the difference.
+        let text = std::fs::read_to_string(&path).unwrap().replace("B2", "B3");
+        std::fs::write(&path, text).unwrap();
+        s.with(&path, &reg, &packs, |_| Ok(())).unwrap();
+        let (log, _, _) = read(&path, 100);
+        assert_eq!(log.len(), 2);
+        assert_eq!((&log[1].actor, log[1].unknown), (&Actor::Outside, false));
+        assert!(
+            matches!(&log[1].changes[..], [Change::Renamed { to, .. }] if to.as_deref() == Some("B3"))
+        );
+        // Another process with no previous state: the change is recorded as unknown.
+        let text = std::fs::read_to_string(&path).unwrap().replace("B3", "B4");
+        std::fs::write(&path, text).unwrap();
+        Sessions::new()
+            .with(&path, &reg, &packs, |_| Ok(()))
+            .unwrap();
+        let (log, _, _) = read(&path, 100);
+        assert_eq!((log.len(), log[2].unknown), (3, true));
+        // Seen once, recorded once.
+        Sessions::new()
+            .with(&path, &reg, &packs, |_| Ok(()))
+            .unwrap();
+        assert_eq!(read(&path, 100).0.len(), 3);
     }
 
     #[test]

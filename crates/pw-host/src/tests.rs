@@ -307,7 +307,16 @@ fn s0_between(
     )
     .unwrap();
     between(&host, &ctx);
+    run.label = format!("test:{name}");
     let applied = scripts::apply(&mut run, &ws, &loaded);
+    // An applied run is logged as the script's change (L1).
+    if applied.is_ok() {
+        let (log, _, _) = pw_store::changes::read(&file, 100);
+        assert_eq!(
+            log.last().map(|e| &e.actor),
+            Some(&pw_store::changes::Actor::Script(format!("test:{name}")))
+        );
+    }
     let after: ConceptFile =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -577,6 +586,20 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         &ctx,
     );
     assert!(stale.unwrap_err().starts_with("conflict"));
+    // Each saved edit is logged beside the file (L1): the two sets, not the refused ones.
+    let note = host.call(
+        "acf:set",
+        &args(json!({ "file": "doc.acf", "note": "D is the store", "blocks": r#"{"id":"d","type":"core.abstract","name":"Store"}"# })),
+        &ctx,
+    );
+    assert!(note.is_ok(), "{note:?}");
+    let (log, _, _) = pw_store::changes::read(&dir.join("doc.acf"), 100);
+    let actors: Vec<_> = log.iter().map(|e| (&e.actor, e.note.as_deref())).collect();
+    let set = pw_store::changes::Actor::Call("acf:set".into());
+    assert_eq!(
+        actors,
+        [(&set, None), (&set, None), (&set, Some("D is the store"))]
+    );
     crate::acf::sessions().close(&dir.join("doc.acf"));
     let _ = std::fs::remove_dir_all(&dir);
 }
