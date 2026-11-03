@@ -669,3 +669,183 @@ fn an_apply_after_another_edit_of_the_file_is_refused_as_stale() {
         "the stale run is not applied"
     );
 }
+
+/// M1: a scratch Work Space of one root holding `arch/doc.acf` with a change log (from one
+/// edit), a baseline and a binding history.
+fn m1_fixture(name: &str) -> (PathBuf, Workspace) {
+    let dir = std::env::temp_dir().join(format!("pw-host-m1-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("arch")).unwrap();
+    std::fs::write(dir.join("arch/doc.acf"), S0_DOC).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    std::fs::write(
+        pw_store::siblings::baseline(&dir.join("arch/doc.acf")),
+        r#"{"findings":[]}"#,
+    )
+    .unwrap();
+    let ws = Workspace::implicit(&dir);
+    let id = ws.acf_identity(&dir.join("arch/doc.acf"));
+    let history = pw_store::siblings::binding_history(&dir, &id);
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(
+        &history,
+        format!(r#"{{"acf":"{id}","pack":"p","claims":"c","generation":2,"bindings":{{}}}}"#),
+    )
+    .unwrap();
+    (dir, ws)
+}
+
+fn m1_call(dir: &Path, ws: &Workspace, name: &str, args: Value) -> Result<Value, String> {
+    let host = Host::builtin();
+    let loaded = host.load_plugins(&[]);
+    let dirs: Vec<PathBuf> = vec![];
+    let ctx = Context {
+        workspace: ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: dir,
+    };
+    host.call(name, args.as_object().unwrap(), &ctx)
+}
+
+#[test]
+fn a_moved_acf_takes_everything_kept_about_it() {
+    let (dir, ws) = m1_fixture("move");
+    let (from, to) = (dir.join("arch/doc.acf"), dir.join("maps/plugins.acf"));
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    // One edit, so the file has a change log.
+    m1_call(&dir, &ws, "acf:set", json!({ "file": "arch/doc.acf", "blocks": r#"{"id":"d","type":"core.abstract","name":"D2"}"# }))
+        .unwrap();
+    let old_history = pw_store::siblings::binding_history(&dir, &ws.acf_identity(&from));
+    let out = m1_call(
+        &dir,
+        &ws,
+        "acf:move",
+        json!({ "file": "arch/doc.acf", "to": "maps/plugins.acf", "note": "only the plugin system" }),
+    )
+    .unwrap();
+    assert!(to.is_file() && !from.exists(), "{out}");
+    for (a, b) in pw_store::siblings::beside(&from)
+        .into_iter()
+        .zip(pw_store::siblings::beside(&to))
+    {
+        assert!(!a.exists(), "{} left behind", a.display());
+        if a.ends_with("doc.changes.old.jsonl") {
+            continue;
+        }
+        assert!(b.exists(), "{} not carried", b.display());
+    }
+    // The history is rekeyed to the new identity; the old one is gone.
+    let new_id = ws.acf_identity(&to);
+    let history = pw_store::siblings::binding_history(&dir, &new_id);
+    let h: Value = serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+    assert_eq!(
+        (h["acf"].as_str(), h["generation"].as_u64()),
+        (Some(new_id.as_str()), Some(2))
+    );
+    assert!(!old_history.exists());
+    // The log, now beside the new path, records the edit, the intent and the move.
+    let (log, _, _) = pw_store::changes::read(&to, 100);
+    let moves: Vec<bool> = log
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter_map(|c| match c {
+            pw_store::changes::Change::Moved { done, .. } => Some(*done),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [false, true]);
+    assert_eq!(
+        log.last().unwrap().note.as_deref(),
+        Some("only the plugin system")
+    );
+    assert!(!dir.join("arch/.doc.acf.patchwork-move").exists());
+    // Nothing may be moved onto something that exists.
+    std::fs::write(dir.join("arch/doc.acf"), S0_DOC).unwrap();
+    let e = m1_call(
+        &dir,
+        &ws,
+        "acf:move",
+        json!({ "file": "arch/doc.acf", "to": "maps/plugins.acf" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_interrupted_move_is_finished_by_the_next_edit() {
+    let (dir, ws) = m1_fixture("interrupted");
+    let (from, to) = (dir.join("arch/doc.acf"), dir.join("arch/renamed.acf"));
+    // As if a move stopped after its plans and the baseline: the ACF has not moved yet.
+    let plan = json!({ "from": from, "to": to }).to_string();
+    std::fs::write(dir.join("arch/.doc.acf.patchwork-move"), &plan).unwrap();
+    std::fs::write(dir.join("arch/.renamed.acf.patchwork-move"), &plan).unwrap();
+    std::fs::rename(
+        pw_store::siblings::baseline(&from),
+        pw_store::siblings::baseline(&to),
+    )
+    .unwrap();
+    // A read says so instead of reading a half-moved file.
+    let e = m1_call(
+        &dir,
+        &ws,
+        "acf:get",
+        json!({ "file": "arch/doc.acf", "key": "a" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("move of this file is unfinished"), "{e}");
+    // An edit at the new path finishes the move first, then applies.
+    m1_call(&dir, &ws, "acf:set", json!({ "file": "arch/renamed.acf", "blocks": r#"{"id":"d","type":"core.abstract","name":"After"}"# }))
+        .unwrap();
+    assert!(to.is_file() && !from.exists());
+    assert!(!dir.join("arch/.doc.acf.patchwork-move").exists());
+    assert!(!dir.join("arch/.renamed.acf.patchwork-move").exists());
+    let history = pw_store::siblings::binding_history(&dir, &ws.acf_identity(&to));
+    assert!(history.exists());
+    let (log, _, _) = pw_store::changes::read(&to, 100);
+    assert!(log
+        .iter()
+        .any(|e| e.note.as_deref() == Some("finished an interrupted move")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copied_acf_starts_its_own_history_from_the_original() {
+    let (dir, ws) = m1_fixture("copy");
+    let (from, to) = (dir.join("arch/doc.acf"), dir.join("arch/doc-plugins.acf"));
+    m1_call(&dir, &ws, "acf:set", json!({ "file": "arch/doc.acf", "blocks": r#"{"id":"d","type":"core.abstract","name":"D2"}"# }))
+        .unwrap();
+    m1_call(
+        &dir,
+        &ws,
+        "acf:copy",
+        json!({ "file": "arch/doc.acf", "to": "arch/doc-plugins.acf" }),
+    )
+    .unwrap();
+    // The original keeps everything; the copy has its own of each.
+    assert_eq!(std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
+    assert!(
+        pw_store::siblings::baseline(&to).exists() && pw_store::siblings::baseline(&from).exists()
+    );
+    let (orig, _, _) = pw_store::changes::read(&from, 100);
+    let (copy, _, _) = pw_store::changes::read(&to, 100);
+    assert_eq!(orig.len(), 1);
+    assert_eq!(
+        copy.len(),
+        1,
+        "the copy's log starts with where it came from"
+    );
+    assert!(matches!(
+        &copy[0].changes[..],
+        [pw_store::changes::Change::Copied { from }] if from.ends_with("arch/doc.acf")
+    ));
+    let id = ws.acf_identity(&to);
+    let h: Value = serde_json::from_str(
+        &std::fs::read_to_string(pw_store::siblings::binding_history(&dir, &id)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h["acf"].as_str(), Some(id.as_str()));
+    assert!(pw_store::siblings::binding_history(&dir, &ws.acf_identity(&from)).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

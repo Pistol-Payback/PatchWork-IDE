@@ -123,6 +123,25 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   folders and the load order apply on restart. Agents and the CLI use `patchwork:preferences`
   and `patchwork:script_categories` ([cli](cli.md)). Saved PatchScript copies live in
   `scripts/` ([patchscript](patchscript.md#storage-and-forms)).
+- **What is kept about an ACF** (`pw_store::siblings`, the one place for these path rules):
+  beside it and versioned with it, its **change log** `<name>.changes.jsonl` (L1; rotated to
+  `<name>.changes.old.jsonl` past 4 MiB; `merge=union`) and its **Endpoint baseline**
+  `<name>.endpoint-baseline.json` (C0); under its home root's `.patchwork/` (local), its
+  **binding history** (H3), keyed by its identity. The change log has one JSON object per line:
+  `v`, `at` (ms), `actor` (`user`, `script` with its action, `call` with the function, `outside`
+  for a change seen on disk), `revision` (before, after), `fingerprint` after, `changes` (by key:
+  `added`, `removed`, `renamed`, `retyped`, `field`, `links`, `roots`, `moved`, `copied`; at most
+  200, `truncated` counts the rest), `unknown` (a change seen with no previous state), `note`.
+  Every edit the session table saves is logged; a save that could not be logged says so to its
+  caller (`changeLog` on an `acf:*` answer).
+- **Moving and copying an ACF** (M1): `acf:move` carries the file and all three (the history
+  rekeyed to the new identity) and `acf:copy` gives the copy its own identity, a change log that
+  starts with `copied`, the original's baseline and a rekeyed copy of its history. Both refuse a
+  target where any of the four exists, and a read-only root; a move refuses a file with unsaved
+  edits in the process. A move writes a plan beside both ends (`.<name>.patchwork-move`), logs
+  `moved` as intent, carries the siblings, then the file, logs `moved` as done and removes the
+  plans; an interrupted move is rolled forward by the next `acf:*` edit of either path (a read
+  says it is unfinished) or by moving again.
 - **One Work Space ACF** (ADR 0018 amendment 2; PatchWork's is `architecture/workspace.acf`):
   with `acf`, one authored ACF holds the architecture of **every primary root**; roots list no
   `architecture` and there is no `stitches` file (either is reported as `workspace.definition`).

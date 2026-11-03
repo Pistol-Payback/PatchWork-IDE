@@ -85,6 +85,15 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         removed: Vec<String>,
     },
+    /// The ACF moved (M1), by identity: an entry as intent before anything moves
+    /// (`done: false`) and one as done after (`done: true`).
+    Moved {
+        from: String,
+        to: String,
+        done: bool,
+    },
+    /// The ACF was copied from another (M1); a copy's log starts here.
+    Copied { from: String },
 }
 
 /// One line of the log.
@@ -116,21 +125,13 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-/// `a.acf` → `a.changes.jsonl` beside it.
+/// `a.acf` → `a.changes.jsonl` beside it ([`crate::siblings::change_log`]).
 pub fn log_path(acf: &Path) -> PathBuf {
-    let stem = acf
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    acf.with_file_name(format!("{stem}.changes.jsonl"))
+    crate::siblings::change_log(acf)
 }
 
 fn old_path(acf: &Path) -> PathBuf {
-    let stem = acf
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    acf.with_file_name(format!("{stem}.changes.old.jsonl"))
+    crate::siblings::rotated_change_log(acf)
 }
 
 /// A fingerprint as the log writes it.

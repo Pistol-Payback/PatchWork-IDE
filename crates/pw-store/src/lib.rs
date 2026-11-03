@@ -21,4 +21,5 @@ pub mod mount;
 pub mod prefs;
 pub mod script_categories;
 pub mod search;
+pub mod siblings;
 pub mod workspace;

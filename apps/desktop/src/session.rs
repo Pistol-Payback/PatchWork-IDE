@@ -198,7 +198,14 @@ pub fn map_code(
     let claims = pw_store::search::claims_digest(acf);
     let previous = identity
         .as_deref()
-        .map(|id| pw_index::load_bindings(&root, id, &pack, &claims))
+        .map(|id| {
+            pw_index::load_bindings(
+                &pw_store::siblings::binding_history(&root, id),
+                id,
+                &pack,
+                &claims,
+            )
+        })
         .unwrap_or_default();
     for n in &previous.notes {
         eprintln!("[bindings] {n}");
@@ -207,7 +214,7 @@ pub fn map_code(
     if let (Some(id), Some(_)) = (&identity, facts) {
         let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
         if let Err(e) = pw_index::save_bindings(
-            &root,
+            &pw_store::siblings::binding_history(&root, id),
             id,
             &pack,
             &claims,

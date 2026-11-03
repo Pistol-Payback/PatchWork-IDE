@@ -107,7 +107,8 @@ fn code_facts(
     let identity = ws.acf_identity(acf_path);
     let pack = facts.as_ref().map(|f| f.pack.clone()).unwrap_or_default();
     let claims = pw_store::search::claims_digest(acf);
-    let previous = pw_index::load_bindings(&root, &identity, &pack, &claims);
+    let history = pw_store::siblings::binding_history(&root, &identity);
+    let previous = pw_index::load_bindings(&history, &identity, &pack, &claims);
     let m = pw_isolate::code::membership(
         acf,
         reg,
@@ -123,7 +124,7 @@ fn code_facts(
     if save && facts.is_ok() {
         let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
         if let Err(e) = pw_index::save_bindings(
-            &root,
+            &history,
             &identity,
             &pack,
             &claims,
@@ -134,8 +135,8 @@ fn code_facts(
             notes.push(e);
         }
     }
-    let history = json!({ "identity": identity, "file": previous.file, "notes": notes });
-    Ok((m, facts.ok(), root, history))
+    let report = json!({ "identity": identity, "file": previous.file, "notes": notes });
+    Ok((m, facts.ok(), root, report))
 }
 
 /// What `patchwork impact` is about: a qualified path, `file:line`, or the lines changed

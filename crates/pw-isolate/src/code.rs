@@ -1874,11 +1874,7 @@ pub struct EndpointBaseline {
 
 /// The baseline file beside `acf_path`.
 pub fn baseline_path(acf_path: &Path) -> std::path::PathBuf {
-    let stem = acf_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    acf_path.with_file_name(format!("{stem}.endpoint-baseline.json"))
+    pw_store::siblings::baseline(acf_path)
 }
 
 /// Whether a reference must go through an Endpoint (`stitch.endpoint-missing`): a call; a

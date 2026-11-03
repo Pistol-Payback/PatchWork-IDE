@@ -151,40 +151,6 @@ pub struct Binding {
     pub claim: String,
 }
 
-/// The shared history every ACF over a root used before histories were per ACF (H3). Never
-/// read as an ACF's history (its entries' owner cannot be established) and never written; its
-/// presence is reported.
-pub fn legacy_bindings_path(root: &Path) -> PathBuf {
-    root.join(".patchwork/index/bindings.json")
-}
-
-/// One ACF's binding history (H3): under the root its home code is in, at
-/// `.patchwork/index/bindings/<sanitized identity>-<hash>.json`. `acf` is the ACF's identity
-/// (`Workspace::acf_identity`: `<root id>:<path>`), so two ACFs over one repository never share
-/// or erase each other's history; moving an ACF starts a new one (`acf:move` carries it).
-pub fn bindings_path(root: &Path, acf: &str) -> PathBuf {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in acf.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    let mut name: String = acf
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    name.truncate(80);
-    root.join(format!(
-        ".patchwork/index/bindings/{name}-{:08x}.json",
-        h as u32
-    ))
-}
-
 /// A binding history as stored: whose it is, what it was observed with, and the bindings.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,13 +182,14 @@ pub struct HistoryRead {
     pub notes: Vec<String>,
 }
 
-/// `acf`'s bindings from its last snapshot. `pack` and `claims` (a digest of the ACF's claims)
+/// `acf`'s bindings from its last snapshot, kept in `file` (one file per ACF, named by
+/// `pw_store::siblings::binding_history`; H3). `pack` and `claims` (a digest of the ACF's claims)
 /// are what the caller observes with now: history from another pack is reported and not used
 /// (its paths and fingerprints are another tier's); claims changed since are reported, and each
 /// binding is still used for its own claim while that claim is unchanged (`Binding::claim`). With
-/// no history of its own, there is none: the shared history from before is not guessed into it.
-pub fn load_bindings(root: &Path, acf: &str, pack: &str, claims: &str) -> HistoryRead {
-    let file = bindings_path(root, acf);
+/// no history of its own, there is none.
+pub fn load_bindings(file: &Path, acf: &str, pack: &str, claims: &str) -> HistoryRead {
+    let file = file.to_path_buf();
     let mut notes = Vec::new();
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => Some(t),
@@ -241,12 +208,6 @@ pub fn load_bindings(root: &Path, acf: &str, pack: &str, claims: &str) -> Histor
         }
     };
     let Some(text) = text else {
-        if legacy_bindings_path(root).exists() {
-            notes.push(format!(
-                "no history of its own yet; the shared {} from before per-ACF histories is not used (which ACF its entries belong to cannot be established)",
-                legacy_bindings_path(root).display()
-            ));
-        }
         return HistoryRead {
             bindings: Default::default(),
             file,
@@ -322,7 +283,7 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// newer one; then it is written to a sibling temporary file renamed into place. A history holding another
 /// ACF's identity is never overwritten; an unreadable one is set aside as `.corrupt` first.
 pub fn save_bindings(
-    root: &Path,
+    file: &Path,
     acf: &str,
     pack: &str,
     claims: &str,
@@ -333,7 +294,7 @@ pub fn save_bindings(
     let _in_process = SAVING
         .lock()
         .map_err(|_| "a binding save panicked earlier")?;
-    let path = bindings_path(root, acf);
+    let path = file.to_path_buf();
     let dir = path.parent().ok_or("no folder for bindings")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = path.with_extension("lock");
@@ -367,7 +328,7 @@ pub fn save_bindings(
         }
     }
     let result = (|| {
-        let before = load_bindings(root, acf, pack, claims);
+        let before = load_bindings(&path, acf, pack, claims);
         if before
             .notes
             .iter()
@@ -1041,6 +1002,22 @@ mod tests {
 
     const PACK: &str = "rust 0.1.0 (syntax)";
 
+    /// The history file the tests use for `acf` under `root` (the real rule is
+    /// `pw_store::siblings::binding_history`).
+    fn bindings_path(root: &Path, acf: &str) -> PathBuf {
+        let name: String = acf
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        root.join(format!(".patchwork/index/bindings/{name}.json"))
+    }
+
     /// Read, then save from what was read (one analysis).
     fn save(
         root: &Path,
@@ -1049,9 +1026,10 @@ mod tests {
         current: &std::collections::BTreeMap<String, Binding>,
         lost: &[&str],
     ) -> Result<(), String> {
-        let read = load_bindings(root, acf, PACK, claims);
+        let file = bindings_path(root, acf);
+        let read = load_bindings(&file, acf, PACK, claims);
         let lost: Vec<String> = lost.iter().map(|l| (*l).to_owned()).collect();
-        save_bindings(root, acf, PACK, claims, read.generation, current, &lost)
+        save_bindings(&file, acf, PACK, claims, read.generation, current, &lost)
     }
 
     #[test]
@@ -1059,31 +1037,23 @@ mod tests {
         // Astra's sequence: check A, check B, rename what A describes, check A again.
         let root = scratch("bindings");
         let (a, b) = ("me:architecture/a.acf", "me:docs/architecture.acf");
-        // The shared history from before is never guessed into an ACF's own; it is reported.
-        std::fs::create_dir_all(root.join(".patchwork/index")).unwrap();
-        std::fs::write(
-            legacy_bindings_path(&root),
-            serde_json::to_string(&bmap(&[("symbol:old", "x::old")])).unwrap(),
-        )
-        .unwrap();
-        let first = load_bindings(&root, a, PACK, "c1");
-        assert!(first.bindings.is_empty());
-        assert!(first.notes[0].contains("is not used"), "{:?}", first.notes);
+        let first = load_bindings(&bindings_path(&root, a), a, PACK, "c1");
+        assert!(first.bindings.is_empty() && first.notes.is_empty());
         save(&root, a, "c1", &bmap(&[("symbol:ep.a", "x::write")]), &[]).unwrap();
         // The same block id in another ACF is that ACF's own.
         save(&root, b, "c2", &bmap(&[("symbol:ep.a", "y::other")]), &[]).unwrap();
-        let read_a = load_bindings(&root, a, PACK, "c1");
+        let read_a = load_bindings(&bindings_path(&root, a), a, PACK, "c1");
         assert_eq!(read_a.bindings["symbol:ep.a"].path, "x::write");
         assert!(read_a.notes.is_empty(), "{:?}", read_a.notes);
         assert_eq!(
-            load_bindings(&root, b, PACK, "c2").bindings["symbol:ep.a"].path,
+            load_bindings(&bindings_path(&root, b), b, PACK, "c2").bindings["symbol:ep.a"].path,
             "y::other"
         );
         // A's item is renamed: the lost name keeps its last binding through B's saves.
         save(&root, a, "c1", &bmap(&[]), &["symbol:ep.a"]).unwrap();
         save(&root, b, "c2", &bmap(&[("symbol:ep.b", "y::b")]), &[]).unwrap();
         assert_eq!(
-            load_bindings(&root, a, PACK, "c1").bindings["symbol:ep.a"].path,
+            load_bindings(&bindings_path(&root, a), a, PACK, "c1").bindings["symbol:ep.a"].path,
             "x::write"
         );
         // Two paths with one file name are two identities, and the file says whose it is.
@@ -1091,11 +1061,7 @@ mod tests {
             bindings_path(&root, a),
             bindings_path(&root, "me:other/a.acf")
         );
-        assert!(bindings_path(&root, a)
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("me_architecture_a.acf-"));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1105,11 +1071,11 @@ mod tests {
         let a = "me:a.acf";
         save(&root, a, "c1", &bmap(&[("symbol:e", "x::e")]), &[]).unwrap();
         // Claims edited since: still used per claim, and said.
-        let r = load_bindings(&root, a, PACK, "c2");
+        let r = load_bindings(&bindings_path(&root, a), a, PACK, "c2");
         assert!(r.bindings.contains_key("symbol:e"));
         assert!(r.notes[0].contains("claims changed"), "{:?}", r.notes);
         // Another pack observed it: not used, and said.
-        let r = load_bindings(&root, a, "rust 0.2.0 (semantic)", "c1");
+        let r = load_bindings(&bindings_path(&root, a), a, "rust 0.2.0 (semantic)", "c1");
         assert!(
             r.bindings.is_empty() && r.notes[0].contains("another tier"),
             "{:?}",
@@ -1121,7 +1087,7 @@ mod tests {
             .unwrap()
             .replace("me:a.acf", "me:b.acf");
         std::fs::write(&file, &other).unwrap();
-        let r = load_bindings(&root, a, PACK, "c1");
+        let r = load_bindings(&bindings_path(&root, a), a, PACK, "c1");
         assert!(
             r.notes[0].contains("holds the history of `me:b.acf`"),
             "{:?}",
@@ -1131,11 +1097,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         // A corrupt file is reported, set aside on the next save and replaced.
         std::fs::write(&file, "{ broken").unwrap();
-        let r = load_bindings(&root, a, PACK, "c1");
+        let r = load_bindings(&bindings_path(&root, a), a, PACK, "c1");
         assert!(r.notes[0].contains("does not parse"), "{:?}", r.notes);
         save(&root, a, "c1", &bmap(&[("symbol:e", "x::e")]), &[]).unwrap();
         assert!(file.with_extension("json.corrupt").exists());
-        assert!(load_bindings(&root, a, PACK, "c1").notes.is_empty());
+        assert!(load_bindings(&bindings_path(&root, a), a, PACK, "c1")
+            .notes
+            .is_empty());
         // A lock left by another process is never stolen: the save fails and says why.
         let lock = file.with_extension("lock");
         std::fs::write(&lock, "999999").unwrap();
@@ -1155,14 +1123,22 @@ mod tests {
         save(&root, acf, "c", &bmap(&[("symbol:e", "x::v1")]), &[]).unwrap();
         // Eight analyses read the same generation, then race to publish: one wins, the others
         // are refused as stale and say so; the winner's observations stand.
-        let read = load_bindings(&root, acf, PACK, "c").generation;
+        let read = load_bindings(&bindings_path(&root, acf), acf, PACK, "c").generation;
         let results: Vec<Result<(), String>> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..8)
                 .map(|i| {
                     let root = &root;
                     s.spawn(move || {
                         let current = bmap(&[("symbol:e", &format!("x::v{}", i + 2))]);
-                        save_bindings(root, acf, PACK, "c", read, &current, &[])
+                        save_bindings(
+                            &bindings_path(root, acf),
+                            acf,
+                            PACK,
+                            "c",
+                            read,
+                            &current,
+                            &[],
+                        )
                     })
                 })
                 .collect();
@@ -1177,7 +1153,7 @@ mod tests {
             .iter()
             .filter_map(|r| r.as_ref().err())
             .all(|e| e.contains("a newer analysis saved")));
-        let after = load_bindings(&root, acf, PACK, "c");
+        let after = load_bindings(&bindings_path(&root, acf), acf, PACK, "c");
         assert_eq!(after.generation, read + 1);
         assert_ne!(after.bindings["symbol:e"].path, "x::v1");
         assert!(!bindings_path(&root, acf).with_extension("lock").exists());

@@ -32,6 +32,8 @@ pub const RESERVED: &[&str] = &[
     "acf:set",
     "acf:remove",
     "acf:convert",
+    "acf:move",
+    "acf:copy",
 ];
 
 /// Most blocks a walk visits, a find returns or a subtree pull carries.
@@ -48,6 +50,12 @@ pub fn sessions() -> &'static Sessions {
 /// The document at `path` as a read sees it: a running script's candidate (S0), else the open
 /// session's revision, else the file.
 pub fn current(path: &Path) -> Result<View, String> {
+    if plan_path(path).exists() {
+        return Err(format!(
+            "{}: a move of this file is unfinished; any acf:* edit, or acf:move again, finishes it",
+            path.display()
+        ));
+    }
     let v = sessions().read(path)?;
     match crate::candidate::of(path) {
         Some(acf) => Ok(View::of(path, v.encoding, acf, v.bytes)),
@@ -127,6 +135,7 @@ pub fn edit(
     e: Edit,
 ) -> Result<Value, String> {
     let path = ctx.path(file);
+    finish_move(ctx, &path)?;
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
     let ws = ctx.workspace;
@@ -514,7 +523,307 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             })
         }),
     )?;
+    r.function(
+        decl(
+            "acf:move",
+            "Move an ACF with everything kept about it: its change log, Endpoint baseline and binding history (rekeyed to the new path). Refused when anything is at the target; an interrupted move is finished by the next acf:* call on either path.",
+            vec![
+                file_param(),
+                Param::required("to", ParamType::Path, "Its new path (ends in .acf)."),
+                Param::optional("note", ParamType::Text, "Why: recorded in the change log."),
+            ],
+            "{ file, from, moved }",
+            Effects::Write,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let from = ctx.path(text(a, "file").unwrap_or_default());
+            let to = ctx.path(text(a, "to").unwrap_or_default());
+            move_acf(ctx, &from, &to, Actor::Call("acf:move".into()), text(a, "note"))
+        }),
+    )?;
+    r.function(
+        decl(
+            "acf:copy",
+            "Copy an ACF as a new one with its own identity: its own change log (starting from where it came from), a copy of the Endpoint baseline and of the binding history (rekeyed). Refused when anything is at the target.",
+            vec![
+                file_param(),
+                Param::required("to", ParamType::Path, "The copy's path (ends in .acf)."),
+                Param::optional("note", ParamType::Text, "Why: recorded in the copy's change log."),
+            ],
+            "{ file, from, copied }",
+            Effects::Write,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let from = ctx.path(text(a, "file").unwrap_or_default());
+            let to = ctx.path(text(a, "to").unwrap_or_default());
+            copy_acf(ctx, &from, &to, Actor::Call("acf:copy".into()), text(a, "note"))
+        }),
+    )?;
     Ok(())
+}
+
+/// A move in progress (M1), written beside both ends before anything moves and removed after:
+/// whoever next touches either path finishes it (a move is only ever rolled forward, since the
+/// plan names every file it moves).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct MovePlan {
+    from: std::path::PathBuf,
+    to: std::path::PathBuf,
+}
+
+fn plan_path(acf: &Path) -> std::path::PathBuf {
+    let name = acf
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    acf.with_file_name(format!(".{name}.patchwork-move"))
+}
+
+/// Refused for a file in a read-only reference root (as a save is).
+fn writable(ctx: &Context, path: &Path) -> Result<(), String> {
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let owner = ctx.workspace.owner_of(&abs).or_else(|| {
+        abs.parent()
+            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| ctx.workspace.owner_of(&p))
+    });
+    match owner {
+        Some(r) if r.read_only || r.role == pw_store::workspace::Role::Reference => Err(format!(
+            "{} is in the read-only reference root `{}`",
+            path.display(),
+            r.id
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Where `acf`'s binding history is: under its home root, by its identity.
+fn history_of(ctx: &Context, acf: &Path) -> Option<(std::path::PathBuf, String)> {
+    let ws = ctx.workspace;
+    let root = ws.code_root(acf)?.path.clone();
+    let id = ws.acf_identity(acf);
+    Some((pw_store::siblings::binding_history(&root, &id), id))
+}
+
+fn log_entry(acf: &Path, actor: &Actor, note: Option<&str>, change: pw_store::changes::Change) {
+    let fingerprint = std::fs::read(acf)
+        .map(|b| pw_store::changes::fingerprint_text(pw_store::files::fingerprint(&b)))
+        .unwrap_or_default();
+    let entry = pw_store::changes::Entry {
+        v: pw_store::changes::LOG_VERSION,
+        at: pw_store::changes::now_ms(),
+        actor: actor.clone(),
+        revision: (0, 0),
+        fingerprint,
+        changes: vec![change],
+        truncated: 0,
+        unknown: false,
+        note: note.map(str::to_owned),
+    };
+    if let Err(e) = pw_store::changes::append(acf, &entry) {
+        eprintln!("[changes] {e}");
+    }
+}
+
+/// Carry each of `plan`'s files that has not moved yet, then the ACF, then log the move as done
+/// and remove the plan. Every step is skipped when already done, so a move interrupted anywhere
+/// finishes the same way. Returns what moved.
+fn carry(
+    ctx: &Context,
+    plan: &MovePlan,
+    actor: &Actor,
+    note: Option<&str>,
+) -> Result<Value, String> {
+    let (from, to) = (&plan.from, &plan.to);
+    let mut moved = Vec::new();
+    for (a, b) in pw_store::siblings::beside(from)
+        .into_iter()
+        .zip(pw_store::siblings::beside(to))
+    {
+        if a.exists() && !b.exists() {
+            std::fs::rename(&a, &b).map_err(|e| format!("{}: {e}", a.display()))?;
+            moved.push(json!(b));
+        }
+    }
+    // The history is keyed by the identity, which the move changes: its header is rewritten.
+    if let (Some((ha, _)), Some((hb, idb))) = (history_of(ctx, from), history_of_target(ctx, to)) {
+        if pw_store::siblings::carry_history(&ha, &hb, &idb, false)? {
+            moved.push(json!(hb));
+        }
+    }
+    if from.exists() && !to.exists() {
+        std::fs::rename(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
+    }
+    moved.insert(0, json!(to));
+    let ws = ctx.workspace;
+    log_entry(
+        to,
+        actor,
+        note,
+        pw_store::changes::Change::Moved {
+            from: ws.acf_identity(from),
+            to: ws.acf_identity(to),
+            done: true,
+        },
+    );
+    let _ = std::fs::remove_file(plan_path(from));
+    let _ = std::fs::remove_file(plan_path(to));
+    Ok(json!({ "file": to, "from": from, "moved": moved }))
+}
+
+/// The history location for a path that may not exist yet: its parent decides its root.
+fn history_of_target(ctx: &Context, to: &Path) -> Option<(std::path::PathBuf, String)> {
+    let ws = ctx.workspace;
+    let parent = to.parent()?.canonicalize().ok()?;
+    let at = parent.join(to.file_name()?);
+    let root = ws.code_root(&at)?.path.clone();
+    let id = ws.acf_identity(&at);
+    Some((pw_store::siblings::binding_history(&root, &id), id))
+}
+
+/// Finish a move left unfinished beside `path` (either end), if any (M1).
+pub fn finish_move(ctx: &Context, path: &Path) -> Result<Option<Value>, String> {
+    let Ok(text) = std::fs::read_to_string(plan_path(path)) else {
+        return Ok(None);
+    };
+    let plan: MovePlan =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", plan_path(path).display()))?;
+    carry(
+        ctx,
+        &plan,
+        &Actor::Outside,
+        Some("finished an interrupted move"),
+    )
+    .map(Some)
+}
+
+/// Move an ACF with everything kept about it (M1): its change log (and rotated part), its
+/// Endpoint baseline and its binding history (rekeyed to the new identity). Refused when the
+/// target or any of its siblings exists, when the file has unsaved edits in this process, or in
+/// a read-only root. A plan is written beside both ends first and the move logged as intent; an
+/// interrupted move is finished by the next `acf:*` call on either path, or by moving again.
+pub fn move_acf(
+    ctx: &Context,
+    from: &Path,
+    to: &Path,
+    actor: Actor,
+    note: Option<&str>,
+) -> Result<Value, String> {
+    if let Some(done) = finish_move(ctx, from)? {
+        if to.exists() && done["file"] == json!(to) {
+            return Ok(done);
+        }
+    }
+    finish_move(ctx, to)?;
+    if !from.is_file() {
+        return Err(format!("{}: no such ACF", from.display()));
+    }
+    if to.extension().and_then(|e| e.to_str()) != Some("acf") {
+        return Err(format!("{}: an ACF's name ends in .acf", to.display()));
+    }
+    if let Some(taken) = std::iter::once(to.to_path_buf())
+        .chain(pw_store::siblings::beside(to))
+        .chain(history_of_target(ctx, to).map(|(h, _)| h))
+        .find(|p| p.exists())
+    {
+        return Err(format!("{} already exists; nothing moved", taken.display()));
+    }
+    writable(ctx, from)?;
+    writable(ctx, to)?;
+    if sessions().dirty(from) {
+        return Err(format!(
+            "{} has unsaved edits in this process; save or discard them first",
+            from.display()
+        ));
+    }
+    sessions().close(from);
+    let plan = MovePlan {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+    };
+    let text = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+    for at in [plan_path(from), plan_path(to)] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&at)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+            .map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    let ws = ctx.workspace;
+    log_entry(
+        from,
+        &actor,
+        note,
+        pw_store::changes::Change::Moved {
+            from: ws.acf_identity(from),
+            to: format!("{}", to.display()),
+            done: false,
+        },
+    );
+    carry(ctx, &plan, &actor, note)
+}
+
+/// Copy an ACF (M1): a new file with its own identity, so its histories are its own from here.
+/// It gets the original's Endpoint baseline and a copy of its binding history (rekeyed, so
+/// rename help carries over), and a change log of its own that starts with where it came from.
+/// Refused when the target or any of its siblings exists.
+pub fn copy_acf(
+    ctx: &Context,
+    from: &Path,
+    to: &Path,
+    actor: Actor,
+    note: Option<&str>,
+) -> Result<Value, String> {
+    finish_move(ctx, from)?;
+    if !from.is_file() {
+        return Err(format!("{}: no such ACF", from.display()));
+    }
+    if to.extension().and_then(|e| e.to_str()) != Some("acf") {
+        return Err(format!("{}: an ACF's name ends in .acf", to.display()));
+    }
+    if let Some(taken) = std::iter::once(to.to_path_buf())
+        .chain(pw_store::siblings::beside(to))
+        .chain(history_of_target(ctx, to).map(|(h, _)| h))
+        .find(|p| p.exists())
+    {
+        return Err(format!(
+            "{} already exists; nothing copied",
+            taken.display()
+        ));
+    }
+    writable(ctx, to)?;
+    let bytes = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let tmp = to.with_extension("acf.patchwork-copy");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, to).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", to.display())
+    })?;
+    let mut copied = vec![json!(to)];
+    let (ba, bb) = (
+        pw_store::siblings::baseline(from),
+        pw_store::siblings::baseline(to),
+    );
+    if ba.exists() {
+        std::fs::copy(&ba, &bb).map_err(|e| format!("{}: {e}", bb.display()))?;
+        copied.push(json!(bb));
+    }
+    if let (Some((ha, _)), Some((hb, idb))) = (history_of(ctx, from), history_of_target(ctx, to)) {
+        if pw_store::siblings::carry_history(&ha, &hb, &idb, true)? {
+            copied.push(json!(hb));
+        }
+    }
+    log_entry(
+        to,
+        &actor,
+        note,
+        pw_store::changes::Change::Copied {
+            from: ctx.workspace.acf_identity(from),
+        },
+    );
+    copied.push(json!(pw_store::siblings::change_log(to)));
+    Ok(json!({ "file": to, "from": from, "copied": copied }))
 }
 
 /// The bytes of `path` in the other encoding (or `to`), written to `out`; never in place.

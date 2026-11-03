@@ -98,7 +98,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Astra's and Fable's reviews, crates in two roots left unbound and any ACF mapping the roots its
   claims name. ✅ H1: one session owner; the `acf:*` foundation functions are the IDE's (no
   native plugin needed), the CLI forwards to them, and scripts read and admit through the same
-  session, completing S0. Next: H2 (the Work Space view as a script; view types a data pack), H3 (many
+  session, completing S0. ✅ L1: a change log beside each ACF. ✅ H3, first part: each ACF keeps
+  its own binding history. ✅ P1: saves without races. ✅ M1: `acf:move` / `acf:copy` carrying an
+  ACF's change log, baseline and history. Next: the declared scope (H3), then A1, I1, D1; H2 (the Work Space view as a script; view types a data pack), H3 (many
   contextual ACFs), H4 (packs behind one interface), H5 (capabilities per input).
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay

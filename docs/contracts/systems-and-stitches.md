@@ -182,8 +182,7 @@ repositories.
   history's header records the ACF's identity, the pack that observed it and a digest of the
   claims; each binding records the claim it was observed for, and a lost name uses its history
   only while that claim is unchanged. History from another pack is not used; a file holding
-  another identity is never read or overwritten; an unreadable one is set aside as `.corrupt`;
-  the shared `bindings.json` from before is not guessed into any ACF's history. Saves are
+  another identity is never read or overwritten; an unreadable one is set aside as `.corrupt`. Saves are
   fail-closed (an in-process mutex, a lock file never stolen) and generation-checked: an analysis
   publishes only over the generation it read, so an older one never overwrites a newer one's
   observations. What reading or saving said is reported (`check`: `code.bindingHistory`, with

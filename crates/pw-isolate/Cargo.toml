@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 pw-core.workspace = true
 pw-index.workspace = true
+pw-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

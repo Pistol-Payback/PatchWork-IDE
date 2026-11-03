@@ -935,6 +935,13 @@ impl Sessions {
         open.get(&Self::key(path)).map(|m| m.revision)
     }
 
+    /// Whether `path`'s open session holds edits not yet saved.
+    pub fn dirty(&self, path: &Path) -> bool {
+        self.open
+            .lock()
+            .is_ok_and(|o| o.get(&Self::key(path)).is_some_and(|m| m.dirty()))
+    }
+
     /// Close `path`'s session (its unsaved edits are dropped).
     pub fn close(&self, path: &Path) {
         if let Ok(mut open) = self.open.lock() {

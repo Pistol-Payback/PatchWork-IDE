@@ -52,6 +52,10 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
    UTF-8 + LF; Windows and Linux are both first-class; `cargo` with `--locked` in CI.
 9. Nif Kit (`J:\NifKit\NifKit`) is the base (ADR 0002): port its Work Spaces, block graph,
    Nif Script, plugins, UI and shared text editor with their tests, minus NIF specifics.
+10. **Greenfield until production (owner, 2026-11-02).** No legacy support: no backward
+    compatibility, migration paths, retired-form readers or deprecation periods. Change a format,
+    file layout or API directly and update every caller, fixture and data file in the same change.
+    Robustness is not legacy support: crash recovery, concurrency guards and honest reporting stay.
 
 ## Gate
 

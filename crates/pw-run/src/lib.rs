@@ -311,7 +311,8 @@ impl Context {
         let identity = ws.acf_identity(&opts.acf_path);
         let pack = facts.as_ref().map(|f| f.pack.clone()).unwrap_or_default();
         let claims = pw_store::search::claims_digest(&acf);
-        let previous = pw_index::load_bindings(&opts.root, &identity, &pack, &claims);
+        let history = pw_store::siblings::binding_history(&opts.root, &identity);
+        let previous = pw_index::load_bindings(&history, &identity, &pack, &claims);
         for n in &previous.notes {
             eprintln!("[run] bindings: {n}");
         }
@@ -328,7 +329,7 @@ impl Context {
         if facts.is_some() {
             let lost: Vec<String> = membership.lost.iter().map(|l| l.key.clone()).collect();
             if let Err(e) = pw_index::save_bindings(
-                &opts.root,
+                &history,
                 &identity,
                 &pack,
                 &claims,
@@ -875,9 +876,10 @@ mod tests_lib {
         };
         let ws = pw_store::workspace::Workspace::discover(&root);
         let identity = ws.acf_identity(&opts.acf_path);
-        assert!(!pw_index::bindings_path(&root, &identity).exists());
+        let history = pw_store::siblings::binding_history(&root, &identity);
+        assert!(!history.exists());
         Context::load(&opts, &ws).unwrap();
-        let saved = pw_index::load_bindings(&root, &identity, "", "").bindings;
+        let saved = pw_index::load_bindings(&history, &identity, "", "").bindings;
         assert!(
             saved.contains_key("symbol:ep.b.write"),
             "the Endpoint's binding is remembered: {saved:#?}"

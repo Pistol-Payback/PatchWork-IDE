@@ -22,6 +22,9 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
 - Changing a rule in `docs/contracts/` means updating its Rust mirror and Lean model in the
   same change, or recording the gap in `docs/roadmap.md`.
 - New invariants get a Lean statement first when feasible (`skills: lean-proofs`).
+- Greenfield until production (AGENTS rule 10): change formats, file layouts and APIs directly,
+  with every caller and data file in the same change; add no compatibility shims, migrations or
+  readers for retired forms. Existing ones may be removed when touched.
 
 ## Before finishing
 
