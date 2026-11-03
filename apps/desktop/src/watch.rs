@@ -58,12 +58,17 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
     let mut settle = Settle::default();
     while !crate::render::STOP.load(Ordering::Relaxed) {
         std::thread::sleep(POLL);
-        let (ws, path) = {
+        let (ws, path, doc, reg) = {
             let s = session.lock().unwrap();
-            (s.ws.clone(), s.doc.as_ref().map(|d| d.path.clone()))
+            (
+                s.ws.clone(),
+                s.doc.as_ref().map(|d| d.path.clone()),
+                s.doc.as_ref().map(|d| d.acf.clone()),
+                s.loaded.registry.clone(),
+            )
         };
-        // The code the open ACF describes: every primary root for the Work Space ACF.
-        let (files, _, parts) = code_files(&ws, path.as_deref());
+        // The code the open ACF describes: its roots and those its claims name.
+        let (files, _, parts) = code_files(&ws, path.as_deref(), doc.as_ref().map(|d| (d, &reg)));
         if parts.is_empty() {
             continue;
         }

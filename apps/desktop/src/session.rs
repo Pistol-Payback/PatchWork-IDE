@@ -116,24 +116,30 @@ pub struct ActivityEvent {
 /// Events kept for the session (oldest dropped first).
 const ACTIVITY_MAX: usize = 500;
 
-/// The first primary root, as a plain path.
-/// The code an ACF describes (ADR 0018 amendment 2): every primary root for the Work Space
-/// ACF, its own root for any other (the Work Space ACF, else the first primary root, when no
-/// ACF is open). Bounded; `true` when cut. The home root comes first.
+/// The code an ACF describes (ADR 0018 amendment 2): its home root and every root its claims
+/// name (read from `doc` by role), every primary root for the Work Space ACF (the Work Space
+/// ACF, else the first primary root, when no ACF is open). Bounded; `true` when cut. The home
+/// root first.
 pub fn code_files(
     ws: &Workspace,
     acf: Option<&Path>,
+    doc: Option<(&ConceptFile, &pw_core::registry::Registry)>,
 ) -> (
     Vec<pw_store::search::FileRef>,
     bool,
     Vec<pw_store::search::CodeRoot>,
 ) {
+    let claimed = doc
+        .map(|(d, reg)| pw_store::search::claimed_roots(d, reg))
+        .unwrap_or_default();
     let at = acf
         .map(Path::to_path_buf)
         .or_else(|| ws.acf.clone())
         .or_else(|| ws.primary().next().map(|r| r.path.clone()));
     match at {
-        Some(p) => pw_store::search::code_files_for(ws, &p, pw_store::search::MAX_FILES_PER_ROOT),
+        Some(p) => {
+            pw_store::search::code_files_for(ws, &p, &claimed, pw_store::search::MAX_FILES_PER_ROOT)
+        }
         None => (Vec::new(), false, Vec::new()),
     }
 }
@@ -171,7 +177,7 @@ pub fn map_code(
     }) {
         return None;
     }
-    let (files, truncated, parts) = code_files(ws, acf_path);
+    let (files, truncated, parts) = code_files(ws, acf_path, Some((acf, reg)));
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {

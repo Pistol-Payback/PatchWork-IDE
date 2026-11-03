@@ -12,6 +12,9 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use pw_core::acf::ConceptFile;
+use pw_core::registry::Registry;
+
 use crate::workspace::{Role, Root, Workspace};
 
 pub const DEFAULT_MAX_HITS: usize = 200;
@@ -262,27 +265,52 @@ pub struct CodeRoot {
     pub rels: Vec<String>,
 }
 
-/// The code `acf` describes. The Work Space ACF (ADR 0018 amendment 2) describes every primary
-/// root: its home root's files keep their root-relative paths, other roots' files are qualified
-/// by root id (`plugins:acf/native/src/lib.rs`), as its Systems' `paths` are. Any other ACF
-/// describes its own root ([`code_files_in`]). Each root is bounded by `max`; `true` when one
-/// was cut.
+/// The primary roots `acf`'s code claims name by qualifier (`plugins:acf/**`), read by role
+/// (the field its types give the `code` role), in first-claimed order.
+pub fn claimed_roots(acf: &ConceptFile, reg: &Registry) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for b in &acf.blocks {
+        for c in reg.role_strings(b, pw_core::registry::FieldRole::Code) {
+            if let (Some(q), _) = crate::workspace::split_qualified(&c) {
+                if !out.iter().any(|x| x == q) {
+                    out.push(q.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The code `acf` describes: its home root ([`Workspace::code_root`]: the root holding it), plus
+/// every other primary root its claims name (`claimed`, from [`claimed_roots`]: a claim decides
+/// what a graph describes, not where the file lives). The Work Space ACF (ADR 0018 amendment 2)
+/// describes every primary root. The home root's files keep their root-relative paths, other
+/// roots' files are qualified by root id (`plugins:acf/native/src/lib.rs`), as the claims are.
+/// Each root is bounded by `max`; `true` when one was cut. The home root comes first.
 pub fn code_files_for(
     ws: &Workspace,
     acf: &Path,
+    claimed: &[String],
     max: usize,
 ) -> (Vec<FileRef>, bool, Vec<CodeRoot>) {
     let Some(home) = ws.code_root(acf).map(|r| r.id.clone()) else {
         return (Vec::new(), false, Vec::new());
     };
-    let ids: Vec<String> = if ws.is_workspace_acf(acf) {
-        // The home root first, so its facts lead.
-        std::iter::once(home.clone())
-            .chain(ws.primary().map(|r| r.id.clone()).filter(|id| *id != home))
-            .collect()
+    let mut ids = vec![home.clone()];
+    let others: Vec<String> = if ws.is_workspace_acf(acf) {
+        ws.primary().map(|r| r.id.clone()).collect()
     } else {
-        vec![home.clone()]
+        claimed
+            .iter()
+            .filter(|id| ws.root(id).is_some_and(|r| r.role == Role::Primary))
+            .cloned()
+            .collect()
     };
+    for id in others {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     let (mut files, mut parts, mut truncated) = (Vec::new(), Vec::new(), false);
     for id in ids {
         let Some(root) = ws.root(&id) else { continue };

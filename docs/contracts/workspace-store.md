@@ -129,10 +129,13 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   Its Systems claim another primary root's files by a **root-qualified path** (`plugins:acf/**`,
   `pw_store::workspace::split_qualified`; a bare path is the file's own, *home*, root). Its code
   (`pw_store::search::code_files_for`) is every primary root's files, other roots' qualified by
-  their id, and the language pack indexes each root and joins the facts
+  their id (any other ACF: its home root plus every primary root its claims name,
+  `claimed_roots`), and the language pack indexes each root and joins the facts
   (`pw_index::workspace_facts`, with its incremental `workspace_facts_update`), so a call from one
   repository into another is an ordinary crossing for `patchwork check`, session plans, Runs and
-  the desktop. A root the pack cannot index is a problem on the whole inventory. The view shows
+  the desktop. A root the pack cannot index is a problem on the whole inventory; a crate found
+  in two roots is a crate-scoped problem and its items are not bound. A root id may not be a
+  selector prefix (`rust`, `SELECTOR_PREFIXES`). The view shows
   the Work Space ACF as its home repository's ACF. Reference roots are not in it. Isolated builds
   (E1) build only the home root's crates.
 - **Stitches between repositories** (W1c, the per-repository form): in the ACF the definition

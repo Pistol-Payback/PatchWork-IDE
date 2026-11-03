@@ -29,14 +29,18 @@ pub const STITCHES_FILE: &str = "architecture/workspace.acf";
 /// Separates a root id from a root-relative path in a Work Space ACF's `paths`
 /// (`plugins:acf/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
 pub const ROOT_SEP: char = ':';
+/// Prefixes of language packs' item selectors in `paths` (`rust:a::b::c`): never root ids, so
+/// a claim reads the same whatever the roots are called.
+pub const SELECTOR_PREFIXES: &[&str] = &["rust"];
 
 /// A root-qualified path split into its root id and the root-relative rest; a path without a
 /// qualifier (`crates/**`) is `(None, path)`. A qualifier is a root id: letters, digits, `-`,
-/// `_` and `.`, before the first `:`.
+/// `_` and `.`, before the first `:`, and never a selector prefix ([`SELECTOR_PREFIXES`]).
 pub fn split_qualified(path: &str) -> (Option<&str>, &str) {
     match path.split_once(ROOT_SEP) {
         Some((q, rest))
             if !q.is_empty()
+                && !SELECTOR_PREFIXES.contains(&q)
                 && q.chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) =>
         {
@@ -481,6 +485,12 @@ impl Workspace {
         for r in &roots {
             if !seen.insert(r.id.as_str()) {
                 problems.push(format!("duplicate root id `{}`", r.id));
+            }
+            if SELECTOR_PREFIXES.contains(&r.id.as_str()) {
+                problems.push(format!(
+                    "root id `{}` is a language pack's selector prefix (`{}:a::b`): a claim could not name this root; choose another id",
+                    r.id, r.id
+                ));
             }
             if !r.exists && r.role == Role::Primary {
                 problems.push(format!(
@@ -1505,13 +1515,30 @@ mod tests {
         // Not a root id before the `:`.
         assert_eq!(split_qualified("a b:c"), (None, "a b:c"));
         assert_eq!(split_qualified(":x"), (None, ":x"));
+        // A selector prefix is never a root, and a root may not take its name.
+        assert_eq!(split_qualified("rust:a::b"), (None, "rust:a::b"));
+        let dir = std::env::temp_dir().join(format!("pw-ws-rust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("r")).unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "roots": [{ "id": "rust", "path": "r", "role": "primary" }] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::discover(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            ws.problems.iter().any(|p| p.contains("selector prefix")),
+            "{:?}",
+            ws.problems
+        );
     }
 
     #[test]
     fn the_workspace_acfs_code_is_every_primary_roots_files_qualified() {
         let ws = Workspace::discover(&repo());
         let acf = ws.acf.clone().unwrap();
-        let (files, truncated, parts) = crate::search::code_files_for(&ws, &acf, 200_000);
+        let (files, truncated, parts) = crate::search::code_files_for(&ws, &acf, &[], 200_000);
         assert!(!truncated);
         let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["patchwork", "plugins"], "the home root first");
@@ -1526,9 +1553,37 @@ mod tests {
         assert!(parts[1].rels.iter().any(|r| r == "acf/native/src/lib.rs"));
         // Any other ACF describes its own root only.
         let (files, _, parts) =
-            crate::search::code_files_for(&ws, &repo().join("examples/aws-shop.acf"), 200_000);
+            crate::search::code_files_for(&ws, &repo().join("examples/aws-shop.acf"), &[], 200_000);
         assert_eq!(parts.len(), 1);
         assert!(files.iter().all(|f| split_qualified(&f.rel).0.is_none()));
+        // …unless its claims name another root: then it describes that root too.
+        let (files, _, parts) = crate::search::code_files_for(
+            &ws,
+            &repo().join("examples/aws-shop.acf"),
+            &["plugins".to_owned(), "scip".to_owned()],
+            200_000,
+        );
+        let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["patchwork", "plugins"],
+            "a reference root is never code"
+        );
+        assert!(files
+            .iter()
+            .any(|f| f.rel == "plugins:acf/native/src/lib.rs"));
+        // The roots a graph's claims name, read by role.
+        let acf: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "roots": ["s"], "blocks": [
+                { "id": "s", "type": "t.system", "fields": { "paths": ["crates/**", "plugins:acf/**", "rust:a::b"] } } ] }))
+        .unwrap();
+        let pack: pw_core::registry::BlockPack = serde_json::from_value(serde_json::json!({
+            "namespace": "t", "types": [{ "id": "system", "number": 1, "title": "System",
+                "fields": [{ "name": "paths", "number": 1, "type": "stringList", "role": "code" }] }] }))
+        .unwrap();
+        let (reg, diags) = pw_core::registry::Registry::build([("t".to_owned(), pack)]);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(crate::search::claimed_roots(&acf, &reg), ["plugins"]);
     }
 
     #[test]

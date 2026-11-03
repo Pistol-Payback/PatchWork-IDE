@@ -277,11 +277,12 @@ impl Context {
         let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
             .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
-        // The code the ACF describes: every primary root for the Work Space ACF (ADR 0018
-        // amendment 2), its own root otherwise.
+        // The code the ACF describes: its home root and every root its claims name; every
+        // primary root for the Work Space ACF (ADR 0018 amendment 2).
         let (files, truncated, parts) = pw_store::search::code_files_for(
             ws,
             &opts.acf_path,
+            &pw_store::search::claimed_roots(&acf, &registry),
             pw_store::search::MAX_FILES_PER_ROOT,
         );
         let files: Vec<_> = files

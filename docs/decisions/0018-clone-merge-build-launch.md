@@ -131,10 +131,13 @@ calls that matter. The config names **one authored Work Space ACF** (`acf`:
 `architecture/workspace.acf`) that holds every System, Group, Stitch and Endpoint of every
 primary root; roots no longer list their own `architecture`, and there is no separate Stitches
 ACF (`stitches`). A System claims files in another primary root with a **root-qualified path**
-(`plugins:acf/**`; a bare path is the Work Space ACF's own root). The language pack indexes every
+(`plugins:acf/**`; a bare path is the Work Space ACF's own root; a root id is never a language
+pack's selector prefix such as `rust`). Any ACF maps the roots its claims name; the Work Space ACF
+maps every primary root. The language pack indexes every
 primary root in one pass, so a call from one repository into another is an ordinary crossing,
 checked against Stitches and Endpoints like any other (`stitch.crossing-declared`,
-`stitch.endpoint-missing`). Reference roots stay out of the ACF. The view of the definition
+`stitch.endpoint-missing`). A crate found in two roots has ambiguous item paths: its items are
+left unbound and reported, never bound to one side. Reference roots stay out of the ACF. The view of the definition
 (Amendment 1) still shows groups and repositories (where Rebuild and Launch are); the repository
 holding the Work Space ACF links it as its ACF, and other repositories link none. Isolated builds
 (E1) build only crates of that home repository for now. A definition without `acf` keeps the per-repository form of Amendment 1 (read, checked

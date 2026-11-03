@@ -85,10 +85,14 @@ fn code_facts(
         .code_root(acf_path)
         .ok_or("the Work Space has no primary root")?;
     let root = owner.path.clone();
-    // The Work Space ACF describes every primary root (ADR 0018 amendment 2); any other ACF,
-    // its own.
-    let (files, truncated, parts) =
-        pw_store::search::code_files_for(&ws, acf_path, pw_store::search::MAX_FILES_PER_ROOT);
+    // Its home root and every root its claims name; the Work Space ACF, every primary root
+    // (ADR 0018 amendment 2).
+    let (files, truncated, parts) = pw_store::search::code_files_for(
+        &ws,
+        acf_path,
+        &pw_store::search::claimed_roots(acf, reg),
+        pw_store::search::MAX_FILES_PER_ROOT,
+    );
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {

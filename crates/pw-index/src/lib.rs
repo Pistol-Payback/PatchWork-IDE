@@ -379,9 +379,43 @@ impl Facts {
 
     /// Facts of several roots as one: entities, references, files, units and limits joined
     /// (already qualified), unsupported and problems kept once each.
+    ///
+    /// A crate found in two roots (the same package name in both) has ambiguous item paths
+    /// (`common::util::run` names either): its items are left out of the joined facts and the
+    /// crate is a problem, so a reference to it is an unknown, never bound to one side.
     pub fn combine(parts: Vec<Facts>) -> Facts {
+        let norm = |n: &str| n.replace('-', "_");
+        let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut twice = std::collections::BTreeSet::new();
+        for (i, p) in parts.iter().enumerate() {
+            let mine: std::collections::BTreeSet<String> =
+                p.units.iter().map(|u| norm(&u.package)).collect();
+            for k in mine {
+                match seen.get(&k) {
+                    Some(j) if *j != i => {
+                        twice.insert(k);
+                    }
+                    _ => {
+                        seen.insert(k, i);
+                    }
+                }
+            }
+        }
         let mut out = Facts::default();
-        for p in parts {
+        for k in &twice {
+            let text = format!(
+                "crate `{k}` is in two roots: its item paths are ambiguous, so its items are not bound"
+            );
+            out.problems.push(text.clone());
+            out.limits.push(FactLimit {
+                problem: true,
+                file: None,
+                krate: Some(k.clone()),
+                text,
+            });
+        }
+        for mut p in parts {
+            p.entities.retain(|e| !twice.contains(&norm(&e.krate)));
             if out.pack.is_empty() {
                 out.pack = p.pack;
             }
@@ -395,7 +429,11 @@ impl Facts {
         }
         out.unsupported.sort();
         out.unsupported.dedup();
+        out.problems.sort();
         out.problems.dedup();
+        out.limits
+            .sort_by(|a, b| (&a.krate, &a.file, &a.text).cmp(&(&b.krate, &b.file, &b.text)));
+        out.limits.dedup();
         out
     }
 }
@@ -743,6 +781,62 @@ mod tests {
             },
         ];
         (dir, parts)
+    }
+
+    #[test]
+    fn a_crate_in_two_roots_is_ambiguous_and_never_bound_to_one() {
+        let (dir, mut parts) = two_roots("twice");
+        // `other` gets a crate `b` of its own beside `a`.
+        let w = |rel: &str, body: &str| {
+            let p = dir.join("other").join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        w(
+            "Cargo.toml",
+            "[workspace]
+members = [\"crates/a\", \"crates/b\"]
+resolver = \"2\"
+",
+        );
+        w(
+            "crates/a/Cargo.toml",
+            "[package]
+name = \"a\"
+version = \"0.1.0\"
+edition = \"2021\"
+[dependencies]
+b = { path = \"../b\" }
+",
+        );
+        w(
+            "crates/b/Cargo.toml",
+            "[package]
+name = \"b\"
+version = \"0.1.0\"
+edition = \"2021\"
+",
+        );
+        w(
+            "crates/b/src/lib.rs",
+            "pub fn write(x: u8) -> u8 { x + 1 }
+",
+        );
+        parts[1].files.extend([
+            "crates/b/Cargo.toml".to_owned(),
+            "crates/b/src/lib.rs".to_owned(),
+        ]);
+        let facts = workspace_facts(&parts).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            facts.entity("b::write").is_none(),
+            "neither root's `b::write` is chosen"
+        );
+        assert!(facts.entity("a::run").is_some());
+        assert!(facts
+            .limits
+            .iter()
+            .any(|l| l.problem && l.krate.as_deref() == Some("b")));
     }
 
     #[test]

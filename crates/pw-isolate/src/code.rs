@@ -613,6 +613,7 @@ enum ItemSelector {
 
 impl ItemSelector {
     fn parse(s: &str) -> Option<ItemSelector> {
+        // A selector prefix is never a root id (`pw_store::workspace::SELECTOR_PREFIXES`).
         if let Some(q) = s.strip_prefix("rust:") {
             return Some(ItemSelector::Qualified(q.to_owned()));
         }
@@ -2680,6 +2681,7 @@ mod tests {
         let (files, truncated, _) = pw_store::search::code_files_for(
             &ws,
             &root.join("architecture/workspace.acf"),
+            &[],
             100_000,
         );
         assert!(!truncated);
@@ -2700,6 +2702,7 @@ mod tests {
         let (_, _, parts) = pw_store::search::code_files_for(
             &ws,
             &root.join("architecture/workspace.acf"),
+            &[],
             100_000,
         );
         parts
