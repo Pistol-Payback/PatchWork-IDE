@@ -146,6 +146,13 @@
     "description": {
       "type": "string"
     },
+    "edits": {
+      "description": "The Work Space's **edits ACF** (ADR 0022), relative to the definition: pending influence proposals. Never a claims file: no root's `architecture` lists it, and it is not `acf`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "groups": {
       "description": "The roots, by group, in the order the Explorer shows them.",
       "items": {

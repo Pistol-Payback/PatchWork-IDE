@@ -22,6 +22,17 @@
           },
           "type": "array"
         },
+        "edit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EditMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a person's edit of this type's blocks lands (ADR 0022 D12): `direct`, written at once even in influence mode (context with no structural implication, such as notes), or `influence` (the default), held as a pending proposal. Inherited; a subtype may declare its own. Behaviour, not interpretation: not part of the effective descriptor."
+        },
         "extends": {
           "description": "Qualified id of the parent type. Defaults to `core.abstract`.",
           "type": [
@@ -111,6 +122,25 @@
         "back"
       ],
       "type": "string"
+    },
+    "EditMode": {
+      "description": "How a person's edit lands (ADR 0022 D12).",
+      "oneOf": [
+        {
+          "description": "Written at once.",
+          "enum": [
+            "direct"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Held as a pending influence proposal until applied.",
+          "enum": [
+            "influence"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "FieldDecl": {
       "additionalProperties": false,
@@ -230,6 +260,17 @@
         },
         "delete": {
           "$ref": "#/definitions/DeletePolicy"
+        },
+        "edit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EditMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`direct` on a reference link (`role: back`, not owned, not an owner slot, no crossing role) lets a person apply or remove it at once, as a tag is (ADR 0022 D12); every other link is structure and always an influence."
         },
         "incoming": {
           "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` â†’ `Placed under`, `owner` â†’ `Owns`, `includes` â†’ `In groups`). Without one, Nif Kit's `Referenced by`.",

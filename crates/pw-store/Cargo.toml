@@ -11,3 +11,5 @@ pw-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+# Digests of influence proposals' revisions and anchors (ADR 0022).
+sha2 = "0.10"

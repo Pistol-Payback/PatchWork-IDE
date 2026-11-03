@@ -83,7 +83,16 @@ pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
 /// lock (P1's, shared with ACF saves: two saves of one file never both pass the base check),
 /// written to a temporary file private to this process and renamed into place. Returns the new
 /// fingerprint.
-pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<u64, String> {
+///
+/// A write over a region a pending influence proposal anchors (ADR 0022) is refused unless
+/// `considered` names that proposal's current revision ([`crate::influence::admit`]).
+pub fn write_file(
+    ws: &Workspace,
+    path: &Path,
+    text: &str,
+    base: u64,
+    considered: &[crate::influence::Consideration],
+) -> Result<u64, String> {
     let root = owner(ws, path)?;
     if root.read_only || root.role == Role::Reference {
         return Err(format!(
@@ -100,6 +109,25 @@ pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<
             path.display()
         ));
     }
+    // Lock order: this file's save lock, then (reading only) the edits ACF.
+    if let Some(edits) = ws.edits.as_deref().filter(|e| e.is_file()) {
+        let all = crate::influence::read(&crate::mount::View::open(edits)?)?;
+        crate::influence::admit(
+            &all,
+            &ws.acf_identity(path),
+            &String::from_utf8_lossy(&current),
+            text,
+            considered,
+            None,
+        )?;
+    }
+    replace_locked(path, text)?;
+    Ok(fingerprint(text.as_bytes()))
+}
+
+/// Replace `path`'s bytes with `text` through a temporary file private to this process and a
+/// rename. The caller holds the file's save lock.
+pub(crate) fn replace_locked(path: &Path, text: &str) -> Result<(), String> {
     let name = path
         .file_name()
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
@@ -114,8 +142,7 @@ pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
-    })?;
-    Ok(fingerprint(text.as_bytes()))
+    })
 }
 
 #[cfg(test)]
@@ -149,14 +176,14 @@ mod tests {
         let f = read_file(&ws, &path).unwrap();
         assert_eq!((f.rel.as_str(), f.read_only), ("a.txt", false));
         assert_eq!(f.text, "one\r\ntwo\r\n", "line endings preserved");
-        let next = write_file(&ws, &path, "one\r\nTWO\r\n", f.base).unwrap();
+        let next = write_file(&ws, &path, "one\r\nTWO\r\n", f.base, &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nTWO\r\n");
         // Saving again on the old base is a conflict; on the new one it succeeds.
-        assert!(write_file(&ws, &path, "x", f.base)
+        assert!(write_file(&ws, &path, "x", f.base, &[])
             .unwrap_err()
             .contains("conflict"));
         std::fs::write(&path, "changed elsewhere").unwrap();
-        assert!(write_file(&ws, &path, "x", next)
+        assert!(write_file(&ws, &path, "x", next, &[])
             .unwrap_err()
             .contains("conflict"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed elsewhere");
@@ -182,7 +209,7 @@ mod tests {
                     let (ws, path) = (&ws, &path);
                     s.spawn(move || {
                         let text = format!("saver {i}");
-                        let r = write_file(ws, path, &text, base);
+                        let r = write_file(ws, path, &text, base, &[]);
                         (text, r)
                     })
                 })
@@ -213,7 +240,7 @@ mod tests {
         std::fs::write(&r, "reference").unwrap();
         let f = read_file(&ws, &r).unwrap();
         assert!(f.read_only && f.root == "ref");
-        assert!(write_file(&ws, &r, "x", f.base)
+        assert!(write_file(&ws, &r, "x", f.base, &[])
             .unwrap_err()
             .contains("read-only"));
         assert_eq!(std::fs::read_to_string(&r).unwrap(), "reference");

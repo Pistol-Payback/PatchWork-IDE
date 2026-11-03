@@ -4030,7 +4030,7 @@ impl Session {
             p.insert("status", self.status_html());
             return p;
         };
-        match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base) {
+        match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base, &[]) {
             Ok(base) => {
                 let t = &mut self.code_tabs[i];
                 t.base = base;

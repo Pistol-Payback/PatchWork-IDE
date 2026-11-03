@@ -4,6 +4,7 @@
   "description": "PatchWork, its default plugins and the reference library it is built from (ADR 0018).",
   "tests": "../PatchWork-Test",
   "acf": "architecture/workspace.acf",
+  "edits": "architecture/workspace.edits.acf",
   "groups": [
     {
       "name": "Patchwork",

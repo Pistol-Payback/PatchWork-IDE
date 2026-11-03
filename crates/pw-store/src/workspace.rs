@@ -159,6 +159,10 @@ pub struct Definition {
     /// and there is no `stitches` file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acf: Option<String>,
+    /// The Work Space's **edits ACF** (ADR 0022), relative to the definition: pending influence
+    /// proposals. Never a claims file: no root's `architecture` lists it, and it is not `acf`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<String>,
     /// The roots, by group, in the order the Explorer shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupDecl>,
@@ -248,6 +252,9 @@ pub struct Workspace {
     /// The Work Space ACF (`acf`), resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acf: Option<PathBuf>,
+    /// The edits ACF (`edits`), resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edits: Option<PathBuf>,
     /// The definition as read, groups normalized (the older ungrouped form folded in): what
     /// [`Workspace::view`] is built from.
     #[serde(skip)]
@@ -319,6 +326,7 @@ impl Workspace {
             tests: None,
             stitches: None,
             acf: None,
+            edits: None,
             definition: None,
         }
     }
@@ -503,6 +511,28 @@ impl Workspace {
         let stitches = def.stitches.as_deref().map(|s| resolve(base, s));
         let tests = def.tests.as_deref().map(|t| resolve(base, t));
         let acf = def.acf.as_deref().map(|a| resolve(base, a));
+        let edits = def.edits.as_deref().map(|e| resolve(base, e));
+        // Pending intent is never a claims file (ADR 0022 D3).
+        if let Some(e) = &edits {
+            let same = |p: &Path| {
+                p == e || matches!((p.canonicalize(), e.canonicalize()), (Ok(x), Ok(y)) if x == y)
+            };
+            if acf.as_deref().is_some_and(same) {
+                problems.push(
+                    "`edits` names the Work Space ACF: the edits ACF is never a claims file"
+                        .to_owned(),
+                );
+            }
+            for r in groups.iter().flat_map(|g| &g.roots) {
+                let root = resolve(base, &r.path);
+                if r.architecture.iter().any(|a| same(&root.join(a))) {
+                    problems.push(format!(
+                        "root `{}` lists the edits ACF in `architecture`: the edits ACF is never a claims file",
+                        r.id
+                    ));
+                }
+            }
+        }
         // One Work Space ACF holds the whole architecture: per-root ACFs and a separate
         // Stitches ACF would be a second source of truth.
         if acf.is_some() {
@@ -543,6 +573,7 @@ impl Workspace {
             tests,
             stitches,
             acf,
+            edits,
             definition: Some(definition),
         })
     }
@@ -574,6 +605,13 @@ impl Workspace {
             Some((r, rel)) => format!("{}{ROOT_SEP}{}", r.id, slash(rel)),
             None => slash(&path),
         }
+    }
+
+    /// Whether `path` is the Work Space's edits ACF (ADR 0022).
+    pub fn is_edits_acf(&self, path: &Path) -> bool {
+        self.edits.as_deref().is_some_and(|a| {
+            a == path || matches!((a.canonicalize(), path.canonicalize()), (Ok(x), Ok(y)) if x == y)
+        })
     }
 
     /// Whether `path` is this Work Space's ACF (`acf`), whose code is every primary root's.
@@ -764,6 +802,7 @@ impl Workspace {
             tests: None,
             stitches: None,
             acf: None,
+            edits: None,
         };
         let def = self.definition.as_ref().unwrap_or(&empty);
         let owner = stitches.as_ref().and_then(|s| {
@@ -905,6 +944,9 @@ impl Workspace {
 /// Where a new Work Space's dedicated ACF goes, relative to its definition.
 pub const ACF_FILE: &str = "architecture/workspace.acf";
 
+/// Where a new Work Space's edits ACF goes (ADR 0022), beside its dedicated ACF.
+pub const EDITS_FILE: &str = "architecture/workspace.edits.acf";
+
 /// An empty ACF: no roots, no blocks, valid under any plugins.
 pub const EMPTY_ACF: &str = "{\n  \"schemaVersion\": 1,\n  \"roots\": [],\n  \"blocks\": []\n}\n";
 
@@ -916,6 +958,8 @@ pub struct Created {
     pub acf: PathBuf,
     /// The ACF was already there and became the Work Space's (never overwritten).
     pub adopted: bool,
+    /// The edits ACF (ADR 0022), created empty or adopted.
+    pub edits: PathBuf,
     pub workspace: Workspace,
 }
 
@@ -972,6 +1016,16 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         }
         write_new(&acf, EMPTY_ACF)?;
     }
+    let edits = dir.join(EDITS_FILE);
+    let made_edits = !edits.exists();
+    if made_edits {
+        if let Err(e) = write_new(&edits, EMPTY_ACF) {
+            if !adopted {
+                let _ = std::fs::remove_file(&acf);
+            }
+            return Err(e);
+        }
+    }
     let def = Definition {
         workspace_version: WORKSPACE_VERSION,
         name: name.clone(),
@@ -979,6 +1033,7 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         tests: None,
         stitches: None,
         acf: Some(ACF_FILE.to_owned()),
+        edits: Some(EDITS_FILE.to_owned()),
         groups: vec![GroupDecl {
             name: name.clone(),
             description: String::new(),
@@ -1004,12 +1059,16 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         if !adopted {
             let _ = std::fs::remove_file(&acf);
         }
+        if made_edits {
+            let _ = std::fs::remove_file(&edits);
+        }
     })?;
     let workspace = Workspace::load(&definition)?;
     Ok(Created {
         definition,
         acf,
         adopted,
+        edits,
         workspace,
     })
 }
@@ -1297,6 +1356,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             tests: text_field(ws, "tests"),
             stitches: None,
             acf: None,
+            edits: None,
         },
         problems,
     ))
@@ -1313,6 +1373,8 @@ mod tests {
         assert!(!c.adopted);
         assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), EMPTY_ACF);
         assert!(c.workspace.is_workspace_acf(&c.acf));
+        assert!(c.workspace.is_edits_acf(&c.edits) && !c.workspace.is_edits_acf(&c.acf));
+        assert_eq!(std::fs::read_to_string(&c.edits).unwrap(), EMPTY_ACF);
         let def: Definition =
             serde_json::from_str(&std::fs::read_to_string(&c.definition).unwrap()).unwrap();
         assert_eq!(def.name, "My Shop");

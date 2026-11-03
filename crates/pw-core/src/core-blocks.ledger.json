@@ -184,6 +184,124 @@
           "kind": "field"
         }
       ]
+    },
+    {
+      "number": 9,
+      "id": "influence",
+      "members": [
+        {
+          "number": 1,
+          "name": "author",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "created",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "revisions",
+          "kind": "link"
+        },
+        {
+          "number": 4,
+          "name": "events",
+          "kind": "link"
+        },
+        {
+          "number": 5,
+          "name": "about",
+          "kind": "link"
+        },
+        {
+          "number": 6,
+          "name": "realizes",
+          "kind": "link"
+        },
+        {
+          "number": 7,
+          "name": "depends",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 10,
+      "id": "influence-revision",
+      "members": [
+        {
+          "number": 1,
+          "name": "digest",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "anchor",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "change",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "author",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "created",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 11,
+      "id": "influence-event",
+      "members": [
+        {
+          "number": 1,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "author",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "at",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "revision",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "parents",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "text",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "operation",
+          "kind": "field"
+        }
+      ]
     }
   ]
 }

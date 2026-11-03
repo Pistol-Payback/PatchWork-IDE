@@ -17,6 +17,7 @@ pub mod backups;
 pub mod changes;
 pub mod console;
 pub mod files;
+pub mod influence;
 pub mod mount;
 pub mod prefs;
 pub mod script_categories;

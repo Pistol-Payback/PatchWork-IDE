@@ -77,6 +77,22 @@ pub struct BlockTypeDecl {
     /// declares its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key: Vec<String>,
+    /// How a person's edit of this type's blocks lands (ADR 0022 D12): `direct`, written at once
+    /// even in influence mode (context with no structural implication, such as notes), or
+    /// `influence` (the default), held as a pending proposal. Inherited; a subtype may declare its
+    /// own. Behaviour, not interpretation: not part of the effective descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditMode>,
+}
+
+/// How a person's edit lands (ADR 0022 D12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EditMode {
+    /// Written at once.
+    Direct,
+    /// Held as a pending influence proposal until applied.
+    Influence,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -187,6 +203,11 @@ pub struct LinkDecl {
     /// this slot. Role `back`, cardinality `one`, at most one per type.
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner: bool,
+    /// `direct` on a reference link (`role: back`, not owned, not an owner slot, no crossing
+    /// role) lets a person apply or remove it at once, as a tag is (ADR 0022 D12); every other
+    /// link is structure and always an influence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -352,6 +373,24 @@ impl Registry {
         self.ancestry(id)
             .iter()
             .any(|t| self.get(t).is_some_and(|rt| rt.decl.predicate))
+    }
+
+    /// How a person's edit of a block of type `id` lands: the nearest declaration on it or an
+    /// ancestor, else influence. An unregistered (frozen) type is an influence.
+    pub fn edit_mode(&self, id: &str) -> EditMode {
+        self.ancestry(id)
+            .into_iter()
+            .filter_map(|t| self.get(t))
+            .find_map(|rt| rt.decl.edit)
+            .unwrap_or(EditMode::Influence)
+    }
+
+    /// How a person's change of link `label` on a block of type `id` lands: direct only when
+    /// the link declares it (a reference link, by the pack rules).
+    pub fn link_edit_mode(&self, id: &str, label: &str) -> EditMode {
+        self.link(id, label)
+            .and_then(|l| l.edit)
+            .unwrap_or(EditMode::Influence)
     }
 
     /// A predicate's key fields: the nearest declaration on `id` or an ancestor.
@@ -601,6 +640,42 @@ impl Registry {
                 }
             }
         }
+        if let Some(rt) = self.get(id) {
+            if rt.decl.edit == Some(EditMode::Direct) {
+                let structural = self.fields(id).iter().any(|f| f.role.is_some());
+                if structural || self.is_predicate(id) {
+                    d.push(diag(
+                        "type.edit-direct",
+                        plugin,
+                        format!(
+                            "`{id}` cannot be edited directly: {}",
+                            if structural {
+                                "it has a field the code system reads (a code role)"
+                            } else {
+                                "it is a predicate (facts are never authored)"
+                            }
+                        ),
+                    ));
+                }
+            }
+            for l in &rt.decl.links {
+                if l.edit == Some(EditMode::Direct)
+                    && (l.role != Role::Back
+                        || l.delete == DeletePolicy::Owned
+                        || l.owner
+                        || l.crossing.is_some())
+                {
+                    d.push(diag(
+                        "link.edit-direct",
+                        plugin,
+                        format!(
+                            "`{id}.{}` cannot be edited directly: only a reference link (back, not owned, not an owner slot, no crossing role) can",
+                            l.label
+                        ),
+                    ));
+                }
+            }
+        }
         let mut labels = HashSet::new();
         for l in self.links(id) {
             if !labels.insert(l.label.as_str()) {
@@ -744,6 +819,44 @@ fn valid_ident(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_direct_is_for_context_types_and_reference_links_only() {
+        let ok = pack(
+            r#"{"namespace":"n","types":[
+            {"id":"note","number":1,"title":"Note","edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
+            {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
+            {"id":"tag","number":3,"title":"Tag"},
+            {"id":"thing","number":4,"title":"Thing","links":[
+              {"label":"tags","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
+              {"label":"parts","number":2,"kind":"child","targets":["n.tag"],"role":"forward","delete":"back"}]}]}"#,
+        );
+        let (reg, d) = Registry::build([("n".to_owned(), ok)]);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(reg.edit_mode("n.note"), EditMode::Direct);
+        assert_eq!(reg.edit_mode("n.sub"), EditMode::Direct, "inherited");
+        assert_eq!(reg.edit_mode("n.thing"), EditMode::Influence, "the default");
+        assert_eq!(
+            reg.edit_mode("n.missing"),
+            EditMode::Influence,
+            "frozen: influence"
+        );
+        assert_eq!(reg.link_edit_mode("n.thing", "tags"), EditMode::Direct);
+        assert_eq!(reg.link_edit_mode("n.thing", "parts"), EditMode::Influence);
+        for bad in [
+            r#"{"id":"s","number":1,"title":"S","edit":"direct","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,
+            r#"{"id":"s","number":1,"title":"S","links":[{"label":"subs","number":1,"kind":"child","targets":["core.abstract"],"role":"forward","delete":"back","edit":"direct"}]}"#,
+            r#"{"id":"s","number":1,"title":"S","edit":"direct","predicate":true}"#,
+        ] {
+            let p = pack(&format!(r#"{{"namespace":"b","types":[{bad}]}}"#));
+            let (_, d) = Registry::build([("b".to_owned(), p)]);
+            assert!(
+                d.iter()
+                    .any(|x| x.rule == "type.edit-direct" || x.rule == "link.edit-direct"),
+                "{bad}: {d:?}"
+            );
+        }
+    }
 
     fn pack(json: &str) -> BlockPack {
         serde_json::from_str(json).unwrap()
