@@ -187,22 +187,33 @@ pub fn map_code(
         .collect();
     let roots = root_files(&parts);
     let root = roots.first()?.root.clone();
-    // A fresh cut goes through the facts cache under the home root (F1): only files changed
-    // since it was written are re-cut.
-    let cache = {
-        let key: String = roots
-            .iter()
-            .map(|r| format!("{}={}", r.prefix, r.root.display()))
-            .collect::<Vec<_>>()
-            .join(";");
-        root.join(format!(
-            ".patchwork/index/facts/{:016x}.json",
-            pw_store::files::fingerprint(key.as_bytes())
-        ))
-    };
+    // A fresh cut goes through the Work Space's fact catalogue (ADR 0021): the current
+    // generation when no input's bytes changed, else only the changed roots re-cut, published.
     let fresh = match facts {
         Some(_) => None,
-        None => pw_index::cached_workspace_facts(&roots, &cache).ok(),
+        None => {
+            let claims: Vec<_> = acf_path
+                .map(|p| pw_index::generations::ClaimFile {
+                    path: ws.acf_identity(p),
+                    file: p.to_path_buf(),
+                })
+                .into_iter()
+                .collect();
+            match pw_index::generations::Store::for_home(&root)
+                .and_then(|s| pw_index::generations::open(&s, &roots, &claims))
+            {
+                Ok(o) => {
+                    for n in &o.notes {
+                        eprintln!("[facts] {n}");
+                    }
+                    Some(o.facts)
+                }
+                Err(e) => {
+                    eprintln!("[facts] {e}");
+                    None
+                }
+            }
+        }
     };
     let facts = facts.or(fresh.as_ref());
     // The open ACF's own binding history (H3); with no file, nothing to remember it by.

@@ -1,0 +1,1892 @@
+//! Fact generations (ADR 0021): the Work Space's one catalogue of derived facts, published as
+//! sealed, content-addressed segment files named by numbered, immutable manifests.
+//!
+//! - **Inputs** are content digests of the bytes analysed (never length and time), the pack's
+//!   identity and source digest, the tools it runs and the build configuration; each claims
+//!   file's digest is recorded too. Consumers depend on **projections**: the facts on
+//!   [`Inputs::analysis`] (never on claims), claim resolution on [`Inputs::resolution`].
+//! - **Publication point:** a manifest `gen-<n>.json`, written to a private temporary file,
+//!   flushed, then renamed into place, after every segment it names is durable. A crash at any
+//!   point leaves the previous complete generation readable.
+//! - **One publisher at a time:** the catalogue lock (an operating-system file lock, released
+//!   if its holder dies) is held exclusively to publish or retire and shared to pin.
+//! - **Stale analyses are refused:** under the lock the inputs are hashed again; a candidate
+//!   whose inputs are not the current ones (an older analysis finishing later, a tier computed
+//!   against obsolete inputs, a file that changed while the pack read it) is refused.
+//! - **Pins:** a reader holds a shared lock on its generation's pin file for as long as it reads;
+//!   retirement takes the catalogue lock, then **tries** each old generation's pin without
+//!   waiting, skips a pinned one, and keeps every segment a retained generation names.
+//! - **Recovery:** each publication first removes temporary files (the lock proves their writer
+//!   is gone) and files no retained manifest names, and reports what it removed.
+//! - **Claims are retained:** a generation keeps the exact bytes of every claims file it binds,
+//!   so every page of a query against it sees the same claims.
+//!
+//! Facts are local derived data under `.patchwork/facts`, never committed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{FactLimit, Facts, RootFiles};
+
+/// The manifest's format name and version.
+pub const FORMAT: &str = "patchwork.facts.generation";
+pub const VERSION: u32 = 1;
+
+/// The tier name of the eager syntax cut.
+pub const SYNTAX: &str = "syntax";
+
+/// Bounds the store admits before opening anything (rule 6).
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Newest generations kept besides pinned ones.
+    pub keep: usize,
+    /// Segments one generation may name.
+    pub max_segments: usize,
+    /// Bytes of one segment, one claims file or one manifest.
+    pub max_file_bytes: u64,
+    /// Bytes of every segment and claims file one generation names.
+    pub max_generation_bytes: u64,
+    /// Bytes of one input file read for its digest.
+    pub max_input_bytes: u64,
+    /// How long to wait for the catalogue lock.
+    pub lock_wait: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            keep: 3,
+            max_segments: 4096,
+            max_file_bytes: 256 << 20,
+            max_generation_bytes: 2 << 30,
+            max_input_bytes: 64 << 20,
+            lock_wait: Duration::from_secs(10),
+        }
+    }
+}
+
+/// One input file: its root-relative path and the digest of the bytes read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileInput {
+    pub path: String,
+    /// Hex SHA-256 of its bytes, or `unreadable: <why>`.
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// One root's inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootInputs {
+    /// `""` for the home root, `plugins:` for another.
+    pub prefix: String,
+    /// Where it was read (for messages; not part of any token).
+    pub root: String,
+    pub files: Vec<FileInput>,
+}
+
+/// Everything a generation was derived from (the input catalogue).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inputs {
+    /// The pack's name and version (`rust 0.1.0`).
+    pub pack: String,
+    /// The pack's source digest and the external tools it runs, each with its version.
+    pub tools: Vec<String>,
+    /// Build configuration (target, features).
+    pub config: BTreeMap<String, String>,
+    pub roots: Vec<RootInputs>,
+    /// Claims files (the ACF and what it composes or mounts) by Work Space path.
+    pub claims: Vec<FileInput>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Hex SHA-256 of `bytes`.
+pub fn digest(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+impl Inputs {
+    fn tool_part(&self, h: &mut Sha256) {
+        h.update(b"pack\0");
+        h.update(self.pack.as_bytes());
+        for t in &self.tools {
+            h.update(b"\0tool\0");
+            h.update(t.as_bytes());
+        }
+        for (k, v) in &self.config {
+            h.update(b"\0config\0");
+            h.update(k.as_bytes());
+            h.update(b"=");
+            h.update(v.as_bytes());
+        }
+    }
+
+    fn root_part(r: &RootInputs, h: &mut Sha256) {
+        h.update(b"\0root\0");
+        h.update(r.prefix.as_bytes());
+        for f in &r.files {
+            h.update(b"\0");
+            h.update(f.path.as_bytes());
+            h.update(b"\0");
+            h.update(f.sha256.as_bytes());
+        }
+    }
+
+    /// The analysis projection: pack, tools, configuration and every root's file digests;
+    /// never the claims, so a claim-only edit does not re-run analysis.
+    pub fn analysis(&self) -> String {
+        let mut h = Sha256::new();
+        self.tool_part(&mut h);
+        for r in &self.roots {
+            Self::root_part(r, &mut h);
+        }
+        hex(&h.finalize())
+    }
+
+    /// One root's analysis projection: what its syntax segment depends on.
+    pub fn root_analysis(&self, prefix: &str) -> Option<String> {
+        let r = self.roots.iter().find(|r| r.prefix == prefix)?;
+        let mut h = Sha256::new();
+        self.tool_part(&mut h);
+        Self::root_part(r, &mut h);
+        Some(hex(&h.finalize()))
+    }
+
+    /// The resolution projection: the analysis plus every claims file's digest.
+    pub fn resolution(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(self.analysis().as_bytes());
+        for c in &self.claims {
+            h.update(b"\0claim\0");
+            h.update(c.path.as_bytes());
+            h.update(b"\0");
+            h.update(c.sha256.as_bytes());
+        }
+        hex(&h.finalize())
+    }
+
+    /// Paths (qualified) whose digests differ between `self` and `other`, added or removed.
+    pub fn changed_files(&self, other: &Inputs) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.roots {
+            let was: BTreeMap<&str, &str> = other
+                .roots
+                .iter()
+                .find(|o| o.prefix == r.prefix)
+                .map(|o| {
+                    o.files
+                        .iter()
+                        .map(|f| (f.path.as_str(), f.sha256.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let now: BTreeSet<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
+            for f in &r.files {
+                if was.get(f.path.as_str()) != Some(&f.sha256.as_str()) {
+                    out.push(format!("{}{}", r.prefix, f.path));
+                }
+            }
+            for p in was.keys().filter(|p| !now.contains(*p)) {
+                out.push(format!("{}{p}", r.prefix));
+            }
+        }
+        out
+    }
+}
+
+fn read_input(path: &Path, max: u64) -> FileInput {
+    let name = String::new();
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > max => FileInput {
+            path: name,
+            sha256: format!(
+                "unreadable: {} bytes, over the {max}-byte input bound",
+                m.len()
+            ),
+            bytes: m.len(),
+        },
+        _ => match std::fs::read(path) {
+            Ok(b) => FileInput {
+                path: name,
+                sha256: digest(&b),
+                bytes: b.len() as u64,
+            },
+            Err(e) => FileInput {
+                path: name,
+                sha256: format!("unreadable: {e}"),
+                bytes: 0,
+            },
+        },
+    }
+}
+
+/// Digests of `root`'s `files`, read in parallel.
+fn digest_files(root: &Path, files: &[String], max: u64) -> Vec<FileInput> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 16);
+    let chunk = files.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = files
+            .chunks(chunk)
+            .map(|c| {
+                s.spawn(move || {
+                    c.iter()
+                        .map(|f| FileInput {
+                            path: f.clone(),
+                            ..read_input(&root.join(f), max)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+/// A claims file to bind: its Work Space path (`plugins:core.acf`) and where it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimFile {
+    pub path: String,
+    pub file: PathBuf,
+}
+
+/// The Rust pack's identity and tools, as `initialize` reports them.
+pub fn rust_pack_identity() -> (String, Vec<String>) {
+    match crate::rust_capabilities() {
+        Ok(i) => {
+            let pack = format!(
+                "{} {}",
+                i["name"].as_str().unwrap_or("?"),
+                i["version"].as_str().unwrap_or("?")
+            );
+            let mut tools = vec![format!("source {}", i["source"].as_str().unwrap_or("?"))];
+            tools.extend(
+                i["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t.as_str().map(str::to_owned)),
+            );
+            (pack, tools)
+        }
+        Err(e) => (format!("unavailable: {e}"), Vec::new()),
+    }
+}
+
+/// The input catalogue of `parts` and `claims` as they are on disk now, with the claims'
+/// bytes (retained by the generation).
+pub fn read_inputs(
+    pack: &(String, Vec<String>),
+    parts: &[RootFiles],
+    claims: &[ClaimFile],
+    limits: &Limits,
+) -> (Inputs, Vec<Vec<u8>>) {
+    let roots = parts
+        .iter()
+        .map(|p| RootInputs {
+            prefix: p.prefix.clone(),
+            root: p.root.display().to_string(),
+            files: digest_files(&p.root, &p.files, limits.max_input_bytes),
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let claims = claims
+        .iter()
+        .map(|c| {
+            let b = std::fs::read(&c.file).unwrap_or_default();
+            let f = FileInput {
+                path: c.path.clone(),
+                sha256: digest(&b),
+                bytes: b.len() as u64,
+            };
+            bytes.push(b);
+            f
+        })
+        .collect();
+    let mut config = BTreeMap::new();
+    config.insert(
+        "target".to_owned(),
+        format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+    );
+    config.insert(
+        "features".to_owned(),
+        "none resolved (cargo metadata --no-deps)".to_owned(),
+    );
+    (
+        Inputs {
+            pack: pack.0.clone(),
+            tools: pack.1.clone(),
+            config,
+            roots,
+            claims,
+        },
+        bytes,
+    )
+}
+
+/// A segment a manifest names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentRef {
+    /// The root it is about.
+    pub prefix: String,
+    /// [`SYNTAX`] or a demand-driven tier.
+    pub tier: String,
+    /// The unit a demand-driven layer covers; none for a root's syntax cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// File name under `segments/` (its digest).
+    pub file: String,
+    pub sha256: String,
+    pub bytes: u64,
+    /// The projection it depends on (the root's analysis token).
+    pub inputs: String,
+}
+
+/// A retained claims file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimRef {
+    pub path: String,
+    pub file: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// What one root's facts cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootCoverage {
+    pub prefix: String,
+    pub indexed: bool,
+    pub files: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+/// What a generation covers: each root, each tier's units, and whether that is everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    pub roots: Vec<RootCoverage>,
+    /// Demand-driven tiers and the units each was computed for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tiers: BTreeMap<String, Vec<String>>,
+    /// Every root indexed and every input readable.
+    pub complete: bool,
+}
+
+/// One published generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub format: String,
+    pub version: u32,
+    pub generation: u64,
+    /// The generation the analysis started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<u64>,
+    /// UTC milliseconds.
+    pub published: u64,
+    pub inputs: Inputs,
+    pub analysis: String,
+    pub resolution: String,
+    pub segments: Vec<SegmentRef>,
+    pub claims: Vec<ClaimRef>,
+    pub coverage: Coverage,
+}
+
+/// A segment's content: one root's facts (unqualified) for one tier.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Segment {
+    format: String,
+    prefix: String,
+    tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
+    facts: Facts,
+}
+
+const SEGMENT_FORMAT: &str = "patchwork.facts.segment";
+
+/// New content for a candidate generation.
+#[derive(Debug, Clone)]
+pub enum Part {
+    /// A segment the current generation already names, unchanged.
+    Keep(SegmentRef),
+    /// A root's (unqualified) facts for a tier, to be sealed.
+    New {
+        prefix: String,
+        tier: String,
+        unit: Option<String>,
+        inputs: String,
+        facts: Facts,
+    },
+}
+
+/// A generation to publish.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub base: Option<u64>,
+    pub inputs: Inputs,
+    pub parts: Vec<Part>,
+    /// The claims files' bytes, in `inputs.claims` order.
+    pub claims: Vec<Vec<u8>>,
+    pub coverage: Coverage,
+}
+
+/// What publication did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Published {
+        generation: u64,
+        cleanup: Cleanup,
+    },
+    /// The current generation already has these exact inputs.
+    Unchanged {
+        generation: u64,
+    },
+    /// Not published: the reason (stale inputs, a bound).
+    Refused {
+        reason: String,
+    },
+}
+
+/// What recovery or retirement removed, and what it could not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cleanup {
+    pub retired: Vec<u64>,
+    /// Generations kept because a reader pins them.
+    pub pinned: Vec<u64>,
+    pub removed: Vec<String>,
+    /// Files a delete failed on (on Windows, one open elsewhere): retried next time.
+    pub failed: Vec<String>,
+    /// Manifests that do not parse or name a missing file: skipped, kept for inspection.
+    pub invalid: Vec<String>,
+}
+
+/// The catalogue directory of one Work Space.
+#[derive(Debug, Clone)]
+pub struct Store {
+    dir: PathBuf,
+    pub limits: Limits,
+}
+
+/// A reader's hold on one generation: while it lives, retirement skips that generation.
+#[derive(Debug)]
+pub struct Pinned {
+    pub manifest: Manifest,
+    dir: PathBuf,
+    max_file_bytes: u64,
+    _pin: File,
+}
+
+#[cfg(test)]
+fn crash_point(name: &str) {
+    if std::env::var("PW_FACTS_CRASH").as_deref() == Ok(name) {
+        std::process::abort();
+    }
+}
+
+#[cfg(not(test))]
+fn crash_point(_: &str) {}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn temp_name(stem: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{stem}.tmp-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Flush a directory's entries (a rename's durability) where the platform allows it.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Write `bytes` to `dir/name` durably: a private temporary file, flushed and closed, then
+/// renamed into place. A content-addressed name that already exists is left as it is.
+fn write_sealed(dir: &Path, name: &str, bytes: &[u8], point: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    if path.exists() {
+        return Ok(());
+    }
+    let tmp = dir.join(temp_name(name));
+    let written = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", tmp.display()));
+    }
+    crash_point(point);
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })?;
+    sync_dir(dir);
+    Ok(())
+}
+
+fn manifest_name(g: u64) -> String {
+    format!("gen-{g:010}.json")
+}
+
+fn generation_of(name: &str) -> Option<u64> {
+    name.strip_prefix("gen-")?
+        .strip_suffix(".json")?
+        .parse()
+        .ok()
+}
+
+/// Lock `f` within `wait`, shared or exclusive, polling (a hung holder never blocks forever).
+fn lock_within(f: &File, shared: bool, wait: Duration) -> Result<(), String> {
+    let until = Instant::now() + wait;
+    loop {
+        let r = if shared {
+            f.try_lock_shared()
+        } else {
+            f.try_lock()
+        };
+        match r {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "the fact catalogue is locked by another process for over {}s",
+                    wait.as_secs()
+                ))
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// The catalogue lock, held while it lives.
+struct CatalogueLock(File);
+
+impl Drop for CatalogueLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl Store {
+    /// The catalogue at `dir` (created when missing).
+    pub fn open(dir: &Path) -> Result<Store, String> {
+        for d in [
+            dir.to_path_buf(),
+            dir.join("segments"),
+            dir.join("claims"),
+            dir.join("pins"),
+        ] {
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        Ok(Store {
+            dir: dir.to_path_buf(),
+            limits: Limits::default(),
+        })
+    }
+
+    /// The catalogue of the Work Space whose home root is `home`.
+    pub fn for_home(home: &Path) -> Result<Store, String> {
+        Store::open(&home.join(".patchwork/facts"))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn lock(&self, shared: bool) -> Result<CatalogueLock, String> {
+        let p = self.dir.join("catalogue.lock");
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        lock_within(&f, shared, self.limits.lock_wait)?;
+        Ok(CatalogueLock(f))
+    }
+
+    /// Every manifest's generation number, valid or not, ascending.
+    fn numbers(&self) -> Vec<u64> {
+        let mut n: Vec<u64> = std::fs::read_dir(&self.dir)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| generation_of(&e.file_name().to_string_lossy()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        n.sort_unstable();
+        n
+    }
+
+    /// The manifest of generation `g`, checked: its format, its number, and that every file
+    /// it names exists with the recorded length.
+    fn manifest(&self, g: u64) -> Result<Manifest, String> {
+        let p = self.dir.join(manifest_name(g));
+        let len = std::fs::metadata(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?
+            .len();
+        if len > self.limits.max_file_bytes {
+            return Err(format!("{}: {len} bytes, over the bound", p.display()));
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let m: Manifest =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+        if m.format != FORMAT || m.version != VERSION || m.generation != g {
+            return Err(format!(
+                "{}: not generation {g} of {FORMAT} v{VERSION}",
+                p.display()
+            ));
+        }
+        let files = m
+            .segments
+            .iter()
+            .map(|s| ("segments", &s.file, s.bytes))
+            .chain(m.claims.iter().map(|c| ("claims", &c.file, c.bytes)));
+        for (sub, f, bytes) in files {
+            let fp = self.dir.join(sub).join(f);
+            match std::fs::metadata(&fp) {
+                Ok(md) if md.len() == bytes => {}
+                Ok(md) => {
+                    return Err(format!(
+                        "{}: {} bytes, the manifest says {bytes}",
+                        fp.display(),
+                        md.len()
+                    ))
+                }
+                Err(e) => return Err(format!("{}: {e}", fp.display())),
+            }
+        }
+        Ok(m)
+    }
+
+    /// The newest valid manifest, and the invalid ones newer than it.
+    fn newest(&self) -> (Option<Manifest>, Vec<String>) {
+        let mut invalid = Vec::new();
+        for g in self.numbers().into_iter().rev() {
+            match self.manifest(g) {
+                Ok(m) => return (Some(m), invalid),
+                Err(e) => invalid.push(e),
+            }
+        }
+        (None, invalid)
+    }
+
+    /// The newest published generation's number.
+    pub fn current(&self) -> Result<Option<u64>, String> {
+        let _l = self.lock(true)?;
+        Ok(self.newest().0.map(|m| m.generation))
+    }
+
+    /// Pin generation `g` (the newest when `None`) for reading. A retired generation is an
+    /// error naming it, never another generation's facts.
+    pub fn pin(&self, g: Option<u64>) -> Result<Pinned, String> {
+        let _l = self.lock(true)?;
+        let manifest = match g {
+            Some(g) => self
+                .manifest(g)
+                .map_err(|e| format!("generation {g} is not available (retired?): {e}"))?,
+            None => self
+                .newest()
+                .0
+                .ok_or("no fact generation is published yet")?,
+        };
+        let p = self
+            .dir
+            .join("pins")
+            .join(format!("{:010}.pin", manifest.generation));
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        // Retirement only locks a pin exclusively while it holds the catalogue lock, which this
+        // reader shares: the shared lock is free.
+        f.try_lock_shared()
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok(Pinned {
+            manifest,
+            dir: self.dir.clone(),
+            max_file_bytes: self.limits.max_file_bytes,
+            _pin: f,
+        })
+    }
+
+    /// Publish `c` if its inputs are still the current ones. `recheck` reads the inputs again
+    /// (under the catalogue lock); a candidate whose analysis or resolution projection differs
+    /// from what is on disk now is refused.
+    pub fn publish(&self, c: Candidate, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
+        let _l = self.lock(false)?;
+        let mut cleanup = self.clean_locked();
+        let (newest, _) = self.newest();
+        let now = recheck();
+        if now.analysis() != c.inputs.analysis() {
+            let changed = now.changed_files(&c.inputs);
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "inputs changed during analysis ({} file(s), first {}): the analysis is stale",
+                    changed.len(),
+                    changed.first().map_or("a pack or tool", String::as_str)
+                ),
+            });
+        }
+        if now.resolution() != c.inputs.resolution() {
+            return Ok(Outcome::Refused {
+                reason: "a claims file changed during analysis: the resolution is stale".into(),
+            });
+        }
+        if let Some(n) = &newest {
+            let same_parts = c.parts.iter().all(|p| matches!(p, Part::Keep(_)))
+                && c.parts.len() == n.segments.len();
+            if n.resolution == c.inputs.resolution() && same_parts {
+                return Ok(Outcome::Unchanged {
+                    generation: n.generation,
+                });
+            }
+        }
+        if c.parts.len() > self.limits.max_segments {
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "{} segments, over the {} bound: compact first",
+                    c.parts.len(),
+                    self.limits.max_segments
+                ),
+            });
+        }
+        let mut segments = Vec::new();
+        let mut total = 0u64;
+        for p in c.parts {
+            let r = match p {
+                Part::Keep(r) => r,
+                Part::New {
+                    prefix,
+                    tier,
+                    unit,
+                    inputs,
+                    facts,
+                } => {
+                    let bytes = serde_json::to_vec(&Segment {
+                        format: SEGMENT_FORMAT.into(),
+                        prefix: prefix.clone(),
+                        tier: tier.clone(),
+                        unit: unit.clone(),
+                        facts,
+                    })
+                    .map_err(|e| e.to_string())?;
+                    if bytes.len() as u64 > self.limits.max_file_bytes {
+                        return Ok(Outcome::Refused {
+                            reason: format!("a segment of {prefix:?} is over the file bound"),
+                        });
+                    }
+                    let sha = digest(&bytes);
+                    let file = format!("{sha}.json");
+                    write_sealed(&self.dir.join("segments"), &file, &bytes, "segment-written")?;
+                    SegmentRef {
+                        prefix,
+                        tier,
+                        unit,
+                        file,
+                        sha256: sha,
+                        bytes: bytes.len() as u64,
+                        inputs,
+                    }
+                }
+            };
+            total += r.bytes;
+            segments.push(r);
+        }
+        let mut claims = Vec::new();
+        for (f, bytes) in c.inputs.claims.iter().zip(&c.claims) {
+            let file = format!("{}.bin", f.sha256);
+            write_sealed(&self.dir.join("claims"), &file, bytes, "claims-written")?;
+            total += bytes.len() as u64;
+            claims.push(ClaimRef {
+                path: f.path.clone(),
+                file,
+                sha256: f.sha256.clone(),
+                bytes: bytes.len() as u64,
+            });
+        }
+        if total > self.limits.max_generation_bytes {
+            return Ok(Outcome::Refused {
+                reason: format!("{total} bytes, over the generation bound"),
+            });
+        }
+        crash_point("segments-renamed");
+        let generation = self.numbers().last().copied().unwrap_or(0) + 1;
+        let m = Manifest {
+            format: FORMAT.into(),
+            version: VERSION,
+            generation,
+            base: c.base,
+            published: now_ms(),
+            analysis: c.inputs.analysis(),
+            resolution: c.inputs.resolution(),
+            inputs: c.inputs,
+            segments,
+            claims,
+            coverage: c.coverage,
+        };
+        let bytes = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
+        write_sealed(
+            &self.dir,
+            &manifest_name(generation),
+            &bytes,
+            "manifest-written",
+        )?;
+        crash_point("manifest-renamed");
+        let retired = self.retire_locked();
+        cleanup.retired = retired.retired;
+        cleanup.pinned = retired.pinned;
+        cleanup.removed.extend(retired.removed);
+        cleanup.failed.extend(retired.failed);
+        Ok(Outcome::Published {
+            generation,
+            cleanup,
+        })
+    }
+
+    /// Recovery on its own: temporary and unreferenced files removed, old unpinned
+    /// generations retired, what was found reported.
+    pub fn recover(&self) -> Result<Cleanup, String> {
+        let _l = self.lock(false)?;
+        let mut c = self.clean_locked();
+        let r = self.retire_locked();
+        c.retired = r.retired;
+        c.pinned = r.pinned;
+        c.removed.extend(r.removed);
+        c.failed.extend(r.failed);
+        Ok(c)
+    }
+
+    /// Under the exclusive lock: temporary files (their writer is gone, since writers hold the
+    /// lock) and files no valid manifest names are removed; invalid manifests are reported.
+    fn clean_locked(&self) -> Cleanup {
+        let mut c = Cleanup::default();
+        let mut living: BTreeSet<PathBuf> = BTreeSet::new();
+        for g in self.numbers() {
+            match self.manifest(g) {
+                Ok(m) => {
+                    living.extend(
+                        m.segments
+                            .iter()
+                            .map(|s| self.dir.join("segments").join(&s.file)),
+                    );
+                    living.extend(
+                        m.claims
+                            .iter()
+                            .map(|s| self.dir.join("claims").join(&s.file)),
+                    );
+                    living.insert(self.dir.join("pins").join(format!("{g:010}.pin")));
+                }
+                Err(e) => c.invalid.push(e),
+            }
+        }
+        for sub in ["", "segments", "claims", "pins"] {
+            let d = self.dir.join(sub);
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                let temp = name.contains(".tmp-");
+                let managed = !sub.is_empty() && p.is_file();
+                if temp || (managed && !living.contains(&p)) {
+                    match std::fs::remove_file(&p) {
+                        Ok(()) => c.removed.push(format!("{sub}/{name}")),
+                        Err(_) => c.failed.push(format!("{sub}/{name}")),
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// Under the exclusive lock: every generation older than the newest `keep` whose pin is
+    /// free is retired (its manifest and pin removed), then the files it alone named.
+    fn retire_locked(&self) -> Cleanup {
+        let mut c = Cleanup::default();
+        let valid: Vec<u64> = self
+            .numbers()
+            .into_iter()
+            .filter(|g| self.manifest(*g).is_ok())
+            .collect();
+        let old = valid.len().saturating_sub(self.limits.keep.max(1));
+        for &g in &valid[..old] {
+            let pin = self.dir.join("pins").join(format!("{g:010}.pin"));
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&pin);
+            let Ok(f) = f else {
+                c.failed.push(format!("pins/{g:010}.pin"));
+                continue;
+            };
+            // Never wait for a reader: a pinned generation is skipped, tried again next time.
+            if f.try_lock().is_err() {
+                c.pinned.push(g);
+                continue;
+            }
+            match std::fs::remove_file(self.dir.join(manifest_name(g))) {
+                Ok(()) => c.retired.push(g),
+                Err(_) => c.failed.push(manifest_name(g)),
+            }
+            let _ = f.unlock();
+            drop(f);
+            let _ = std::fs::remove_file(&pin);
+        }
+        let swept = self.clean_locked();
+        c.removed = swept.removed;
+        c.failed.extend(swept.failed);
+        c
+    }
+
+    /// Merge each root's tier layers into one segment and publish the result as a new
+    /// generation with the same inputs; queries answer the same before and after.
+    pub fn compact(&self, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
+        let pinned = self.pin(None)?;
+        let m = pinned.manifest.clone();
+        let mut prefixes: Vec<String> = Vec::new();
+        for s in &m.segments {
+            if !prefixes.contains(&s.prefix) {
+                prefixes.push(s.prefix.clone());
+            }
+        }
+        if prefixes.len() == m.segments.len() {
+            return Ok(Outcome::Unchanged {
+                generation: m.generation,
+            });
+        }
+        let mut parts = Vec::new();
+        for p in &prefixes {
+            let mut facts = Facts::default();
+            let mut inputs = String::new();
+            for s in m.segments.iter().filter(|s| &s.prefix == p) {
+                let seg = pinned.segment(s)?;
+                if s.tier == SYNTAX {
+                    inputs = s.inputs.clone();
+                }
+                facts = facts.layer(seg.facts);
+            }
+            parts.push(Part::New {
+                prefix: p.clone(),
+                tier: SYNTAX.into(),
+                unit: None,
+                inputs,
+                facts,
+            });
+        }
+        let claims = m
+            .claims
+            .iter()
+            .map(|c| pinned.claim_bytes(&c.path))
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(pinned);
+        // The tiers are merged into the syntax segments; the coverage keeps saying which units
+        // the deep tiers covered.
+        let coverage = m.coverage.clone();
+        let c = Candidate {
+            base: Some(m.generation),
+            inputs: m.inputs.clone(),
+            parts,
+            claims,
+            coverage,
+        };
+        crash_point("compaction-started");
+        self.publish(c, recheck)
+    }
+
+    /// Publish a demand-driven tier's facts for one unit, computed against generation `base`.
+    /// Refused when `base`'s analysis is no longer the current one's (the tier finished against
+    /// obsolete inputs) or the inputs changed since.
+    pub fn publish_layer(
+        &self,
+        base: u64,
+        prefix: &str,
+        tier: &str,
+        unit: &str,
+        facts: Facts,
+        recheck: &dyn Fn() -> Inputs,
+    ) -> Result<Outcome, String> {
+        let current = self.pin(None)?;
+        let was = match self.manifest(base) {
+            Ok(m) => m,
+            Err(_) => {
+                return Ok(Outcome::Refused {
+                    reason: format!("generation {base} is retired: the tier's inputs are unknown"),
+                })
+            }
+        };
+        if was.analysis != current.manifest.analysis {
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "the {tier} tier for {unit} was computed against generation {base}, whose inputs are obsolete"
+                ),
+            });
+        }
+        let m = current.manifest.clone();
+        let claims = m
+            .claims
+            .iter()
+            .map(|c| current.claim_bytes(&c.path))
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(current);
+        let inputs = m.inputs.root_analysis(prefix).unwrap_or_default();
+        let mut parts: Vec<Part> = m
+            .segments
+            .iter()
+            .filter(|s| !(s.prefix == prefix && s.tier == tier && s.unit.as_deref() == Some(unit)))
+            .cloned()
+            .map(Part::Keep)
+            .collect();
+        parts.push(Part::New {
+            prefix: prefix.into(),
+            tier: tier.into(),
+            unit: Some(unit.into()),
+            inputs,
+            facts,
+        });
+        let mut coverage = m.coverage.clone();
+        let units = coverage.tiers.entry(tier.into()).or_default();
+        if !units.iter().any(|u| u == unit) {
+            units.push(unit.into());
+            units.sort();
+        }
+        self.publish(
+            Candidate {
+                base: Some(m.generation),
+                inputs: m.inputs,
+                parts,
+                claims,
+                coverage,
+            },
+            recheck,
+        )
+    }
+}
+
+impl Pinned {
+    pub fn generation(&self) -> u64 {
+        self.manifest.generation
+    }
+
+    fn sealed(&self, sub: &str, file: &str, sha: &str) -> Result<Vec<u8>, String> {
+        let p = self.dir.join(sub).join(file);
+        let len = std::fs::metadata(&p)
+            .map_err(|e| format!("{}: {e}", p.display()))?
+            .len();
+        if len > self.max_file_bytes {
+            return Err(format!("{}: {len} bytes, over the bound", p.display()));
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if digest(&bytes) != sha {
+            return Err(format!(
+                "{}: its bytes do not match the manifest's digest",
+                p.display()
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn segment(&self, s: &SegmentRef) -> Result<Segment, String> {
+        let bytes = self.sealed("segments", &s.file, &s.sha256)?;
+        let seg: Segment =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", s.file))?;
+        if seg.format != SEGMENT_FORMAT || seg.prefix != s.prefix || seg.tier != s.tier {
+            return Err(format!("{}: not the segment the manifest names", s.file));
+        }
+        Ok(seg)
+    }
+
+    /// One root's facts in this generation (unqualified): its syntax segment with every tier
+    /// layer over it.
+    pub fn root_facts(&self, prefix: &str) -> Result<Option<Facts>, String> {
+        let mut out: Option<Facts> = None;
+        for s in self.manifest.segments.iter().filter(|s| s.prefix == prefix) {
+            let seg = self.segment(s)?;
+            out = Some(match out {
+                Some(f) => f.layer(seg.facts),
+                None => seg.facts,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Every root's facts, qualified and joined ([`Facts::combine`]).
+    pub fn facts(&self) -> Result<Facts, String> {
+        let mut prefixes: Vec<&str> = Vec::new();
+        for s in &self.manifest.segments {
+            if !prefixes.contains(&s.prefix.as_str()) {
+                prefixes.push(&s.prefix);
+            }
+        }
+        let mut parts = Vec::new();
+        for p in prefixes {
+            if let Some(f) = self.root_facts(p)? {
+                parts.push(f.qualify(p));
+            }
+        }
+        Ok(Facts::combine(parts))
+    }
+
+    /// The exact bytes of a claims file as this generation bound it.
+    pub fn claim_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let c = self
+            .manifest
+            .claims
+            .iter()
+            .find(|c| c.path == path)
+            .ok_or_else(|| {
+                format!(
+                    "generation {} binds no claims file {path}",
+                    self.generation()
+                )
+            })?;
+        self.sealed("claims", &c.file, &c.sha256)
+    }
+}
+
+impl Facts {
+    /// `layer` over these facts: its entities, references and limits added (a deep tier adds
+    /// what the syntax tier could not see), its units replacing none.
+    pub fn layer(mut self, layer: Facts) -> Facts {
+        self.entities.extend(layer.entities);
+        self.references.extend(layer.references);
+        self.files.extend(layer.files);
+        self.files.sort();
+        self.files.dedup();
+        self.limits.extend(layer.limits);
+        self.limits.dedup();
+        self.problems.extend(layer.problems);
+        self.problems.sort();
+        self.problems.dedup();
+        self.unsupported.extend(layer.unsupported);
+        self.unsupported.sort();
+        self.unsupported.dedup();
+        if self.units.is_empty() {
+            self.units = layer.units;
+        }
+        self
+    }
+}
+
+/// What [`open`] returned.
+#[derive(Debug)]
+pub struct Opened {
+    pub facts: Facts,
+    /// The generation these facts are, pinned; none when publication was refused (the facts
+    /// are fresh but unpublished) or the store is unusable.
+    pub pinned: Option<Pinned>,
+    /// Roots whose syntax segment was reused without re-cutting.
+    pub reused: Vec<String>,
+    /// Roots re-cut, with the files that changed.
+    pub recut: Vec<(String, usize)>,
+    pub notes: Vec<String>,
+}
+
+fn not_indexed(prefix: &str, e: &str) -> Facts {
+    let text = format!("{}: not indexed: {e}", prefix.trim_end_matches(':'));
+    Facts {
+        problems: vec![text.clone()],
+        limits: vec![FactLimit {
+            problem: true,
+            file: None,
+            krate: None,
+            text,
+        }],
+        ..Facts::default()
+    }
+}
+
+/// The Work Space's facts for `parts`, through the catalogue at `store`: the current
+/// generation when its analysis projection matches the inputs on disk (no pack runs), else
+/// each changed root re-cut (only its changed files when the generation has its facts), the
+/// rest reused, and the result published. `claims` are bound and retained.
+pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<Opened, String> {
+    let pack = rust_pack_identity();
+    let read = || read_inputs(&pack, parts, claims, &store.limits);
+    let (inputs, claim_bytes) = read();
+    let current = store.pin(None).ok();
+    let mut notes = Vec::new();
+    let mut out_parts = Vec::new();
+    let mut reused = Vec::new();
+    let mut recut = Vec::new();
+    let mut coverage = Coverage {
+        complete: true,
+        ..Coverage::default()
+    };
+    let mut joined = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let token = inputs.root_analysis(&p.prefix).unwrap_or_default();
+        let unreadable = inputs.roots[i]
+            .files
+            .iter()
+            .filter(|f| f.sha256.starts_with("unreadable"))
+            .count();
+        let kept = current.as_ref().and_then(|c| {
+            let segs: Vec<&SegmentRef> = c
+                .manifest
+                .segments
+                .iter()
+                .filter(|s| s.prefix == p.prefix)
+                .collect();
+            (!segs.is_empty() && segs.iter().all(|s| s.inputs == token))
+                .then(|| segs.into_iter().cloned().collect::<Vec<_>>())
+        });
+        let (facts, indexed) = match (kept, &current) {
+            (Some(segs), Some(c)) => {
+                let f = c.root_facts(&p.prefix)?.unwrap_or_default();
+                out_parts.extend(segs.into_iter().map(Part::Keep));
+                reused.push(p.prefix.clone());
+                let indexed = c
+                    .manifest
+                    .coverage
+                    .roots
+                    .iter()
+                    .find(|r| r.prefix == p.prefix)
+                    .is_none_or(|r| r.indexed);
+                (f, indexed)
+            }
+            _ => {
+                let old = current
+                    .as_ref()
+                    .and_then(|c| c.root_facts(&p.prefix).ok().flatten())
+                    .filter(|f| !f.units.is_empty());
+                let cut = match (&old, &current) {
+                    (Some(old), Some(c)) => {
+                        let changed: Vec<String> = inputs
+                            .changed_files(&c.manifest.inputs)
+                            .into_iter()
+                            .filter_map(|f| {
+                                if p.prefix.is_empty() {
+                                    (!parts
+                                        .iter()
+                                        .any(|o| !o.prefix.is_empty() && f.starts_with(&o.prefix)))
+                                    .then_some(f)
+                                } else {
+                                    f.strip_prefix(&p.prefix).map(str::to_owned)
+                                }
+                            })
+                            .collect();
+                        let same_tools = c.manifest.inputs.pack == inputs.pack
+                            && c.manifest.inputs.tools == inputs.tools
+                            && c.manifest.inputs.config == inputs.config;
+                        recut.push((p.prefix.clone(), changed.len()));
+                        if same_tools {
+                            crate::rust_facts_update(&p.root, &p.files, old, &changed)
+                        } else {
+                            crate::rust_facts(&p.root, &p.files)
+                        }
+                    }
+                    _ => {
+                        recut.push((p.prefix.clone(), p.files.len()));
+                        crate::rust_facts(&p.root, &p.files)
+                    }
+                };
+                let (f, indexed) = match cut {
+                    Ok(f) => (f, true),
+                    Err(e) if i == 0 => return Err(e),
+                    Err(e) => (not_indexed(&p.prefix, &e), false),
+                };
+                out_parts.push(Part::New {
+                    prefix: p.prefix.clone(),
+                    tier: SYNTAX.into(),
+                    unit: None,
+                    inputs: token,
+                    facts: f.clone(),
+                });
+                (f, indexed)
+            }
+        };
+        coverage.complete &= indexed && unreadable == 0;
+        coverage.roots.push(RootCoverage {
+            prefix: p.prefix.clone(),
+            indexed,
+            files: p.files.len(),
+            problems: if unreadable > 0 {
+                vec![format!("{unreadable} file(s) unreadable")]
+            } else {
+                Vec::new()
+            },
+        });
+        joined.push(facts.qualify(&p.prefix));
+    }
+    let facts = Facts::combine(joined);
+    let base = current.as_ref().map(Pinned::generation);
+    drop(current);
+    let candidate = Candidate {
+        base,
+        inputs,
+        parts: out_parts,
+        claims: claim_bytes,
+        coverage,
+    };
+    let pinned = match store.publish(candidate, &|| read().0)? {
+        Outcome::Published {
+            generation,
+            cleanup,
+        } => {
+            if !cleanup.removed.is_empty() || !cleanup.invalid.is_empty() {
+                notes.push(format!(
+                    "facts: generation {generation}; removed {} file(s), retired {:?}, {} invalid manifest(s)",
+                    cleanup.removed.len(),
+                    cleanup.retired,
+                    cleanup.invalid.len()
+                ));
+            }
+            store.pin(Some(generation)).ok()
+        }
+        Outcome::Unchanged { generation } => store.pin(Some(generation)).ok(),
+        Outcome::Refused { reason } => {
+            notes.push(format!("facts not published: {reason}"));
+            None
+        }
+    };
+    Ok(Opened {
+        facts,
+        pinned,
+        reused,
+        recut,
+        notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pw-facts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Synthetic inputs: the home root's one file has digest `v`, `other:`'s is fixed, and the
+    /// claims file holds `c`.
+    fn inputs(v: &str, c: &str) -> Inputs {
+        let root = |prefix: &str, sha: &str| RootInputs {
+            prefix: prefix.into(),
+            root: prefix.into(),
+            files: vec![FileInput {
+                path: "lib.rs".into(),
+                sha256: sha.into(),
+                bytes: 1,
+            }],
+        };
+        Inputs {
+            pack: "test 1".into(),
+            tools: vec!["source t".into()],
+            config: BTreeMap::new(),
+            roots: vec![root("", v), root("other:", "fixed")],
+            claims: vec![FileInput {
+                path: "workspace.acf".into(),
+                sha256: digest(c.as_bytes()),
+                bytes: c.len() as u64,
+            }],
+        }
+    }
+
+    fn facts(entity: &str) -> Facts {
+        Facts {
+            pack: "test 1".into(),
+            entities: vec![crate::Entity {
+                file: "lib.rs".into(),
+                krate: "k".into(),
+                path: format!("k::{entity}"),
+                name: entity.into(),
+                kind: "fn".into(),
+                span: crate::Span {
+                    start_line: 1,
+                    end_line: 1,
+                    start_byte: 0,
+                    end_byte: 1,
+                },
+                fingerprint: entity.into(),
+                signature: None,
+                public: true,
+                target: None,
+            }],
+            files: vec!["lib.rs".into()],
+            ..Facts::default()
+        }
+    }
+
+    /// A full candidate: both roots new, the home root's facts naming `entity`.
+    fn candidate(i: &Inputs, entity: &str, claims: &str, base: Option<u64>) -> Candidate {
+        let part = |prefix: &str, e: &str| Part::New {
+            prefix: prefix.into(),
+            tier: SYNTAX.into(),
+            unit: None,
+            inputs: i.root_analysis(prefix).unwrap(),
+            facts: facts(e),
+        };
+        Candidate {
+            base,
+            inputs: i.clone(),
+            parts: vec![part("", entity), part("other:", "other")],
+            claims: vec![claims.as_bytes().to_vec()],
+            coverage: Coverage {
+                complete: true,
+                ..Coverage::default()
+            },
+        }
+    }
+
+    fn published(o: Outcome) -> u64 {
+        match o {
+            Outcome::Published { generation, .. } => generation,
+            o => panic!("not published: {o:?}"),
+        }
+    }
+
+    fn paths(f: &Facts) -> Vec<String> {
+        let mut p: Vec<String> = f.entities.iter().map(|e| e.path.clone()).collect();
+        p.sort();
+        p
+    }
+
+    #[test]
+    fn a_stale_analysis_is_refused() {
+        // A starts at input 7, B at input 8 and finishes first; then A tries to publish.
+        let s = Store::open(&scratch("stale")).unwrap();
+        let disk = RefCell::new(inputs("7", "c"));
+        let a = candidate(&disk.borrow(), "seven", "c", None);
+        *disk.borrow_mut() = inputs("8", "c");
+        let b = candidate(&disk.borrow(), "eight", "c", None);
+        let g = published(s.publish(b, &|| disk.borrow().clone()).unwrap());
+        match s.publish(a, &|| disk.borrow().clone()).unwrap() {
+            Outcome::Refused { reason } => assert!(reason.contains("stale"), "{reason}"),
+            o => panic!("{o:?}"),
+        }
+        let p = s.pin(None).unwrap();
+        assert_eq!(p.generation(), g);
+        assert_eq!(paths(&p.facts().unwrap()), ["k::eight", "k::other"]);
+        drop(p);
+        // A claims file that changed while analysing refuses too.
+        let c = candidate(&inputs("8", "c"), "eight", "c", Some(g));
+        *disk.borrow_mut() = inputs("8", "d");
+        assert!(matches!(
+            s.publish(c, &|| disk.borrow().clone()).unwrap(),
+            Outcome::Refused { .. }
+        ));
+    }
+
+    #[test]
+    fn a_tier_finishing_against_obsolete_inputs_is_refused() {
+        let s = Store::open(&scratch("tier")).unwrap();
+        let disk = RefCell::new(inputs("1", "c"));
+        let recheck = || disk.borrow().clone();
+        let g1 = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
+                .unwrap(),
+        );
+        // A deep tier computed against generation 1 while the inputs stay: published as a
+        // layer, its facts over the syntax facts, its unit in the coverage.
+        let g2 = published(
+            s.publish_layer(g1, "", "semantic", "k", facts("deep"), &recheck)
+                .unwrap(),
+        );
+        let p = s.pin(None).unwrap();
+        assert_eq!(p.generation(), g2);
+        assert_eq!(p.manifest.coverage.tiers["semantic"], ["k"]);
+        assert_eq!(
+            paths(&p.facts().unwrap()),
+            ["k::deep", "k::one", "k::other"]
+        );
+        drop(p);
+        // The inputs change and a new generation is published; a tier that started against
+        // generation 2 then finishes: refused.
+        *disk.borrow_mut() = inputs("2", "c");
+        published(
+            s.publish(candidate(&disk.borrow(), "two", "c", Some(g2)), &recheck)
+                .unwrap(),
+        );
+        match s
+            .publish_layer(g2, "", "semantic", "k", facts("late"), &recheck)
+            .unwrap()
+        {
+            Outcome::Refused { reason } => assert!(reason.contains("obsolete"), "{reason}"),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reader_pinning_a_generation_keeps_it_through_retirement() {
+        let mut s = Store::open(&scratch("pins")).unwrap();
+        s.limits.keep = 1;
+        let disk = RefCell::new(inputs("1", "c"));
+        let g1 = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &|| {
+                disk.borrow().clone()
+            })
+            .unwrap(),
+        );
+        let reader = s.pin(Some(g1)).unwrap();
+        for (i, v) in ["2", "3"].iter().enumerate() {
+            *disk.borrow_mut() = inputs(v, "c");
+            match s
+                .publish(candidate(&disk.borrow(), v, "c", None), &|| {
+                    disk.borrow().clone()
+                })
+                .unwrap()
+            {
+                Outcome::Published { cleanup, .. } => {
+                    assert!(cleanup.pinned.contains(&g1), "{cleanup:?}");
+                    // Generation 2 is not pinned: retired when 3 is published.
+                    if i == 1 {
+                        assert_eq!(cleanup.retired, [g1 + 1]);
+                    }
+                }
+                o => panic!("{o:?}"),
+            }
+        }
+        // The pinned generation still reads, with its own facts.
+        assert_eq!(paths(&reader.facts().unwrap()), ["k::one", "k::other"]);
+        assert!(s.pin(Some(g1 + 1)).unwrap_err().contains("retired"));
+        drop(reader);
+        let c = s.recover().unwrap();
+        assert_eq!(c.retired, [g1]);
+        assert!(s.pin(Some(g1)).is_err());
+        // Readers racing retirement from threads: every pin that succeeds reads its facts.
+        let disk = std::sync::Mutex::new(inputs("3", "c"));
+        let s = &s;
+        std::thread::scope(|t| {
+            for _ in 0..4 {
+                t.spawn(move || {
+                    for _ in 0..20 {
+                        if let Ok(p) = s.pin(None) {
+                            assert_eq!(p.facts().unwrap().entities.len(), 2);
+                        }
+                    }
+                });
+            }
+            for v in 4..12 {
+                let i = inputs(&v.to_string(), "c");
+                *disk.lock().unwrap() = i.clone();
+                let _ = s.publish(candidate(&i, "n", "c", None), &|| {
+                    disk.lock().unwrap().clone()
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_segment_shared_by_two_generations_is_retained_while_either_names_it() {
+        let mut s = Store::open(&scratch("shared")).unwrap();
+        s.limits.keep = 1;
+        let disk = RefCell::new(inputs("1", "c"));
+        let g1 = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &|| {
+                disk.borrow().clone()
+            })
+            .unwrap(),
+        );
+        let other = s.pin(None).unwrap().manifest.segments[1].clone();
+        // Generation 2 changes only the home root: `other:` is kept, the same file.
+        *disk.borrow_mut() = inputs("2", "c");
+        let i = disk.borrow().clone();
+        let c = Candidate {
+            parts: vec![
+                Part::New {
+                    prefix: String::new(),
+                    tier: SYNTAX.into(),
+                    unit: None,
+                    inputs: i.root_analysis("").unwrap(),
+                    facts: facts("two"),
+                },
+                Part::Keep(other.clone()),
+            ],
+            ..candidate(&i, "two", "c", Some(g1))
+        };
+        match s.publish(c, &|| disk.borrow().clone()).unwrap() {
+            Outcome::Published { cleanup, .. } => assert_eq!(cleanup.retired, [g1]),
+            o => panic!("{o:?}"),
+        }
+        assert!(s.dir().join("segments").join(&other.file).exists());
+        assert_eq!(
+            paths(&s.pin(None).unwrap().facts().unwrap()),
+            ["k::other", "k::two"]
+        );
+    }
+
+    #[test]
+    fn compaction_keeps_every_answer() {
+        let s = Store::open(&scratch("compact")).unwrap();
+        let disk = RefCell::new(inputs("1", "c"));
+        let recheck = || disk.borrow().clone();
+        let g1 = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
+                .unwrap(),
+        );
+        let g2 = published(
+            s.publish_layer(g1, "", "semantic", "k", facts("deep"), &recheck)
+                .unwrap(),
+        );
+        let before = s.pin(Some(g2)).unwrap().facts().unwrap();
+        let g3 = published(s.compact(&recheck).unwrap());
+        let p = s.pin(Some(g3)).unwrap();
+        assert_eq!(p.manifest.segments.len(), 2, "one segment per root");
+        assert_eq!(p.manifest.coverage.tiers["semantic"], ["k"]);
+        let after = p.facts().unwrap();
+        assert_eq!(paths(&after), paths(&before));
+        assert_eq!(after.files, before.files);
+    }
+
+    #[test]
+    fn a_generation_retains_the_claims_it_bound() {
+        // Page one of a query against generation G, then the mounted ACF changes and a new
+        // generation is published; page two, against G, sees G's claims.
+        let s = Store::open(&scratch("claims")).unwrap();
+        let disk = RefCell::new(inputs("1", "first claims"));
+        let recheck = || disk.borrow().clone();
+        let g = published(
+            s.publish(
+                candidate(&disk.borrow(), "one", "first claims", None),
+                &recheck,
+            )
+            .unwrap(),
+        );
+        let page_one = s
+            .pin(Some(g))
+            .unwrap()
+            .claim_bytes("workspace.acf")
+            .unwrap();
+        *disk.borrow_mut() = inputs("1", "second claims");
+        let kept: Vec<Part> = s
+            .pin(None)
+            .unwrap()
+            .manifest
+            .segments
+            .iter()
+            .cloned()
+            .map(Part::Keep)
+            .collect();
+        let c = Candidate {
+            parts: kept,
+            ..candidate(&disk.borrow(), "one", "second claims", Some(g))
+        };
+        let g2 = published(s.publish(c, &recheck).unwrap());
+        let page_two = s
+            .pin(Some(g))
+            .unwrap()
+            .claim_bytes("workspace.acf")
+            .unwrap();
+        assert_eq!(page_one, page_two);
+        assert_eq!(page_two, b"first claims");
+        // A claim-only edit re-ran no analysis: the new generation names the same segments.
+        assert_eq!(
+            s.pin(Some(g2)).unwrap().manifest.segments,
+            s.pin(Some(g)).unwrap().manifest.segments
+        );
+        assert_eq!(
+            s.pin(Some(g2))
+                .unwrap()
+                .claim_bytes("workspace.acf")
+                .unwrap(),
+            b"second claims"
+        );
+    }
+
+    #[test]
+    fn a_corrupted_segment_is_an_error_never_other_facts() {
+        let s = Store::open(&scratch("corrupt")).unwrap();
+        let disk = RefCell::new(inputs("1", "c"));
+        published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &|| {
+                disk.borrow().clone()
+            })
+            .unwrap(),
+        );
+        let p = s.pin(None).unwrap();
+        let seg = s.dir().join("segments").join(&p.manifest.segments[0].file);
+        let mut b = std::fs::read(&seg).unwrap();
+        let last = b.len() - 2;
+        b[last] ^= 1;
+        std::fs::write(&seg, b).unwrap();
+        assert!(p.facts().unwrap_err().contains("digest"));
+    }
+
+    /// The child side of the crash matrix: publish into the store the parent prepared, with
+    /// `PW_FACTS_CRASH` naming where to abort.
+    #[test]
+    #[ignore = "run as a child process by the crash matrix"]
+    fn crash_child() {
+        let Some(dir) = std::env::var_os("PW_FACTS_CHILD_DIR") else {
+            return;
+        };
+        let s = Store::open(Path::new(&dir)).unwrap();
+        let what = std::env::var("PW_FACTS_CRASH").unwrap_or_default();
+        if what == "compaction-started" {
+            let _ = s.compact(&|| inputs("1", "c"));
+        } else {
+            // New claims too, so a claims file is written (the same bytes would be kept).
+            let i = inputs("2", "c2");
+            let _ = s.publish(candidate(&i, "two", "c2", Some(1)), &|| i.clone());
+        }
+    }
+
+    fn walk(d: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                out.extend(walk(&e.path()));
+            } else {
+                out.push(e.path().display().to_string());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_publisher_killed_anywhere_leaves_a_complete_generation() {
+        let exe = std::env::current_exe().unwrap();
+        for point in [
+            "segment-written",
+            "claims-written",
+            "segments-renamed",
+            "manifest-written",
+            "manifest-renamed",
+            "compaction-started",
+        ] {
+            let dir = scratch(&format!("crash-{point}"));
+            let s = Store::open(&dir).unwrap();
+            let one = inputs("1", "c");
+            let g1 = published(
+                s.publish(candidate(&one, "one", "c", None), &|| one.clone())
+                    .unwrap(),
+            );
+            if point == "compaction-started" {
+                published(
+                    s.publish_layer(g1, "", "semantic", "k", facts("deep"), &|| one.clone())
+                        .unwrap(),
+                );
+            }
+            let before = paths(&s.pin(None).unwrap().facts().unwrap());
+            let status = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "generations::tests::crash_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("PW_FACTS_CHILD_DIR", &dir)
+                .env("PW_FACTS_CRASH", point)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!status.success(), "{point}: the child should have aborted");
+            // A complete generation reads: the previous one, or the new one once its manifest
+            // was in place.
+            let p = s.pin(None).unwrap();
+            let want = if point == "manifest-renamed" {
+                vec!["k::other".to_owned(), "k::two".to_owned()]
+            } else {
+                before
+            };
+            assert_eq!(paths(&p.facts().unwrap()), want, "{point}");
+            drop(p);
+            // Recovery removes what the dead publisher left, and publication goes on.
+            let c = s.recover().unwrap();
+            assert!(c.invalid.is_empty(), "{point}: {c:?}");
+            let leftovers: Vec<_> = walk(&dir)
+                .into_iter()
+                .filter(|f| f.contains(".tmp-"))
+                .collect();
+            assert!(leftovers.is_empty(), "{point}: {leftovers:?}");
+            let three = inputs("3", "c");
+            published(
+                s.publish(candidate(&three, "three", "c", None), &|| three.clone())
+                    .unwrap(),
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn reopening_reuses_and_a_same_length_same_time_edit_is_seen() {
+        let (dir, parts) = crate::tests::two_roots("generations");
+        let s = Store::open(&dir.join("facts")).unwrap();
+        let first = open(&s, &parts, &[]).unwrap();
+        assert_eq!(first.recut.len(), 2);
+        let g = first.pinned.as_ref().unwrap().generation();
+        assert_eq!(
+            paths(&first.facts),
+            paths(&crate::workspace_facts(&parts).unwrap())
+        );
+        drop(first);
+        // Unchanged: no root is re-cut, the same generation answers.
+        let again = open(&s, &parts, &[]).unwrap();
+        assert!(again.recut.is_empty(), "{:?}", again.recut);
+        assert_eq!(again.pinned.as_ref().unwrap().generation(), g);
+        drop(again);
+        // An edit that keeps the file's length and modified time (F1's cache missed this).
+        let f = parts[1].root.join("crates/a/src/lib.rs");
+        let old = std::fs::read(&f).unwrap();
+        let when = std::fs::metadata(&f).unwrap().modified().unwrap();
+        let new = b"pub fn ran() { b::write(1); }\n";
+        assert_eq!(old.len(), new.len());
+        std::fs::write(&f, new).unwrap();
+        File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().modified().unwrap(), when);
+        let after = open(&s, &parts, &[]).unwrap();
+        assert_eq!(after.recut, [("other:".to_owned(), 1)]);
+        assert_eq!(after.reused, [String::new()]);
+        assert!(after.facts.entity("a::ran").is_some());
+        assert!(after.facts.entity("a::run").is_none());
+        assert_eq!(
+            paths(&after.facts),
+            paths(&crate::workspace_facts(&parts).unwrap())
+        );
+        drop(after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

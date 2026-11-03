@@ -58,6 +58,8 @@ impl Plugin for Patchwork {
     fn load(&self, r: &mut Registrar) -> Result<(), String> {
         // ACF files' foundation functions (`acf:*`, H1): the IDE's own, no native code needed.
         crate::acf::register(r)?;
+        // Bounded reads of the code facts over the Work Space's fact catalogue (A1, ADR 0021).
+        crate::facts::register(r)?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",

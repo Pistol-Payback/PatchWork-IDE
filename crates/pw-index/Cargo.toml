@@ -10,5 +10,7 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+# Content digests of fact inputs and sealed segments (ADR 0021).
+sha2 = "0.10"
 # The built-in Rust pack, called in process through the pack protocol.
 pw-pack-rust.workspace = true

@@ -1,0 +1,255 @@
+//! Bounded reads of the code facts (A1, ADR 0021): `patchwork:facts`, `patchwork:entities`,
+//! `patchwork:references` and `patchwork:units`, each over one pinned generation of the Work
+//! Space's fact catalogue. A read without a cursor opens the catalogue (re-cutting only what
+//! changed, publishing the result); a cursor pins its own generation and continues there, or
+//! is refused when that generation is retired, never answered from another.
+
+use std::path::{Path, PathBuf};
+
+use pw_index::generations::{self, ClaimFile, Pinned, Store};
+use pw_index::query::{self, Budget, Cursor, Filter, Kind};
+use serde_json::{json, Value};
+
+use crate::{text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
+
+fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> FunctionDecl {
+    FunctionDecl {
+        name: name.to_owned(),
+        version: 1,
+        description: description.to_owned(),
+        params,
+        returns: returns.to_owned(),
+        effects: Effects::Read,
+        actions: vec![],
+        highlights: vec![],
+    }
+}
+
+fn acf_param() -> Param {
+    Param::optional(
+        "acf",
+        ParamType::Path,
+        "The architecture ACF whose code to read (default: the Work Space ACF).",
+    )
+}
+
+/// The ACF a read is about: the one named, else the Work Space's.
+fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
+    match text(a, "acf") {
+        Some(p) => Ok(ctx.path(p)),
+        None => ctx.workspace.acf.clone().ok_or_else(|| {
+            "the Work Space names no ACF (`acf` in patchwork.workspace.json); pass `acf`".to_owned()
+        }),
+    }
+}
+
+/// The catalogue and the roots `acf` describes.
+fn roots(ctx: &Context, acf: &Path) -> Result<(Store, Vec<pw_index::RootFiles>), String> {
+    let file = ctx.acf(&acf.to_string_lossy())?;
+    let claimed = pw_store::search::claimed_roots(&file, &ctx.plugins.registry);
+    let (_, _, parts) = pw_store::search::code_files_for(
+        ctx.workspace,
+        acf,
+        &claimed,
+        pw_store::search::MAX_FILES_PER_ROOT,
+    );
+    let home = parts
+        .first()
+        .ok_or("the Work Space has no primary root for this ACF")?
+        .path
+        .clone();
+    let parts = parts
+        .into_iter()
+        .map(|p| pw_index::RootFiles {
+            prefix: p.prefix,
+            root: p.path,
+            files: p.rels,
+        })
+        .collect();
+    Ok((Store::for_home(&home)?, parts))
+}
+
+/// The generation a read answers from, with its facts: the cursor's (pinned, never re-cut),
+/// else the current one after opening the catalogue.
+fn pinned(
+    ctx: &Context,
+    a: &Args,
+    cursor: Option<&Cursor>,
+) -> Result<(Pinned, pw_index::Facts, Vec<String>), String> {
+    let acf = acf_path(ctx, a)?;
+    let (store, parts) = roots(ctx, &acf)?;
+    if let Some(c) = cursor {
+        let p = store.pin(Some(c.generation)).map_err(|e| {
+            format!("{e}: the cursor's generation is gone; start the read again without it")
+        })?;
+        let f = p.facts()?;
+        return Ok((p, f, Vec::new()));
+    }
+    let claims = vec![ClaimFile {
+        path: ctx.workspace.acf_identity(&acf),
+        file: acf.clone(),
+    }];
+    let o = generations::open(&store, &parts, &claims)?;
+    let mut notes = o.notes;
+    let p = match o.pinned {
+        Some(p) => p,
+        // Unpublished (inputs moved while cutting): the current generation still answers,
+        // and the answer says it is not the newest inputs.
+        None => {
+            notes.push(
+                "these facts are the last published generation, not the inputs on disk now".into(),
+            );
+            store.pin(None)?
+        }
+    };
+    let f = p.facts()?;
+    Ok((p, f, notes))
+}
+
+fn int(a: &Args, name: &str) -> Option<usize> {
+    a.get(name).and_then(Value::as_u64).map(|n| n as usize)
+}
+
+fn filter(a: &Args) -> Result<Filter, String> {
+    let lines = match text(a, "lines") {
+        None => None,
+        Some(l) => {
+            let (x, y) = l.split_once('-').unwrap_or((l, l));
+            let n = |s: &str| {
+                s.trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("`lines` is `start-end`, not `{l}`"))
+            };
+            Some((n(x)?, n(y)?))
+        }
+    };
+    Ok(Filter {
+        path: text(a, "path").map(str::to_owned),
+        file: text(a, "file").map(str::to_owned),
+        lines,
+        kind: text(a, "kind").map(str::to_owned),
+        krate: text(a, "crate").map(str::to_owned),
+        to: text(a, "to").map(str::to_owned),
+    })
+}
+
+fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
+    let f = filter(a)?;
+    let cursor = text(a, "cursor").map(Cursor::parse).transpose()?;
+    if let Some(c) = &cursor {
+        if c.kind != kind.name() || c.filter != f.digest() {
+            return Err(format!(
+                "the cursor belongs to another read ({} with filter {}); pass the same filters",
+                c.kind, c.filter
+            ));
+        }
+    }
+    let budget = Budget {
+        bytes: int(a, "bytes").map_or(Budget::default().bytes, |b| b.min(query::MAX_BYTES)),
+        ..Budget::rows(int(a, "limit").unwrap_or(200))
+    };
+    let (p, facts, notes) = pinned(ctx, a, cursor.as_ref())?;
+    let page = query::read(
+        &facts,
+        p.generation(),
+        &p.manifest.coverage,
+        kind,
+        &f,
+        cursor.map_or(0, |c| c.offset),
+        &budget,
+    );
+    let mut v = query::page_json(&page);
+    v["notes"] = json!(notes);
+    Ok(v)
+}
+
+fn read_params(extra: &[(&str, &str)]) -> Vec<Param> {
+    let mut p = vec![acf_param()];
+    for (n, d) in extra {
+        p.push(Param::optional(n, ParamType::Text, d));
+    }
+    p.push(Param::optional(
+        "limit",
+        ParamType::Int,
+        "Most rows (default 200, at most 10000).",
+    ));
+    p.push(Param::optional(
+        "bytes",
+        ParamType::Int,
+        "Most bytes of rows (default 1 MiB, at most 4 MiB).",
+    ));
+    p.push(Param::optional(
+        "cursor",
+        ParamType::Text,
+        "A page's `next`: continues the same read in the same generation.",
+    ));
+    p
+}
+
+const PAGE: &str = "{ generation, kind, rows, next?, truncated?, consumed: { rows, bytes, scanned, ms }, coverage, unknowns, notes }";
+
+pub fn register(r: &mut Registrar) -> Result<(), String> {
+    r.function(
+        decl(
+            "patchwork:facts",
+            "The code facts' current generation: its number, inputs (pack, tools, roots, claims), coverage and segments. Opens the catalogue first, re-cutting only what changed.",
+            vec![acf_param()],
+            "{ generation, base, published, pack, tools, roots, claims, coverage, segments, notes }",
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let (p, facts, notes) = pinned(ctx, a, None)?;
+            let m = &p.manifest;
+            Ok(json!({
+                "generation": m.generation, "base": m.base, "published": m.published,
+                "pack": m.inputs.pack, "tools": m.inputs.tools, "config": m.inputs.config,
+                "analysis": m.analysis, "resolution": m.resolution,
+                "roots": m.inputs.roots.iter().map(|r| json!({ "prefix": r.prefix, "root": r.root, "files": r.files.len() })).collect::<Vec<_>>(),
+                "claims": m.claims.iter().map(|c| json!({ "path": c.path, "sha256": c.sha256, "bytes": c.bytes })).collect::<Vec<_>>(),
+                "coverage": m.coverage,
+                "segments": m.segments.len(),
+                "counts": { "entities": facts.entities.len(), "references": facts.references.len(), "units": facts.units.len() },
+                "notes": notes,
+            }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "patchwork:entities",
+            "Code items (functions, types, modules…) of one fact generation, filtered and paged within a budget.",
+            read_params(&[
+                ("path", "Qualified path prefix (`pw_core::acf`)."),
+                ("file", "Exact file (qualified: `plugins:…` for another root)."),
+                ("lines", "Line range in `file`, `start-end`: items overlapping it."),
+                ("kind", "Item kind (`fn`, `struct`, …)."),
+                ("crate", "Crate name."),
+            ]),
+            PAGE,
+        ),
+        Box::new(|ctx: &Context, a: &Args| read(ctx, a, Kind::Entities)),
+    )?;
+    r.function(
+        decl(
+            "patchwork:references",
+            "References (calls, uses, type and macro mentions) of one fact generation, filtered and paged within a budget.",
+            read_params(&[
+                ("path", "The calling item's qualified path prefix."),
+                ("file", "Exact file."),
+                ("lines", "Line range in `file`, `start-end`."),
+                ("kind", "Reference kind (`call`, `use`, …)."),
+                ("to", "Resolved target's qualified path prefix."),
+            ]),
+            PAGE,
+        ),
+        Box::new(|ctx: &Context, a: &Args| read(ctx, a, Kind::References)),
+    )?;
+    r.function(
+        decl(
+            "patchwork:units",
+            "Build units (packages, targets, declared dependencies) of one fact generation.",
+            read_params(&[("path", "Package name."), ("file", "Its manifest file.")]),
+            PAGE,
+        ),
+        Box::new(|ctx: &Context, a: &Args| read(ctx, a, Kind::Units)),
+    )?;
+    Ok(())
+}

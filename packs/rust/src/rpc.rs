@@ -18,6 +18,10 @@ pub fn capabilities() -> Value {
         "name": "rust",
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": PROTOCOL,
+        // The digest of this build's sources, and the external tools a cut runs (ADR 0021):
+        // facts depend on both, so either changing re-cuts.
+        "source": env!("PW_PACK_SOURCE"),
+        "tools": ["tree-sitter 0.25", "tree-sitter-rust 0.24", "cargo metadata (the cargo on PATH)"],
         "languages": ["rust"],
         "capabilities": {
             "cut": {

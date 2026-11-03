@@ -3263,6 +3263,7 @@ version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
  "pw-core",
+ "pw-index",
  "pw-plugin-abi",
  "pw-plugins",
  "pw-render",
@@ -3294,6 +3295,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
