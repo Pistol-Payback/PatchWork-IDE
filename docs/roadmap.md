@@ -142,8 +142,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
-- [Influence edits](decisions/0022-influence-edits.md) (ADR 0022, proposed, for Astra's and
-  Fable's review): with influence editing on (a global preference), Save in the UI records a
+- [Influence edits](decisions/0022-influence-edits.md) (ADR 0022, ✅ built; what remains is under
+  *Deferred design gaps*): with influence editing on (a global preference), Save in the UI records a
   pending edit the AI reads, comments on and queries; Apply writes it to the real documents,
   warning about code-mapping breaks for ACF edits; pending edits are blocks in the Work Space's
   edits ACF, anchored by hashes, decided on by the AI before it touches that code, travel with the
@@ -216,6 +216,30 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
+## Deferred design gaps
+
+Deliberately not being worked on now (owner, 2026-11-03): the IDE and its plugin architecture come
+first. Each is a known hole, not a surprise; pick one up when something needs it.
+
+**Influence edits (ADR 0022).**
+- D3's four-class discovery of inputs (proposed).
+- MCP notifications of new proposals.
+- Trust of an agent's declared caller identity: recorded as `declared`, never verified.
+- The hook does not see shell commands; the ACF skill states the rule.
+- ACF admission reads the edits ACF inside the target's session, not under the edits ACF's lock: a
+  proposal another process records between that read and the save is not seen by that write.
+- Lean models the Apply protocol, admission and dependencies. D12's split, outside-write detection
+  and block type pack checks are tested in Rust, not modelled.
+- A person's own overlapping proposals are not composed in a tab; they are counted.
+
+**Notes (N1) and tags (T1).** Built for what ADR 0022 needs, not in full.
+- Scripts' `this.Notes`, `this.Note`, `SetNote`, `this.Tagged`, `HasTag`.
+- `basis`, and setting a note `stale` when its basis no longer matches (needs I1).
+- Rekeying notes with their owner (`acf:rekey`, with D1).
+- A second note of a kind, and deleting a note through `acf:note`.
+- Tag `lifecycle` roles: `status: planned` stays until then.
+- Overlay layers by tag.
+
 ## Known gaps
 
 - Field roles (C6): `type.field-role-unique` and `field.role-type` are Rust checks only (no
@@ -239,15 +263,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
-- ADR 0022 (influence edits) is built except: D3's four-class discovery, MCP notifications, and
-  trust of an agent's declared caller identity; the hook does not see shell commands; ACF
-  admission reads the edits ACF inside the target's session, not under a lock of its own. Its Lean
-  model covers the Apply protocol, admission and dependencies; D12's split, outside-write
-  detection and block type pack checks are tested in Rust, not modelled.
-- N1 and T1 are built for what ADR 0022 needs, not in full: scripts' `this.Notes`, `SetNote`,
-  `this.Tagged`; `basis` and setting `stale`; rekeying notes with their owner; a second note of a
-  kind; deleting a note through `acf:note`; tag `lifecycle` roles (`status: planned` stays);
-  overlays by tag.
+- ADR 0022's and N1's and T1's remaining gaps: see *Deferred design gaps*.
 - ADR 0021, from Astra's review: no retained snapshot handle yet (a cursor lives as long as its
   generation is retained); the decoded-segment cache clones facts and is bounded by encoded, not
   decoded, bytes, and supports expand into duplicate rows; refresh, publication and retirement
