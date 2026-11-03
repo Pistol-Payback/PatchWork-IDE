@@ -1,0 +1,6 @@
+# PatchWork's tools for Codex (trusted projects only). See docs/contracts/agent-workflow.md.
+[mcp_servers.patchwork]
+command = "target/debug/patchwork"
+args = ["mcp"]
+startup_timeout_sec = 30
+env = { PW_CALLER = "codex" }

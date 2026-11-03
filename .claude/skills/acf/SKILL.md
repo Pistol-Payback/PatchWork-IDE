@@ -5,6 +5,27 @@ description: Use when working in a PatchWork Work Space as its AI — creating, 
 
 # ACFs and the AI-first IDE
 
+## Navigate with PatchWork first
+
+The Work Space ACF already says how the repository fits together. Query it before reading across
+files, through the `patchwork` MCP server's tools or `patchwork call`; grep is the fallback.
+
+| You need | Use |
+|---|---|
+| What Systems exist, and how they are placed | `acf:find`, `patchwork-architecture:systems` |
+| What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
+| What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
+| Where a symbol or text is | `patchwork:entities`, `patchwork:references`, `patchwork:search` |
+| What a person has pending on a file or block | `influence:list`, `influence:get` |
+| What a change would break | `patchwork impact` |
+| Whether a repeat task already exists as a script | `patchwork:scripts` |
+
+Empty results over incomplete coverage are not evidence of absence: every fact page names its
+coverage and unknowns.
+
+Work in this order ([agent-workflow](../../../docs/contracts/agent-workflow.md)): **orient, locate,
+understand, plan, execute, verify, hand off.**
+
 PatchWork is an AI-first IDE: a semantic code database you query, with ACF files as its visual
 and editable form ([vision](../../../docs/vision.md)). People steer you less by chat than by
 **editing what they look at**; those edits reach you as **influence proposals**.

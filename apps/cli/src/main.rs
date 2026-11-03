@@ -606,6 +606,30 @@ fn edit_acf(
 }
 
 /// [`Command::InfluenceHook`]: block a tool's write to a file pending proposals anchor.
+/// The files a tool call writes: a file tool's path, or every file an `apply_patch` names in its
+/// `command` (`*** Update File: <path>`), which is how Codex reports edits.
+fn hook_files(tool: &Value) -> Vec<String> {
+    if let Some(f) = ["file_path", "path", "notebook_path"]
+        .iter()
+        .find_map(|k| tool[*k].as_str())
+    {
+        return vec![f.to_owned()];
+    }
+    const HEADERS: [&str; 4] = [
+        "*** Update File: ",
+        "*** Add File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    tool["command"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| HEADERS.iter().find_map(|h| l.trim().strip_prefix(h)))
+        .map(|f| f.trim().to_owned())
+        .collect()
+}
+
 fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
     use std::io::Read as _;
     let mut input = String::new();
@@ -619,14 +643,10 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
     let Ok(event) = serde_json::from_str::<Value>(&input) else {
         return ExitCode::SUCCESS;
     };
-    let tool = event["tool_input"].clone();
-    let Some(file) = tool["file_path"]
-        .as_str()
-        .or(tool["path"].as_str())
-        .or(tool["notebook_path"].as_str())
-    else {
+    let files = hook_files(&event["tool_input"]);
+    if files.is_empty() {
         return ExitCode::SUCCESS;
-    };
+    }
     let ws = match ws_arg {
         Some(_) => workspace(ws_arg),
         None => event["cwd"]
@@ -660,7 +680,12 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let fid = ws.acf_identity(Path::new(file));
+    let cwd = event["cwd"].as_str().map(PathBuf::from).unwrap_or_default();
+    let fids: Vec<String> = files
+        .iter()
+        .map(|f| ws.acf_identity(&cwd.join(f)))
+        .collect();
+    let fid = fids.join(", ");
     let pending: Vec<String> = all
         .iter()
         // Undecided ones: once the agent has accepted or declined one, its decision record is
@@ -669,7 +694,7 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
             let st = p.state();
             st.lifecycle == "pending"
                 && !matches!(st.discussion, "accepted" | "declined")
-                && p.current().anchor.file == fid
+                && fids.contains(&p.current().anchor.file)
         })
         .map(|p| {
             format!(

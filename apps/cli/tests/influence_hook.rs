@@ -1,6 +1,7 @@
 //! `patchwork influence-hook` (ADR 0022 D10 layer 3): it stops a write to a file with undecided
 //! proposals from anywhere inside the Work Space, and fails closed when it can't tell.
 
+use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -16,6 +17,10 @@ fn patchwork(cwd: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn hook(cwd: &Path, file: &Path) -> i32 {
+    hook_with(cwd, json!({ "file_path": file }))
+}
+
+fn hook_with(cwd: &Path, tool: serde_json::Value) -> i32 {
     let mut c = Command::new(env!("CARGO_BIN_EXE_patchwork"))
         .arg("influence-hook")
         .current_dir(cwd)
@@ -24,9 +29,7 @@ fn hook(cwd: &Path, file: &Path) -> i32 {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let event = serde_json::json!({
-        "cwd": cwd, "tool_input": { "file_path": file }
-    });
+    let event = json!({ "cwd": cwd, "tool_input": tool });
     c.stdin
         .take()
         .unwrap()
@@ -64,6 +67,22 @@ fn the_hook_holds_from_a_subfolder_and_fails_closed() {
     assert_eq!(hook(&dir, &file), 2, "from the Work Space's own folder");
     assert_eq!(hook(&dir.join("src/deep"), &file), 2, "and from below it");
     assert_eq!(hook(&dir.join("src/deep"), &elsewhere), 0, "another file");
+    // Codex reports an edit as an `apply_patch` in `command`, with paths from the cwd.
+    let patch =
+        |f: &str| format!("*** Begin Patch\n*** Update File: {f}\n@@\n-a\n+b\n*** End Patch\n");
+    assert_eq!(
+        hook_with(&dir, json!({ "command": patch("src/lib.rs") })),
+        2
+    );
+    assert_eq!(
+        hook_with(&dir, json!({ "command": patch("src/other.rs") })),
+        0
+    );
+    assert_eq!(
+        hook_with(&dir, json!({ "command": "ls -la" })),
+        0,
+        "a shell command"
+    );
     // An edits ACF that has gone missing, and a broken definition, say nothing about what is
     // pending: both stop the write.
     let edits = dir.join("architecture/workspace.edits.acf");

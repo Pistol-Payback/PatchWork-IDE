@@ -14,8 +14,24 @@ use std::io::{BufRead, Read, Write};
 
 use serde_json::{json, Value};
 
-/// The protocol version answered when the client asks for none.
-pub const PROTOCOL: &str = "2025-06-18";
+/// The protocol revisions this server implements, newest first. `initialize` echoes the client's
+/// when it is one of these, and otherwise answers the newest, for the client to accept or
+/// disconnect (the MCP lifecycle's version negotiation).
+pub const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// What a client tells its model about this server. Clients may read only the start, so the
+/// first 512 characters stand alone.
+pub const INSTRUCTIONS: &str = "PatchWork is this Work Space's code database: query it before reading across files. Orient: acf__info and acf__find on architecture/workspace.acf show the Systems. Locate: patchwork__search, patchwork__entities, patchwork__references. Understand: acf__get and acf__links follow how Systems connect. Before editing a file or block, run influence__list for it: a person's pending edits are proposals you must read and decide on. Empty results over incomplete coverage are not evidence of absence.
+
+Code facts: patchwork__facts, then patchwork__entities / patchwork__references / patchwork__units with filters, following `next` cursors; every page names its generation, coverage and unknowns. The `acf` skill has the full workflow.";
+
+/// The revision to answer a client asking for `asked`.
+fn negotiate(asked: Option<&str>) -> &'static str {
+    PROTOCOLS
+        .iter()
+        .find(|p| Some(**p) == asked)
+        .unwrap_or(&PROTOCOLS[0])
+}
 /// Longest request line read (rule 6).
 pub const MAX_LINE: usize = 4 << 20;
 
@@ -95,10 +111,10 @@ pub fn handle(
         "initialize" => reply(
             &id,
             json!({
-                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+                "protocolVersion": negotiate(params["protocolVersion"].as_str()),
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "patchwork", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "PatchWork's registered functions. Code facts: patchwork__facts, then patchwork__entities / patchwork__references / patchwork__units with filters, following `next` cursors; every page names its generation, coverage and unknowns.",
+                "instructions": INSTRUCTIONS,
             }),
         ),
         "ping" => reply(&id, json!({})),
@@ -183,6 +199,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_version_this_server_does_not_implement_is_answered_with_its_own() {
+        assert_eq!(negotiate(Some("2025-03-26")), "2025-03-26");
+        assert_eq!(negotiate(Some("2099-01-01")), PROTOCOLS[0]);
+        assert_eq!(negotiate(None), PROTOCOLS[0]);
+    }
+
+    #[test]
     fn lists_read_tools_and_calls_them_over_json_rpc() {
         let dir = std::env::temp_dir().join(format!("pw-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -223,6 +246,9 @@ mod tests {
             .collect();
         assert_eq!(answers.len(), 6, "the notification is not answered");
         assert_eq!(answers[0]["result"]["protocolVersion"], "2025-03-26");
+        assert!(
+            INSTRUCTIONS.is_char_boundary(512) && INSTRUCTIONS[..512].contains("influence__list")
+        );
         let names: Vec<&str> = answers[1]["result"]["tools"]
             .as_array()
             .unwrap()

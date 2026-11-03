@@ -2,6 +2,42 @@
 
 How AI agents (Claude Code, Codex, others) work in this repo. Normative.
 
+## The workflow
+
+A fresh context window can do this work, and each step is backed by tools:
+
+| Step | Required result |
+|---|---|
+| Orient | Know the Work Space, roots, capabilities and input identities |
+| Locate | Resolve a file, symbol or task to Systems; report multiple or missing ownership |
+| Understand | Read requirements, boundaries, code facts, open work, pending user intent |
+| Plan | Identify affected Systems, intended changes, appropriate verification |
+| Execute | Edit normally or through validated PatchScript; keep revision preconditions |
+| Verify | Run supported checks and islands; record actual scope and limits |
+| Hand off | Open to-dos, assessments and the save log, and nothing else |
+
+The hand-off artifact is exactly those three, so the next window has one place to read and no
+free-text file to go stale.
+
+## Supported clients
+
+`patchwork mcp` serves the registered functions over stdio. Client files point at the built
+binary (`scripts/check` builds it); they never build, so a missing binary fails at once rather than
+stalling the client's `initialize`.
+
+| | Claude Code | Codex |
+|---|---|---|
+| Configuration | `.mcp.json` | `.codex/config.toml` (`[mcp_servers.patchwork]`) |
+| Executable | `${PW_BIN:-target/debug/patchwork}` | `target/debug/patchwork` |
+| Work Space | The server's cwd, the project root | The server's cwd, the project root |
+| Trust | Approved per project on first use; `claude -p` loads without asking | Project config loads only in a trusted project |
+| Reads `instructions` | Yes | Yes; the first 512 characters stand alone |
+| Pre-tool hook | `PreToolUse` | `PreToolUse` (`Bash`, `apply_patch`, MCP tools); a guardrail, not a boundary |
+| Tested | Protocol driven directly; `claude mcp` sees the project server, pending approval; no fresh session yet | Not yet: Codex is not installed here |
+
+Neither client documents how a relative `command` resolves: `PW_BIN` is the override for Claude
+Code, and an absolute path in user configuration for Codex.
+
 ## Before changing code
 
 0. Orient in the Work Space (ADR 0007): `patchwork workspace` lists the project's primary roots
