@@ -124,8 +124,8 @@ Source system first, Git where preferred; Modfolio pushes whole Work Spaces). A 
 out without PatchWork has none and needs none. Proposals about different repositories are told
 apart by root-qualified anchors (`plugins:acf/…`). The tree hides influence blocks by default.
 
-Missing or broken defaults on open are distinguished, never silently repaired: **missing** (first
-setup creates it; later, reported, since it is shared intent that may have been deleted, left on
+Missing or broken defaults on open are distinguished, never silently repaired: **missing** (on the
+first open after creation it is initialised, since it is state; later, reported, since it is shared intent that may have been deleted, left on
 another branch or unmerged), **conflicted**, **corrupt** and **unsupported** (reported and left as
 they are). Corruption never changes the mode: Save keeps its meaning, the draft is kept, the
 failure is reported, and recovery or an explicit direct save is offered; the global preference is
@@ -160,14 +160,14 @@ Three mechanisms, each for one purpose only:
 
 | Mechanism | Purpose | Never establishes |
 |---|---|---|
-| exact base and before-span bytes and digests | guards the write (Apply) | identity after relocation |
+| exact base and before-span bytes and digests; and a span digest with whitespace normalised but comments kept | guards the write (Apply); the second tells a reformat from a change | identity after relocation |
 | locator: root and file, package, item path, configuration | constrains where to look | that unchanged text means the same |
 | versioned normalized fingerprint (the pack's, which ignores comments and the item's name) | finds possible reattachments | permission to apply |
 
 - Reattachment is never silent: a unique candidate is "probable", as H3 says; when the write guard
   no longer holds, the person or the AI reattaches or rebases explicitly.
-- Comments and documentation: normalization erases them, so a proposal changing them is anchored
-  by bytes and context only.
+- Comments and documentation: the fingerprint ignores them, so the span digest keeps them (only
+  whitespace is normalised): an edit of a doc comment never hashes to nothing.
 - Insertions have an empty span: anchored by the lines around them and an explicit position.
 - Copies and repeated snippets: an offset ranks candidates, never resolves identity.
 - Partial tokens and files no pack understands: byte and context anchors.
@@ -179,11 +179,13 @@ Three mechanisms, each for one purpose only:
 
 ### Admission and Apply (D10, D4; revised)
 
-- **One coordinator** in the Workspace Store serializes influence Save and canonical-write
-  admission. Expensive checks (the mapping report, candidate builds) are prepared outside its
-  lock; under it, the pending-set revision and each target's base are revalidated, in a fixed lock
-  order: the coordinator, then each target's save lock (P1's, which code saves now take too).
-- **Apply is an operation** with an id and a durable *prepared* record (the proposal revision, the
+- **Admission is a lock order** in the Workspace Store, not a new service (Fable): an influence
+  Save on a region of file T takes T's save lock (P1's, which code saves now take too), then the
+  edits ACF's; a canonical write to T takes T's lock, reads the pending set under it, checks the
+  considerations against the overlapping revisions, and writes. Several targets lock in path
+  order. Expensive checks (the mapping report, candidate builds) are prepared before the locks;
+  under them, the pending-set revision and each target's base are revalidated.
+- **Apply is an operation**, recorded the way ADR 0021's publisher records a publication: an id and a durable *prepared* record (the proposal revision, the
   targets with before and after digests, the approval basis) written before any target and a
   *completed* record after. Recovery and retries distinguish committed, not committed and
   externally diverged outcomes. Several targets are applied per file, reported per file, with the
@@ -224,9 +226,10 @@ proposal: archiving keeps an addressable proposal revision and a compact applica
 ### Bounds
 
 Admitted before Save is acknowledged: a revision's change at most 256 KiB, and the edits ACF's
-total encoded and decoded bytes inside the codec's 256 MiB file bound (10 000 proposals at 256 KiB
-each would not fit: the pending-proposal count is admitted against the byte total, not alone);
-anchor search, preview and event traversal bounded and reporting truncation.
+**total encoded and decoded bytes** inside a bound below the codec's 256 MiB file limit; there is
+no separate proposal count (10 000 proposals of 256 KiB would not fit one file). A Work Space that
+outgrows one edits ACF splits it by root. Anchor search, preview and event traversal are bounded
+and report truncation.
 
 ## Consequences
 
@@ -245,7 +248,7 @@ anchor search, preview and event traversal bounded and reporting truncation.
   P1's save lock and a per-process temporary name). Proposed: no mounting of the edits ACF; caller
   identity; anchors by fingerprint plus a token-normalised span hash; D10 in three layers; D11
   scoped; status as events; pack numbers at Apply; per-file Apply with undo.
-- **Second review, Astra, at `843da63`.** Found that every discovered file was an analysis input,
+- **Second review, Astra, at `843da63`; Fable's comments on it.** Found that every discovered file was an analysis input,
   so claim edits re-cut (**fixed**, `bedfe66`: analysis inputs are the files the pack declares),
   and a Work Space creation race (**fixed**, `bedfe66`: creation holds the definition's lock).
   Revised: input classes for D3; atomic admission through one coordinator and considerations bound
@@ -253,7 +256,13 @@ anchor search, preview and event traversal bounded and reporting truncation.
   timestamp-ordered, in three state dimensions; corruption and missing defaults reported, never
   silently repaired or turned into direct saves; a durable event cursor; anchors as three separate
   mechanisms; D11's guarantees rewritten; aggregate bounds; editor identities; one specification
-  (this text).
+  (this text). Fable agreed and narrowed: admission as a lock order in pw-store rather than a
+  coordinator; Apply records shaped like ADR 0021's publications; the span digest keeps comments;
+  a missing edits ACF is initialised on the first open after creation; bounds by bytes only.
+  (Work Space creation, `bedfe66`, holds the definition's save lock around both writes, which
+  gives the ownership Fable asks of a create-new definition written first.)
+- **Not yet reviewed:** D12 (direct fields, `ad908c7`, `7a283e0`), which narrows D2's "every UI
+  edit is an influence": the next review starts there.
 
 ## Open questions (the owner's)
 
