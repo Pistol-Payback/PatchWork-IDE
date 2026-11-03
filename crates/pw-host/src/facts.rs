@@ -49,19 +49,17 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
     }
 }
 
+/// The catalogue (or why none can be kept), the roots an ACF describes and the claims files it
+/// binds.
+type Roots = (
+    Result<Store, String>,
+    Vec<pw_index::RootFiles>,
+    Vec<ClaimFile>,
+);
+
 /// The catalogue (or why none can be kept), the roots `acf` describes and the claims files
 /// it binds: the ACF and every file its mounts read (decision 5).
-fn roots(
-    ctx: &Context,
-    acf: &Path,
-) -> Result<
-    (
-        Result<Store, String>,
-        Vec<pw_index::RootFiles>,
-        Vec<ClaimFile>,
-    ),
-    String,
-> {
+fn roots(ctx: &Context, acf: &Path) -> Result<Roots, String> {
     let file = ctx.acf(&acf.to_string_lossy())?;
     let claimed = pw_store::search::claimed_roots(&file, &ctx.plugins.registry);
     let (_, _, parts) = pw_store::search::code_files_for(
