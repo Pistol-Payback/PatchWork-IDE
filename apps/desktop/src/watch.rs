@@ -58,6 +58,21 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
     let mut settle = Settle::default();
     while !crate::render::STOP.load(Ordering::Relaxed) {
         std::thread::sleep(POLL);
+        // An opened ACF waiting for its code (F1): mapped here, off the session lock.
+        let request = {
+            let mut s = session.lock().unwrap();
+            s.map_request
+                .take()
+                .map(|r| (r, s.ws.clone(), s.loaded.registry.clone()))
+        };
+        if let Some((r, ws, reg)) = request {
+            let mapped = map_code(&ws, &reg, &r.acf, Some(&r.path), None);
+            let p = session.lock().unwrap().adopt_mapping(r.generation, mapped);
+            if let Some(p) = p {
+                let _ = app.emit("patch", p);
+            }
+            continue;
+        }
         let (ws, path, doc, reg) = {
             let s = session.lock().unwrap();
             (

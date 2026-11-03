@@ -537,6 +537,10 @@ requires one), islanding is one more step before the run:
 | **A1 The agent surface** (Fable, Astra) | edit functions answer `Ok` with `refused: true` and typed diagnostics (rule, subject, `related` keys, the member, the allowed targets, a `fix` hint) instead of a joined string; `patchwork acfs` (the catalogue of a Work Space's ACFs from their view root blocks and history headers) and a doctor; bounded read functions over the code facts (`patchwork:entities`, `references`, `units`) | H3 |
 | **I1 Inputs record** (S0 decision 3, §6 input manifest; Astra: the smallest form) | each result carries a plain record of the inputs it read, with identities and generations, and one `is_current` check; consumers add the inputs they actually read | — |
 | **D1 Typed diff, then merge** | `acf:diff` by key and member (the review of an AI-written ACF and the git text converter the binary cutover needs), then `acf:merge` when agents combine branches; `acf:rekey` with it | M1 |
+| **F1 Fast open** ✅ (2026-11-02: `Session::map_in_background`, a `MapRequest` the watcher maps off the lock and `adopt_mapping` adopts for the same document only; pending statuses in rows and Calls tabs; `pw_index::cached_workspace_facts`) (owner: opening the Work Space ACF is slow; measured: reading and validating it takes ~10 ms, re-mapping both repositories' code on every open takes seconds) | the graph is drawn from the ACF alone, at once; code is mapped in the background and adopted when ready; every status that depends on it shows **pending** meanwhile, never a default such as uncalled or unverified (rule 5 in the UI); the pack's facts are cached on disk by file fingerprints, re-cut incrementally, under the same fail-closed per-path lock as other writers | — |
+| **N1 Note blocks** (owner, 2026-11-02: Summary, Intent, Reason, the NifSkope way; §14b) | `core.note` (a `text` field) with `core.summary`, `core.intent`, `core.reason`, linked by an inline, **owned** `notes` link on `core.abstract` (never shared: a note travels with its block through clones and extraction; a reason for several Systems belongs on their Group); each note carries `author`, `created` and `updated` (RFC 3339, UTC), a `status` and a `basis` fingerprint from the inputs record, not a second mechanism; every pack's own `summary` fields (including the core view types') retired in the ledger and their data converted to notes in the same change; note ids derived from their owner and rekeyed by `acf:move`/`acf:rekey` | F1 |
+| **T1 Tags** (owner, 2026-11-02; §14b) | `core.tag` blocks declared per repository, applied by a `tags` reference link on `core.abstract`; roles give a tag meaning to the IDE (`lifecycle: planned / deprecated / legacy`, replacing the `status: planned` field); `acf:find` and `acf:walk` by tag, `this.Tagged()` in scripts, overlays by tag; tagging logged in the change log | N1 |
+| **B1 Binary on disk** (after D1) | the cutover: every ACF binary, JSON for import/export only, a git `textconv` (`acf:diff`) and a **key-level merge driver**, so concurrent edits on sibling branches still merge (one block per line does that today); AGENTS rule 4's one-block-per-line clause retired in the cutover change | D1, N1 |
 | **Later, from Fable's list** | a background drift checker over every ACF (link states as an overlay and a `patchwork status` envelope); `patchwork test <acf>`; the Rust semantic tier (ADR 0006 L2: method calls); a codec fuzz target and a `convert --check` corpus in the gate; descriptor migrations (`patchwork acf migrate`); snapshots by fingerprint for recovery; `patchwork map` (a draft ACF from build units). Not added: a second store for derived facts, or ACF locking across machines (version control's job) | — |
 | **H2 The Work Space view as data** (Fable's Track A′) | a read-only `workspace` value in PatchScript (roots, groups, references; filled by the host from the config); `NewFile(path)` in `Scope Run`, confined to a declared output folder; the Work Space view types (`core.workspace/root/repo/group/folder/file`) move from `core-blocks.json` to the IDE's `patchwork` data pack, numbers kept (`core.abstract` and `core.acf` stay in the format); the view becomes the built-in action `patchwork:workspace-view`, with each repository opening the Work Space ACF focused on its Systems and Stitches between repositories derived from it; `Workspace::view` retires | H1 |
 | **H3 Many contextual ACFs** (Fable's Track C) | bindings keyed per ACF; a declared scope per ACF, so ownership rules apply within it and the rest is "not described here"; a `patchwork.view` root type for generated views (intent, generator, revision, scope, source); bounded read functions over the code facts (`patchwork:entities`, `references`, `units`) for agents writing claims at depth | H2 for the view type |
@@ -1365,6 +1369,71 @@ default views on `core.acf`), workspace-store (`workspaceVersion` for `acceptanc
 decision 9 (amended for nested composition; decision 7's merge-domain protection, "a block never
 exported to a narrowed clone is outside the merge domain", is kept), acf-encoding
 (`encoding.fidelity` becomes the semantic rule of §10 question 7).
+
+## 14b. Notes and tags: context for people and agents (owner direction, 2026-11-02; proposed)
+
+**Direction (owner).** Blocks carry short human- and AI-written context: a **Summary** (what it
+is), an **Intent** (what the user wants from it) and a **Reason** (why it exists), each optional.
+They are blocks, the NifSkope way (as `NiAlphaProperty` hangs off a node), not members of every
+block. Notes carry when they were written and last updated, in a global time with no time zone
+ambiguity, which model or person wrote them, and a status. Blocks also carry **tags**, defined per
+repository, for context at a glance and fast queries: `legacy`, `planned`, `deprecated`,
+`experimental`, so an AI doing a cleanup can ask for everything tagged `deprecated`.
+
+**Notes (phase N1).**
+
+- **Types.** `core.note`, the base, with `core.summary`, `core.intent` and `core.reason` extending
+  it; a plugin adds its own kinds the same way (`architecture.decision`, `architecture.question`).
+- **Attached** by an inline, **owned** `notes` link declared on `core.abstract`, so every type has
+  it and the tree and details panel show notes as rows on their block, never as graph nodes.
+  Owned, never shared: a note travels with its block through clones, islands and extraction; a
+  reason that explains several Systems belongs on their Group (Fable, Astra).
+- **Fields** of every note:
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `text` | string, bounded (4 KiB) | the note itself |
+  | `author` | string | who wrote it: a model (`claude-opus-5-5`, `gpt-astra`), `user:<name>`, or a script (`script:<action id>`) |
+  | `created`, `updated` | string, **RFC 3339 in UTC** (`2026-11-02T17:22:45.120Z`) | when it was written and last changed. Always UTC with `Z`, millisecond precision; never a local time or an offset, so two machines in different zones agree and sort the same. Only the UI converts to the viewer's local time, for display |
+  | `status` | string: `draft`, `current`, `stale`, `superseded` | whether it is still believed. `stale` is set, never inferred silently, when its basis no longer matches (below) |
+  | `basis` | string | the fingerprint of what it described when written (the owner block's content, and for a System its code's digest), from the inputs record (I1), so a Summary that outlives the code it summarised is reported stale rather than shown as current |
+
+- **Writing.** `acf:set` sets `created` (if absent), `updated` and `author` itself, from the call
+  (`author` is the caller's declared identity; the host never trusts a client-supplied time);
+  scripts get `this.Notes("intent")`, `this.Note("summary")` and a `SetNote(kind, text)` that does
+  the same. Ids are derived from the owner (`sys.orders.summary`, `.intent`, `.reason`; a second
+  note of a kind gets a suffix) and are rekeyed by `acf:move` / `acf:rekey` with their owner.
+- **Conversion (greenfield, in N1's change).** Every pack's own `summary` field (the architecture
+  and testing packs', and the four core view types' in `core-blocks.json`) is retired in its
+  ledger; the data becomes `core.summary` notes; the Work Space view generator emits notes.
+  `check` never interprets note text.
+
+**Tags (phase T1).**
+
+- **Vocabulary per repository.** A tag is a block, `core.tag` (`name`, `description`, an optional
+  `color`, and an optional **role**), declared in the ACF that describes that repository; a Work
+  Space ACF holding several repositories declares each tag with the root it belongs to
+  (`root: plugins`), and a tag of another root is a different tag even with the same name. The
+  IDE ships no fixed list; it suggests `legacy`, `planned`, `deprecated` and `experimental` when a
+  repository declares none.
+- **Applied** by a `tags` link on `core.abstract` (a **reference**, not owned: one tag marks many
+  blocks; removing a tag in use is refused like any linked block). Tags describe; they never
+  place or own (as Groups, ADR 0011).
+- **Roles give a tag meaning to the IDE**, read by role like fields (no tag name is ever
+  hard-coded, rule 2): `lifecycle: planned` (the code is not expected to exist yet: what
+  `status: planned` means today, which this replaces), `lifecycle: deprecated` (still built,
+  slated for removal: `check` reports new references into it), `lifecycle: legacy`. A tag
+  without a role is plain context.
+- **Queries.** `acf:find` gains `tag` (blocks carrying it, bounded, truncation reported), `acf:walk`
+  can filter by tag, scripts get `this.Tagged("deprecated")` and `HasTag`, and the renderer's
+  overlay layers can colour by tag. An agent doing a cleanup asks for `deprecated` and `legacy`
+  blocks and their incoming links in one call.
+- **History.** Tagging and untagging are link changes, so the change log (L1) records who tagged
+  what, when and why (`note`).
+
+**What this replaces.** The per-type `summary` fields and the `status: planned` lifecycle field
+(both retired in their ledgers, data converted, greenfield). The rest of the block model is
+unchanged.
 
 ## 15. Threads: run-time connections (owner direction, 2026-11-02; proposed)
 

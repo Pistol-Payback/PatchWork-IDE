@@ -28,7 +28,7 @@ pub struct EndpointRow {
     pub name: String,
     pub symbol: String,
     pub definition: Option<(String, u32)>,
-    /// `resolved`, `planned`, `missing`, `external` or `unknown`.
+    /// `resolved`, `planned`, `missing`, `external`, `pending` (still mapping) or `unknown`.
     pub status: &'static str,
     /// Hover action on the row (e.g. block just this function); may be empty.
     pub toggle: String,
@@ -169,6 +169,8 @@ fn fn_row(r: &EndpointRow, action: &str, hint: &str) -> String {
         "planned" => r#"<span class="fn-note dim">Planned</span>"#,
         "external" => r#"<span class="fn-note dim">External package</span>"#,
         "missing" => r#"<span class="fn-note warn">Not defined</span>"#,
+        // The code is still being mapped (F1): not yet known, never "not located".
+        "pending" => r#"<span class="fn-note dim">Mapping code…</span>"#,
         _ => r#"<span class="fn-note dim">Not located</span>"#,
     };
     let (ret, args) = match r.signature.as_deref().and_then(split_signature) {
@@ -191,6 +193,11 @@ fn fn_row(r: &EndpointRow, action: &str, hint: &str) -> String {
         esc(&display_name(r)),
         r.toggle
     )
+}
+
+/// The Calls tab while the code is still being mapped (F1): calls are not yet known.
+pub fn calls_pending() -> String {
+    r#"<div class="sec"><div class="sec-h">Calls</div><div class="rel-row"><span class="none">Mapping code…</span></div></div>"#.to_owned()
 }
 
 /// The Calls tab of an Endpoint: every place it is called, one list across its callers (each

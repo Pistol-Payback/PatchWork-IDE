@@ -119,6 +119,17 @@ Directions into an External System never offer blocking. The graph is drawn unde
 transparent page (ADR 0015), so menus and the Warnings panel simply draw over it; a press in the
 render lane closes them like a press anywhere else.
 
+## Opening an ACF (F1)
+
+Opening draws the graph from the ACF alone, at once. The code it describes is mapped in the
+background (the watcher thread, off the session lock) and adopted when ready, only if the same
+document is still open. Until then the activity line says "Mapping code", and everything that
+depends on the mapping says it is pending: an Endpoint's row reads "Mapping code…", a Stitch's or
+Endpoint's Calls tab says so; nothing shows a default such as "not located" or "no calls found"
+(rule 5). The pack's facts are cached under the home root's `.patchwork/index/facts/`, keyed by
+each file's length and modified time; a reopen re-cuts only files changed since, and the cache is
+rewritten under a lock that is never stolen. `patchwork check` indexes fresh and never reads it.
+
 ## Hot reload
 
 - The open ACF is polled (250 ms). An edit made elsewhere — an editor, an agent, git — is

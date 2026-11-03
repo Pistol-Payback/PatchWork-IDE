@@ -187,9 +187,22 @@ pub fn map_code(
         .collect();
     let roots = root_files(&parts);
     let root = roots.first()?.root.clone();
+    // A fresh cut goes through the facts cache under the home root (F1): only files changed
+    // since it was written are re-cut.
+    let cache = {
+        let key: String = roots
+            .iter()
+            .map(|r| format!("{}={}", r.prefix, r.root.display()))
+            .collect::<Vec<_>>()
+            .join(";");
+        root.join(format!(
+            ".patchwork/index/facts/{:016x}.json",
+            pw_store::files::fingerprint(key.as_bytes())
+        ))
+    };
     let fresh = match facts {
         Some(_) => None,
-        None => pw_index::workspace_facts(&roots).ok(),
+        None => pw_index::cached_workspace_facts(&roots, &cache).ok(),
     };
     let facts = facts.or(fresh.as_ref());
     // The open ACF's own binding history (H3); with no file, nothing to remember it by.
@@ -322,7 +335,26 @@ pub enum Bottom {
     Console,
 }
 
+/// A mapping of the open ACF's code waiting for the watcher (F1): opening draws at once, the
+/// code is mapped off the session lock, and the result is adopted only while the same document
+/// (`generation`) is still open.
+#[derive(Debug, Clone)]
+pub struct MapRequest {
+    pub path: PathBuf,
+    pub acf: ConceptFile,
+    pub generation: u64,
+}
+
 pub struct Session {
+    /// Map an opened ACF's code in the background (F1: the app) instead of before it is drawn
+    /// (tests and the self-test, which read the mapping right after opening).
+    pub map_in_background: bool,
+    /// The opened ACF's code is being mapped: what depends on it shows pending, never a default.
+    pub code_pending: bool,
+    /// The mapping the watcher should do next.
+    pub map_request: Option<MapRequest>,
+    /// Bumped by every open, so a late mapping never lands on another document.
+    pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
     /// read-only material shown in the Explorer's References group.
     pub ws: Workspace,
@@ -602,6 +634,10 @@ impl Session {
             view_problems: Vec::new(),
             baseline_notes: Vec::new(),
             mount_cache: Default::default(),
+            map_in_background: false,
+            code_pending: false,
+            map_request: None,
+            open_generation: 0,
             pushing: false,
             host,
             loaded,
@@ -747,6 +783,15 @@ impl Session {
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
+        // The code is still being mapped (F1): calls are not yet known, never "none".
+        if self.code_pending
+            && (reg.crossing(&b.ty).is_some()
+                || reg
+                    .role_str(b, pw_core::registry::FieldRole::Symbol)
+                    .is_some())
+        {
+            return Some(pw_ui::code_nav::calls_pending());
+        }
         let dirs = pw_isolate::crossings(acf, reg);
         if reg.crossing(&b.ty).is_some() {
             // A Stitch: per direction, each function as the shared row with its call sites.
@@ -1197,8 +1242,28 @@ impl Session {
             subject: name.clone(),
             message,
         }));
-        self.membership = self.code_membership(&acf);
+        self.open_generation += 1;
         self.baseline_notes.clear();
+        let has_code = acf.blocks.iter().any(|b| {
+            self.loaded
+                .registry
+                .role_value(b, pw_core::registry::FieldRole::Code)
+                .is_some()
+        });
+        // F1: draw first; the code is mapped in the background and adopted when ready.
+        if self.map_in_background && has_code {
+            self.membership = None;
+            self.code_pending = true;
+            self.map_request = Some(MapRequest {
+                path: path.to_path_buf(),
+                acf: acf.clone(),
+                generation: self.open_generation,
+            });
+            self.work.insert("code".into(), "Mapping code".into());
+        } else {
+            self.code_pending = false;
+            self.membership = self.code_membership(&acf);
+        }
         if let Some(m) = &self.membership {
             problems.extend(pw_isolate::code::diagnostics(m));
             let r = pw_isolate::code::baseline_report(m, path);
@@ -1681,6 +1746,28 @@ impl Session {
 
     /// Adopt what the watcher computed after code changed: the new facts and code mapping
     /// (problems follow), and the touches as activity. Returns the patch to apply.
+    /// Adopt a background mapping of the open ACF (F1), if it is still the document that asked.
+    pub fn adopt_mapping(
+        &mut self,
+        generation: u64,
+        mapped: Option<(pw_isolate::code::Membership, Option<pw_index::Facts>)>,
+    ) -> Option<Patch> {
+        if generation != self.open_generation {
+            return None;
+        }
+        self.code_pending = false;
+        let mut p = match mapped {
+            Some((m, Some(facts))) => self.adopt_code(facts, Some(m), vec![], Default::default()),
+            Some((m, None)) => {
+                let facts = self.facts.borrow_mut().take().unwrap_or_default();
+                self.adopt_code(facts, Some(m), vec![], Default::default())
+            }
+            None => self.patch_all(),
+        };
+        p.extend(self.end_work("code"));
+        Some(p)
+    }
+
     pub fn adopt_code(
         &mut self,
         facts: pw_index::Facts,
@@ -2657,6 +2744,8 @@ impl Session {
             Some(SymbolStatus::Planned) => (None, "planned"),
             Some(SymbolStatus::Package { .. }) => (None, "external"),
             Some(SymbolStatus::Missing) => (None, "missing"),
+            // Mapping in the background (F1): not yet known, said as such.
+            None if self.code_pending => (None, "pending"),
             _ => (None, "unknown"),
         };
         let symbol = self
@@ -5272,6 +5361,44 @@ mod tests {
             .as_ref()
             .map(|p| p.canonicalize().unwrap_or(p.clone()));
         assert_eq!(source, Some(ws.canonicalize().unwrap_or(ws.clone())));
+    }
+
+    #[test]
+    fn an_acf_opens_at_once_and_its_code_is_adopted_when_mapped() {
+        // F1: opening draws from the ACF alone; what depends on the code says it is pending.
+        let mut s = session();
+        s.map_in_background = true;
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        assert!(s.code_pending && s.membership.is_none());
+        let request = s.map_request.take().expect("a mapping is asked for");
+        assert!(
+            s.work.contains_key("code"),
+            "the activity line says it is mapping"
+        );
+        s.enter("sys.patchwork");
+        let p = s.select("ep.isolate.plan");
+        assert!(p["details"].contains("Mapping code…"), "{}", p["details"]);
+        // The watcher's half: mapped off the lock, adopted while the same document is open.
+        let mapped = map_code(
+            &s.ws,
+            &s.loaded.registry,
+            &request.acf,
+            Some(&request.path),
+            None,
+        );
+        assert!(s.adopt_mapping(request.generation, mapped).is_some());
+        assert!(!s.code_pending && s.membership.is_some() && !s.work.contains_key("code"));
+        let p = s.select("ep.isolate.plan");
+        assert!(!p["details"].contains("Mapping code…"));
+        // A mapping that finishes after another document was opened is dropped.
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        let stale = request.generation;
+        assert!(s.adopt_mapping(stale, None).is_none());
+        assert!(
+            s.code_pending,
+            "the newer document is still waiting for its own"
+        );
     }
 
     #[test]

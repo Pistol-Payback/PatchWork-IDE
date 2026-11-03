@@ -937,6 +937,8 @@ fn main() {
         }
     }
     let mut session = Session::new(ws);
+    // F1: an opened ACF is drawn at once and its code mapped by the watcher.
+    session.map_in_background = true;
     session.incoming = win.transfer;
     if let Some(p) = &open {
         if let Err(e) = session.open(p) {

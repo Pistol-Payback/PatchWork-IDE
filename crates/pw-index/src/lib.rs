@@ -630,6 +630,127 @@ impl Facts {
     }
 }
 
+/// One root's files as a facts cache last saw them: path, length, modified time (ms).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SeenFile(String, u64, u64);
+
+/// Facts cached on disk (F1): what each root's files were when they were cut, and the facts.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FactsCache {
+    /// The pack that cut them (`initialize`'s name and version): another pack re-cuts.
+    pack: String,
+    /// Per root, in order: its prefix and its files as seen.
+    roots: Vec<(String, Vec<SeenFile>)>,
+    facts: Facts,
+}
+
+fn seen(part: &RootFiles) -> Vec<SeenFile> {
+    part.files
+        .iter()
+        .map(|f| {
+            let meta = std::fs::metadata(part.root.join(f)).ok();
+            let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let ms = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            SeenFile(f.clone(), len, ms)
+        })
+        .collect()
+}
+
+/// [`workspace_facts`] through a cache on disk at `cache` (F1: opening an ACF must not re-cut
+/// every repository): the cached facts when no file changed (by length and modified time), the
+/// changed files re-cut on their own ([`workspace_facts_update`]) otherwise, a full cut when there
+/// is no usable cache (none, another pack, other roots). The cache is rewritten after a re-cut
+/// through a sibling temporary file, under a lock taken with `create_new`; a held lock skips the
+/// write (the facts are still returned) and never steals it. For the desktop's opening; `check`
+/// indexes fresh.
+pub fn cached_workspace_facts(parts: &[RootFiles], cache: &Path) -> Result<Facts, String> {
+    let pack = rust_capabilities()
+        .map(|i| {
+            format!(
+                "{} {}",
+                i["name"].as_str().unwrap_or("?"),
+                i["version"].as_str().unwrap_or("?")
+            )
+        })
+        .unwrap_or_default();
+    let now: Vec<(String, Vec<SeenFile>)> =
+        parts.iter().map(|p| (p.prefix.clone(), seen(p))).collect();
+    let old: Option<FactsCache> = std::fs::read_to_string(cache)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|c: &FactsCache| {
+            c.pack == pack
+                && c.roots.len() == now.len()
+                && c.roots.iter().zip(&now).all(|(a, b)| a.0 == b.0)
+        });
+    let facts = match old {
+        Some(c) => {
+            let mut changed: Vec<String> = Vec::new();
+            for ((prefix, was), (_, is)) in c.roots.iter().zip(&now) {
+                let was: std::collections::HashMap<&str, &SeenFile> =
+                    was.iter().map(|f| (f.0.as_str(), f)).collect();
+                let is_set: std::collections::HashSet<&str> =
+                    is.iter().map(|f| f.0.as_str()).collect();
+                for f in is {
+                    if was.get(f.0.as_str()) != Some(&f) {
+                        changed.push(format!("{prefix}{}", f.0));
+                    }
+                }
+                for f in was.keys().filter(|f| !is_set.contains(*f)) {
+                    changed.push(format!("{prefix}{f}"));
+                }
+            }
+            if changed.is_empty() {
+                return Ok(c.facts);
+            }
+            workspace_facts_update(parts, &c.facts, &changed)?
+        }
+        None => workspace_facts(parts)?,
+    };
+    write_cache(
+        cache,
+        &FactsCache {
+            pack,
+            roots: now,
+            facts: facts.clone(),
+        },
+    );
+    Ok(facts)
+}
+
+fn write_cache(cache: &Path, c: &FactsCache) {
+    let Some(dir) = cache.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let lock = cache.with_extension("lock");
+    let Ok(_) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+    else {
+        eprintln!(
+            "[facts] {} is held: the cache was not rewritten",
+            lock.display()
+        );
+        return;
+    };
+    let tmp = cache.with_extension(format!("{}.tmp", std::process::id()));
+    let written = serde_json::to_vec(c)
+        .map_err(|e| e.to_string())
+        .and_then(|b| std::fs::write(&tmp, b).map_err(|e| e.to_string()))
+        .and_then(|()| std::fs::rename(&tmp, cache).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("[facts] {}: {e}", cache.display());
+    }
+    let _ = std::fs::remove_file(&lock);
+}
+
 /// Facts of every root a Work Space ACF describes, indexed together (ADR 0018 amendment 2):
 /// each root by the pack, its files qualified by its prefix, then joined, so a call from one
 /// repository into another resolves to the other's item like any call. The home root (the
@@ -1214,6 +1335,50 @@ edition = \"2021\"
             .limits
             .iter()
             .any(|l| l.problem && l.krate.as_deref() == Some("b")));
+    }
+
+    #[test]
+    fn cached_facts_re_cut_only_what_changed() {
+        let (dir, parts) = two_roots("cache");
+        let cache = dir.join("facts.json");
+        let first = cached_workspace_facts(&parts, &cache).unwrap();
+        assert!(cache.exists());
+        assert_eq!(
+            first.entities.len(),
+            workspace_facts(&parts).unwrap().entities.len()
+        );
+        // Unchanged: the cache is the answer (the same facts, the file not rewritten).
+        let before = std::fs::metadata(&cache).unwrap().modified().unwrap();
+        let again = cached_workspace_facts(&parts, &cache).unwrap();
+        assert_eq!(again.entities, first.entities);
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().modified().unwrap(),
+            before
+        );
+        // A file changes: only it is re-cut, and the answer is what a fresh cut gives.
+        std::fs::write(
+            parts[1].root.join("crates/a/src/lib.rs"),
+            "pub fn run() { b::write(3); }\npub fn added() {}\n",
+        )
+        .unwrap();
+        let after = cached_workspace_facts(&parts, &cache).unwrap();
+        assert!(after.entities.iter().any(|e| e.path == "a::added"));
+        let fresh = workspace_facts(&parts).unwrap();
+        let paths = |f: &Facts| {
+            let mut p: Vec<String> = f.entities.iter().map(|e| e.path.clone()).collect();
+            p.sort();
+            p
+        };
+        assert_eq!(paths(&after), paths(&fresh));
+        // A held lock: the facts are still answered, the cache is left alone.
+        std::fs::write(cache.with_extension("lock"), "1").unwrap();
+        std::fs::write(
+            parts[0].root.join("crates/b/src/lib.rs"),
+            "pub fn write(x: u8) -> u8 { x * 2 }\n",
+        )
+        .unwrap();
+        assert!(cached_workspace_facts(&parts, &cache).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
