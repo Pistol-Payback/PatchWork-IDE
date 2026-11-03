@@ -237,7 +237,8 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   `*.rs`, `Cargo.toml`, `Cargo.lock`, toolchain and cargo config files) are analysis inputs and
   are handed to the pack, so an ACF, its change log, a note, a doc or a script beside the code is
   never one (a claim-only edit re-runs no analysis); a file the pack reads otherwise
-  (`include_str!`) is not tracked, a stated limit. Of those: the SHA-256 of every file's bytes as
+  (`include_str!`, a build script's reads) is not tracked, a stated limit; an input name matches
+  anywhere in the root, so a fixture manifest under `tests/` is an input (conservative). Of those: the SHA-256 of every file's bytes as
   read (never length and time), the pack's name,
   version and source digest (its sources, manifest and the workspace lock file), the tools it
   names, the build configuration, and the digest of each claims file: the ACF and every file its

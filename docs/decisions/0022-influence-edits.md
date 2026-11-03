@@ -36,15 +36,34 @@ renames, new blocks, structural changes (a new System, re-parented subsystems) a
 changes in a pack. Structural changes stay pending, so the real ACF's mapping onto the code holds
 while the AI uses the intended structure.
 
-**D12. Block types say what is edited directly (owner).** A block pack declares, per type and per
-field, `"edit": "direct" | "influence"` (default `influence`; inherited; a field's own declaration
-wins). A direct edit is written at once, even in influence mode: context with no structural
-implication on the code, such as the Summary, Intent and Reason notes (N1), which declare
-`direct`. Saving a direct field applies it immediately with no separate human diff: the field
-records who last edited it and when (N1's `author`, `updated`), and the change log records the
-save. Refused by the pack rules: `direct` on a field with a code role (`code`, `symbol`,
-`packages`, `lifecycle`, `contracts`), on a link, on a predicate type (ADR 0021). The attribute is
-behaviour, not interpretation: it is not part of the effective descriptor (ADR 0019).
+**D12. Block types say what is edited directly (owner; shape revised by the D12 review).** A block
+pack declares on a **type** `"edit": "direct" | "influence"` (default `influence`; inherited, and a
+subtype may declare its own). A block of a direct type is written at once, even in influence mode:
+context with no structural implication on the code, such as the Summary, Intent and Reason notes
+(N1), which declare `direct`. Saving it applies it immediately with no separate human diff: the
+block records who last edited it and when (N1's block-level `author` and `updated`), and the
+change log records the save.
+- **Type-level, not per field.** A block carries no per-field metadata (id, type, name, fields,
+  links), so a direct field on another type would have nowhere to record its editor; and a subtype
+  cannot redeclare an inherited field, so a per-field override could never be flipped below its
+  declaring type. Per-field granularity waits until the format carries per-field metadata.
+- **A direct type's owning link is written directly too:** creating or deleting a note writes its
+  owner's owned `notes` link, which is the note's lifecycle, not structure. Reference links stay
+  influences (tags: open question 6).
+- **Refused by the pack rules:** `direct` on a type with a code-role field (`code`, `symbol`,
+  `packages`, `lifecycle`, `contracts`) and on a predicate type (ADR 0021). The attribute lands in
+  the type struct, the block-pack schema (which rejects unknown keys) and the pack rules together.
+- **Where it is decided:** UI edits of an ACF run as registered-function calls, and every ACF write
+  from the UI, the CLI, MCP and scripts passes through the host's one edit function into the
+  session table, so the direct-or-influence branch lives there, read from the registry per block.
+  It keys on the **actor** (D1 scopes influences to people's saves): a person's save is classified;
+  an AI's write with its considerations (D10) lands directly. Caller identity is therefore
+  load-bearing for D12 as well as D10.
+- **Mixed saves:** one action changing a direct note and a System's structure writes the direct
+  part first; the proposal's base is the digest after it; the report names both.
+- **Frozen blocks** (a type whose plugin is missing or changed) have no installed type to read the
+  attribute from: they default to influence. The attribute is behaviour, not interpretation, so it
+  is not in the effective descriptor (ADR 0019), as `concealInSimple` is not.
 
 **D7. A global preference turns influence editing off (owner).** `influenceEdits` (default on) in
 PatchWork's preferences, never in a Work Space. Off, Save writes directly like any IDE, and every
@@ -86,8 +105,9 @@ proposal was read; D9's decision record is the artefact.
 ### What PatchWork guarantees
 
 **D3. Pending content is never substituted for canonical inputs.** PatchWork's analyses (the fact
-catalogue, `check`, isolated builds it prepares) read canonical files only: discovery classifies
-every file as **canonical source and configuration** (the files a pack declares it reads; ADR
+catalogue, `check`, isolated builds it prepares) read canonical files only. **Built today:** the
+catalogue admits only the files the pack declares it reads (`bedfe66`); everything else is not an
+input. **Proposed:** discovery classifies every file as **canonical source and configuration** (the files a pack declares it reads; ADR
 0021, built), **authored claims** (claims ACFs), **influence intent** (the edits ACF and its
 siblings) or **execution records**, and only the first two are admitted as analysis inputs and
 claims. The edits ACF is never mounted or referenced by a claims ACF (`check` refuses it). A
@@ -261,8 +281,14 @@ and report truncation.
   a missing edits ACF is initialised on the first open after creation; bounds by bytes only.
   (Work Space creation, `bedfe66`, holds the definition's save lock around both writes, which
   gives the ownership Fable asks of a create-new definition written first.)
-- **Not yet reviewed:** D12 (direct fields, `ad908c7`, `7a283e0`), which narrows D2's "every UI
-  edit is an influence": the next review starts there.
+- **D12 review, at `995937c`.** D12 is the right narrowing of D2 and belongs in the host's edit
+  function, keyed on the actor; revised to type-level (no per-field metadata exists, and inherited
+  fields cannot be redeclared), owning links of direct types written directly, mixed saves
+  ordered, frozen blocks influence by default, schema and rules together. Verified `bedfe66`, with
+  two limits recorded in the Workspace Store contract: files a build script or `include_str!`
+  reads are not inputs, and an input name matches anywhere in the root (a fixture manifest under
+  `tests/` is an input: conservative). The four-class discovery of D3 is proposed, not built, and
+  no Implementation section may claim it.
 
 ## Open questions (the owner's)
 
@@ -275,4 +301,8 @@ and report truncation.
 3. **The save log (D13).** Proposed as above.
 4. **Defaults on open.** Proposed: created at first setup; later distinguished and reported, never
    silently recreated or rewritten.
-5. **Caller identity for agents:** how the host trusts a declared model id.
+5. **Caller identity for agents:** how the host trusts a declared model id. Now load-bearing for
+   D10 and D12.
+6. **Tags (T1):** a tag is applied by a reference link, which D12 keeps an influence. If tagging is
+   context at a glance like a note, `direct` could be allowed on reference links without a code
+   role, so tagging applies at once; otherwise tagging is a proposal like any structural edit.
