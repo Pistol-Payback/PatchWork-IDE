@@ -332,20 +332,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "pw_host::Host::load_natives",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::Host::load_plugins",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_host::admission::data_dir",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::data_dir",
@@ -370,13 +356,6 @@
       "caller": "pw_host::builtin::preferences",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::preferences",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
       "kind": "call"
     },
     {
@@ -712,13 +691,6 @@
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::main",
       "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::main",
-      "provider": "sys.workspace",
       "target": "pw_store::prefs::save",
       "kind": "call"
     },
@@ -734,13 +706,6 @@
       "caller": "patchwork_desktop::open_workspace",
       "provider": "sys.workspace",
       "target": "pw_store::workspace::Workspace::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::parse_args",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
       "kind": "call"
     },
     {
@@ -922,13 +887,6 @@
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::file_menu",
       "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::file_menu",
-      "provider": "sys.workspace",
       "target": "pw_store::prefs::view_pattern",
       "kind": "call"
     },
@@ -1007,13 +965,6 @@
       "caller": "patchwork_desktop::session::Session::open_in",
       "provider": "sys.workspace",
       "target": "pw_store::workspace::Workspace::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::open_path",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
       "kind": "call"
     },
     {
@@ -1158,13 +1109,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::view_for",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::map_code",
       "provider": "sys.index",
       "target": "pw_index::load_bindings",
@@ -1298,13 +1242,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::autosave_due",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::settings::Session::autosave_write",
       "provider": "sys.workspace",
       "target": "pw_store::backups::write",
@@ -1328,28 +1265,7 @@
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::settings::Session::general_view",
       "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::general_view",
-      "provider": "sys.workspace",
       "target": "pw_store::prefs::read_from",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::patch_prefs",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::plugins_view",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
       "kind": "call"
     },
     {
@@ -1364,13 +1280,6 @@
       "caller": "patchwork_desktop::settings::Session::save_prefs",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::update",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::workspace_view",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::load",
       "kind": "call"
     },
     {
