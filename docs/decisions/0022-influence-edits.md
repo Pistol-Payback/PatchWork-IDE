@@ -1,7 +1,8 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
-- **Status:** proposed (for review by Astra and Fable before anything is built, 2026-11-03). The
-  owner's decisions are D1–D11; what is proposed beyond them is marked so.
+- **Status:** proposed (2026-11-03). The owner's decisions are D1–D11; what is proposed beyond
+  them is marked so. First review at `1cc1333` folded in (*Review* below); the reviewer's
+  answers to the open questions are proposals until the owner rules.
 - **Date:** 2026-11-03
 - **Owner direction:** the conversation of 2026-11-03 (recorded below as decisions D1–D11).
 - **Builds on:** ADR 0021 (the fact catalogue: what reads real code), the change log beside each
@@ -171,16 +172,99 @@ the AI turns a `pseudo` edit into a realizing `code` edit (`realizes`) and close
   sees them through version control and the desktop's live activity. Whether code saves get a log
   of their own is an open question.
 
-## Open questions for review
+## Review at 1cc1333 (folded in; proposals unless marked otherwise)
 
-1. **Two pending edits on the same lines** (the person's and the AI's, or two people's). Proposed:
-   both kept and shown side by side, each applied on its own; once one is applied, the other is
-   checked against the new code (D8) and still fits or becomes `stale`. The alternative is to merge
-   them into one pending edit.
-2. **D10's enforcement:** which writes it covers (every code and ACF write, or only the AI's), and
-   whether a person's own direct writes (influence editing off, D7) are held to it.
-3. **Code saves with influence editing off** are not logged today (only ACF saves are): whether
-   they get a log of their own, so the AI sees them as it sees ACF saves.
-4. **Syncing default ACFs on open** (D5): what "synced" does to an existing edits ACF that an older
-   PatchWork wrote (greenfield: rewritten to the current form), and whether a missing dedicated ACF
-   is recreated empty or reported.
+The reviewer read the code cited and found the design consistent with what is built, with one
+rule to add, one mechanism to change and one claim to scope.
+
+**Fit with what is built.**
+
+- **D3 needs a rule:** the edits ACF is **never mounted or referenced by a claims ACF**. The
+  catalogue binds the home ACF and its mounts as claims (ADR 0021 decision 5); an edits ACF a
+  claims ACF mounted would become a claims input. It is a sibling the definition names, never a
+  `core.acf` reference; `check` refuses a claims ACF linking into it.
+- **Caller identity** is missing for D9: the change log's actors are `User`, `Script`, `Call` and
+  `Outside` (`pw_store::changes::Actor`), and no caller declares who it is, so "the AI declined"
+  has nothing to key on. A declared caller identity (a model id, `user:<name>`), checked by the
+  host and recorded by the change log, is a prerequisite (N1 needs it too).
+- **Code Apply** must not inherit the code-save race: `write_file` checked the base and wrote
+  without P1's lock. **Fixed** (`7a37ca6`): code saves now take the file's save lock and a
+  per-process temporary name, with a concurrency test.
+- **The overlay is new editor work:** today's overlay layers are marks a view draws; showing
+  pending text over the real file is a text-level overlay in the shared text editor, not built.
+- **Preferences fit D7**; autosave backups never become influences.
+- **Work Space creation** writes only the dedicated ACF; generating the edits ACF (D5) is part of
+  building this ADR.
+
+**Anchors (D8), revised.** The pack's item fingerprint hashes the item's tokens without comments
+and without its own name, so it is the right **follower** (a renamed or moved function keeps it;
+H3's rename candidates use the same property) but the wrong **classifier** (any token change in a
+long function flips it, and a reformat keeps it while breaking an exact-bytes hash). Revised:
+- follow by **fingerprint and kind**, the path for display only;
+- hash the span with the **same token normalisation** as the fingerprint, and keep the exact bytes
+  separately for applying the diff: tokens equal with bytes different means "reformatted:
+  re-applying needs a merge", never `stale`;
+- search **within the item**, else report candidates; never a silent follow (as H3 refuses to
+  rebind silently), with an offset tiebreak for identical lines in one item;
+- **outside any item** (top-level code, non-Rust files): the file's identity plus a hash of the
+  context lines around the span;
+- every verdict names the **fact generation** it was evaluated against, with its coverage and
+  unknowns, as fact reads do.
+
+**D10, revised: three layers, and what it proves.** The host can enforce it at its chokepoints:
+every ACF write passes through the session table (the host's edit function, the desktop's save,
+script Apply) and every desktop code write through `write_file`; a `considered` set is checked
+there against the pending anchors, across processes, since the edits ACF is read under P1's lock.
+Bypasses: the script undo path writes files directly; external editors and version control arrive
+as outside changes; and the AI that matters most, an agent such as Claude Code editing with its
+own tools, never calls a PatchWork function. So:
+1. **enforce** at the host's chokepoints, for every writer through the host whatever its actor
+   (the host cannot tell an AI from a script); the script undo path joins them;
+2. **detect** after the fact: an outside write that invalidates a pending anchor marks the edit
+   `overridden` and reports it;
+3. for agents with their own tools, a **pre-tool hook** (on edit, write and shell tools) that lists
+   the pending edits for the file and stops, plus the rule in the ACF skill.
+A `considered` list proves the edit was named, not that it was read: D9's decision record is the
+real artefact.
+
+**D11, scoped.** Provable: save, comment, decline and propose leave the real files unchanged, so
+any analysis defined as a function of the files is unchanged (a theorem over the transition
+relation, as `Facts.lean` states soundness); apply writes exactly one file, only when its digest
+equals the edit's base; the status machine and its final states; D10 restricted to writes the model
+mediates. Not provable as written: that builds, tests and isolated runs never read pending edits
+(they are external processes: a test obligation, including that an island clone copying the edits
+ACF feeds nothing); and D10's "every write" (only host-mediated writes).
+
+**Proposed answers to the open questions** (for the owner):
+1. Two pending edits on one region: keep both, apply each on its own, re-anchor the other
+   afterwards, and flag overlapping pending edits at save time so the AI sees them together; never
+   merge them.
+2. D10 covers every write through the host, whatever the actor; a person's own save over their own
+   pending edit gets a prompt in the desktop that supplies `considered`, never a refusal; outside
+   writes are detected, not prevented.
+3. Code saves with influence editing off: logged minimally (path, before and after digests, actor,
+   time) in one Work Space file, local and git-ignored, since version control carries the content.
+4. Syncing on open: a missing edits ACF is recreated silently (it is state); a missing dedicated
+   ACF is reported and creation offered (it is the user's document); an older edits ACF is
+   rewritten only when it decodes without frozen blocks, otherwise reported and left as it is.
+
+**Also missing, now part of the design.**
+- **Status as events, not a field:** two branches changing one edit's status conflict on merge.
+  Transitions are appended note blocks, which merge by union like the change log; the current
+  status is the latest by time.
+- **Same author, same region** replaces their pending edit rather than stacking a second.
+- **Pack edits allocate permanent numbers at Apply**, never at save, so two pending pack edits do
+  not collide.
+- **Apply across files** is per file and can half-succeed: report per file, and keep the prior
+  bytes for undo, as script runs do.
+- **Reference roots:** an edit about a reference root can stay pending as a wish; Apply is refused
+  by the read-only check.
+- **Honest reporting:** `influence:check` and stale verdicts carry the generation, coverage and
+  unknowns; a corrupt edits ACF turns influence editing off with a warning instead of blocking
+  every save.
+- **Bounds:** the span search, notes per edit; applied edits are cleared on Apply, the change log
+  being their history (replacing D6's bounded pile of applied edits).
+
+## Open questions for the owner
+
+The four answers above, and caller identity (who declares it, and how the host trusts it).
