@@ -263,6 +263,17 @@ a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files 
   panel opens, every folder above the file expands, and the row is selected and scrolled into
   view.
 
+## Influence editing (ADR 0022, built)
+
+With influence editing on (a global preference, default on; Settings, `patchwork:preferences
+influenceEdits`), the person's Save never writes the real file: a code tab's Save records a code
+proposal (a new revision of their own pending one on that region), and an ACF edit made through the
+host's edit function is split into what lands directly (types and links declared `direct`) and one
+ACF proposal. The status line says so, with the proposal's id. Opening a file shows the person's own
+pending proposals as the tab's draft over the real text and counts every pending proposal on it.
+The desktop's own feature actions (isolation sessions, their policies) are not editor saves and
+stay direct. With the preference off, Save writes directly and is recorded in the save log.
+
 ## Code tabs (center lane)
 
 - The center lane has a document tab strip: the **render window** tab first (labelled with the

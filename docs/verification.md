@@ -39,6 +39,10 @@ Rules:
   (`PatchWorkProofs/Mount.lean`, ADR 0018): `rename_wellFormed`, `union_wellFormed`,
   `Stitch.wellFormed_mono`. (`PatchWorkProofs/Facts.lean`, ADR 0021): `publish_refuses_stale`,
   `publish_sound`, `crash_sound`, `retire_sound`, `retire_keeps_pinned`, `retire_keeps_named`.
+  (`PatchWorkProofs/Influence.lean`, ADR 0022): `propose_files`, `record_files`,
+  `analysis_unchanged`, `apply_guarded`, `apply_writes_only_its_file`, `apply_once`,
+  `recover_sound`, `recover_idempotent`, `merge_keeps_left`, `merge_keeps_right`,
+  `write_considers`.
 
 ## Statistical control-flow analysis — `analysis/`
 

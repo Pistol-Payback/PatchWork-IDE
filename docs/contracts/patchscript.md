@@ -119,7 +119,8 @@ checked at compile time against its parameter types (`text`/`path`/`block` → `
 result is `json`. Only **read** functions may be called (`effects: read`, or `derive`: a read
 that may also write local derived data, such as the fact catalogue): a script changes
 documents through its handles and candidate, never through a function that writes on its own
-(`script.write-function`). A call is one VM step; its time and output size count against the
+(`script.write-function`). An Apply or Undo touching blocks a pending influence proposal anchors
+is refused until the proposal is decided (ADR 0022 D10). A call is one VM step; its time and output size count against the
 run's budgets. The host supplies signatures and calls through a trait; the CLI and agents call
 the same functions with `patchwork call`.
 

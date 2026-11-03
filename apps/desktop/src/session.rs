@@ -3708,6 +3708,11 @@ impl Session {
             "language": pw_ui::editor::language(path),
             "readOnly": file.read_only,
         });
+        // Pending influence proposals on this file (ADR 0022): the person's own are shown as the
+        // tab's draft over the real text (their projection; the file is unchanged until applied),
+        // and every one is counted in the status line.
+        let (own, pending) = self.pending_on(path, &file.text);
+        let draft = draft.or(own);
         if let Some(d) = draft.filter(|_| !file.read_only) {
             open["draft"] = json!(d);
         }
@@ -3724,7 +3729,11 @@ impl Session {
         });
         self.active_code = Some(path.to_path_buf());
         self.last_error = None;
-        self.notice = None;
+        self.notice = (pending > 0).then(|| {
+            format!(
+                "{pending} pending influence proposal(s) on this file: the AI reads them; apply them to write the file"
+            )
+        });
         let mut p = self
             .push_view(ViewSlot::Text, pw_render::Push::Open { path })
             .1;
@@ -4021,6 +4030,41 @@ impl Session {
         }
     }
 
+    /// The person's own pending code proposals on `path` laid over `text` (none when none
+    /// locate), and how many proposals are pending there in all.
+    fn pending_on(&self, path: &Path, text: &str) -> (Option<String>, usize) {
+        use pw_store::influence as inf;
+        let Ok(all) = inf::proposals(pw_host::acf::sessions(), &self.ws) else {
+            return (None, 0);
+        };
+        let fid = self.ws.acf_identity(path);
+        let me = pw_host::influence::caller();
+        let here: Vec<&inf::Proposal> = all
+            .iter()
+            .filter(|p| p.state().lifecycle == "pending" && p.current().anchor.file == fid)
+            .collect();
+        let mut spans: Vec<(usize, usize, String)> = here
+            .iter()
+            .filter(|p| p.author == me)
+            .filter_map(|p| {
+                let r = p.current();
+                let (s, e) = inf::assess(&r.anchor, text).located()?;
+                Some((s, e, r.change["text"].as_str()?.to_owned()))
+            })
+            .collect();
+        spans.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut out = text.to_owned();
+        let mut last = usize::MAX;
+        for (s, e, t) in &spans {
+            // Overlapping ones are left to the status line: never composed silently.
+            if *e <= last {
+                out.replace_range(*s..*e, t);
+                last = *s;
+            }
+        }
+        ((!spans.is_empty()).then_some(out), here.len())
+    }
+
     /// A code tab's Save as an influence proposal: the changed region against the file on disk,
     /// a new revision of the person's own pending proposal there, else a new one.
     fn propose_code_save(&mut self, path: &Path, source: &str) -> Result<String, String> {
@@ -4113,8 +4157,23 @@ impl Session {
             p.insert("status", self.status_html());
             return p;
         }
+        let before = std::fs::read(path)
+            .map(|b| pw_store::influence::digest(&b))
+            .unwrap_or_default();
         match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base, &[]) {
             Ok(base) => {
+                // The save log (ADR 0022 D13): observational, local.
+                let _ = pw_store::influence::log_save(
+                    &self.ws,
+                    &pw_store::influence::SaveEntry {
+                        path: self.ws.acf_identity(path),
+                        before,
+                        after: pw_store::influence::digest(source.as_bytes()),
+                        actor: pw_host::influence::caller(),
+                        channel: "direct".into(),
+                        at: pw_store::influence::utc(pw_store::changes::now_ms()),
+                    },
+                );
                 let t = &mut self.code_tabs[i];
                 t.base = base;
                 t.dirty = false;

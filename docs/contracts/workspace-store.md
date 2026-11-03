@@ -320,6 +320,30 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 | `facts.cursor-generation` | A page's cursor names its catalogue, generation, kind and filter; a continuation reads that catalogue's generation or is refused (another catalogue, retired, or another read), never another. |
 | `facts.budget-inside` | Reads stop inside the scan at their row, byte, scanned-record and time budgets, say which stopped them and hand on a cursor to the next record; the time budget runs from the request's start (opening and decoding included); a row larger than the byte budget is not returned (`row-over-budget`, a cursor at it); an empty answer over incomplete coverage (a root not indexed, a pack problem, unreadable inputs, a truncated discovery) is an unknown, not evidence of absence, and the pack's limits and unsupported constructs are listed as unknowns. |
 
+## Influence proposals (ADR 0022, built: `pw_store::influence`)
+
+A person's edit held in the Work Space's edits ACF (`edits` in the definition,
+`architecture/workspace.edits.acf`) as a proposal the AI reads and decides on before it is
+applied. Proposals (`core.influence`) have immutable revisions (`core.influence-revision`, keyed
+by the digest of kind, anchor and change) and appended causal events (`core.influence-event`);
+state is derived (lifecycle `pending`/`applied`/`rejected`/`superseded`, discussion
+`unanswered`/`answered`/`accepted`/`declined`, conflicts). Anchors keep the write guard (the
+file's digest, the exact span and its context) apart from the whitespace-normalised digest that
+only tells a reformat from a change. Apply is an operation recorded under
+`.patchwork/influence/operations/` (prepared, completed, abandoned, diverged); the save log is
+`.patchwork/influence/saves.jsonl`. Bounds: a change 256 KiB, an event's text 4 KiB, the edits ACF
+128 MiB.
+
+| Rule | Statement |
+|---|---|
+| `influence.never-claims` | The edits ACF is never the Work Space ACF nor in a root's `architecture`: it is never a claims file or an analysis input. |
+| `influence.unconsidered` | A canonical write through PatchWork (a code save, an ACF edit, a script Apply or Undo) touching a region or blocks a pending proposal anchors is refused unless it names that proposal's current revision as considered. |
+| `influence.revision-bound` | A consideration, a decision and an Apply are about one exact revision; a new revision needs them again. |
+| `influence.person-applies` | Apply needs a person's caller (or an explicit delegation); an author string attributes, it never approves. |
+| `influence.guarded` | Apply writes only the proposal's target, only where its anchor is located (or, for an ACF, only while the file is the one the proposal was made on), and records a prepared operation first; recovery never records an application the target does not hold. |
+| `influence.conflicts-kept` | Concurrent incompatible events are reported as conflicts, never resolved by time; a conflicted proposal is not applied. |
+| `influence.mapping-confirmed` | An ACF Apply that would break the code mapping needs a confirmation naming the report's digest (candidate, packs, facts generation, warnings, unknowns). |
+
 ## Rules
 
 | Rule | Statement |

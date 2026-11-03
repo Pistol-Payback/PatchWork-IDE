@@ -314,6 +314,12 @@ enum Command {
         #[arg(long = "args")]
         json: Option<String>,
     },
+    /// A pre-tool hook for agents that edit with their own tools (ADR 0022 D10): reads the tool
+    /// event as JSON on stdin (Claude Code's PreToolUse: `tool_input.file_path`, or `path`), and
+    /// when pending proposals nobody has decided on anchor that file, exits 2 with them listed
+    /// on stderr, so the agent decides on them first (`influence:decide`). Exit 0 otherwise.
+    /// Speaks the hook protocol, not an envelope.
+    InfluenceHook,
     /// Serve the registered functions as Model Context Protocol tools over stdio (ADR 0021):
     /// JSON-RPC on stdin and stdout (no envelope), logs on stderr, until stdin closes. Read
     /// functions only unless `--writes`.
@@ -599,6 +605,77 @@ fn edit_acf(
     Ok(json!({ "file": file, "blocks": blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>() }))
 }
 
+/// [`Command::InfluenceHook`]: block a tool's write to a file pending proposals anchor.
+fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
+    use std::io::Read as _;
+    let mut input = String::new();
+    if std::io::stdin()
+        .take(1 << 20)
+        .read_to_string(&mut input)
+        .is_err()
+    {
+        return ExitCode::SUCCESS;
+    }
+    let Ok(event) = serde_json::from_str::<Value>(&input) else {
+        return ExitCode::SUCCESS;
+    };
+    let tool = event["tool_input"].clone();
+    let Some(file) = tool["file_path"]
+        .as_str()
+        .or(tool["path"].as_str())
+        .or(tool["notebook_path"].as_str())
+    else {
+        return ExitCode::SUCCESS;
+    };
+    let ws = match ws_arg {
+        Some(_) => workspace(ws_arg),
+        None => event["cwd"]
+            .as_str()
+            .map(|c| Ok(pw_store::workspace::Workspace::discover(Path::new(c))))
+            .unwrap_or_else(|| workspace(ws_arg)),
+    };
+    let Ok(ws) = ws else {
+        return ExitCode::SUCCESS;
+    };
+    let Some(edits) = ws.edits.clone().filter(|e| e.is_file()) else {
+        return ExitCode::SUCCESS;
+    };
+    let Ok(all) = pw_store::mount::View::open(&edits).and_then(|v| pw_store::influence::read(&v))
+    else {
+        return ExitCode::SUCCESS;
+    };
+    let fid = ws.acf_identity(Path::new(file));
+    let pending: Vec<String> = all
+        .iter()
+        // Undecided ones: once the agent has accepted or declined one, its decision record is
+        // what D10 asks for, and the write goes ahead.
+        .filter(|p| {
+            let st = p.state();
+            st.lifecycle == "pending"
+                && !matches!(st.discussion, "accepted" | "declined")
+                && p.current().anchor.file == fid
+        })
+        .map(|p| {
+            format!(
+                "{}@{} by {} ({})",
+                p.id,
+                p.current().digest,
+                p.author,
+                p.current().kind
+            )
+        })
+        .collect();
+    if pending.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!(
+        "{fid} has {} pending influence proposal(s) from the person (ADR 0022): read each (`patchwork call influence:get --arg id=<id>`), decide on it (`influence:decide` accept or decline with a reason, or `influence:comment`), and write through PatchWork naming it as `considered` (proposal@revision:decision). Pending: {}",
+        pending.len(),
+        pending.join(", ")
+    );
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Plugins come from the Work Space (ADR 0007), then any extra `--plugins` folders.
@@ -610,6 +687,10 @@ fn main() -> ExitCode {
             .collect(),
         Err(_) => cli.plugin_dirs,
     };
+    // The hook speaks the hook protocol: exit 2 and stderr block the tool, exit 0 lets it run.
+    if let Command::InfluenceHook = cli.command {
+        return influence_hook(&cli.workspace);
+    }
     // The MCP server speaks the protocol on stdout: no envelope (a failure to start is one).
     if let Command::Mcp { writes } = cli.command {
         let served = (|| {
@@ -1445,6 +1526,7 @@ fn run(
         }
         // Served by `main` before any envelope (the protocol owns stdout).
         Command::Mcp { .. } => Err("`mcp` is served directly".into()),
+        Command::InfluenceHook => Err("`influence-hook` is served directly".into()),
         Command::Serve { port, file } => {
             pw_fault::install_from_env()?;
             let state = pw_serve::State::load(workspace(ws_arg)?, plugin_dirs, &file)?;

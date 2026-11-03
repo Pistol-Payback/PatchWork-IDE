@@ -238,6 +238,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
+- ADR 0022 (influence edits) is built except: the editor's text overlay of other people's pending
+  proposals (the person's own show as the tab's draft), N1 notes and T1 tags that declare `direct`,
+  detection of outside writes beyond the anchor's assessment, D3's four-class discovery, Apply of
+  `pack` proposals, MCP notifications, and trust of an agent's declared caller identity; ACF
+  admission reads the edits ACF inside the session's edit, not under a lock of its own.
 - ADR 0021, from Astra's review: no retained snapshot handle yet (a cursor lives as long as its
   generation is retained); the decoded-segment cache clones facts and is bounded by encoded, not
   decoded, bytes, and supports expand into duplicate rows; refresh, publication and retirement

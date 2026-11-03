@@ -76,6 +76,10 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   plugin's `from` and `to`). Inherited.
 - `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
   `concealSupporting`): no row, their forward-link children in their place. Inherited.
+- `edit: "direct" | "influence"` (ADR 0022 D12) on a type or a link: how a person's edit of it lands
+  with influence editing on. `direct` (notes, tags: context with no structural implication) is
+  written at once; `influence`, the default, is held as a proposal the AI reads. Inherited; a
+  frozen type is an influence; behaviour, not interpretation (not in the effective descriptor).
 - `predicate: true` (ADR 0021): the type's blocks are **facts**, derived by an analysis and
   published by the fact catalogue, never claims. A claims file holding one is invalid
   (`block.predicate-authored`), so no edit (`acf:set`, `acf:push`, a script, the desktop) authors
@@ -117,6 +121,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 | `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
+| `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
 | `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;

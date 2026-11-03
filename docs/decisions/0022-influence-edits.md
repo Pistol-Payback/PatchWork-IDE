@@ -1,8 +1,9 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
-- **Status:** proposed (2026-11-03). One specification: the owner's decisions (D1–D12, marked
-  *owner*) with the mechanisms two reviews revised (*Review history*). What is still the owner's to
-  rule is listed under *Open questions*.
+- **Status:** accepted for implementation (owner, 2026-11-03: "continue the implementations until
+  completion"); built as described under *Implementation*. The owner's decisions are D1–D12; where
+  an open question had no ruling, the reviewers' proposed answer is what is built, marked so, for
+  the owner to confirm or change.
 - **Date:** 2026-11-03
 - **Builds on:** ADR 0021 (the fact catalogue), the change log beside each ACF (L1,
   `pw_store::changes`), sessions and saves (H1, P1, `pw_store::mount`, `pw_store::files`), binding
@@ -294,7 +295,72 @@ and report truncation.
   `tests/` is an input: conservative). The four-class discovery of D3 is proposed, not built, and
   no Implementation section may claim it.
 
+## Implementation (built, 2026-11-03)
+
+- **Types and the edit attribute** (`pw-core`): `"edit": "direct" | "influence"` on block types and
+  links (`Registry::edit_mode`, `link_edit_mode`; a frozen type is an influence); pack rules
+  `type.edit-direct` (no code-role field, not a predicate) and `link.edit-direct` (only a reference
+  link without a crossing role); core types `core.influence`, `core.influence-revision`,
+  `core.influence-event` (numbers 9–11).
+- **The edits ACF** (D5): the definition's `edits`, never `acf` nor in a root's `architecture`;
+  created empty with a new Work Space under the definition's lock; PatchWork's own Work Space has
+  one.
+- **Proposals** (`pw_store::influence`): immutable revisions keyed by their digest; causal events
+  (comment, accept, decline, apply, reject, supersede) with parents; state derived in lifecycle and
+  discussion, concurrent incompatible events reported as conflicts; anchors (write guard, exact
+  span and context, whitespace-normalised digest with comments kept) assessed as exact, changed,
+  reformatted, ambiguous or unavailable; another author's edit is another proposal, the same
+  author's a new revision.
+- **Admission** (D10, layer 1): code writes through `pw_store::files::write_file` (under the file's
+  save lock, the edits ACF read after it), ACF writes through the host's one edit function
+  (`acf:set`, `acf:push`, `acf:remove` take `considered`), script Apply and script Undo (Undo now
+  under the save lock and a private temporary file). A write touching a pending proposal's region
+  (or blocks) is refused unless it names its current revision (`proposal@revision:decision`).
+- **The person's Save** (D1, D12): the host's edit function splits a person's ACF edit (caller
+  `user:…`, influence editing on) into the direct part, written, and one `acf` proposal; the
+  desktop's code Save records a code proposal (a new revision of the person's own pending one on
+  that region). The desktop's own feature actions (isolation sessions and their policies) are
+  not editor saves and stay direct. Opening a file shows the person's own pending proposals as
+  the tab's draft and counts every pending one.
+- **Apply** (D4, D11 authority): a person's caller only (an agent with `PW_INFLUENCE_DELEGATE=1`);
+  the reviewed revision must be the current one; code proposals through the target's save lock
+  with the anchor located; ACF proposals refused when the file moved since (rebase first),
+  validated, and with the code-mapping report (`pw_host::influence::mapping_report`: new unowned
+  files, undeclared crossings, unresolved symbols, empty globs, lost bindings, with the facts'
+  generation and unknowns) confirmed by its digest when it warns. A durable prepared record before
+  the write, the apply event and a completed record after; `influence:recover` classifies an
+  interrupted one as committed (by bytes, or by content for an ACF), not committed or diverged.
+  `pack` proposals are recorded but not yet appliable.
+- **Caller identity:** `pw_host::influence::caller()`, declared by the desktop (the person in the
+  preferences, `userName` or the system user) for itself and its jobs (`PW_CALLER`), or by
+  `PW_CALLER`; undeclared is `unknown`, never a person. Preferences gain `influenceEdits` (default
+  on) and `userName`.
+- **Functions** (reserved `influence:` namespace): `list` (filters; a causal event cursor of heads,
+  with `gap` for an unknown one), `get`, `check`, `propose`, `comment`, `decide`, `reject`,
+  `apply`, `recover`.
+- **The save log** (D13, the reviewers' proposal): `.patchwork/influence/saves.jsonl`, local, for
+  direct code saves and Applies.
+- **The hook** (D10 layer 3): `patchwork influence-hook`, a pre-tool hook that stops an agent's
+  write to a file with undecided pending proposals and lists them.
+- **The ACF skill** (`.claude/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
+  influence workflow for the AI.
+- **Lean** (`Influence.lean`): intent noninterference, guarded application writing only its file
+  and never twice, sound and idempotent recovery, conflicts kept by merge, host-mediated
+  consideration.
+
+**Not built yet** (roadmap): the text-level overlay of other people's pending proposals in the
+editor (the person's own show as the draft; others are counted and listed); N1 notes and T1 tags
+(the attribute is ready for them); detection of outside writes beyond the anchor's assessment
+(D10 layer 2); four-class discovery (D3, proposed); Apply of `pack` proposals; MCP
+notifications; trust of an agent's declared identity; ACF admission reads the edits ACF inside
+the session's edit rather than under a separate lock (a proposal saved in the window between the
+read and the save is not seen by that write).
+
 ## Open questions (the owner's)
+
+Built as the reviewers proposed until the owner rules: 1 (independent proposals; overlapping ones
+are never composed), 2 (every host-mediated write, whatever the actor; outside writes are
+assessed, not prevented), 3 (the save log), 4 (defaults created at first setup).
 
 1. **Overlapping pending proposals.** Proposed: independent proposals shown together; an explicit
    combined revision or batch plan allowed; never merged silently; only a continuation of the same
