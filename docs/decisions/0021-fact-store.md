@@ -253,8 +253,11 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   fact's logical key leaves the layer's unit out, so merging layers keeps it. References between
   facts name the target's qualified path (a reference's `resolved`), resolved across segments by
   the reader; links between fact blocks across segments are not used yet. Claim-to-fact
-  resolution per generation stays with H3's binding history for now (its projection is the
-  catalogue's `resolution`); moving the bindings into the generation is listed in the roadmap.
+  resolution is a record per ACF in each generation (`Store::record_resolution`,
+  `Pinned::resolution`): the desktop records its mapping (bindings and lost claims) against the
+  generation it opened; a record against a generation whose claims or facts have since changed is
+  refused; compaction keeps the records, a generation with other inputs starts without them. H3's
+  binding history beside the ACF stays the memory across generations (rename candidates).
 
 ## Open questions
 

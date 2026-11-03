@@ -236,9 +236,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   them decoded); they need per-type record checksums to verify a partial read. The MCP adapter
   serves `initialize`, `tools/list`, `tools/call` and `ping` over stdio only (no resources,
   progress or HTTP transport).
-- ADR 0021 step 3 leaves claim-to-fact resolution where H3 put it: the binding history beside each
-  ACF (its projection is the catalogue's `resolution`), not yet a record inside each generation.
-  Render plugins do not filter predicate blocks themselves: claims files cannot hold them
+- ADR 0021: `patchwork check` records no resolution in the catalogue (it cuts fresh; the desktop
+  records one). Render plugins do not filter predicate blocks themselves: claims files cannot hold them
   (`block.predicate-authored`) and segments live under `.patchwork/`, which the Explorer skips.
 - One Work Space ACF (W1, ADR 0018 amendment 2) has no Lean model of its own: root-qualified
   paths and joined facts are checked by Rust tests and `patchwork check`. Isolated builds (E1)

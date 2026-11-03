@@ -233,6 +233,8 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 - **Layout:** `gen-<n>.json` manifests (numbered, immutable); `segments/<sha256>.acf` (one root's
   facts for one tier, sealed and content-addressed, so an unchanged root's segment is shared by
   generations); `claims/<sha256>.bin` (the exact bytes of every claims file a generation binds);
+  `resolutions/<sha256>.json` (each ACF's claim-to-fact resolution recorded against a
+  generation);
   `pins/<n>.pin`; `catalogue.lock`.
 - **Publication point:** a manifest written to a private temporary file, flushed and renamed into
   place after every file it names is durable (flushed, renamed, the directory flushed where the
@@ -277,6 +279,7 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 | `facts.publication-point` | A manifest names only files already durable; a crash anywhere leaves the previous complete generation current. |
 | `facts.recovery` | Each publication (and `recover`) first removes temporary files (their writers are gone, since writers hold the lock) and files no valid manifest names, and reports what it removed, what it could not (retried next time) and invalid manifests (kept for inspection, skipped). |
 | `facts.pins` | A pinned generation is never retired; retirement tries each pin without waiting and skips a held one. A file a retained generation names is never removed. |
+| `facts.resolution-current` | A resolution is recorded only against a generation whose resolution projection and segments are the current one's; it is kept through compaction and absent from a generation with other inputs. |
 | `facts.claims-retained` | A generation keeps the exact bytes of the claims it bound for as long as it is retained; a read against it uses them. |
 | `facts.cursor-generation` | A page's cursor names its generation, kind and filter; a continuation reads that generation or is refused (retired, or another read), never another generation. |
 | `facts.budget-inside` | Reads stop inside the scan at their row, byte, scanned-record and time budgets, say which stopped them and hand on a cursor to the next record; an empty answer over incomplete coverage is an unknown, not evidence of absence. |
