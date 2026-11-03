@@ -189,6 +189,8 @@ pub fn map_code(
     let root = roots.first()?.root.clone();
     // A fresh cut goes through the Work Space's fact catalogue (ADR 0021): the current
     // generation when no input's bytes changed, else only the changed roots re-cut, published.
+    // The generation it is, to record the mapping's resolution in.
+    let mut opened: Option<(pw_index::generations::Store, u64)> = None;
     let fresh = match facts {
         Some(_) => None,
         None => {
@@ -203,12 +205,13 @@ pub fn map_code(
             // catalogue cannot publish, and the fresh facts are not had either (said on stderr).
             match pw_index::blocks::Codec::for_rust_pack(reg, Default::default())
                 .and_then(|c| Ok(pw_index::generations::Store::for_home(&root)?.with_codec(c)))
-                .and_then(|s| pw_index::generations::open(&s, &roots, &claims))
+                .and_then(|s| Ok((pw_index::generations::open(&s, &roots, &claims)?, s)))
             {
-                Ok(o) => {
+                Ok((o, store)) => {
                     for n in &o.notes {
                         eprintln!("[facts] {n}");
                     }
+                    opened = o.pinned.as_ref().map(|p| (store, p.generation()));
                     Some(o.facts)
                 }
                 Err(e) => {
@@ -250,6 +253,20 @@ pub fn map_code(
             &lost,
         ) {
             eprintln!("[bindings] {e}");
+        }
+        // This generation's claim-to-fact resolution (ADR 0021 decision 3); the history beside
+        // the ACF stays the memory across generations.
+        if let Some((store, g)) = &opened {
+            let record = serde_json::json!({
+                "pack": pack, "claims": claims, "bindings": m.bindings, "lost": lost,
+            });
+            match store.record_resolution(*g, id, &record) {
+                Ok(pw_index::generations::Outcome::Refused { reason }) => {
+                    eprintln!("[facts] resolution not recorded: {reason}");
+                }
+                Err(e) => eprintln!("[facts] resolution not recorded: {e}"),
+                Ok(_) => {}
+            }
         }
     }
     Some((m, fresh))

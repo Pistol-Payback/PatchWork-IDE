@@ -205,7 +205,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "patchwork:facts",
             "The code facts' current generation: its number, inputs (pack, tools, roots, claims), coverage and segments. Opens the catalogue first, re-cutting only what changed.",
             vec![acf_param()],
-            "{ generation, base, published, pack, tools, roots, claims, coverage, segments, notes }",
+            "{ generation, base, published, pack, tools, roots, claims, coverage, segments, resolutions, counts, notes }",
         ),
         Box::new(|ctx: &Context, a: &Args| {
             let (p, facts, notes) = pinned(ctx, a, None)?;
@@ -218,6 +218,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 "claims": m.claims.iter().map(|c| json!({ "path": c.path, "sha256": c.sha256, "bytes": c.bytes })).collect::<Vec<_>>(),
                 "coverage": m.coverage,
                 "segments": m.segments.len(),
+                "resolutions": m.resolutions.iter().map(|r| json!({ "acf": r.acf, "sha256": r.sha256, "bytes": r.bytes })).collect::<Vec<_>>(),
                 "counts": { "entities": facts.entities.len(), "references": facts.references.len(), "units": facts.units.len() },
                 "notes": notes,
             }))

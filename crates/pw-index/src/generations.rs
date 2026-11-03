@@ -411,6 +411,22 @@ pub struct Manifest {
     pub segments: Vec<SegmentRef>,
     pub claims: Vec<ClaimRef>,
     pub coverage: Coverage,
+    /// Claim-to-fact resolutions recorded against this generation, one per ACF (decision 3):
+    /// what each claim resolved to, or that it did not. Kept through compaction (the same facts);
+    /// a generation with other inputs starts without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<ResolutionRef>,
+}
+
+/// A recorded resolution: the ACF (its Work Space identity) and its sealed record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolutionRef {
+    pub acf: String,
+    /// File name under `resolutions/` (its digest).
+    pub file: String,
+    pub sha256: String,
+    pub bytes: u64,
 }
 
 /// New content for a candidate generation.
@@ -601,6 +617,7 @@ impl Store {
             dir.to_path_buf(),
             dir.join("segments"),
             dir.join("claims"),
+            dir.join("resolutions"),
             dir.join("pins"),
         ] {
             std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -678,7 +695,12 @@ impl Store {
             .segments
             .iter()
             .map(|s| ("segments", &s.file, s.bytes))
-            .chain(m.claims.iter().map(|c| ("claims", &c.file, c.bytes)));
+            .chain(m.claims.iter().map(|c| ("claims", &c.file, c.bytes)))
+            .chain(
+                m.resolutions
+                    .iter()
+                    .map(|r| ("resolutions", &r.file, r.bytes)),
+            );
         for (sub, f, bytes) in files {
             let fp = self.dir.join(sub).join(f);
             match std::fs::metadata(&fp) {
@@ -755,6 +777,17 @@ impl Store {
     /// (under the catalogue lock); a candidate whose analysis or resolution projection differs
     /// from what is on disk now is refused.
     pub fn publish(&self, c: Candidate, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
+        self.publish_with(c, recheck, false)
+    }
+
+    /// [`Store::publish`]; with `keep_resolutions` (compaction: the same facts) the current
+    /// generation's recorded resolutions carry over when its resolution projection is the same.
+    fn publish_with(
+        &self,
+        c: Candidate,
+        recheck: &dyn Fn() -> Inputs,
+        keep_resolutions: bool,
+    ) -> Result<Outcome, String> {
         if c.parts.len() > self.limits.max_segments {
             return Ok(Outcome::Refused {
                 reason: format!(
@@ -870,6 +903,11 @@ impl Store {
         }
         crash_point("segments-renamed");
         let generation = self.numbers().last().copied().unwrap_or(0) + 1;
+        let resolutions = newest
+            .as_ref()
+            .filter(|n| keep_resolutions && n.resolution == c.inputs.resolution())
+            .map(|n| n.resolutions.clone())
+            .unwrap_or_default();
         let m = Manifest {
             format: FORMAT.into(),
             version: VERSION,
@@ -882,6 +920,7 @@ impl Store {
             segments,
             claims,
             coverage: c.coverage,
+            resolutions,
         };
         let bytes = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
         write_sealed(
@@ -933,12 +972,17 @@ impl Store {
                             .iter()
                             .map(|s| self.dir.join("claims").join(&s.file)),
                     );
+                    living.extend(
+                        m.resolutions
+                            .iter()
+                            .map(|r| self.dir.join("resolutions").join(&r.file)),
+                    );
                     living.insert(self.dir.join("pins").join(format!("{g:010}.pin")));
                 }
                 Err(e) => c.invalid.push(e),
             }
         }
-        for sub in ["", "segments", "claims", "pins"] {
+        for sub in ["", "segments", "claims", "resolutions", "pins"] {
             let d = self.dir.join(sub);
             let Ok(rd) = std::fs::read_dir(&d) else {
                 continue;
@@ -1055,7 +1099,92 @@ impl Store {
             coverage,
         };
         crash_point("compaction-started");
-        self.publish(c, recheck)
+        self.publish_with(c, recheck, true)
+    }
+
+    /// Record `acf`'s claim-to-fact resolution (`record`: what each claim resolved to, or that it
+    /// did not), computed against generation `generation`, as a new generation naming the same
+    /// segments. Refused when that generation's resolution projection is no longer the current
+    /// one's (its claims or facts changed since); unchanged when the same record is there.
+    pub fn record_resolution(
+        &self,
+        generation: u64,
+        acf: &str,
+        record: &serde_json::Value,
+    ) -> Result<Outcome, String> {
+        let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > self.limits.max_file_bytes {
+            return Ok(Outcome::Refused {
+                reason: "the resolution record is over the file bound".into(),
+            });
+        }
+        let sha = digest(&bytes);
+        let _l = self.lock(false)?;
+        let (newest, _) = self.newest();
+        let Some(mut m) = newest else {
+            return Ok(Outcome::Refused {
+                reason: "no generation is published".into(),
+            });
+        };
+        let was = match self.manifest(generation) {
+            Ok(w) => w,
+            Err(_) => {
+                return Ok(Outcome::Refused {
+                    reason: format!("generation {generation} is retired: the resolution is stale"),
+                })
+            }
+        };
+        if was.resolution != m.resolution || was.segments != m.segments {
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "resolved against generation {generation}; generation {} has other claims or facts",
+                    m.generation
+                ),
+            });
+        }
+        if m.resolutions
+            .iter()
+            .any(|r| r.acf == acf && r.sha256 == sha)
+        {
+            return Ok(Outcome::Unchanged {
+                generation: m.generation,
+            });
+        }
+        let mut cleanup = self.clean_locked();
+        let file = format!("{sha}.json");
+        write_sealed(
+            &self.dir.join("resolutions"),
+            &file,
+            &bytes,
+            "resolution-written",
+        )?;
+        m.resolutions.retain(|r| r.acf != acf);
+        m.resolutions.push(ResolutionRef {
+            acf: acf.to_owned(),
+            file,
+            sha256: sha,
+            bytes: bytes.len() as u64,
+        });
+        m.resolutions.sort_by(|a, b| a.acf.cmp(&b.acf));
+        m.base = Some(m.generation);
+        m.generation = self.numbers().last().copied().unwrap_or(0) + 1;
+        m.published = now_ms();
+        let out = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
+        write_sealed(
+            &self.dir,
+            &manifest_name(m.generation),
+            &out,
+            "manifest-written",
+        )?;
+        let retired = self.retire_locked();
+        cleanup.retired = retired.retired;
+        cleanup.pinned = retired.pinned;
+        cleanup.removed.extend(retired.removed);
+        cleanup.failed.extend(retired.failed);
+        Ok(Outcome::Published {
+            generation: m.generation,
+            cleanup,
+        })
     }
 
     /// Publish a demand-driven tier's facts for one unit, computed against generation `base`.
@@ -1229,6 +1358,17 @@ impl Pinned {
             }
         }
         Ok(Facts::combine(parts))
+    }
+
+    /// The resolution recorded for `acf` in this generation, if any.
+    pub fn resolution(&self, acf: &str) -> Result<Option<serde_json::Value>, String> {
+        let Some(r) = self.manifest.resolutions.iter().find(|r| r.acf == acf) else {
+            return Ok(None);
+        };
+        let bytes = self.sealed("resolutions", &r.file, &r.sha256)?;
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", r.file))
     }
 
     /// The exact bytes of a claims file as this generation bound it.
@@ -1858,6 +1998,79 @@ mod tests {
                 .unwrap(),
             b"second claims"
         );
+    }
+
+    #[test]
+    fn a_resolution_lives_in_its_generation_and_follows_the_facts() {
+        let s = Store::open(&scratch("resolution"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        let disk = RefCell::new(inputs("1", "c"));
+        let recheck = || disk.borrow().clone();
+        let g1 = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
+                .unwrap(),
+        );
+        let record =
+            serde_json::json!({ "bindings": { "sys.a": "k::one" }, "unresolved": ["sys.b"] });
+        let g2 = published(s.record_resolution(g1, "workspace.acf", &record).unwrap());
+        let p = s.pin(Some(g2)).unwrap();
+        assert_eq!(p.resolution("workspace.acf").unwrap(), Some(record.clone()));
+        assert_eq!(
+            p.manifest.segments,
+            s.pin(Some(g1)).unwrap().manifest.segments
+        );
+        assert!(s
+            .pin(Some(g1))
+            .unwrap()
+            .resolution("workspace.acf")
+            .unwrap()
+            .is_none());
+        drop(p);
+        // The same record again: nothing new.
+        assert!(matches!(
+            s.record_resolution(g2, "workspace.acf", &record).unwrap(),
+            Outcome::Unchanged { .. }
+        ));
+        // Compaction keeps it (the same facts).
+        let g3 = published(
+            s.publish_layer(g2, "", "semantic", "k", facts("deep"), &recheck)
+                .unwrap(),
+        );
+        assert!(s
+            .pin(Some(g3))
+            .unwrap()
+            .resolution("workspace.acf")
+            .unwrap()
+            .is_none());
+        let g4 = published(s.record_resolution(g3, "workspace.acf", &record).unwrap());
+        let g5 = published(s.compact(&recheck).unwrap());
+        assert_eq!(
+            s.pin(Some(g5))
+                .unwrap()
+                .resolution("workspace.acf")
+                .unwrap(),
+            Some(record.clone())
+        );
+        // New inputs: a new generation starts without it, and a resolution computed against the
+        // old one is refused.
+        *disk.borrow_mut() = inputs("2", "c");
+        let g6 = published(
+            s.publish(candidate(&disk.borrow(), "two", "c", Some(g5)), &recheck)
+                .unwrap(),
+        );
+        assert!(s
+            .pin(Some(g6))
+            .unwrap()
+            .resolution("workspace.acf")
+            .unwrap()
+            .is_none());
+        match s.record_resolution(g4, "workspace.acf", &record).unwrap() {
+            Outcome::Refused { reason } => {
+                assert!(reason.contains("other claims or facts"), "{reason}")
+            }
+            o => panic!("{o:?}"),
+        }
     }
 
     #[test]
