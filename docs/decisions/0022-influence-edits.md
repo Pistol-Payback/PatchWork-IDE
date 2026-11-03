@@ -1,10 +1,10 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
-- **Status:** proposed (2026-11-03). The owner's decisions are D1–D11; what is proposed beyond
+- **Status:** proposed (2026-11-03). The owner's decisions are D1–D12; what is proposed beyond
   them is marked so. First review at `1cc1333` folded in (*Review* below); the reviewer's
   answers to the open questions are proposals until the owner rules.
 - **Date:** 2026-11-03
-- **Owner direction:** the conversation of 2026-11-03 (recorded below as decisions D1–D11).
+- **Owner direction:** the conversation of 2026-11-03 (recorded below as decisions D1–D12).
 - **Builds on:** ADR 0021 (the fact catalogue: what reads real code), the change log beside each
   ACF (L1, `pw_store::changes`), sessions and saves (H1, P1, `pw_store::mount`), binding history
   (H3), note blocks (N1, design §14b of [patchscript-acf-runtime](../design/patchscript-acf-runtime.md),
@@ -128,6 +128,21 @@ file its edit anchors, and only when the file still matches the edit's hash (a s
 refused); every status change is an allowed transition, and nothing leaves a final status but
 clearing; a write overlapping a pending edit succeeds only when it names it (D10). D4's warnings
 are checks, tested, not proofs.
+
+**D12. Block types say what a person may edit directly (owner).** A block pack declares, per type
+and per field, whether a human edit is **direct** (written at once, even with influence editing
+on) or an **influence** (pending, D1). Context with no structural implication on the code is
+direct: the Summary, Intent and Reason notes (N1) and their text, which people and the AI read to
+understand the system. Everything else is an influence by default. Proposed shape:
+- `"edit": "direct" | "influence"` on a type (its blocks, created or removed, and all their
+  fields) and on a field (that field only); default `influence`; inherited, a field's own
+  declaration winning over its type's. `core.note` and its kinds declare `direct`.
+- **Refused by the pack rules:** `direct` on a field with a code role (`code`, `symbol`,
+  `packages`, `lifecycle`, `contracts`), on a link, and on a predicate type (ADR 0021): those are
+  structure. A field becoming direct never makes its block's links or other fields direct.
+- A direct edit is still logged (L1) with its author and time, so the AI sees it; it is never
+  pending and never needs Apply. It is behaviour, not interpretation, so it is not part of the
+  effective descriptor (ADR 0019) and changing it reinterprets no data.
 
 **Pseudo-code realization** is described in the **ACF skill** (owner): the general guide to how the
 IDE is meant to be used, how ACFs are created and queried and what they are for, including how
