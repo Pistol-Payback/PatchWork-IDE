@@ -2,7 +2,7 @@
 
 Normative. Types: `patchwork-architecture/blocks.json` in the PatchWork-Plugins repository. Lean model:
 `proofs/PatchWorkProofs/SystemGraph.lean`. PatchWork's own System tree:
-`architecture/patchwork.acf`, checked by `patchwork check`.
+`architecture/workspace.acf`, checked by `patchwork check`.
 
 Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin's block types
 (`architecture.system`, `architecture.endpoint`, `architecture.stitch`; ADR 0013). Their generic rules come from
@@ -85,6 +85,11 @@ outside packages through its `packages`-role field, and any of them may be plann
 `lifecycle`-role field says `planned`). Block packs declare the roles
 ([block model](block-model.md)); below, `paths`, `symbol`, `packages` and `status` name the
 architecture pack's fields with those roles.
+
+In a Work Space ACF (ADR 0018 amendment 2) `paths` may be **root-qualified**: `plugins:acf/**`
+claims files of the primary root `plugins`, a bare glob claims the file's own root, and the files
+and facts it is checked against carry the same qualifier, so every rule below holds across
+repositories.
 
 | Rule id | Statement |
 |---|---|
@@ -239,7 +244,7 @@ appear when the child is entered. (Lean lemma: planned, `liftStitch`.)
 
 ## Derivation
 
-Stitches can be **declared** (written in an ACF such as `architecture/patchwork.acf`) or **derived** by
+Stitches can be **declared** (written in an ACF such as `architecture/workspace.acf`) or **derived** by
 the indexer: any resolved call site whose callee's file maps to a different System than the
 caller's file. Derived Stitches that are not declared are reported as `stitch.undeclared`
 (the call-site refinement of `stitch.crossing-declared`)

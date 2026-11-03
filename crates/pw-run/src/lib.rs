@@ -277,8 +277,13 @@ impl Context {
         let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
             .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
-        let (files, truncated) =
-            pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT);
+        // The code the ACF describes: every primary root for the Work Space ACF (ADR 0018
+        // amendment 2), its own root otherwise.
+        let (files, truncated, parts) = pw_store::search::code_files_for(
+            ws,
+            &opts.acf_path,
+            pw_store::search::MAX_FILES_PER_ROOT,
+        );
         let files: Vec<_> = files
             .into_iter()
             .map(|f| pw_isolate::code::SourceFile {
@@ -286,8 +291,21 @@ impl Context {
                 abs: f.abs,
             })
             .collect();
-        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-        let facts = pw_index::rust_facts(&opts.root, &rels).ok();
+        let roots: Vec<pw_index::RootFiles> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| pw_index::RootFiles {
+                prefix: p.prefix.clone(),
+                // The home root is the one the Run was asked to build.
+                root: if i == 0 {
+                    opts.root.clone()
+                } else {
+                    plain(&p.path)
+                },
+                files: p.rels.clone(),
+            })
+            .collect();
+        let facts = pw_index::workspace_facts(&roots).ok();
         let membership = pw_isolate::code::membership(
             &acf,
             &registry,
@@ -958,15 +976,19 @@ mod tests_lib {
             .unwrap();
         let mut opts = Options::new(
             &root,
-            &root.join("architecture/patchwork.acf"),
+            &root.join("architecture/workspace.acf"),
             pw_store::workspace::plugin_dirs_near(&root),
         );
         opts.systems = vec!["sys.ui".into()];
         let ws = pw_store::workspace::Workspace::discover(&root);
         let ctx = Context::load(&opts, &ws).unwrap();
         assert!(ctx.selected.contains("sys.ui.editor") && !ctx.selected.contains("sys.core"));
-        // The project and, as a root of its own, everything it uses from outside.
-        assert_eq!(ctx.roots, ["sys.patchwork", "sys.external"]);
+        // The project, everything it uses from outside, and the plugins repository: one Work
+        // Space ACF (ADR 0018 amendment 2).
+        assert_eq!(
+            ctx.roots,
+            ["sys.patchwork", "sys.external", "sys.plugins-repo"]
+        );
         let (sys, rel) = ctx
             .system_of_file(
                 &root.join("crates/pw-isolate/src/code.rs").to_string_lossy(),

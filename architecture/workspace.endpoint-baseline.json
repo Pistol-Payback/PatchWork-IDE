@@ -739,13 +739,6 @@
     {
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::main",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::main",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::load",
       "kind": "call"
@@ -927,13 +920,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::calls_html",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::context_menu",
       "provider": "sys.isolate",
       "target": "pw_isolate::crossings",
@@ -955,30 +941,9 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::context_menu",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::definition_html",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::details_html",
       "provider": "sys.isolate",
       "target": "pw_isolate::island",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::details_html",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {
@@ -993,13 +958,6 @@
       "caller": "patchwork_desktop::session::Session::file_menu",
       "provider": "sys.workspace",
       "target": "pw_store::prefs::view_pattern",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::function_rows",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {
@@ -1035,13 +993,6 @@
       "caller": "patchwork_desktop::session::Session::inline_bodies",
       "provider": "sys.isolate",
       "target": "pw_isolate::sides",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::inline_bodies",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {
@@ -1102,13 +1053,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::poll_inbox",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::poll_runs",
       "provider": "sys.run",
       "target": "pw_run::in_progress",
@@ -1139,13 +1083,6 @@
       "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::refresh_stale",
       "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::refresh_stale",
-      "provider": "sys.run",
       "target": "pw_run::stale",
       "kind": "call"
     },
@@ -1168,20 +1105,6 @@
       "caller": "patchwork_desktop::session::Session::run_scope",
       "provider": "sys.isolate",
       "target": "pw_isolate::can_root",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::runs_dir",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::runs_html",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {
@@ -1242,13 +1165,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::Session::tear_out",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::Session::testing_html",
       "provider": "sys.isolate",
       "target": "pw_isolate::crossings",
@@ -1298,13 +1214,6 @@
     },
     {
       "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::primary_root",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
       "caller": "patchwork_desktop::session::tests::StandIn::panel",
       "provider": "sys.isolate",
       "target": "pw_isolate::crossings",
@@ -1343,13 +1252,6 @@
       "caller": "patchwork_desktop::session::tests::StandIns::load",
       "provider": "sys.plugins",
       "target": "pw_host::text",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::tests::a_run_highlights_problem_systems_and_fills_their_errors_tab",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {
@@ -1504,13 +1406,6 @@
       "caller": "patchwork_desktop::spawn_run",
       "provider": "sys.run",
       "target": "pw_run::run_session",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::tear_out",
-      "provider": "sys.run",
-      "target": "pw_run::plain",
       "kind": "call"
     },
     {

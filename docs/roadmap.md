@@ -93,6 +93,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   an empty selection stays empty), registered functions read the run's candidate at its edit
   generation, a change after an incomplete read is refused, and each file is admitted in one step
   with problems compared by identity.
+  ✅ W1: one Work Space ACF across both repositories, root-qualified System paths, every primary
+  root indexed together, cross-repository calls checked against Stitches and Endpoints.
   Proposed: **Threads** (run-time connections: API calls, queues, remote data; cut by E2/E3,
   never E1) and **link states** (intact, broken, probably moved, unknown, stale) drawn as an overlay
   layer by every renderer (§15, §16).
@@ -216,6 +218,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   IDE's code system, which reads fields by role (C6). A plugin
   that exceeds a frame budget is not yet reported (only a refused update is).
 
+- One Work Space ACF (W1, ADR 0018 amendment 2) has no Lean model of its own: root-qualified
+  paths and joined facts are checked by Rust tests and `patchwork check`. Isolated builds (E1)
+  and `impact --diff` cover only the home root; incremental re-cuts re-cut each changed root on
+  its own.
 - PatchScript write authority and admission (S0) have no Lean model: the scope check on a
   candidate's delta (`pw_host::scripts::scope_violations`), problem identity
   (`pw_script::vm::problem_identities`) and `Mount::admit` are checked by Rust tests only. Read

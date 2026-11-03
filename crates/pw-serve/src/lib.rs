@@ -360,7 +360,7 @@ mod tests {
         State::load(
             ws,
             &pw_store::workspace::plugin_dirs_near(&root),
-            &root.join("architecture/patchwork.acf"),
+            &root.join("architecture/workspace.acf"),
         )
         .unwrap()
     }

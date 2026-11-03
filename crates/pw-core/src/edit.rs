@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn patchwork_acf_round_trips_byte_for_byte() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../architecture/patchwork.acf");
+            .join("../../architecture/workspace.acf");
         let text = std::fs::read_to_string(path).unwrap();
         assert_eq!(upsert(&text, &[], &[]).unwrap(), text);
     }

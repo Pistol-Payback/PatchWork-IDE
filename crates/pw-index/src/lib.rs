@@ -272,8 +272,197 @@ fn unit_dir<'a>(units: &'a [Unit], file: &str) -> Option<&'a str> {
     units
         .iter()
         .map(|u| u.dir.as_str())
-        .filter(|d| d.is_empty() || file.starts_with(&format!("{d}/")))
+        // A unit at a root's top: `""`, or `plugins:` once qualified.
+        .filter(|d| {
+            d.is_empty()
+                || (d.ends_with(':') && file.starts_with(*d))
+                || file.starts_with(&format!("{d}/"))
+        })
         .max_by_key(|d| d.len())
+}
+
+/// One primary root to index for a Work Space ACF: its folder, its files (root-relative) and
+/// the prefix its files carry in the combined facts (`""` for the home root, `plugins:` for
+/// another; ADR 0018 amendment 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootFiles {
+    pub prefix: String,
+    pub root: PathBuf,
+    pub files: Vec<String>,
+}
+
+impl Facts {
+    /// Every file path in these facts prefixed (`plugins:`): entity, reference, file and limit
+    /// files and unit folders. Qualified paths (`pw_core::acf::owners`) are crate paths, unique
+    /// across roots, and stay as they are.
+    pub fn qualify(mut self, prefix: &str) -> Facts {
+        if prefix.is_empty() {
+            return self;
+        }
+        let q = |f: &mut String| *f = format!("{prefix}{f}");
+        self.entities.iter_mut().for_each(|e| q(&mut e.file));
+        self.references.iter_mut().for_each(|r| q(&mut r.file));
+        self.files.iter_mut().for_each(q);
+        self.limits
+            .iter_mut()
+            .filter_map(|l| l.file.as_mut())
+            .for_each(q);
+        for u in &mut self.units {
+            q(&mut u.dir);
+            q(&mut u.manifest);
+        }
+        // Their texts name root-relative files too (`Cargo.toml: …`).
+        self.unsupported.iter_mut().for_each(q);
+        self.problems.iter_mut().for_each(q);
+        self
+    }
+
+    /// The part of combined facts whose files carry `prefix`, with the prefix removed: what
+    /// indexing that root alone gave (for an incremental re-cut). Limits on no file stay with
+    /// the home root (`""`).
+    pub fn part(&self, prefix: &str, prefixes: &[&str]) -> Facts {
+        let mine = |f: &str| -> Option<String> {
+            if prefix.is_empty() {
+                (!prefixes.iter().any(|p| !p.is_empty() && f.starts_with(p))).then(|| f.to_owned())
+            } else {
+                f.strip_prefix(prefix).map(str::to_owned)
+            }
+        };
+        let mut out = Facts {
+            pack: self.pack.clone(),
+            ..Facts::default()
+        };
+        for e in &self.entities {
+            if let Some(f) = mine(&e.file) {
+                out.entities.push(Entity {
+                    file: f,
+                    ..e.clone()
+                });
+            }
+        }
+        for r in &self.references {
+            if let Some(f) = mine(&r.file) {
+                out.references.push(Reference {
+                    file: f,
+                    ..r.clone()
+                });
+            }
+        }
+        out.files = self.files.iter().filter_map(|f| mine(f)).collect();
+        for u in &self.units {
+            if let (Some(dir), Some(manifest)) = (mine(&u.dir), mine(&u.manifest)) {
+                out.units.push(Unit {
+                    dir,
+                    manifest,
+                    ..u.clone()
+                });
+            }
+        }
+        for l in &self.limits {
+            match &l.file {
+                Some(f) => {
+                    if let Some(f) = mine(f) {
+                        out.limits.push(FactLimit {
+                            file: Some(f),
+                            ..l.clone()
+                        });
+                    }
+                }
+                None if prefix.is_empty() => out.limits.push(l.clone()),
+                None => {}
+            }
+        }
+        out.unsupported = self.unsupported.iter().filter_map(|t| mine(t)).collect();
+        out.problems = self.problems.iter().filter_map(|t| mine(t)).collect();
+        out
+    }
+
+    /// Facts of several roots as one: entities, references, files, units and limits joined
+    /// (already qualified), unsupported and problems kept once each.
+    pub fn combine(parts: Vec<Facts>) -> Facts {
+        let mut out = Facts::default();
+        for p in parts {
+            if out.pack.is_empty() {
+                out.pack = p.pack;
+            }
+            out.units.extend(p.units);
+            out.entities.extend(p.entities);
+            out.references.extend(p.references);
+            out.files.extend(p.files);
+            out.unsupported.extend(p.unsupported);
+            out.problems.extend(p.problems);
+            out.limits.extend(p.limits);
+        }
+        out.unsupported.sort();
+        out.unsupported.dedup();
+        out.problems.dedup();
+        out
+    }
+}
+
+/// Facts of every root a Work Space ACF describes, indexed together (ADR 0018 amendment 2):
+/// each root by the pack, its files qualified by its prefix, then joined, so a call from one
+/// repository into another resolves to the other's item like any call. The home root (the
+/// first) must index; another root that cannot is a problem on the inventory (so nothing
+/// concludes from its absence), never silently left out.
+pub fn workspace_facts(parts: &[RootFiles]) -> Result<Facts, String> {
+    let mut out = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        match rust_facts(&p.root, &p.files) {
+            Ok(f) => out.push(f.qualify(&p.prefix)),
+            Err(e) if i == 0 => return Err(e),
+            Err(e) => {
+                let text = format!("{}: not indexed: {e}", p.prefix.trim_end_matches(':'));
+                out.push(Facts {
+                    problems: vec![text.clone()],
+                    limits: vec![FactLimit {
+                        problem: true,
+                        file: None,
+                        krate: None,
+                        text,
+                    }],
+                    ..Facts::default()
+                });
+            }
+        }
+    }
+    Ok(Facts::combine(out))
+}
+
+/// [`workspace_facts`] after `changed` files changed (qualified as in the facts): each root
+/// whose files changed is re-cut on its own ([`rust_facts_update`]) and joined again; the
+/// others keep their facts.
+pub fn workspace_facts_update(
+    parts: &[RootFiles],
+    old: &Facts,
+    changed: &[String],
+) -> Result<Facts, String> {
+    if parts.len() <= 1 {
+        let p = parts.first().ok_or("no root to index")?;
+        return rust_facts_update(&p.root, &p.files, old, changed);
+    }
+    let prefixes: Vec<&str> = parts.iter().map(|p| p.prefix.as_str()).collect();
+    let mut out = Vec::new();
+    for p in parts {
+        let mine: Vec<String> = changed
+            .iter()
+            .filter_map(|c| {
+                if p.prefix.is_empty() {
+                    (!prefixes.iter().any(|x| !x.is_empty() && c.starts_with(x))).then(|| c.clone())
+                } else {
+                    c.strip_prefix(&p.prefix).map(str::to_owned)
+                }
+            })
+            .collect();
+        let before = old.part(&p.prefix, &prefixes);
+        let after = if mine.is_empty() {
+            before
+        } else {
+            rust_facts_update(&p.root, &p.files, &before, &mine)?
+        };
+        out.push(after.qualify(&p.prefix));
+    }
+    Ok(Facts::combine(out))
 }
 
 impl Facts {
@@ -507,6 +696,113 @@ pub fn rust_build(root: &Path, files: &[String], plan: Value) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two Cargo workspaces side by side: `home` (crate `b`) and `other` (crate `a`, which
+    /// calls `b` by a path dependency).
+    fn two_roots(name: &str) -> (PathBuf, Vec<RootFiles>) {
+        let dir = std::env::temp_dir().join(format!("pw-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        w(
+            "home/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/b\"]\nresolver = \"2\"\n",
+        );
+        w(
+            "home/crates/b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        w(
+            "home/crates/b/src/lib.rs",
+            "pub fn write(x: u8) -> u8 { x }\n",
+        );
+        w(
+            "other/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+        );
+        w("other/crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../../../home/crates/b\" }\n");
+        w(
+            "other/crates/a/src/lib.rs",
+            "pub fn run() { b::write(1); }\n",
+        );
+        let dir = dir.canonicalize().unwrap();
+        let files = |v: &[&str]| v.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+        let parts = vec![
+            RootFiles {
+                prefix: String::new(),
+                root: dir.join("home"),
+                files: files(&["Cargo.toml", "crates/b/Cargo.toml", "crates/b/src/lib.rs"]),
+            },
+            RootFiles {
+                prefix: "other:".into(),
+                root: dir.join("other"),
+                files: files(&["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"]),
+            },
+        ];
+        (dir, parts)
+    }
+
+    #[test]
+    fn roots_are_indexed_together_with_other_roots_files_qualified() {
+        let (dir, parts) = two_roots("join");
+        let facts = workspace_facts(&parts).unwrap();
+        // Every file of `other` carries its qualifier; the call into `b` names `b`'s item,
+        // which the joined facts hold.
+        assert!(facts.files.iter().any(|f| f == "other:crates/a/src/lib.rs"));
+        assert!(facts.files.iter().any(|f| f == "crates/b/src/lib.rs"));
+        let call = facts
+            .references
+            .iter()
+            .find(|r| {
+                r.file == "other:crates/a/src/lib.rs" && r.resolved.as_deref() == Some("b::write")
+            })
+            .expect("the call into the other root");
+        assert_eq!(call.from.as_deref(), Some("a::run"));
+        assert_eq!(
+            facts.entity("b::write").unwrap().file,
+            "crates/b/src/lib.rs"
+        );
+        assert!(facts.units.iter().any(|u| u.dir == "other:crates/a"));
+        // A root's part, unqualified, is what indexing it alone gives.
+        let alone = rust_facts(&parts[1].root, &parts[1].files).unwrap();
+        let part = facts.part("other:", &["", "other:"]);
+        assert_eq!(part.files, alone.files);
+        assert_eq!(part.entities, alone.entities);
+        assert_eq!(part.references, alone.references);
+        // A change in one root re-cuts that root only and joins again.
+        std::fs::write(
+            parts[1].root.join("crates/a/src/lib.rs"),
+            "pub fn run() { b::write(2); }\npub fn more() {}\n",
+        )
+        .unwrap();
+        let after =
+            workspace_facts_update(&parts, &facts, &["other:crates/a/src/lib.rs".into()]).unwrap();
+        assert!(after
+            .entities
+            .iter()
+            .any(|e| e.path == "a::more" && e.file == "other:crates/a/src/lib.rs"));
+        assert!(
+            after.entity("b::write").is_some(),
+            "the home root's facts are kept"
+        );
+        // A root that cannot be indexed is a problem on the whole inventory, never dropped.
+        let mut broken = parts.clone();
+        broken[1].root = dir.join("missing");
+        let partial = workspace_facts(&broken).unwrap();
+        assert!(partial
+            .limits
+            .iter()
+            .any(|l| l.problem && l.file.as_deref() == Some("other:Cargo.toml")));
+        assert!(
+            partial.problems.iter().all(|p| p.starts_with("other:")),
+            "{:?}",
+            partial.problems
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_unresolvable_reexport_names_nothing_never_its_use_line() {

@@ -388,9 +388,9 @@ mod tests {
             &groups(),
             &roots(),
             &open,
-            Some(&r.join("architecture/patchwork.acf")),
+            Some(&r.join("architecture/workspace.acf")),
         );
-        assert!(html.contains("patchwork.acf") && html.contains("ex-badge"));
+        assert!(html.contains("workspace.acf") && html.contains("ex-badge"));
         assert!(html.contains("ex-row acf active"));
         open.insert(group_key("Reading"));
         let html = render(&groups(), &roots(), &open, None);

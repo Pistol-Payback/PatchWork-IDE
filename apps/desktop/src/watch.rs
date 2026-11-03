@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
-use crate::session::{map_code, primary_files, primary_root, FileMeta, Session};
+use crate::session::{code_files, map_code, root_files, FileMeta, Session};
 
 const POLL: Duration = Duration::from_millis(400);
 
@@ -58,11 +58,15 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
     let mut settle = Settle::default();
     while !crate::render::STOP.load(Ordering::Relaxed) {
         std::thread::sleep(POLL);
-        let ws = session.lock().unwrap().ws.clone();
-        let Some(root) = primary_root(&ws) else {
-            continue;
+        let (ws, path) = {
+            let s = session.lock().unwrap();
+            (s.ws.clone(), s.doc.as_ref().map(|d| d.path.clone()))
         };
-        let (files, _) = primary_files(&ws);
+        // The code the open ACF describes: every primary root for the Work Space ACF.
+        let (files, _, parts) = code_files(&ws, path.as_deref());
+        if parts.is_empty() {
+            continue;
+        }
         let now: HashMap<String, Option<FileMeta>> = files
             .iter()
             .filter(|f| watched(&f.rel))
@@ -71,7 +75,6 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
         let Some(batch) = settle.poll(now) else {
             continue;
         };
-        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
         let (old, acf, reg) = {
             let s = session.lock().unwrap();
             let old = s.facts.borrow().clone();
@@ -90,13 +93,13 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
             .unwrap()
             .begin_work("code", "Analysing code changes");
         let _ = app.emit("patch", begin);
-        let Ok(new) = pw_index::rust_facts_update(&root, &rels, &old, &batch) else {
+        let Ok(new) = pw_index::workspace_facts_update(&root_files(&parts), &old, &batch) else {
             let end = session.lock().unwrap().end_work("code");
             let _ = app.emit("patch", end);
             continue;
         };
         let changes = pw_index::diff(&old, &new, &batch);
-        let m = map_code(&ws, &reg, &acf, Some(&new)).map(|(m, _)| m);
+        let m = map_code(&ws, &reg, &acf, path.as_deref(), Some(&new)).map(|(m, _)| m);
         let touches = m
             .as_ref()
             .map(|m| pw_isolate::code::attribute(&acf, &reg, m, &changes))

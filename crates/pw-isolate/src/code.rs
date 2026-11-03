@@ -2674,9 +2674,14 @@ mod tests {
         use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));
-        let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
+        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
         let ws = Workspace::discover(&root);
-        let (files, truncated) = pw_store::search::code_files(&ws, 100_000);
+        // The Work Space ACF describes both repositories (ADR 0018 amendment 2).
+        let (files, truncated, _) = pw_store::search::code_files_for(
+            &ws,
+            &root.join("architecture/workspace.acf"),
+            100_000,
+        );
         assert!(!truncated);
         let files = files
             .into_iter()
@@ -2686,6 +2691,25 @@ mod tests {
             })
             .collect();
         (serde_json::from_str(&text).unwrap(), loaded.registry, files)
+    }
+
+    /// Both repositories' roots, as the Work Space ACF's facts are indexed.
+    fn patchwork_roots() -> Vec<pw_index::RootFiles> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ws = pw_store::workspace::Workspace::discover(&root);
+        let (_, _, parts) = pw_store::search::code_files_for(
+            &ws,
+            &root.join("architecture/workspace.acf"),
+            100_000,
+        );
+        parts
+            .into_iter()
+            .map(|p| pw_index::RootFiles {
+                prefix: p.prefix,
+                root: p.path,
+                files: p.rels,
+            })
+            .collect()
     }
 
     /// `a`'s default source: calls into `b`, and a method call whose receiver the syntax tier
@@ -3613,12 +3637,7 @@ mod tests {
     #[test]
     fn external_use_needs_a_stitch_naming_a_claimed_package_and_used_by_its_caller() {
         let (acf, reg, files) = patchwork();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-        let facts = pw_index::rust_facts(&root, &rels).unwrap();
+        let facts = pw_index::workspace_facts(&patchwork_roots()).unwrap();
         let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         let ext: Vec<&EndpointUse> = m
             .endpoint_use
@@ -3627,8 +3646,8 @@ mod tests {
             .collect();
         assert_eq!(
             ext.len(),
-            15,
-            "one per endpoint each System that uses anything external calls (PatchScript: serde, serde_json)"
+            18,
+            "one per endpoint each System that uses anything external calls (PatchScript: serde, serde_json; the acf plugin: serde, serde_json; the architecture plugin: serde_json)"
         );
         assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
         assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
@@ -3694,14 +3713,135 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_acf_checks_calls_from_one_repository_into_another() {
+        // ADR 0018 amendment 2: `b` lives in the home root, `a` in another root (`other`) and
+        // depends on it by path; one ACF claims both, `a` by root-qualified paths.
+        let dir = std::env::temp_dir().join(format!("pw-isolate-two-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        w(
+            "home/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/b\"]\nresolver = \"2\"\n",
+        );
+        w(
+            "home/crates/b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        w(
+            "home/crates/b/src/lib.rs",
+            "pub fn write(x: u8) -> u8 { x }\npub fn secret() {}\n",
+        );
+        w(
+            "other/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+        );
+        w("other/crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../../../home/crates/b\" }\n");
+        w(
+            "other/crates/a/src/lib.rs",
+            "pub fn run() { b::write(1); b::secret(); }\n",
+        );
+        let dir = dir.canonicalize().unwrap();
+        let home = ["Cargo.toml", "crates/b/Cargo.toml", "crates/b/src/lib.rs"];
+        let other = ["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"];
+        let mut files: Vec<SourceFile> = home
+            .iter()
+            .map(|r| SourceFile {
+                rel: (*r).into(),
+                abs: dir.join("home").join(r),
+            })
+            .collect();
+        files.extend(other.iter().map(|r| SourceFile {
+            rel: format!("other:{r}"),
+            abs: dir.join("other").join(r),
+        }));
+        let facts = pw_index::workspace_facts(&[
+            pw_index::RootFiles {
+                prefix: String::new(),
+                root: dir.join("home"),
+                files: home.iter().map(|r| (*r).to_owned()).collect(),
+            },
+            pw_index::RootFiles {
+                prefix: "other:".into(),
+                root: dir.join("other"),
+                files: other.iter().map(|r| (*r).to_owned()).collect(),
+            },
+        ])
+        .unwrap();
+        let acf = |stitched: bool| -> ConceptFile {
+            let stitches: Vec<&str> = if stitched { vec!["stitch.a.b"] } else { vec![] };
+            let mut blocks = vec![
+                serde_json::json!({ "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "other:Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": stitches } }),
+                serde_json::json!({ "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["other:crates/a/**"] }, "links": { "owner": ["sys.root"] } }),
+                serde_json::json!({ "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } }),
+                serde_json::json!({ "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } }),
+            ];
+            if stitched {
+                blocks.push(serde_json::json!({ "id": "stitch.a.b", "type": "fx.stitch", "name": "A ↔ B", "links": { "systems": ["sys.a", "sys.b"], "endpoints": ["ep.b.write"] } }));
+            }
+            serde_json::from_value(
+                serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": blocks }),
+            )
+            .unwrap()
+        };
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+        let m = membership(
+            &acf(true),
+            &reg,
+            &files,
+            false,
+            Some(&facts),
+            &BTreeMap::new(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            diagnostics(&m)
+                .iter()
+                .all(|d| d.rule != "system.code-present"),
+            "{:#?}",
+            diagnostics(&m)
+        );
+        // Each file belongs to the System its (qualified) glob names.
+        assert!(m.files["sys.a"].contains(&"other:crates/a/src/lib.rs".to_owned()));
+        // The call across the repository line reaches B's Endpoint; the undeclared one does not.
+        let to = |t: &str| {
+            m.calls
+                .iter()
+                .find(|c| c.to == t)
+                .map(|c| c.endpoint.clone())
+        };
+        assert_eq!(
+            to("b::write"),
+            Some(Some("ep.b.write".to_owned())),
+            "{:#?}",
+            m.calls
+        );
+        assert_eq!(to("b::secret"), Some(None));
+        // Without a Stitch, the crossing between the repositories is undeclared.
+        let m = membership(
+            &acf(false),
+            &reg,
+            &files,
+            false,
+            Some(&facts),
+            &BTreeMap::new(),
+        );
+        assert!(
+            diagnostics(&m)
+                .iter()
+                .any(|d| d.rule == "stitch.crossing-declared" && d.subject == "sys.a"),
+            "{:#?}",
+            diagnostics(&m)
+        );
+    }
+
+    #[test]
     fn patchwork_with_the_rust_pack_resolves_every_symbol_and_call() {
         let (acf, reg, files) = patchwork();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-        let facts = pw_index::rust_facts(&root, &rels).unwrap();
+        let facts = pw_index::workspace_facts(&patchwork_roots()).unwrap();
         let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
         assert!(

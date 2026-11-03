@@ -330,7 +330,7 @@ mod tests {
     fn fixture() -> (ConceptFile, Registry) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
-        let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
+        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
         (serde_json::from_str(&text).unwrap(), reg)
     }
 
@@ -339,7 +339,7 @@ mod tests {
         let (acf, reg) = fixture();
         let text = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../architecture/patchwork.acf"),
+                .join("../../architecture/workspace.acf"),
         )
         .unwrap();
         let s = session_block(

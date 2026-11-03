@@ -16,7 +16,7 @@ Code: `apps/cli/src/main.rs`.
 3. Return `Ok((ok, data))`: `ok=false` means "ran, found violations" (exit 1); return
    `Err(msg)` for usage/I/O errors (exit 2). Never print to stdout yourself.
 4. Graph-derived data includes `revision` and `analysis`; limited data includes `truncated`.
-5. If the command crosses into another System, add the Stitch to `architecture/patchwork.acf`.
+5. If the command crosses into another System, add the Stitch to `architecture/workspace.acf`.
 6. Update the command table in `docs/contracts/cli.md` (status ✅).
 
 ## Rules

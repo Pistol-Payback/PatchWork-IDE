@@ -122,3 +122,21 @@ ACF would stop being hand-editable. What stays an ACF:
 `patchwork.workspace.json` (reported as `workspace.definition`), converted by
 `patchwork workspace --migrate`, and removed one release later. Design:
 [clone-merge-build §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf).
+
+## Amendment 2 (2026-11-02, owner decision): one Work Space ACF across repositories
+
+The Work Space's repositories are one program that calls itself across a repository line (the
+plugins call PatchWork's crates through the plugin API), so separate architecture files hid the
+calls that matter. The config names **one authored Work Space ACF** (`acf`:
+`architecture/workspace.acf`) that holds every System, Group, Stitch and Endpoint of every
+primary root; roots no longer list their own `architecture`, and there is no separate Stitches
+ACF (`stitches`). A System claims files in another primary root with a **root-qualified path**
+(`plugins:acf/**`; a bare path is the Work Space ACF's own root). The language pack indexes every
+primary root in one pass, so a call from one repository into another is an ordinary crossing,
+checked against Stitches and Endpoints like any other (`stitch.crossing-declared`,
+`stitch.endpoint-missing`). Reference roots stay out of the ACF. The view of the definition
+(Amendment 1) still shows groups and repositories (where Rebuild and Launch are); the repository
+holding the Work Space ACF links it as its ACF, and other repositories link none. Isolated builds
+(E1) build only crates of that home repository for now. A definition without `acf` keeps the per-repository form of Amendment 1 (read, checked
+and viewed as before), so other Work Spaces are unaffected. Design:
+[patchscript-acf-runtime §14](../design/patchscript-acf-runtime.md#14-one-acf-for-the-whole-work-space-owner-direction-2026-11-02-shape-proposed).

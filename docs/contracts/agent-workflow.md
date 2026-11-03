@@ -8,7 +8,7 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
    and the read-only reference roots; `patchwork search <text>` finds paths and lines across all
    of them (`--role primary` for the project only, `--role reference` for prior art).
 1. Find the owning System: `patchwork children` → `patchwork children <id>` until the file's
-   System is found (match its `paths` field), or read `architecture/patchwork.acf`.
+   System is found (match its `paths` field), or read `architecture/workspace.acf`.
 2. List its Endpoints and Stitches: `patchwork links <system>` (`endpoints` out; Stitches that
    join it in, through `systems`). A change to an **Endpoint**'s signature or behaviour affects
    every System on the other side of a Stitch that references it — treat it as an API change.
@@ -18,7 +18,7 @@ How AI agents (Claude Code, Codex, others) work in this repo. Normative.
 ## While changing code
 
 - Changing a boundary (new crate, moved module, new cross-System call) means updating
-  `architecture/patchwork.acf` in the same change, then `patchwork check`.
+  `architecture/workspace.acf` in the same change, then `patchwork check`.
 - Changing a rule in `docs/contracts/` means updating its Rust mirror and Lean model in the
   same change, or recording the gap in `docs/roadmap.md`.
 - New invariants get a Lean statement first when feasible (`skills: lean-proofs`).

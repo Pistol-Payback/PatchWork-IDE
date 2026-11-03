@@ -104,7 +104,7 @@ fn serve_state() -> &'static pw_serve::State {
         pw_serve::State::load(
             ws,
             &pw_store::workspace::plugin_dirs_near(&repo()),
-            &repo().join("architecture/patchwork.acf"),
+            &repo().join("architecture/workspace.acf"),
         )
         .expect("serve fixture state")
     })

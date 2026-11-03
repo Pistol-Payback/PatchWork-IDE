@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_group_roots_an_island_of_the_systems_it_includes() {
-        let (acf, reg) = fixture("architecture/patchwork.acf");
+        let (acf, reg) = fixture("architecture/workspace.acf");
         assert!(is_group(&acf, &reg, "grp.evidence") && can_root(&acf, &reg, "grp.evidence"));
         assert!(!is_group(&acf, &reg, "sys.core") && can_root(&acf, &reg, "sys.core"));
         assert!(!can_root(&acf, &reg, "stitch.cli.isolate"));
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn every_crossing_is_classified_exactly_once() {
         // Contract isolate.boundary-partition, checked on PatchWork's own architecture.
-        let (acf, reg) = fixture("architecture/patchwork.acf");
+        let (acf, reg) = fixture("architecture/workspace.acf");
         let total = crossings(&acf, &reg).len();
         for sel in [
             vec!["sys.workspace"],
@@ -462,8 +462,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            8,
-            "eight Systems call the Workspace Store's Endpoints, each through its own Stitch"
+            10,
+            "ten Systems call the Workspace Store's Endpoints (the two plugins with code among them), each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),

@@ -251,6 +251,62 @@ pub fn code_files(ws: &Workspace, max: usize) -> (Vec<FileRef>, bool) {
     }
 }
 
+/// One primary root's part of the code an ACF describes: its files as the root sees them
+/// (root-relative) and the prefix they carry in the mapping (`""` for the ACF's home root,
+/// `"<id>:"` for another primary root of a Work Space ACF).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeRoot {
+    pub id: String,
+    pub path: PathBuf,
+    pub prefix: String,
+    pub rels: Vec<String>,
+}
+
+/// The code `acf` describes. The Work Space ACF (ADR 0018 amendment 2) describes every primary
+/// root: its home root's files keep their root-relative paths, other roots' files are qualified
+/// by root id (`plugins:acf/native/src/lib.rs`), as its Systems' `paths` are. Any other ACF
+/// describes its own root ([`code_files_in`]). Each root is bounded by `max`; `true` when one
+/// was cut.
+pub fn code_files_for(
+    ws: &Workspace,
+    acf: &Path,
+    max: usize,
+) -> (Vec<FileRef>, bool, Vec<CodeRoot>) {
+    let Some(home) = ws.code_root(acf).map(|r| r.id.clone()) else {
+        return (Vec::new(), false, Vec::new());
+    };
+    let ids: Vec<String> = if ws.is_workspace_acf(acf) {
+        // The home root first, so its facts lead.
+        std::iter::once(home.clone())
+            .chain(ws.primary().map(|r| r.id.clone()).filter(|id| *id != home))
+            .collect()
+    } else {
+        vec![home.clone()]
+    };
+    let (mut files, mut parts, mut truncated) = (Vec::new(), Vec::new(), false);
+    for id in ids {
+        let Some(root) = ws.root(&id) else { continue };
+        let (fs, cut) = code_files_in(ws, &id, max);
+        truncated |= cut;
+        let prefix = if id == home {
+            String::new()
+        } else {
+            format!("{id}{}", crate::workspace::ROOT_SEP)
+        };
+        parts.push(CodeRoot {
+            id: id.clone(),
+            path: root.path.clone(),
+            prefix: prefix.clone(),
+            rels: fs.iter().map(|f| f.rel.clone()).collect(),
+        });
+        files.extend(fs.into_iter().map(|mut f| {
+            f.rel = format!("{prefix}{}", f.rel);
+            f
+        }));
+    }
+    (files, truncated, parts)
+}
+
 /// The files of one primary root (`root` is its id): the code of the architecture that root owns
 /// (`Workspace::code_root`). Bounded like [`list_files`].
 pub fn code_files_in(ws: &Workspace, root: &str, max: usize) -> (Vec<FileRef>, bool) {

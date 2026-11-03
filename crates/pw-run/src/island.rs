@@ -118,6 +118,14 @@ pub fn run(
             crates.len()
         ));
     };
+    // A crate in another primary root of the Work Space ACF (`plugins:acf/native`) is built by
+    // that root's own Cargo workspace; E1 builds only the home root's crates (W1 known gap).
+    if let (Some(q), _) = pw_store::workspace::split_qualified(&krate.dir) {
+        return Err(format!(
+            "{system}'s crate {} is in the `{q}` root: E1 isolates only crates of the Work Space ACF's own root",
+            krate.name
+        ));
+    }
     // Outbound Stitches, grouped by the crate of their provider.
     let plan = pw_isolate::plan(
         &ctx.acf,

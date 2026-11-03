@@ -26,18 +26,19 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 
 ```json
 { "workspaceVersion": 1, "name": "PatchWork", "description": "…",
-  "tests": "../PatchWork-Test", "stitches": "architecture/workspace.acf",
+  "tests": "../PatchWork-Test", "acf": "architecture/workspace.acf",
   "groups": [
     { "name": "Patchwork", "roots": [
       { "id": "patchwork", "name": "PatchWork", "path": ".", "role": "primary", "vcs": "git",
-        "exclude": ["references", "target"], "architecture": ["architecture/patchwork.acf"],
+        "exclude": ["references", "target"],
         "build": { "steps": [ … ], "outputs": [ … ] } }] },
     { "name": "References",
       "referenceManifest": { "path": "references/manifest.json", "clones": "references" } }] }
 ```
 
 - **Keys.** `workspaceVersion` (`1`; any other is refused), `name`, `description`, `tests`
-  (the output root, below), `stitches` (the Stitches ACF, below), `groups` (in the Explorer's
+  (the output root, below), `acf` (the Work Space ACF, below) or, in the per-repository form,
+  `stitches` (the Stitches ACF, below), `groups` (in the Explorer's
   order: `name`, `description`, `roots`, `referenceManifest`). A root has `id` (unique; the
   qualifier its ACFs mount under), `name`, `path` (relative to the definition, or absolute),
   `role`, `description`, `exclude` and its own ACFs (`architecture`, root-relative); with `vcs`
@@ -122,8 +123,20 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   folders and the load order apply on restart. Agents and the CLI use `patchwork:preferences`
   and `patchwork:script_categories` ([cli](cli.md)). Saved PatchScript copies live in
   `scripts/` ([patchscript](patchscript.md#storage-and-forms)).
-- **Stitches between repositories** (W1c): in the ACF the definition names (`stitches`;
-  PatchWork's is `architecture/workspace.acf`), whose root `core.workspace` block owns them
+- **One Work Space ACF** (ADR 0018 amendment 2; PatchWork's is `architecture/workspace.acf`):
+  with `acf`, one authored ACF holds the architecture of **every primary root**; roots list no
+  `architecture` and there is no `stitches` file (either is reported as `workspace.definition`).
+  Its Systems claim another primary root's files by a **root-qualified path** (`plugins:acf/**`,
+  `pw_store::workspace::split_qualified`; a bare path is the file's own, *home*, root). Its code
+  (`pw_store::search::code_files_for`) is every primary root's files, other roots' qualified by
+  their id, and the language pack indexes each root and joins the facts
+  (`pw_index::workspace_facts`, with its incremental `workspace_facts_update`), so a call from one
+  repository into another is an ordinary crossing for `patchwork check`, session plans, Runs and
+  the desktop. A root the pack cannot index is a problem on the whole inventory. The view shows
+  the Work Space ACF as its home repository's ACF. Reference roots are not in it. Isolated builds
+  (E1) build only the home root's crates.
+- **Stitches between repositories** (W1c, the per-repository form): in the ACF the definition
+  names (`stitches`), whose root `core.workspace` block owns them
   (`stitches`). Their links name blocks of the repositories' ACFs by qualifier
   (`patchwork/sys.plugins`), checked on the composition
   ([block-model](block-model.md#mounted-acfs-adr-0018-w1c)); edited with `patchwork acf set` /

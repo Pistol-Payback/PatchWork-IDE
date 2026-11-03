@@ -108,7 +108,7 @@ zoom or redraw. Rules:
   breadcrumb, Enter, Explode) and `Command { name, id }` (`reveal`, `collapse`, `relayout`); the
   renderer answers with what it now shows.
 - **Frame cost** (measured: `acf/native/tests/frame_cost.rs` in PatchWork-Plugins, release,
-  on PatchWork's `architecture/patchwork.acf`): a frame that is not live calls no renderer and
+  on PatchWork's `architecture/workspace.acf`): a frame that is not live calls no renderer and
   costs only the realization of the retained list — 2.2 µs at PatchWork's level (7 nodes, 20
   edges, 338 primitives), 4 µs inside Desktop & Agents (13 nodes, 644 primitives), 19–24 µs for
   the generic block graph of the whole file (202 nodes, ~960 primitives); picking 0.2–3.4 µs.

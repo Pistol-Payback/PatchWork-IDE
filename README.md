@@ -48,7 +48,7 @@ cargo run -p patchwork-desktop
 
 Opens the current folder as the Work Space. The Explorer shows the whole repository; the Concepts
 rail button lists its `.acf` files. Open one (try
-`architecture/patchwork.acf`, PatchWork's own architecture). In the render window: click to
+`architecture/workspace.acf`, PatchWork's own architecture). In the render window: click to
 select, double-click a ringed System to enter it, Backspace to go up, wheel to zoom, drag to pan,
 Home to fit. Clicking a Stitch (an edge, or a row in a System's Stitches tab) selects it in the
 Concept Tree and shows it in Block Details. Pass folders or an `.acf` to choose the Work Space:

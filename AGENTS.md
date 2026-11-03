@@ -7,7 +7,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 
 | Work | Owning contract / spec | Skill |
 |---|---|---|
-| Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/patchwork.acf` | `patchwork-architecture` |
+| Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/workspace.acf` | `patchwork-architecture` |
 | Mapping a concept into blocks; new block types or plugins | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
@@ -38,7 +38,8 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
-   `architecture/patchwork.acf` — with `patchwork acf set` / `acf remove`, which keep it one
+   `architecture/workspace.acf` (the one Work Space ACF: both repositories, other roots' files as
+   `plugins:…`) — with `patchwork acf set` / `acf remove`, which keep it one
    block per line (until the binary ACF cutover, ADR 0019) and refuse invalid edits;
    `patchwork check` must pass. Block types, fields and links carry permanent `number`s;
    publish a pack's allocations with `patchwork plugins ledger <plugin> --publish`.

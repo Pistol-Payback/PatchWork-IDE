@@ -117,13 +117,37 @@ pub struct ActivityEvent {
 const ACTIVITY_MAX: usize = 500;
 
 /// The first primary root, as a plain path.
-pub fn primary_root(ws: &Workspace) -> Option<PathBuf> {
-    ws.primary().next().map(|r| pw_run::plain(&r.path))
+/// The code an ACF describes (ADR 0018 amendment 2): every primary root for the Work Space
+/// ACF, its own root for any other (the Work Space ACF, else the first primary root, when no
+/// ACF is open). Bounded; `true` when cut. The home root comes first.
+pub fn code_files(
+    ws: &Workspace,
+    acf: Option<&Path>,
+) -> (
+    Vec<pw_store::search::FileRef>,
+    bool,
+    Vec<pw_store::search::CodeRoot>,
+) {
+    let at = acf
+        .map(Path::to_path_buf)
+        .or_else(|| ws.acf.clone())
+        .or_else(|| ws.primary().next().map(|r| r.path.clone()));
+    match at {
+        Some(p) => pw_store::search::code_files_for(ws, &p, pw_store::search::MAX_FILES_PER_ROOT),
+        None => (Vec::new(), false, Vec::new()),
+    }
 }
 
-/// Every file of the primary roots (bounded; `true` when cut).
-pub fn primary_files(ws: &Workspace) -> (Vec<pw_store::search::FileRef>, bool) {
-    pw_store::search::code_files(ws, pw_store::search::MAX_FILES_PER_ROOT)
+/// The roots a mapping indexes, as the language pack takes them.
+pub fn root_files(parts: &[pw_store::search::CodeRoot]) -> Vec<pw_index::RootFiles> {
+    parts
+        .iter()
+        .map(|p| pw_index::RootFiles {
+            prefix: p.prefix.clone(),
+            root: pw_run::plain(&p.path),
+            files: p.rels.clone(),
+        })
+        .collect()
 }
 
 /// Map `acf` onto the primary root's files with `facts` (or a fresh cut when `None`), and save
@@ -138,6 +162,7 @@ pub fn map_code(
     ws: &Workspace,
     reg: &pw_core::registry::Registry,
     acf: &ConceptFile,
+    acf_path: Option<&Path>,
     facts: Option<&pw_index::Facts>,
 ) -> Option<(pw_isolate::code::Membership, Option<pw_index::Facts>)> {
     if !acf.blocks.iter().any(|b| {
@@ -146,7 +171,7 @@ pub fn map_code(
     }) {
         return None;
     }
-    let (files, truncated) = primary_files(ws);
+    let (files, truncated, parts) = code_files(ws, acf_path);
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {
@@ -154,11 +179,11 @@ pub fn map_code(
             abs: f.abs,
         })
         .collect();
-    let root = primary_root(ws)?;
-    let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+    let roots = root_files(&parts);
+    let root = roots.first()?.root.clone();
     let fresh = match facts {
         Some(_) => None,
-        None => pw_index::rust_facts(&root, &rels).ok(),
+        None => pw_index::workspace_facts(&roots).ok(),
     };
     let facts = facts.or(fresh.as_ref());
     let previous = pw_index::load_bindings(&root);
@@ -908,7 +933,7 @@ impl Session {
             .doc
             .as_ref()
             .map(|d| d.path.clone())
-            .unwrap_or_else(|| root.join("architecture/patchwork.acf"));
+            .unwrap_or_else(|| root.join("architecture/workspace.acf"));
         let mut opts = pw_run::Options::new(root, &acf, self.plugin_dirs.clone());
         opts.suites = self.run_suites.clone();
         opts.systems = self.run_scope();
@@ -1233,7 +1258,14 @@ impl Session {
         } else {
             None
         };
-        let (m, fresh) = map_code(&self.ws, &self.loaded.registry, acf, cached.as_ref())?;
+        let path = self.doc.as_ref().map(|d| d.path.clone());
+        let (m, fresh) = map_code(
+            &self.ws,
+            &self.loaded.registry,
+            acf,
+            path.as_deref(),
+            cached.as_ref(),
+        )?;
         self.facts.replace(fresh.or(cached));
         Some(m)
     }
@@ -5037,7 +5069,7 @@ mod tests {
     fn a_binary_acf_opens_like_its_json_form() {
         let mut s = session();
         let root = s.roots[0].clone();
-        let json = root.join("architecture/patchwork.acf");
+        let json = root.join("architecture/workspace.acf");
         s.open(&json).unwrap();
         let (acf, profile) = {
             let d = s.doc.as_ref().unwrap();
@@ -5162,13 +5194,15 @@ mod tests {
         );
         s.tab = MainTab::Plugins;
         assert!(s.tab_page().contains("Load order"));
-        // A repository shows its ACFs; entering one opens it.
-        s.enter("plugins");
-        assert_eq!(shown_ids(&s), ["plugins.architecture"]);
-        s.enter("plugins.architecture");
+        // A repository shows its ACFs; entering one opens it. PatchWork holds the Work Space
+        // ACF, which describes both repositories (ADR 0018 amendment 2).
+        s.set_focus(Some("grp.patchwork".into()));
+        s.enter("patchwork");
+        assert_eq!(shown_ids(&s), ["patchwork.architecture"]);
+        s.enter("patchwork.architecture");
         let d = s.doc.as_ref().unwrap();
         assert!(
-            d.path.ends_with("architecture/plugins.acf"),
+            d.path.ends_with("architecture/workspace.acf"),
             "{}",
             d.path.display()
         );
@@ -5192,7 +5226,7 @@ mod tests {
     fn view_definition_opens_the_stitch_symbol_at_its_line_and_reveals_it() {
         let mut s = session();
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/patchwork.acf")).unwrap();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
         s.enter("sys.patchwork");
         // A Stitch opens on its Calls: each function the CLI uses of Isolation's as the shared
         // row (its name opens the definition), its call sites under it.
@@ -5255,7 +5289,7 @@ mod tests {
     fn calls_tab_shows_both_directions_between_two_systems() {
         let mut s = session();
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/patchwork.acf")).unwrap();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
         // Selecting a Stitch opens its Calls: each direction with the functions it uses; a
         // direction with none is left out.
         let p = s.select("stitch.cli.workspace");
@@ -5273,7 +5307,7 @@ mod tests {
         assert!(!p["details"].contains(">Calls<"));
 
         // A two-way boundary: the same Stitch also references an Endpoint the CLI owns.
-        let text = std::fs::read_to_string(root.join("architecture/patchwork.acf")).unwrap();
+        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
         let mut acf: ConceptFile = serde_json::from_str(&text).unwrap();
         acf.blocks.push(
             serde_json::from_value(serde_json::json!({ "id": "ep.cli.callback", "type": "architecture.endpoint", "name": "Callback", "fields": { "symbol": "main" } })).unwrap(),
@@ -5307,7 +5341,7 @@ mod tests {
     fn a_run_highlights_problem_systems_and_fills_their_errors_tab() {
         use pw_render::canvas::Status;
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         let rollup = |system: &str, errors: u32| pw_run::stats::Rollup {
             system: system.into(),
@@ -5416,7 +5450,7 @@ mod tests {
     #[test]
     fn ctrl_click_builds_an_island_and_mode_splits_it() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         s.select("sys.workspace");
@@ -5432,7 +5466,11 @@ mod tests {
             1,
             "Snapshot Stitch stays live inside the island"
         );
-        assert!(p["info"].contains("1 island") && p["info"].contains("14 inbound"));
+        assert!(
+            p["info"].contains("1 island") && p["info"].contains("16 inbound"),
+            "{}",
+            p["info"]
+        );
         let view = s.island_view.as_ref().unwrap();
         assert!(
             view.members.iter().any(|m| m == "sys.index")
@@ -5469,7 +5507,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
         let before =
-            std::fs::read_to_string(s.roots[0].join("architecture/patchwork.acf")).unwrap();
+            std::fs::read_to_string(s.roots[0].join("architecture/workspace.acf")).unwrap();
         std::fs::write(&path, &before).unwrap();
         s.open(&path).unwrap();
         s.set_left(LeftPanel::Isolation);
@@ -5508,7 +5546,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        let text = std::fs::read_to_string(s.roots[0].join("architecture/patchwork.acf")).unwrap();
+        let text = std::fs::read_to_string(s.roots[0].join("architecture/workspace.acf")).unwrap();
         std::fs::write(&path, &text).unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
@@ -5580,7 +5618,7 @@ mod tests {
         use pw_isolate::code::Touch;
         use pw_render::canvas::Pulse;
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         let touch = |block: &str, kind: &str| Touch {
@@ -5644,7 +5682,7 @@ mod tests {
     #[test]
     fn a_torn_out_tab_moves_to_the_new_window_only_once_it_acknowledges() {
         let mut src = session();
-        let path = src.roots[0].join("architecture/patchwork.acf");
+        let path = src.roots[0].join("architecture/workspace.acf");
         src.open(&path).unwrap();
         src.enter("sys.patchwork");
         src.select("grp.model");
@@ -5716,7 +5754,7 @@ mod tests {
     #[test]
     fn outside_abstractions_explode_one_level_down_until_the_level_changes() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         s.set_focus(Some("grp.plugins".into()));
         // The renderer draws Verification as context from outside (what it draws is the `acf`
@@ -5746,7 +5784,7 @@ mod tests {
     #[test]
     fn an_inline_stitch_shows_its_functions_with_view_definition() {
         let mut s = session();
-        s.open(&s.roots[0].join("architecture/patchwork.acf"))
+        s.open(&s.roots[0].join("architecture/workspace.acf"))
             .unwrap();
         s.select("sys.cli");
         s.set_details_tab(Tab::Connections);
@@ -5817,7 +5855,7 @@ mod tests {
     #[test]
     fn right_click_menus_offer_what_the_target_can_do() {
         let mut s = session();
-        s.open(&s.roots[0].join("architecture/patchwork.acf"))
+        s.open(&s.roots[0].join("architecture/workspace.acf"))
             .unwrap();
         // A function row: go to it, open its definition, its callers, copy, block this call.
         let key = pw_isolate::item_key("stitch.cli.isolate", "sys.cli", "ep.isolate.plan");
@@ -5915,7 +5953,7 @@ mod tests {
     #[test]
     fn a_stitch_can_be_blocked_for_isolated_testing_from_its_details() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         // A Stitch opens on its Calls; its actions are in Details, one per direction: "block
         // Isolation from calling the Indexer".
@@ -5963,9 +6001,9 @@ mod tests {
 
         // Folders expand in place; an ACF file in them is marked and opens in the render window.
         let p = s.toggle_dir(&root.join("architecture"));
-        assert!(p["left"].contains("patchwork.acf") && p["left"].contains("ex-badge"));
-        let p = s.open_path(&root.join("architecture/patchwork.acf"));
-        assert!(p["status"].contains("patchwork.acf") && s.doc.is_some());
+        assert!(p["left"].contains("workspace.acf") && p["left"].contains("ex-badge"));
+        let p = s.open_path(&root.join("architecture/workspace.acf"));
+        assert!(p["status"].contains("workspace.acf") && s.doc.is_some());
 
         // Other files open in a code tab; the ACF stays open behind the render tab.
         let p = s.open_path(&root.join("Cargo.toml"));
@@ -5976,7 +6014,7 @@ mod tests {
         );
         assert!(s.doc.is_some(), "the open ACF stays open");
         // Opening an ACF switches the center lane back to the render window.
-        let p = s.open_path(&root.join("architecture/patchwork.acf"));
+        let p = s.open_path(&root.join("architecture/workspace.acf"));
         assert_eq!(p["@center"], "render");
         assert!(
             p["doc-tabs"].contains("Cargo.toml"),
@@ -6063,7 +6101,7 @@ mod tests {
         assert!(s
             .files
             .iter()
-            .any(|f| f.rel == "architecture/patchwork.acf"));
+            .any(|f| f.rel == "architecture/workspace.acf"));
         // Reference clones are roots of their own, never scanned as part of the primary repo.
         assert!(s.files.iter().all(|f| !f.rel.starts_with("references/")));
         assert!(
@@ -6128,7 +6166,7 @@ mod tests {
     #[test]
     fn a_plugins_highlighter_colours_code_tabs_of_its_file_type() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/patchwork.acf");
+        let acf = s.roots[0].join("architecture/workspace.acf");
         assert_eq!(
             s.host.highlighter_for(&acf).as_deref(),
             Some("test-stand-ins:highlight")
@@ -6153,7 +6191,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-layers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        std::fs::copy(s.roots[0].join("architecture/patchwork.acf"), &path).unwrap();
+        std::fs::copy(s.roots[0].join("architecture/workspace.acf"), &path).unwrap();
         s.open(&path).unwrap();
         assert!(s.overlays(std::time::Instant::now()).layers.is_empty());
         // Another plugin (or an agent, through `acf:mark`) writes a layer beside the file.
@@ -6177,7 +6215,7 @@ mod tests {
     #[test]
     fn missing_data_marks_the_node_that_holds_it_and_lists_in_errors() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         let d = s.doc.as_mut().unwrap();
@@ -6206,7 +6244,7 @@ mod tests {
     #[test]
     fn the_active_view_owns_the_rail_and_files_open_by_type() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/patchwork.acf");
+        let acf = s.roots[0].join("architecture/workspace.acf");
         let p = s.open_path(&acf);
         assert_eq!(
             p["@rail"], "acf",
@@ -6271,7 +6309,7 @@ mod tests {
     #[test]
     fn the_core_pushes_to_the_view_and_applies_its_calls_after_it_returns() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/patchwork.acf");
+        let acf = s.roots[0].join("architecture/workspace.acf");
         s.open(&acf).unwrap();
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         s.graph_view = Some(Box::new(Probe(log.clone())));
@@ -6301,7 +6339,7 @@ mod tests {
     #[test]
     fn back_returns_to_the_place_before_each_jump() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         s.open(&path).unwrap();
         let at = |s: &Session| {
             let d = s.doc.as_ref().unwrap();
@@ -6348,9 +6386,9 @@ mod tests {
     #[test]
     fn open_enter_select_stitch_and_go_up() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/patchwork.acf");
+        let path = s.roots[0].join("architecture/workspace.acf");
         let p = s.open(&path).unwrap();
-        assert!(p["status"].contains("patchwork.acf"));
+        assert!(p["status"].contains("workspace.acf"));
         let d = s.doc.as_ref().unwrap();
         assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
         // (What each level draws is the `acf` plugin's: its tests. The core enters what the view

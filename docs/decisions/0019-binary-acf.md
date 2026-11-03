@@ -51,6 +51,10 @@ file — other repositories' ACFs (ADR 0018), merges, isolation policy keys, evi
 9. **One ACF per repository; mounts only across repositories.** A repository's architecture is
    one file (a derived code ACF is its own file). Cross-repository references (ADR 0018) stay on
    condition that they pass every cutover gate.
+   *(Amended 2026-11-02, owner decision; ADR 0018 Amendment 2: a Work Space whose definition names
+   one Work Space ACF (`acf`) keeps its whole architecture, across repositories, in that one file,
+   and its Systems claim other roots' files by root-qualified paths. "One ACF per repository"
+   still holds for a Work Space without `acf`.)*
 10. **Then PatchScript, then code as blocks.** PatchScript (Nif Script's port) traverses mounted
     ACFs; the language pack writes a derived code ACF that maps code items to Systems.
 

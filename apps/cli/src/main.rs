@@ -16,7 +16,8 @@ use pw_plugins::render::RenderProfile;
 use pw_plugins::Manifest;
 use serde_json::{json, Value};
 
-const DEFAULT_ARCHITECTURE: &str = "architecture/patchwork.acf";
+/// PatchWork's Work Space ACF (ADR 0018 amendment 2): its whole architecture, every repository.
+const DEFAULT_ARCHITECTURE: &str = "architecture/workspace.acf";
 const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile`, `plugin-manifest` or `workspace`";
 
 #[derive(Parser)]
@@ -52,6 +53,18 @@ fn code_membership(
     code_facts(acf, acf_path, reg, ws_arg, save).map(|(m, _, _)| m)
 }
 
+/// The roots a mapping indexes, as the language pack takes them.
+fn root_files(parts: &[pw_store::search::CodeRoot]) -> Vec<pw_index::RootFiles> {
+    parts
+        .iter()
+        .map(|p| pw_index::RootFiles {
+            prefix: p.prefix.clone(),
+            root: p.path.clone(),
+            files: p.rels.clone(),
+        })
+        .collect()
+}
+
 /// Code membership plus the language pack's facts and the primary root they were read from.
 fn code_facts(
     acf: &ConceptFile,
@@ -72,8 +85,10 @@ fn code_facts(
         .code_root(acf_path)
         .ok_or("the Work Space has no primary root")?;
     let root = owner.path.clone();
-    let (files, truncated) =
-        pw_store::search::code_files_in(&ws, &owner.id, pw_store::search::MAX_FILES_PER_ROOT);
+    // The Work Space ACF describes every primary root (ADR 0018 amendment 2); any other ACF,
+    // its own.
+    let (files, truncated, parts) =
+        pw_store::search::code_files_for(&ws, acf_path, pw_store::search::MAX_FILES_PER_ROOT);
     let files: Vec<_> = files
         .into_iter()
         .map(|f| pw_isolate::code::SourceFile {
@@ -81,8 +96,7 @@ fn code_facts(
             abs: f.abs,
         })
         .collect();
-    let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
-    let facts = pw_index::rust_facts(&root, &rels);
+    let facts = pw_index::workspace_facts(&root_files(&parts));
     let previous = pw_index::load_bindings(&root);
     let m =
         pw_isolate::code::membership(acf, reg, &files, truncated, facts.as_ref().ok(), &previous);
@@ -907,7 +921,7 @@ fn check_workspace(
     let crossings = pw_isolate::code::repo_crossings(&inputs, &acf.compose(&all), reg);
     violations.extend(pw_isolate::code::repo_crossing_diagnostics(&crossings));
     let summary = json!({
-        "file": file, "stitches": ws.stitches, "roots": ws.roots.len(),
+        "file": file, "stitches": ws.stitches, "acf": ws.acf, "roots": ws.roots.len(),
         "mounts": named.keys().collect::<Vec<_>>(),
         "repoCrossings": crossings,
     });

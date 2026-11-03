@@ -26,6 +26,25 @@ pub const FILE_NAME: &str = "patchwork.workspace.json";
 pub const RETIRED_ACF_NAME: &str = "patchwork.workspace.acf";
 /// Where `--migrate` puts the Stitches between repositories, relative to the definition.
 pub const STITCHES_FILE: &str = "architecture/workspace.acf";
+/// Separates a root id from a root-relative path in a Work Space ACF's `paths`
+/// (`plugins:acf/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
+pub const ROOT_SEP: char = ':';
+
+/// A root-qualified path split into its root id and the root-relative rest; a path without a
+/// qualifier (`crates/**`) is `(None, path)`. A qualifier is a root id: letters, digits, `-`,
+/// `_` and `.`, before the first `:`.
+pub fn split_qualified(path: &str) -> (Option<&str>, &str) {
+    match path.split_once(ROOT_SEP) {
+        Some((q, rest))
+            if !q.is_empty()
+                && q.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) =>
+        {
+            (Some(q), rest)
+        }
+        _ => (None, path),
+    }
+}
 pub const WORKSPACE_VERSION: u32 = 1;
 
 /// Definition files larger than this are refused.
@@ -130,6 +149,12 @@ pub struct Definition {
     /// the definition: its root is a `core.workspace` block linking only `stitches`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stitches: Option<String>,
+    /// The **Work Space ACF** (ADR 0018 amendment 2), relative to the definition: one authored
+    /// ACF holding the architecture of every primary root, whose Systems claim other roots'
+    /// files by root-qualified paths (`plugins:acf/**`). With it, roots list no `architecture`
+    /// and there is no `stitches` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acf: Option<String>,
     /// The roots, by group, in the order the Explorer shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupDecl>,
@@ -216,6 +241,9 @@ pub struct Workspace {
     /// The Stitches ACF (`stitches`), resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stitches: Option<PathBuf>,
+    /// The Work Space ACF (`acf`), resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acf: Option<PathBuf>,
     /// The definition as read, groups normalized (the older ungrouped form folded in): what
     /// [`Workspace::view`] is built from.
     #[serde(skip)]
@@ -286,6 +314,7 @@ impl Workspace {
             problems: vec![],
             tests: None,
             stitches: None,
+            acf: None,
             definition: None,
         }
     }
@@ -463,6 +492,25 @@ impl Workspace {
         }
         let stitches = def.stitches.as_deref().map(|s| resolve(base, s));
         let tests = def.tests.as_deref().map(|t| resolve(base, t));
+        let acf = def.acf.as_deref().map(|a| resolve(base, a));
+        // One Work Space ACF holds the whole architecture: per-root ACFs and a separate
+        // Stitches ACF would be a second source of truth.
+        if acf.is_some() {
+            if def.stitches.is_some() {
+                problems.push(
+                    "`stitches` is not used with `acf`: the Work Space ACF holds every Stitch"
+                        .to_owned(),
+                );
+            }
+            for r in groups.iter().flat_map(|g| &g.roots) {
+                if !r.architecture.is_empty() {
+                    problems.push(format!(
+                        "root `{}` lists `architecture`, which is not used with `acf`: the Work Space ACF holds every root's Systems",
+                        r.id
+                    ));
+                }
+            }
+        }
         let definition = Definition {
             groups: groups.clone(),
             roots: vec![],
@@ -484,6 +532,7 @@ impl Workspace {
             problems,
             tests,
             stitches,
+            acf,
             definition: Some(definition),
         })
     }
@@ -500,8 +549,17 @@ impl Workspace {
         self.roots.iter().find(|r| r.id == id)
     }
 
+    /// Whether `path` is this Work Space's ACF (`acf`), whose code is every primary root's.
+    pub fn is_workspace_acf(&self, path: &Path) -> bool {
+        self.acf.as_deref().is_some_and(|a| {
+            a == path || matches!((a.canonicalize(), path.canonicalize()), (Ok(x), Ok(y)) if x == y)
+        })
+    }
+
     /// The primary root whose code an architecture ACF describes: the one holding the file (a
-    /// repository's own ACF describes that repository), else the first primary root.
+    /// repository's own ACF describes that repository), else the first primary root. For the
+    /// Work Space ACF this is its **home** root: its files are unqualified, other primary
+    /// roots' files are qualified by their id (ADR 0018 amendment 2).
     pub fn code_root(&self, acf: &Path) -> Option<&Root> {
         let acf = acf.canonicalize().unwrap_or_else(|_| acf.to_path_buf());
         self.owner_of(&acf)
@@ -656,6 +714,11 @@ impl Workspace {
     /// written back. Problems reading the Stitches ACF are returned beside it.
     pub fn view(&self) -> (ConceptFile, Vec<String>) {
         let mut problems = Vec::new();
+        // The Work Space ACF (ADR 0018 amendment 2) is shown as its home repository's ACF.
+        let home = self
+            .acf
+            .as_deref()
+            .and_then(|a| self.code_root(a).map(|r| (r.id.clone(), r.path.clone(), a)));
         let stitches = self.stitches.as_deref().and_then(|p| {
             crate::mount::read_bounded(p)
                 .and_then(|b| {
@@ -673,6 +736,7 @@ impl Workspace {
             reference_manifest: None,
             tests: None,
             stitches: None,
+            acf: None,
         };
         let def = self.definition.as_ref().unwrap_or(&empty);
         let owner = stitches.as_ref().and_then(|s| {
@@ -742,7 +806,21 @@ impl Workspace {
                     rb.fields.insert("build".into(), b.clone());
                 }
                 let mut arch = Vec::new();
-                for (i, a) in r.architecture.iter().enumerate() {
+                let workspace_acf =
+                    home.as_ref()
+                        .filter(|(id, ..)| *id == r.id)
+                        .map(|(_, path, a)| {
+                            a.strip_prefix(path)
+                                .unwrap_or(a)
+                                .to_string_lossy()
+                                .replace(std::path::MAIN_SEPARATOR, "/")
+                        });
+                for (i, a) in r
+                    .architecture
+                    .iter()
+                    .chain(workspace_acf.iter())
+                    .enumerate()
+                {
                     let aid = match i {
                         0 => format!("{}.architecture", r.id),
                         _ => format!("{}.architecture.{}", r.id, i + 1),
@@ -1066,6 +1144,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             reference_manifest: None,
             tests: text_field(ws, "tests"),
             stitches: None,
+            acf: None,
         },
         problems,
     ))
@@ -1087,12 +1166,14 @@ mod tests {
         let ws = Workspace::discover(&repo());
         assert_eq!(ws.name, "PatchWork");
         assert!(ws.problems.is_empty(), "{:?}", ws.problems);
-        // Defined by the config file (ADR 0018 amendment 1); its Stitches in an ACF it names.
+        // Defined by the config file (ADR 0018 amendment 1); its whole architecture, both
+        // repositories, in one Work Space ACF (amendment 2): no per-root ACFs, no Stitches ACF.
         assert!(ws.file.as_deref().is_some_and(|f| f.ends_with(FILE_NAME)));
         assert!(ws
-            .stitches
+            .acf
             .as_deref()
-            .is_some_and(|f| f.ends_with(STITCHES_FILE) && f.is_file()));
+            .is_some_and(|f| f.ends_with("architecture/workspace.acf") && f.is_file()));
+        assert!(ws.stitches.is_none());
         assert_eq!(ws.tests, Some(resolve(&repo(), "../PatchWork-Test")));
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
@@ -1100,11 +1181,8 @@ mod tests {
         assert_eq!(primary, ["patchwork", "plugins"]);
         let me = ws.root("patchwork").unwrap();
         assert_eq!(me.vcs.as_deref(), Some("git"));
-        assert_eq!(
-            me.architecture,
-            [me.path.join("architecture/patchwork.acf")]
-        );
-        assert!(me.architecture[0].is_file());
+        assert!(ws.primary().all(|r| r.architecture.is_empty()));
+        assert!(ws.is_workspace_acf(&me.path.join("architecture/workspace.acf")));
         // The plugins repository is itself a folder of plugin folders.
         let plugins = ws.root("plugins").unwrap();
         assert!(ws.plugin_dirs().contains(&plugins.path));
@@ -1115,6 +1193,77 @@ mod tests {
             .root("nifkit")
             .is_some_and(|r| r.path.ends_with("NifKit")));
         assert!(ws.references().count() >= 37);
+    }
+
+    #[test]
+    fn one_workspace_acf_is_its_home_repositorys_acf_in_the_view() {
+        let ws = Workspace::discover(&repo());
+        let (acf, problems) = ws.view();
+        assert!(problems.is_empty(), "{problems:?}");
+        let b = |id: &str| acf.blocks.iter().find(|b| b.id == id).unwrap();
+        // The view still shows groups and repositories (Rebuild, Launch); the repository that
+        // holds the Work Space ACF links it, the other repository links none.
+        assert_eq!(
+            b("patchwork").links["architecture"],
+            ["patchwork.architecture"]
+        );
+        assert_eq!(
+            b("patchwork.architecture").fields["path"],
+            "architecture/workspace.acf"
+        );
+        assert!(!b("plugins").links.contains_key("architecture"));
+        assert!(!b("ws").links.contains_key("stitches"));
+        // With `acf`, per-root ACFs and a Stitches ACF are a second source of truth: reported.
+        let dir = std::env::temp_dir().join(format!("pw-ws-acf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "acf": "w.acf", "stitches": "s.acf",
+                 "groups": [{ "name": "A", "roots": [{ "id": "a", "path": "a", "role": "primary", "architecture": ["x.acf"] }] }] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::discover(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("`stitches` is not used with `acf`")));
+        assert!(ws
+            .problems
+            .iter()
+            .any(|p| p.contains("root `a` lists `architecture`")));
+    }
+
+    /// A Work Space in the per-repository form (ADR 0018 amendment 1): two repositories with
+    /// their own ACFs, a Stitches ACF between them, and a reference manifest.
+    fn per_repo_fixture(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pw-ws-fx-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["me", "plugins", "architecture"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("refs.json"), r#"{ "repos": [] }"#).unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "tests": "../T-Test", "stitches": "architecture/workspace.acf",
+                 "groups": [
+                   { "name": "Patchwork", "roots": [{ "id": "patchwork", "path": "me", "role": "primary", "vcs": "git",
+                     "architecture": ["architecture/patchwork.acf"], "build": { "steps": [] } }] },
+                   { "name": "Plugins", "roots": [{ "id": "plugins", "path": "plugins", "role": "primary", "vcs": "git",
+                     "architecture": ["architecture/plugins.acf"] }] },
+                   { "name": "References", "referenceManifest": { "path": "refs.json", "clones": "refs" } } ] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(STITCHES_FILE),
+            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
+                 { "id": "ws", "type": "core.workspace", "links": { "stitches": ["st.a", "st.b"] } },
+                 { "id": "st.a", "type": "architecture.stitch", "links": { "systems": ["plugins/sys.p", "patchwork/sys.core"] } },
+                 { "id": "st.b", "type": "architecture.stitch", "links": { "systems": ["plugins/sys.q", "patchwork/sys.core"] } } ] }"#,
+        )
+        .unwrap();
+        dir
     }
 
     #[test]
@@ -1187,7 +1336,8 @@ mod tests {
 
     #[test]
     fn the_view_is_the_w1_workspace_acf_built_from_the_config() {
-        let ws = Workspace::discover(&repo());
+        let dir = per_repo_fixture("view");
+        let ws = Workspace::discover(&dir);
         let (acf, problems) = ws.view();
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(acf.roots, ["ws"]);
@@ -1199,8 +1349,8 @@ mod tests {
             ["grp.patchwork", "grp.plugins", "grp.references"]
         );
         assert_eq!(w.links["roots"], ["patchwork", "plugins"]);
-        assert_eq!(w.links["stitches"].len(), 8);
-        assert_eq!(w.fields["tests"], "../PatchWork-Test");
+        assert_eq!(w.links["stitches"].len(), 2);
+        assert_eq!(w.fields["tests"], "../T-Test");
         let me = b("patchwork");
         assert_eq!(me.ty, "core.repo");
         assert_eq!(me.links["architecture"], ["patchwork.architecture"]);
@@ -1238,11 +1388,13 @@ mod tests {
             "{:?}",
             core_only.validate(&reg)
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_retired_acf_migrates_to_the_same_workspace_and_loads_in_binary() {
-        let ws = Workspace::discover(&repo());
+        let dir = per_repo_fixture("migrate");
+        let ws = Workspace::discover(&dir);
         let (view, _) = ws.view();
         // The view is what W1a wrote by hand: written out (binary, core blocks only, which a
         // core-only registry can encode) it loads as a retired definition with the same roots.
@@ -1254,7 +1406,7 @@ mod tests {
         let reg = pw_core::registry::Registry::with_core();
         let bytes = pw_core::encoding::encode(&acf, &reg, &std::collections::BTreeMap::new(), None)
             .unwrap();
-        let file = repo().join(format!(".ws-bin-{}.acf", std::process::id()));
+        let file = dir.join(format!(".ws-bin-{}.acf", std::process::id()));
         std::fs::write(&file, &bytes).unwrap();
         let bin = Workspace::load(&file);
         let _ = std::fs::remove_file(&file);
@@ -1264,7 +1416,7 @@ mod tests {
         assert_eq!(bin.groups, ws.groups);
         assert!(bin.problems[0].contains("retired"));
         // Migrating the JSON view (Stitches included) gives back the definition and Stitches.
-        let file = repo().join(format!(".ws-mig-{}.acf", std::process::id()));
+        let file = dir.join(format!(".ws-mig-{}.acf", std::process::id()));
         std::fs::write(&file, pw_core::edit::canonical(&view)).unwrap();
         let m = migrate(&file);
         let _ = std::fs::remove_file(&file);
@@ -1279,6 +1431,7 @@ mod tests {
                 .unwrap();
         assert_eq!(st.blocks.len(), on_disk.blocks.len());
         assert_eq!(st.roots, on_disk.roots);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1343,19 +1496,53 @@ mod tests {
     }
 
     #[test]
+    fn root_qualified_paths_split_at_a_root_id() {
+        assert_eq!(
+            split_qualified("plugins:acf/**"),
+            (Some("plugins"), "acf/**")
+        );
+        assert_eq!(split_qualified("crates/**"), (None, "crates/**"));
+        // Not a root id before the `:`.
+        assert_eq!(split_qualified("a b:c"), (None, "a b:c"));
+        assert_eq!(split_qualified(":x"), (None, ":x"));
+    }
+
+    #[test]
+    fn the_workspace_acfs_code_is_every_primary_roots_files_qualified() {
+        let ws = Workspace::discover(&repo());
+        let acf = ws.acf.clone().unwrap();
+        let (files, truncated, parts) = crate::search::code_files_for(&ws, &acf, 200_000);
+        assert!(!truncated);
+        let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["patchwork", "plugins"], "the home root first");
+        assert_eq!(
+            (parts[0].prefix.as_str(), parts[1].prefix.as_str()),
+            ("", "plugins:")
+        );
+        assert!(files.iter().any(|f| f.rel == "crates/pw-core/src/acf.rs"));
+        assert!(files
+            .iter()
+            .any(|f| f.rel == "plugins:acf/native/src/lib.rs"));
+        assert!(parts[1].rels.iter().any(|r| r == "acf/native/src/lib.rs"));
+        // Any other ACF describes its own root only.
+        let (files, _, parts) =
+            crate::search::code_files_for(&ws, &repo().join("examples/aws-shop.acf"), 200_000);
+        assert_eq!(parts.len(), 1);
+        assert!(files.iter().all(|f| split_qualified(&f.rel).0.is_none()));
+    }
+
+    #[test]
     fn an_acf_describes_the_primary_root_that_holds_it() {
         let ws = Workspace::discover(&repo());
         let me = ws.root("patchwork").unwrap();
         let plugins = ws.root("plugins").unwrap();
         let code_root = |p: &Path| ws.code_root(p).map(|r| r.id.as_str());
         assert_eq!(
-            code_root(&me.path.join("architecture/patchwork.acf")),
+            code_root(&me.path.join("architecture/workspace.acf")),
             Some("patchwork")
         );
-        assert_eq!(
-            code_root(&plugins.path.join("architecture/plugins.acf")),
-            Some("plugins")
-        );
+        // Any other ACF in a root describes that root.
+        assert_eq!(code_root(&plugins.path.join("x.acf")), Some("plugins"));
         // Outside every primary root (or in a reference root): the first primary root.
         assert_eq!(code_root(Path::new("/nowhere/x.acf")), Some("patchwork"));
         let scip = ws.root("scip").unwrap();
