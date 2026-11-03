@@ -48,8 +48,12 @@ change log records the save.
   cannot redeclare an inherited field, so a per-field override could never be flipped below its
   declaring type. Per-field granularity waits until the format carries per-field metadata.
 - **A direct type's owning link is written directly too:** creating or deleting a note writes its
-  owner's owned `notes` link, which is the note's lifecycle, not structure. Reference links stay
-  influences (tags: open question 6).
+  owner's owned `notes` link, which is the note's lifecycle, not structure.
+- **Direct reference links (owner):** a pack may declare `"edit": "direct"` on a **reference** link
+  (`role: back`, not owned) that has no crossing role, so applying or removing a tag (T1's `tags`
+  link) is written at once, like a note. Forward, owned, owner-slot and crossing links are
+  structure and always influences; the pack rules refuse `direct` on them. A tag is context at a
+  glance, so its change is logged (L1) like any direct edit.
 - **Refused by the pack rules:** `direct` on a type with a code-role field (`code`, `symbol`,
   `packages`, `lifecycle`, `contracts`) and on a predicate type (ADR 0021). The attribute lands in
   the type struct, the block-pack schema (which rejects unknown keys) and the pack rules together.
@@ -303,6 +307,3 @@ and report truncation.
    silently recreated or rewritten.
 5. **Caller identity for agents:** how the host trusts a declared model id. Now load-bearing for
    D10 and D12.
-6. **Tags (T1):** a tag is applied by a reference link, which D12 keeps an influence. If tagging is
-   context at a glance like a note, `direct` could be allowed on reference links without a code
-   role, so tagging applies at once; otherwise tagging is a proposal like any structural edit.
