@@ -377,7 +377,7 @@ editor (the person's own show as the draft; others are counted and listed); N1 n
 notifications; trust of an agent's declared identity (it is recorded as `declared`); the hook
 does not see shell commands; ACF admission reads the edits ACF inside the target's session
 rather than under the edits ACF's lock (a proposal recorded by another process between that read
-and the save is not seen by that write); the core influence types sit in the core pack, as
+and the save is not seen by that write); the core influence types sit in the built-in block type pack, as
 format types (owner's call pending, rule 2).
 
 ## Open questions (the owner's)

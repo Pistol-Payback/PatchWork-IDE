@@ -31,9 +31,13 @@ concept tree with their own.
 
 | Component | Contents | Status |
 |---|---|---|
-| `blocks` | A block pack (see [block-model](block-model.md)) | ✅ loaded and validated |
+| `blocks` | A block type pack (see [block-model](block-model.md)) | ✅ loaded and validated |
 | `renderer` | A render profile for ACF files (see [renderer](renderer.md)) | ✅ validated; admission via `patchwork render-profiles` |
 | `scripts` | PatchScript (`.pws`) actions and `Scope Function` functions ([patchscript](patchscript.md)): an action has `id` (1–64 lowercase letters, digits, `-`, `_`; its id is `<plugin>:<id>`), `title`, optional `description`, `source`, optional `form` (`*.form.html`), `scope` (`block`, `file` or `run`, matching its script's `Scope`), `blockTypes` (`All` and/or block types: discovery tags, never authority) and optional `structural` (default `false`: the run may only edit fields and names of its blocks; `true` lets it add owned blocks, remove or rekey blocks and change links, types and, on a whole file, roots: [patchscript](patchscript.md#runs)) | ✅ read and validated (`pw_script::catalogue`): an action whose script does not validate, whose `scope` differs, or that tags an unknown type is reported and left out |
+
+A plugin's `description` names a block type pack as one of its features when the plugin ships
+more than block types (functions, render profiles, scripts): for example "Block type pack:
+`architecture.system`, …". A plugin that is only a block type pack needs no such line.
 
 Rules: `id` equals the folder name; component paths are relative and stay inside the plugin
 (`plugin.paths-contained`); files ≤ 64 KiB; ≤ 512 plugins per folder; `context` files are what
@@ -169,7 +173,7 @@ third-party delivery yet.
 
 | Extension point | What it plugs in | Delivered as | State | Owning decision / design | VS Code analogue |
 |---|---|---|---|---|---|
-| **Block packs** | Block types, fields and links for a concept domain (architecture, code, flow, evidence, distributed, a user's own) | `blocks` component | ✅ built | ADR 0002; [block-model](block-model.md) | Language contributions, custom editors' data model |
+| **Block type packs** | Block types, fields and links for a concept domain (architecture, code, flow, evidence, distributed, a user's own) | `blocks` component | ✅ built | ADR 0002; [block-model](block-model.md) | Language contributions, custom editors' data model |
 | **Render profiles** | Which blocks become nodes and edges, entering, merged edges, the related tab | `renderer` component | ✅ built | ADR 0003; [renderer](renderer.md) | Custom editors / webview views |
 | **Render plugins** | Layout and drawing code (`block-graph@1`, live `knowledge-graph@1`) | `renderPlugin` native adapter | Built-in only (closed Rust registry); third-party planned as sandboxed native packages, never TypeScript | ADR 0003, ADR 0004; [renderer](renderer.md) | Custom editors |
 | **Language packs** | Per language: *cut* (code entities, symbols, dependencies → Systems and Stitches), *build* (compile an isolated selection), *flow* (control and data flow); ecosystem build units (Cargo, npm, …) | `languagePack` native adapter (JSON-RPC over stdio) | Rust pack L1–L3 built at the syntax tier (ADR 0009): built in, called in process through the protocol, or a process via `PW_PACK_RUST`; qualified per [`packs/rust/QUALIFICATION.md`](../../packs/rust/QUALIFICATION.md). Semantic tier, flow and other languages designed | ADR 0006; [language-packs](../design/language-packs.md); [code identity and externals](../design/code-identity-and-externals.md) | Language servers, SCIP indexers |

@@ -27,7 +27,7 @@ file — other repositories' ACFs (ADR 0018), merges, isolation policy keys, evi
 2. **A block type is a `u64`**: the plugin's index in the file's plugin table `<< 32 |` the type's
    permanent number in that plugin's pack, stored once per type in a type table with its
    qualified name and effective descriptor; blocks name their type-table entry.
-3. **Permanent numbers, an allocation ledger.** Every type, field and link in a block pack has a
+3. **Permanent numbers, an allocation ledger.** Every type, field and link in a block type pack has a
    permanent `number`. A pack's published ledger records every number it ever allocated; a
    published number keeps its meaning, a retired one is never reused, and moving a declaration
    changes nothing (rules `pack.numbers-*`, `ledger.*`, [block model](../contracts/block-model.md)).
@@ -60,7 +60,7 @@ file — other repositories' ACFs (ADR 0018), merges, isolation policy keys, evi
 
 ## Consequences
 
-- Block packs change: numbers on every type and member, an optional ledger per pack (phase E0).
+- Block type packs change: numbers on every type and member, an optional ledger per pack (phase E0).
 - After the cutover, `git diff` on an ACF needs PatchWork's text converter; GitHub's web view shows
   a binary file. `patchwork acf pull` gives JSON whenever a person or tool needs text.
 - The plain-text fallback for ACFs becomes a bounded text projection PatchWork's core can produce

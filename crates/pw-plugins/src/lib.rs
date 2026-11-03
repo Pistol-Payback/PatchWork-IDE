@@ -1,7 +1,7 @@
 //! Plugin discovery and admission. Contract: `docs/contracts/plugins.md`.
 //!
 //! A plugin is a folder with `plugin.json` (Nif Kit script-plugin manifest, version 1) whose
-//! components are `blocks` (a block pack), `renderer` (a render profile for ACF files) or
+//! components are `blocks` (a block type pack), `renderer` (a render profile for ACF files) or
 //! `scripts` (PatchScript actions). A broken plugin produces diagnostics for itself only;
 //! every other plugin still loads.
 
@@ -39,7 +39,7 @@ pub struct Manifest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Component {
-    /// Block types: `source` is a block pack (`schemas/block-pack.schema.json`); `ledger` its
+    /// Block types: `source` is a block type pack (`schemas/block-pack.schema.json`); `ledger` its
     /// published allocation ledger (ADR 0019, `pw_core::ledger`), when it has one.
     Blocks {
         id: String,

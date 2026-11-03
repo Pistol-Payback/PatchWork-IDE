@@ -82,7 +82,7 @@ first one — `Workspace::code_root`, `pw_store::search::code_files_in`). Implem
 field its type gives the `code` role (the architecture pack's `paths`), an item a crossing goes
 through (an Endpoint) names its implementation in its `symbol`-role field, a block stands for
 outside packages through its `packages`-role field, and any of them may be planned (its
-`lifecycle`-role field says `planned`). Block packs declare the roles
+`lifecycle`-role field says `planned`). Block type packs declare the roles
 ([block model](block-model.md)); below, `paths`, `symbol`, `packages` and `status` name the
 architecture pack's fields with those roles.
 

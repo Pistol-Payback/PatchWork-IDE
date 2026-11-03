@@ -1,6 +1,6 @@
 ---
 name: block-mapping
-description: Use when mapping any concept (code structure, architecture, control flow, statistics, cloud/distributed infrastructure, a business domain) into a PatchWork block tree, choosing between abstract and typed blocks, or authoring/extending a plugin block pack.
+description: Use when mapping any concept (code structure, architecture, control flow, statistics, cloud/distributed infrastructure, a business domain) into a PatchWork block tree, choosing between abstract and typed blocks, or authoring/extending a plugin block type pack.
 ---
 
 # Mapping concepts into blocks

@@ -44,7 +44,7 @@ potentially affected because they *mention* the type, though none used that fiel
 | G2 | Method calls and trait dispatch are unresolved | Rust `symbols` tier (rust-analyzer / SCIP), then `flow` (Charon) | Rust language pack |
 | G3 | Changed files in languages without a pack are silent | Default handling for unknown languages (§3); later, a pack per language | core default, then packs |
 | G4 | Calls that cross languages by a name string have no edge | **Bindings** (§4) | binding providers |
-| G5 | Changes to data (block packs, render profiles, ACFs, schemas, configs) reach nothing | **Data readers** (§5) | core + plugin manifests |
+| G5 | Changes to data (block type packs, render profiles, ACFs, schemas, configs) reach nothing | **Data readers** (§5) | core + plugin manifests |
 | G6 | Mentioning a type counts as depending on all of it | Edge kinds and field-level change detection (§6) | `symbols` tier + core |
 | G7 | No observed reach, no criticality | Coverage ingest, criticality in contracts (already on the roadmap, ADR 0012) | runs, contracts |
 | G8 | A changed Lean theorem or Bend kernel reaches nothing | Reverse proof obligations (§7) | core |
@@ -89,7 +89,7 @@ way `stitch.undeclared` / `stitch.unused` work for Stitches.
 
 ## 5. Data readers: changes to data reach the code that reads it (G5)
 
-Block packs, render profiles, ACFs, contracts, schemas and app configuration change behaviour
+Block type packs, render profiles, ACFs, contracts, schemas and app configuration change behaviour
 without changing code. Each data kind declares its **readers** — the items that load and
 interpret it (`pw_plugins::load` for packs, `ConceptFile` and `validate` for ACFs,
 `tauri.conf.json` for the desktop shell) — so a changed data file reaches its readers.
@@ -153,7 +153,7 @@ The dogfood diff above is the benchmark: `patchwork impact --diff 9911f02~1` eva
 | Measure | 2026-11-01 | Target |
 |---|---|---|
 | Changed Rust items listed / changed | 16 seeds of many more | all (`changed`) |
-| Changed non-Rust files named (docs aside: JS, HTML, CSS, configuration, 2 ACFs, a block pack, a schema, Lean) | 0 of 9 | all (G3) |
+| Changed non-Rust files named (docs aside: JS, HTML, CSS, configuration, 2 ACFs, a block type pack, a schema, Lean) | 0 of 9 | all (G3) |
 | Cross-language edges for `render_input`, `dismiss_warnings` | none | both (G4) |
 | `blocks.json` owner slot reaches `acf::ownerships` readers | no | yes (G5) |
 | Items reached via `App` by type mention only | 42 | reported as `typeUse`, not `call` (G6) |

@@ -26,7 +26,7 @@
 //! - A configured edits ACF that is missing makes influence state **unavailable**: writes and
 //!   saves are refused and reported, never quietly turned into direct writes.
 //!
-//! Core types named here are `core.*` (the core pack's), as the Work Space view's are.
+//! Core types named here are `core.*` (the built-in block type pack's), as the Work Space view's are.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};

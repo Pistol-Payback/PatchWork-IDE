@@ -1,5 +1,5 @@
 //! Block type registry — the data-driven successor of Nif Kit's static
-//! `registry::KINDS`. Types come from block packs (`schemas/block-pack.schema.json`)
+//! `registry::KINDS`. Types come from block type packs (`schemas/block-pack.schema.json`)
 //! shipped by plugins; the registry is still the single authority for walking links.
 //!
 //! Contract: `docs/contracts/block-model.md`. Diagnostic `rule` ids below are quoted there.
@@ -18,7 +18,7 @@ pub const ABSTRACT: &str = "core.abstract";
 
 const CORE_PACK: &str = include_str!("core-blocks.json");
 
-/// The exact bytes of the built-in pack, for its identity in binary ACFs (ADR 0019).
+/// The exact bytes of the built-in block type pack, for its identity in binary ACFs (ADR 0019).
 pub fn core_pack_bytes() -> &'static [u8] {
     CORE_PACK.as_bytes()
 }
@@ -116,7 +116,7 @@ pub struct FieldDecl {
 }
 
 /// A field's role for the code system (mapping, membership, crossings, islands, isolation
-/// builds, impact, contracts), declared by the block pack.
+/// builds, impact, contracts), declared by the block type pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldRole {

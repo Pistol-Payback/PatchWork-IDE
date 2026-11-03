@@ -5630,7 +5630,7 @@ mod tests {
             );
         }
         assert!(p["script-form"].contains("No script chosen"));
-        // With the plugins repository's core pack: a script with an HTML form configures.
+        // With the plugins repository's `patchwork-core` scripts: a script with an HTML form configures.
         if s.ensure_scripts_has("patchwork-core:replace-name-prefix") {
             let p = s.script_select("patchwork-core:replace-name-prefix");
             assert!(

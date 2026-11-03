@@ -6,7 +6,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 - Repo, docs, contracts, schemas, skills.
 - `pw-core`: plugin-driven block type registry, ACF files and their rules, `core.*` types,
-  System/Stitch checker. `pw-plugins`: manifest loading, block packs, per-plugin diagnostics.
+  System/Stitch checker. `pw-plugins`: manifest loading, block type packs, per-plugin diagnostics.
 - Default plugins: architecture, code, flow, evidence, distributed. Example AWS user plugin.
 - ACF (Abstract Concept File) format; render profiles as plugin components with Rust-side
   validation, admission and default choice; `knowledge-graph` profile for Systems/Stitches.

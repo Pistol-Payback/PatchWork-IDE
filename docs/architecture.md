@@ -11,7 +11,7 @@ the ACF wins and this page is wrong.
                                  │ typed frames (Rust owns semantics, selection, undo)                │
  agents ──► sys.cli ─────────────┼──────────────────────────────┬─────────────────────────────────────┘
   (JSON envelope)                ▼                              ▼
-                         sys.core (block engine) ◄──── sys.plugins (block packs, scripts)
+                         sys.core (block engine) ◄──── sys.plugins (block type packs, scripts)
                                  │                     sys.script (PatchScript VM)
                                  │                              │
                                  ▼                              ▼
@@ -29,7 +29,7 @@ the ACF wins and this page is wrong.
 | `sys.index` | `crates/pw-index` *(planned)* | Symbols, call sites, CFG, data flow per revision; tree-sitter + SCIP import | Mutate source |
 | `sys.impact` | `crates/pw-impact` *(planned)*, `analysis/` | Potential/observed reach, impact reports, test selection | Claim proofs |
 | `sys.script` | `crates/pw-script` *(planned)* | PatchScript parser, compiler, bounded VM | Run host code |
-| `sys.plugins` | `crates/pw-plugins`, `plugins/` | Manifest validation, discovery, block packs; default concept plugins | Bypass admission |
+| `sys.plugins` | `crates/pw-plugins`, `plugins/` | Manifest validation, discovery, block type packs; default concept plugins | Bypass admission |
 | `sys.verify` | `proofs/`, `architecture/contracts/` | Lean model, contracts, evidence ledger | — |
 | `sys.isolate` | `crates/pw-isolate` | Islands of selected blocks and their boundary (inbound / outbound / internal); Lean-mirrored | Run anything (that is `pw-run`, V3) |
 | `sys.render` | `crates/pw-render` | Scene projection, layout, render plugins, picking; wgpu drawing (next) | Touch the DOM |

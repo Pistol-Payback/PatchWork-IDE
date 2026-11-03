@@ -156,11 +156,11 @@ until the next save).
 
 Mapping ACF claims to real code, membership, crossings, islands, isolation builds, clone and
 merge, and impact are one engine in the IDE, exposed as registered functions. It works on generic
-claims and crossings: block packs declare which fields claim code (`paths`) and name symbols
+claims and crossings: block type packs declare which fields claim code (`paths`) and name symbols
 (`symbol`) and which links are crossings, by role, so the engine never reads a field by name
 The `acf` plugin draws what it returns; `patchwork-architecture` supplies the vocabulary.
 
-As built (C6): block packs give fields a `role` (`code`, `symbol`, `packages`, `lifecycle`,
+As built (C6): block type packs give fields a `role` (`code`, `symbol`, `packages`, `lifecycle`,
 `contracts`; [block model](../contracts/block-model.md)); the registry answers by role
 (`field_for`, `role_value`, `role_strings`, `planned`), and `pw_isolate`, `pw_run`, the CLI's
 check and the desktop read claims, symbols, packages, the planned state and contracts through

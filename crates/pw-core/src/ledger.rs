@@ -1,6 +1,6 @@
 //! Permanent type and member numbers, and the allocation ledger (ADR 0019).
 //!
-//! Every type, field and link in a block pack carries a permanent `number`. A binary ACF names a
+//! Every type, field and link in a block type pack carries a permanent `number`. A binary ACF names a
 //! block's type as `(plugin index << 32) | type number`, and a member by its number, so a number
 //! must keep its meaning for as long as any file may use it. The **ledger** is the pack's
 //! published record of every number it ever allocated: a published number keeps its meaning

@@ -1,6 +1,6 @@
 //! PatchWork block engine.
 //!
-//! - [`registry`]: block types are data, declared by plugins in block packs; the core only
+//! - [`registry`]: block types are data, declared by plugins in block type packs; the core only
 //!   ships the abstract base types (`core-blocks.json`).
 //! - [`acf`]: ACF files — any concept mapped into a block tree — validated against a
 //!   registry.

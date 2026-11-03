@@ -1,4 +1,4 @@
-//! Test fixtures: a small block pack, an ACF over it, registered functions and run helpers.
+//! Test fixtures: a small block type pack, an ACF over it, registered functions and run helpers.
 //! They stand in for Nif Kit's NIF fixtures (`fnv-container`, `fnv-scene`).
 #![allow(dead_code)]
 

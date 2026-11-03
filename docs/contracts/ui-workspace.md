@@ -430,7 +430,7 @@ search row is likewise its header):
 - **Connections** — every link, both ways, as Nif Kit's collapsible groups: one per outgoing
   link (*Stitches*, *Endpoints*, *Subsystems*, …), then Nif Kit's single **Referenced By** list
   of the blocks linking here, each row tagged with how it links here — the link's `incoming`
-  name from its block pack (*Parent*, *In groups*, *Owned by*), else its label. Blocks an
+  name from its block type pack (*Parent*, *In groups*, *Owned by*), else its label. Blocks an
   outgoing group already lists (a System's Stitches, which also name it) are not repeated
   there. Each group header has a disclosure, its title, its count and, with
   more than one row, a filter (UniQuery terms, as in the Concept Tree search; only that group's

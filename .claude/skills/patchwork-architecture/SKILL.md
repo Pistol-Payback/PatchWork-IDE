@@ -29,7 +29,7 @@ the code is unowned: declare or extend a System before writing it.
 | Same Endpoint gains another caller System | Reference it from the Stitch between that System and the owner — never a second Endpoint |
 | Signature/behaviour change to an Endpoint | Treat as API change: update every System across its Stitches; check its `contracts` |
 | Remove a System | Allowed only when no Stitch joins it (Lean `removeSystem_wellFormed`) |
-| New block type or link field | A plugin block pack (skill `block-mapping`), never Rust |
+| New block type or link field | A plugin block type pack (skill `block-mapping`), never Rust |
 | New crate depends on another System's crate | A Stitch for that crossing, or `check` reports `stitch.crossing-declared` |
 | One function in a shared file belongs to another System | An item selector in that System's `paths`: `crates/x/src/util.rs#helper` or `rust:x::util::helper` |
 | Stitch for something not built yet | Field `status: "planned"` (its `symbol` is then not resolved) |

@@ -58,7 +58,7 @@ proof still holds. Design: [`design/verified-optimization.md`](design/verified-o
 
 | PatchWork concept | Borrowed from |
 |---|---|
-| Block tree, typed links, bounded walks, plugin-declared types | **Nif Kit** (`J:\NifKit\NifKit`) block graph — NIF kinds become plugin block packs |
+| Block tree, typed links, bounded walks, plugin-declared types | **Nif Kit** (`J:\NifKit\NifKit`) block graph — NIF kinds become plugin block type packs |
 | Work Spaces: many folder roots worked on as one | **Nif Kit** Work Spaces |
 | PatchScript (`.pws`) | **Nif Script** (`.nks`), same structure, code block types |
 | Main text editor | **Nif Kit** `vendor/shared-text-editor` (CodeMirror-based) |

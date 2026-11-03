@@ -202,7 +202,7 @@ enum PluginsAction {
     Allow { plugin: String },
     /// Refuse this plugin's native libraries, as their bytes are now.
     Deny { plugin: String },
-    /// Check this plugin's block packs against their published allocation ledgers (ADR 0019):
+    /// Check this plugin's block type packs against their published allocation ledgers (ADR 0019):
     /// numbering problems, broken published numbers, and allocations not published yet.
     /// `--publish` records the packs' current allocations (new numbers added, numbers no longer
     /// declared retired) in each ledger file.
@@ -850,7 +850,7 @@ fn convert_acf(
     ))
 }
 
-/// `patchwork plugins ledger`: each block pack of `plugin` against its ledger; with `publish`,
+/// `patchwork plugins ledger`: each block type pack of `plugin` against its ledger; with `publish`,
 /// write each ledger (named by the component's `ledger`, else `<pack>.ledger.json` beside it,
 /// which the manifest must then name).
 fn ledger_command(

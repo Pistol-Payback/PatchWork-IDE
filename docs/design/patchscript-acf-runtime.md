@@ -53,7 +53,7 @@
 
 | Piece | Owner | Notes |
 |---|---|---|
-| Block registry (types, fields, links, roles, ancestry, permanent numbers) | IDE: `pw_core::registry`, built from every block pack by `pw-plugins` | Plugins contribute data only |
+| Block registry (types, fields, links, roles, ancestry, permanent numbers) | IDE: `pw_core::registry`, built from every block type pack by `pw-plugins` | Plugins contribute data only |
 | ACF codec, in-memory model, validation, validated edits | IDE: `pw_core::{encoding, acf, edit}` | |
 | Sessions: mounts, revisions, handles, two-phase save | IDE: `pw_store::mount` | |
 | **Traversal** (one bounded walk: ownership tree, link kinds, incoming) | IDE: a new `pw_core::traversal` | Today it is written three times: `acf:walk` in the `acf` plugin, `walk` in `pw-script`'s `document`, `owners`/`ownerships` in `pw_core::acf`. All three move onto it. |
@@ -634,7 +634,7 @@ resource and region, not only path, line and fingerprint.
 declared tie-break decides which pack's units are authoritative, both observations are kept, and
 a recursive hand-back (pack A emits a child region pack B hands back to A) is refused after a
 bounded depth with `code.region-cycle`. Existing packs acquire roles for session and policy types
-through their block packs (S7); two packs providing the same role for one type is
+through their block type packs (S7); two packs providing the same role for one type is
 `pack.role-ambiguous`.
 
 **Binding policy per claim.** A curated selector follows either the **name** or the **entity**.
@@ -916,7 +916,7 @@ Both found the format primitive clean (`pw-core` depends on nothing and names no
 | Only the configured Work Space ACF reaches other roots (Astra 6) | W1: `claimed_roots`, every root an ACF's claims name |
 | The W1 view dropped the navigation view (Fable) | W1: the view keeps groups and repositories, the home repository links the Work Space ACF; H2 replaces it with a script |
 | The `acf:*` functions are the plugin's and read the saved file; four writers edit one file uncoordinated (Astra 1, 2; Fable) | H1; S0 marked partial |
-| The Work Space view types sit in the format's core pack (Fable) | H2 |
+| The Work Space view types sit in the format's built-in block type pack (Fable) | H2 |
 | Many contextual ACFs collide on bindings and ownership rules (Fable) | H3 |
 | Generic code calls the Rust pack and reads the testing plugin's members (Astra 4, 5) | H4 |
 | Mapping precision exceeds extraction capability (Astra 7) | H5 |
@@ -1057,7 +1057,7 @@ an owner slot targeting `architecture.system`, and `pack.references-resolve` onl
 type exists. Nothing asks the plugin whose type is targeted, and nothing reports two plugins'
 types meeting without either one saying how.
 
-**The whitelist.** A block pack may declare `accepts`: the other plugins' block types (exact
+**The whitelist.** A block type pack may declare `accepts`: the other plugins' block types (exact
 qualified ids, or a namespace such as `db.*`; subtypes included) that may interact with its own
 types.
 

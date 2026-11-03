@@ -7,7 +7,7 @@ Normative. Rust: `crates/pw-core/src/registry.rs` (types), `document.rs` (instan
 PatchWork is Nif Kit's block graph (`nif-core`: blocks, typed link fields with
 `Role`/`DeletePolicy`, derived incoming edges, `graph.rs` projection, `traversal.rs` bounded
 walks) with one change: **block types are data, not code.** Nif Kit's 57 NIF kinds are a
-static table; PatchWork's types are declared by plugins in *block packs*, so users and agents
+static table; PatchWork's types are declared by plugins in *block type packs*, so users and agents
 can map any concept — code, architecture, control flow, statistics, distributed systems,
 business processes — into a block tree.
 
@@ -39,7 +39,12 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 
 Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 
-## Block packs
+## Block type packs
+
+A **block type pack** is a set of block type definitions (types, their fields and links, with
+their permanent numbers): a plugin's `blocks` component, or the **built-in block type pack**
+(`core-blocks.json`, compiled into `pw-core` and always loaded, even with no plugins). Say
+"block type pack", never just "pack" or "core pack": language packs are something else.
 
 ```json
 { "namespace": "architecture",
@@ -136,7 +141,7 @@ and a member by its number, so numbers never follow declaration order: moving a 
 changes nothing.
 
 A pack's **allocation ledger** (`<pack>.ledger.json`, named by the manifest component's
-`ledger`; the built-in pack's is `crates/pw-core/src/core-blocks.ledger.json`) is its published
+`ledger`; the built-in block type pack's is `crates/pw-core/src/core-blocks.ledger.json`) is its published
 record of every number it allocated: per type its number, local id and members (number, name,
 kind), plus retired types and members. `patchwork plugins ledger <plugin>` reports the pack
 against it; `--publish` adds new allocations and retires numbers the pack no longer declares.
@@ -144,7 +149,7 @@ Rust: `pw_core::ledger`. Lean: none (a named proof gap).
 
 | Rule | Statement |
 |---|---|
-| `pack.numbers-assigned` | Every type and every member it declares has a number (≥ 1). Required for plugins' packs and the built-in pack. |
+| `pack.numbers-assigned` | Every type and every member it declares has a number (≥ 1). Required for plugins' packs and the built-in block type pack. |
 | `type.number-unique` | Type numbers are unique in the pack. |
 | `type.member-number-unique` | A type's own fields and links have unique numbers. |
 | `ledger.type-kept` | A published type number still names the same local id, unless the ledger retired it. |

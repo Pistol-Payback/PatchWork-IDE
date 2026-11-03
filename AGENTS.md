@@ -32,7 +32,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 1. **Native Rust first (ADR 0004).** Anything that can run without a DOM is Rust — including
    rendering (wgpu), layout and HTML fragment generation. TypeScript is only the Tauri/DOM glue
    and the host for DOM-only libraries. Performance is a feature.
-2. **Types are plugin data.** Only the registry built from block packs describes how blocks
+2. **Types are plugin data.** Only the registry built from block type packs describes how blocks
    connect. Never hard-code a concept type in Rust or TS; add or extend a plugin type. The one
    exception is a plugin's own code naming its own plugin's types (ADR 0017: the
    `patchwork-architecture` plugin's functions know `architecture.system`); core code never does.

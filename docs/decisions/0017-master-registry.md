@@ -12,7 +12,7 @@
 
 ## Context
 
-PatchWork's extension points grew one at a time: block packs register types, render plugins are
+PatchWork's extension points grew one at a time: block type packs register types, render plugins are
 a closed enum compiled into `pw-render`, CLI commands are a fixed `clap` list, and the
 PatchScript runtime is not built yet. Moving the default plugins to their own repository moved
 their data but not their code, because nothing let code come from a plugin. NVSE shows the

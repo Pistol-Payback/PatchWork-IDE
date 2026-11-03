@@ -59,7 +59,7 @@ mod section {
 }
 
 /// Which exact pack a plugin's types came from: its version and the `(sha256, byteLength)` of
-/// its block pack file (ADR 0018's exact-byte identity).
+/// its block type pack file (ADR 0018's exact-byte identity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackIdentity {
     pub version: String,

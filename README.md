@@ -16,7 +16,7 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | Path | What |
 |---|---|
 | `crates/pw-core` | Block engine: type registry, ACF files, System/Stitch checker |
-| `crates/pw-plugins` | Plugin loading: manifests, block packs, render profiles, diagnostics |
+| `crates/pw-plugins` | Plugin loading: manifests, block type packs, render profiles, diagnostics |
 | `crates/pw-host` | The master registry (ADR 0017): plugins register functions and render plugins; `patchwork functions` / `call`; native loading with the user's consent |
 | `crates/pw-plugin-abi`, `crates/pw-plugin-sdk` | The C ABI to native plugin libraries, and the SDK to write one in safe Rust (`export_plugin!`) |
 | `crates/pw-render` | Render core: scene projection, layout, view/hit-testing, wgpu drawing (`gpu` feature) |

@@ -15,7 +15,7 @@
 
 | Component | Kind | Owns | Comes from |
 |---|---|---|---|
-| **Block pack** | data | types and links (`Registry`) | `blocks` component (today) |
+| **Block type pack** | data | types and links (`Registry`) | `blocks` component (today) |
 | **Render profile** | data | which render plugin draws what, its rules (nodes, edges, icons) | `renderer` component (today) |
 | **Script** | data | PatchScript actions and functions written in PatchScript | `scripts` component |
 | **Render plugin** | code | the render window (centre lane) and the right rail while its view is active; registered for **file types** (§3) | native component |
