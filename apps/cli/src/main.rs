@@ -392,6 +392,14 @@ enum Command {
         /// `.patchwork/workspace.view.acf` beside it, for the ACF tools (`scene`, `acf:*`).
         #[arg(long, conflicts_with = "migrate")]
         view: bool,
+        /// Create a Work Space in the folder (`--workspace`, else the current one): its
+        /// definition and its one dedicated ACF (`architecture/workspace.acf`, adopted if it
+        /// exists). Refused where a definition already is.
+        #[arg(long, conflicts_with_all = ["migrate", "view"])]
+        init: bool,
+        /// The new Work Space's name (default: the folder's).
+        #[arg(long, requires = "init")]
+        name: Option<String>,
     },
     /// Search file paths and contents across the Work Space's roots — the project and its
     /// reference material in one query. Smart case; bounded; reports truncation.
@@ -1563,6 +1571,20 @@ fn run(
             }
         }
         Command::Workspace { migrate: true, .. } => migrate_workspace(ws_arg),
+        Command::Workspace {
+            init: true, name, ..
+        } => {
+            let dir = match ws_arg {
+                Some(p) => p.clone(),
+                None => std::env::current_dir().map_err(|e| e.to_string())?,
+            };
+            let c = pw_store::workspace::create(&dir, name.as_deref())?;
+            Ok((
+                c.workspace.problems.is_empty(),
+                json!({ "definition": c.definition, "acf": c.acf, "adopted": c.adopted,
+                        "name": c.workspace.name, "violations": c.workspace.problems }),
+            ))
+        }
         Command::Workspace { view: true, .. } => {
             let ws = workspace(ws_arg)?;
             let (file, unread) = ws.write_view()?;

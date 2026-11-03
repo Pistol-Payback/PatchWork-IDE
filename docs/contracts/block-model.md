@@ -156,6 +156,13 @@ An **ACF (Abstract Concept File)**, extension `.acf`, is a JSON file of blocks â
 to Nif Kit. The render window draws ACFs ([renderer](renderer.md)); the Concept Tree and Block
 Details show and edit them.
 
+ACF is a general format, as JSON is: one file format for any abstraction a user models (an
+architecture, a domain, a deployment, a plan), each ACF using whichever plugins' block types fit
+it. A Work Space has exactly **one dedicated ACF**, the one its definition names (`acf`, created
+with the Work Space: [workspace-store](workspace-store.md#work-space-definition-built)), which
+maps its code; every other ACF in it is the user's, free in purpose, and opened, edited and
+checked with the same tools.
+
 ```json
 { "schemaVersion": 1, "roots": ["sys.shop"],
   "blocks": [{ "id": "sys.shop", "type": "architecture.system", "name": "Shop",

@@ -902,6 +902,127 @@ impl Workspace {
     }
 }
 
+/// Where a new Work Space's dedicated ACF goes, relative to its definition.
+pub const ACF_FILE: &str = "architecture/workspace.acf";
+
+/// An empty ACF: no roots, no blocks, valid under any plugins.
+pub const EMPTY_ACF: &str = "{\n  \"schemaVersion\": 1,\n  \"roots\": [],\n  \"blocks\": []\n}\n";
+
+/// What [`create`] made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Created {
+    pub definition: PathBuf,
+    pub acf: PathBuf,
+    /// The ACF was already there and became the Work Space's (never overwritten).
+    pub adopted: bool,
+    pub workspace: Workspace,
+}
+
+/// Create a Work Space in `dir` (created if missing): its definition, `patchwork.workspace.json`,
+/// with `dir` as its one primary root, and its **dedicated ACF** at [`ACF_FILE`], which the
+/// definition names (`acf`). A Work Space has exactly one; every other ACF in it is the user's,
+/// for whatever abstraction they model, in the same format. Refused when `dir` already has a
+/// definition; an ACF already at [`ACF_FILE`] is adopted, never overwritten. The root's version
+/// control is detected (`.jj`, then `.git`).
+pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let definition = dir.join(FILE_NAME);
+    if let Some(d) = definition_in(dir) {
+        return Err(format!(
+            "{} is already a Work Space ({}): nothing was written",
+            dir.display(),
+            d.display()
+        ));
+    }
+    let folder = dir
+        .canonicalize()
+        .ok()
+        .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "Work Space".to_owned());
+    let name = name.map_or(folder, str::to_owned);
+    let mut id: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    if id.is_empty() || SELECTOR_PREFIXES.contains(&id.as_str()) {
+        id = format!("root-{id}").trim_end_matches('-').to_owned();
+    }
+    let vcs = [("jj", ".jj"), ("git", ".git")]
+        .iter()
+        .find(|(_, d)| dir.join(d).exists())
+        .map(|(v, _)| (*v).to_owned());
+    let acf = dir.join(ACF_FILE);
+    let adopted = acf.exists();
+    if !adopted {
+        if let Some(parent) = acf.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        write_new(&acf, EMPTY_ACF)?;
+    }
+    let def = Definition {
+        workspace_version: WORKSPACE_VERSION,
+        name: name.clone(),
+        description: String::new(),
+        tests: None,
+        stitches: None,
+        acf: Some(ACF_FILE.to_owned()),
+        groups: vec![GroupDecl {
+            name: name.clone(),
+            description: String::new(),
+            roots: vec![RootDecl {
+                id,
+                name: Some(name),
+                path: ".".into(),
+                role: Role::Primary,
+                description: String::new(),
+                exclude: vec!["target".into(), "node_modules".into()],
+                vcs,
+                remote: None,
+                architecture: Vec::new(),
+                build: None,
+            }],
+            reference_manifest: None,
+        }],
+        roots: Vec::new(),
+        reference_manifest: None,
+    };
+    let text = serde_json::to_string_pretty(&def).map_err(|e| e.to_string())? + "\n";
+    write_new(&definition, &text).inspect_err(|_| {
+        if !adopted {
+            let _ = std::fs::remove_file(&acf);
+        }
+    })?;
+    let workspace = Workspace::load(&definition)?;
+    Ok(Created {
+        definition,
+        acf,
+        adopted,
+        workspace,
+    })
+}
+
+/// Write a file that must not exist yet (never overwriting one another process made meanwhile).
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes())
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Where a Work Space writes its view for ACF tools, beside its definition: derived, rewritten
 /// from the definition whenever it is opened, and ignored by version control (`.patchwork/`).
 pub const VIEW_FILE: &str = ".patchwork/workspace.view.acf";
@@ -1179,6 +1300,40 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_new_work_space_has_its_one_dedicated_acf() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = create(&dir.join("My Shop"), None).unwrap();
+        assert!(!c.adopted);
+        assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), EMPTY_ACF);
+        assert!(c.workspace.is_workspace_acf(&c.acf));
+        let def: Definition =
+            serde_json::from_str(&std::fs::read_to_string(&c.definition).unwrap()).unwrap();
+        assert_eq!(def.name, "My Shop");
+        assert_eq!(def.acf.as_deref(), Some(ACF_FILE));
+        assert_eq!(def.groups[0].roots[0].id, "my-shop");
+        assert!(
+            c.workspace.problems.is_empty(),
+            "{:?}",
+            c.workspace.problems
+        );
+        // Never twice, never over an existing definition.
+        assert!(create(&dir.join("My Shop"), None)
+            .unwrap_err()
+            .contains("already a Work Space"));
+        // An ACF already there is adopted, not overwritten.
+        let other = dir.join("kept");
+        std::fs::create_dir_all(other.join("architecture")).unwrap();
+        let mine = "{\"schemaVersion\":1,\"roots\":[],\"blocks\":[]}";
+        std::fs::write(other.join(ACF_FILE), mine).unwrap();
+        let c = create(&other, Some("Kept")).unwrap();
+        assert!(c.adopted);
+        assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), mine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn repo() -> PathBuf {

@@ -70,6 +70,28 @@ impl Plugin for Patchwork {
             || Box::new(pw_render::TextView::default()),
         ))?;
         r.function(
+            FunctionDecl {
+                effects: Effects::Write,
+                ..decl(
+                    "patchwork:workspace_create",
+                    "Create a Work Space in a folder: its definition (patchwork.workspace.json, the folder its one primary root) and its one dedicated ACF (architecture/workspace.acf, adopted if it exists). Other ACFs in it are the user's, for any abstraction. Refused where a definition already is.",
+                    vec![
+                        Param::required("dir", ParamType::Path, "The folder, relative to the caller's."),
+                        Param::optional("name", ParamType::Text, "Its name (default: the folder's)."),
+                    ],
+                    "{ definition, acf, adopted, name, problems }",
+                )
+            },
+            Box::new(|ctx: &Context, a: &Args| {
+                let dir = ctx.path(text(a, "dir").unwrap_or_default());
+                let c = pw_store::workspace::create(&dir, text(a, "name"))?;
+                Ok(json!({
+                    "definition": c.definition, "acf": c.acf, "adopted": c.adopted,
+                    "name": c.workspace.name, "problems": c.workspace.problems,
+                }))
+            }),
+        )?;
+        r.function(
             decl(
                 "patchwork:validate",
                 "Validate an ACF against the loaded block types: every block-model rule.",

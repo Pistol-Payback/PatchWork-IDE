@@ -19,6 +19,14 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
 
 ## Work Space definition (built)
 
+**Creating a Work Space** (`pw_store::workspace::create`; `patchwork workspace --init`,
+`patchwork:workspace_create`) writes its definition, with the folder as its one primary root and
+its version control detected (`.jj`, then `.git`), and its **dedicated ACF**,
+`architecture/workspace.acf`, empty, which the definition names as `acf`. A Work Space has one
+dedicated ACF; any other ACF in it is the user's, for any abstraction, in the same format.
+Creation is refused where a definition already is, and an ACF already at that path is adopted,
+never overwritten.
+
 `patchwork.workspace.json` at the Work Space folder: a plain, versioned config file, as Nif
 Kit's Work Space profiles are (ADR 0007, ADR 0016; ADR 0018 amendment 1,
 [design §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf)).
