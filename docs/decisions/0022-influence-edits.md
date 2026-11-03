@@ -1,8 +1,9 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
-- **Status:** proposed (draft for review by Astra and Fable before anything is built, 2026-11-03).
+- **Status:** proposed (for review by Astra and Fable before anything is built, 2026-11-03). The
+  owner's decisions are D1–D11; what is proposed beyond them is marked so.
 - **Date:** 2026-11-03
-- **Owner direction:** the conversation of 2026-11-03 (recorded below as decisions D1–D7).
+- **Owner direction:** the conversation of 2026-11-03 (recorded below as decisions D1–D11).
 - **Builds on:** ADR 0021 (the fact catalogue: what reads real code), the change log beside each
   ACF (L1, `pw_store::changes`), sessions and saves (H1, P1, `pw_store::mount`), binding history
   (H3), note blocks (N1, design §14b of [patchscript-acf-runtime](../design/patchscript-acf-runtime.md),
@@ -31,9 +32,8 @@ when the person says so.
 **D1. Save records; Apply writes (owner).** With influence editing on, **Save** in any editor of
 the UI (a code file, an ACF in the graph, tree or details panel, a block pack) records the change
 as an **influence edit** and leaves the real file untouched. **Apply** writes pending edits into
-the real documents in the repository or Work Space. The owner called it "push"; this ADR names it
-**Apply** in the UI and the functions, since `acf:push` and a version-control push already exist
-(a reviewer or the owner may overrule the name).
+the real documents in the repository or Work Space. The name is **Apply** (owner), in the UI and
+the functions, kept apart from `acf:push` and a version-control push.
 
 **D2. Every kind of UI edit is an influence (owner).** Code (real or pseudo-code), ACF content,
 renames, new blocks, structural changes (a new System, re-parented subsystems) and block-type
@@ -54,10 +54,15 @@ problems are **warnings** that need a confirmation; the change log records that 
 applied over them. An edit that would make the ACF **invalid** under the block model is refused,
 as `acf:set` refuses it today.
 
-**D5. Pending edits travel in version control (owner).** They are human intent, shared with
-collaborators: committed through the UI's local version control — JJ and Modfolio's Source system
-first, Git where it is the preferred one (ADR 0018). JJ snapshots the working copy, so a pending
-edit is part of the current change without a step of its own.
+**D5. One edits ACF per Work Space, travelling with it (owner).** Pending edits are human intent,
+shared with collaborators. They live in **one edits ACF per Work Space**, not one per repository:
+the Work Space's default ACFs (its dedicated ACF and its edits ACF) are generated when the Work
+Space is created and synced when it is opened, so every PatchWork user has them, and Modfolio will
+push whole Work Spaces. The Work Space's local version control carries it — JJ and Modfolio's
+Source system first, Git where it is the preferred one (ADR 0018); JJ snapshots the working copy,
+so a pending edit is part of the current change without a step of its own. A repository checked
+out without PatchWork has no edits file and needs none. Edits about different repositories are
+told apart by their root-qualified anchors (`plugins:acf/…`), as the Work Space ACF's claims are.
 
 **D6. Edits are blocks of a plugin's types, in an edits ACF.** (Proposed shape; reviewers below.)
 
@@ -73,18 +78,16 @@ edit is part of the current change without a step of its own.
   - The discussion of an edit (the AI's comments, the person's answers) is **N1 note blocks**
     owned by the edit (`core.note` and kinds), not a type of its own; until N1 is built,
     `influence.note` stands in with the same fields.
-- **Status:** `proposed` → (`answered`, when the AI commented) → `applied` or `rejected`; and
-  `stale`, set when its anchor no longer resolves (below). Set by functions, never inferred
-  silently; the change log records each transition and who made it.
-- **Anchor:** for code, the root-qualified file, the span (lines and bytes) and a short context
-  fingerprint around it; re-resolved against the current bytes (and each fact generation, for the
-  enclosing item's path) the way H3 binds claims, so an edit follows code that moved and reports
-  `stale` when the code it was made against changed underneath. For ACF and pack edits, the file's
-  identity and the block or type keys.
-- **Where:** one edits ACF per repository, so each repository's edits travel in its own history
-  (D5): `<root>/patchwork.edits.acf` (one block per line until the binary cutover, B1; merged by
-  the key-level driver after it). Edits about the Work Space ACF live in the home root's. The tree
-  hides edit blocks by default (`concealInSimple`); the influence view and the overlay show them.
+- **Status** (D9): `proposed` → `answered` (the AI commented or asked) → `applied`, `rejected`
+  (by the person) or `declined` (by the AI, with a reason note); `realized` for a `pseudo` edit
+  whose realizing `code` edit was applied; and `stale` when its anchor no longer resolves (D8).
+  Set by functions, never inferred silently; the change log records each transition, who made it
+  and when. Tags (T1) can mark edits too (`declined` ones, a topic).
+- **Anchor** (D8).
+- **Where** (D5): the Work Space's edits ACF, `architecture/workspace.edits.acf` beside its
+  dedicated ACF (one block per line until the binary cutover, B1; merged by the key-level driver
+  after it). The tree hides edit blocks by default (`concealInSimple`); the influence view and the
+  overlay show them.
 - **Bounds:** a `change` of at most 256 KiB; at most 10 000 pending edits per edits ACF; Apply of
   several edits is one transaction per file.
 
@@ -93,12 +96,48 @@ preferences (`pw_store::prefs`, `patchwork:preferences`), like Nif Kit's prefere
 of the app, never of a Work Space. Off, Save writes straight to the file like any IDE; ACF saves
 still go to the change log (L1), so the AI still sees them, without a pending stage.
 
+**D8. Anchors are hashes (owner).** An edit carries the hash of the code it was made on and is
+found again by it; every edit carries its global date and time (`created`, `updated`, RFC 3339 in
+UTC with `Z`). Proposed, with the pack's item fingerprints (each code item in the fact catalogue
+already carries one): the anchor holds
+- the **hash of the exact span** edited, found again anywhere in the file or Work Space;
+- the **enclosing item** (`orders::checkout`) and its fingerprint, so an edit follows a function
+  that moved or lines that shifted;
+- and the outcome is three-valued: both hashes match (the edit stands as made); the item changed
+  but the span is still there (anchored, marked "the code around it changed"); the span is gone
+  (`stale`, shown to the person and the AI, never dropped or moved elsewhere).
+For ACF and pack edits the anchor is the file's identity, the block or type keys and the hash of
+the blocks as they were.
+
+**D9. The AI decides, and its decision is recorded (owner).** The AI reads a pending edit and
+decides: apply it as is, realize it (pseudo-code into code), answer it with a comment or a
+question, or decline it. A declined edit is never dropped: it is marked `declined` with a note
+saying why, and can be tagged, so "everything the AI declined" is one query.
+
+**D10. The AI checks pending edits before it touches that code (owner).** Proposed enforcement:
+every write a function makes (`acf:set`, `acf:push`, script edits, `influence:propose`, a code
+write) to a region a pending human edit anchors is **refused unless the write names the edits it
+considered** (`considered: [ids]`); each named edit then records the AI's decision (D9). So the
+AI cannot change code without having looked at what the person asked for there.
+
+**D11. Formal model (owner): Lean covers it.** `proofs/PatchWorkProofs/Influence.lean`: what
+builds and the fact catalogue read is a function of the real files alone (no sequence of saves,
+comments or declines changes it); Apply is the only transition that writes a real file, only the
+file its edit anchors, and only when the file still matches the edit's hash (a stale edit is
+refused); every status change is an allowed transition, and nothing leaves a final status but
+clearing; a write overlapping a pending edit succeeds only when it names it (D10). D4's warnings
+are checks, tested, not proofs.
+
+**Pseudo-code realization** is described in the **ACF skill** (owner): the general guide to how the
+IDE is meant to be used, how ACFs are created and queried and what they are for, including how
+the AI turns a `pseudo` edit into a realizing `code` edit (`realizes`) and closes it (`realized`).
+
 ## How it works
 
 - **Editing.** The editor shows the real file with the pending edits laid over it (the overlay
   layers beside an open file already exist), marked by author and status. Several pending edits
-  on one region are shown together, each applicable on its own; the second to apply meets D4's
-  base check like any save.
+  on one region are shown together, each applicable on its own; the second to apply meets the
+  hash check (D8) like any save.
 - **The AI's side.** Registered functions, reachable from the CLI, scripts and MCP:
   `influence:list` (filters: status, kind, file, block, author, `since` a change-log revision;
   paged and bounded like the fact reads), `influence:get`, `influence:check` (an edit's effect
@@ -125,7 +164,7 @@ still go to the change log (L1), so the AI still sees them, without a pending st
   answer can cite the edit, its author and its time.
 - The real ACF and code stay consistent with each other between Applies; the mapping problems a
   structural change would cause are seen before they happen, by the person and the AI.
-- A second layer of state exists in every repository. Its merge, its review and its clean-up are
+- A second layer of state exists in every Work Space. Its merge, its review and its clean-up are
   costs: the edits ACF is versioned and merged like any ACF, and applied edits are cleared on
   request.
 - Code saves with the preference off are not logged anywhere today (only ACF saves are): the AI
@@ -134,14 +173,14 @@ still go to the change log (L1), so the AI still sees them, without a pending st
 
 ## Open questions for review
 
-1. **One edits ACF per repository, or per Work Space?** Per repository travels with the code it is
-   about (D5); per Work Space is one place to look.
-2. **The anchor's re-resolution:** context fingerprints, H3-style bindings by item path, or both;
-   and what `stale` means for an edit inside a function that was moved and changed.
-3. **Pseudo-code realization:** must the AI's realizing `code` edit always link `realizes`, and is
-   the pseudo edit closed automatically when the realization is applied?
-4. **Conflicts between pending edits** of two people (or a person and the AI) on one region: shown
-   side by side and applied one at a time (proposed), or merged into one pending edit?
-5. **Lean:** the lifecycle (statuses, which transitions apply writes) and D3 (pending edits never
-   reach real analysis) are small enough to model; D4's warnings are not proofs.
-6. **Naming:** Apply (proposed) or Push (the owner's word).
+1. **Two pending edits on the same lines** (the person's and the AI's, or two people's). Proposed:
+   both kept and shown side by side, each applied on its own; once one is applied, the other is
+   checked against the new code (D8) and still fits or becomes `stale`. The alternative is to merge
+   them into one pending edit.
+2. **D10's enforcement:** which writes it covers (every code and ACF write, or only the AI's), and
+   whether a person's own direct writes (influence editing off, D7) are held to it.
+3. **Code saves with influence editing off** are not logged today (only ACF saves are): whether
+   they get a log of their own, so the AI sees them as it sees ACF saves.
+4. **Syncing default ACFs on open** (D5): what "synced" does to an existing edits ACF that an older
+   PatchWork wrote (greenfield: rewritten to the current form), and whether a missing dedicated ACF
+   is recreated empty or reported.
