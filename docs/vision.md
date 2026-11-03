@@ -8,7 +8,8 @@ In one sentence (owner, 2026-11-02): **PatchWork is a semantic code database tha
 queried, with ACF files and their encoding as its visual form.** The ACF holds what people and
 AI *claim* (Systems, Stitches, Groups, notes, tags), language packs supply what the code *is*
 (items, references, build units), and the IDE keeps the two joined, checked and queryable
-through one set of registered functions, scripts and views.
+through one set of registered functions, scripts and views. Where the idea came from, and what
+changed on the way, is in [provenance](provenance.md).
 
 It rests on three ideas:
 
