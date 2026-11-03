@@ -1054,12 +1054,13 @@ fn items(
     previous: &BTreeMap<String, Binding>,
 ) {
     let subtree = |id: &str| island(acf, reg, &[id]);
-    let bind = |e: &pw_index::Entity| Binding {
+    let bind = |e: &pw_index::Entity, claim: &str| Binding {
         path: e.path.clone(),
         file: e.file.clone(),
         line: e.span.start_line,
         kind: e.kind.clone(),
         fingerprint: e.fingerprint.clone(),
+        claim: claim.to_owned(),
     };
     let candidates = |b: &Binding| -> Vec<String> {
         f.entities
@@ -1068,8 +1069,13 @@ fn items(
             .map(|e| e.path.clone())
             .collect()
     };
-    let lose = |m: &mut Membership, key: String| {
-        if let Some(prev) = previous.get(&key) {
+    // A lost name's history counts only while its claim is the one observed (H3): an edited
+    // claim is a new question, not a rename of the old answer.
+    let lose = |m: &mut Membership, key: String, claim: &str| {
+        if let Some(prev) = previous
+            .get(&key)
+            .filter(|p| p.claim.is_empty() || p.claim == claim)
+        {
             let c = candidates(prev);
             let verdict = match c.len() {
                 0 => "no candidate",
@@ -1123,7 +1129,7 @@ fn items(
                 }
                 m.bindings
                     .entry(format!("selector:{system}:{raw}"))
-                    .or_insert_with(|| bind(e));
+                    .or_insert_with(|| bind(e, raw));
             }
         }
         let owner = match best.iter().map(|(s, _, _)| *s).max() {
@@ -1160,7 +1166,7 @@ fn items(
     for (system, raw, _) in selectors {
         if !bound.contains_key(&((*system).to_owned(), raw.clone())) {
             m.unbound.push(((*system).to_owned(), raw.clone()));
-            lose(m, format!("selector:{system}:{raw}"));
+            lose(m, format!("selector:{system}:{raw}"), raw);
         }
     }
     m.multi_bound = bound
@@ -1194,7 +1200,7 @@ fn items(
         } else {
             match f.entity(symbol) {
                 Some(e) => {
-                    m.bindings.insert(key, bind(e));
+                    m.bindings.insert(key, bind(e, symbol));
                     let mine = subtree(provider);
                     let at = (e.file.clone(), e.span.start_line as usize);
                     if m.entity_owner
@@ -1213,7 +1219,7 @@ fn items(
                     }
                 }
                 None => {
-                    lose(m, key);
+                    lose(m, key, symbol);
                     SymbolStatus::Missing
                 }
             }
@@ -3614,6 +3620,12 @@ mod tests {
             ("symbol:ep.b.write", "probable rename or move")
         );
         assert_eq!(lost.candidates, ["b::put_record"]);
+        // Its history was observed for this claim (H3): had the claim been edited since, it
+        // would be a new question, not a rename of the old answer.
+        assert_eq!(previous["symbol:ep.b.write"].claim, "b::write");
+        let mut edited_claim = previous.clone();
+        edited_claim.get_mut("symbol:ep.b.write").unwrap().claim = "b::other".into();
+        assert!(renamed.membership(&acf, &edited_claim).lost.is_empty());
         let d = diagnostics(&m);
         assert!(
             d.iter().any(

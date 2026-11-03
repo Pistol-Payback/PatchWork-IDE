@@ -144,37 +144,268 @@ pub struct Binding {
     pub line: u32,
     pub kind: String,
     pub fingerprint: String,
+    /// The claim it was observed for (the selector or symbol as written): history is used for a
+    /// name only while its claim is unchanged (H3, compatibility per claim). Empty in histories
+    /// written before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claim: String,
 }
 
-/// `.patchwork/index/bindings.json` under a primary root.
-pub fn bindings_path(root: &Path) -> PathBuf {
+/// The shared history every ACF over a root used before histories were per ACF (H3). Never
+/// read as an ACF's history (its entries' owner cannot be established) and never written; its
+/// presence is reported.
+pub fn legacy_bindings_path(root: &Path) -> PathBuf {
     root.join(".patchwork/index/bindings.json")
 }
 
-/// The bindings saved by the last snapshot (empty when none).
-pub fn load_bindings(root: &Path) -> std::collections::BTreeMap<String, Binding> {
-    std::fs::read_to_string(bindings_path(root))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// One ACF's binding history (H3): under the root its home code is in, at
+/// `.patchwork/index/bindings/<sanitized identity>-<hash>.json`. `acf` is the ACF's identity
+/// (`Workspace::acf_identity`: `<root id>:<path>`), so two ACFs over one repository never share
+/// or erase each other's history; moving an ACF starts a new one (`acf:move` carries it).
+pub fn bindings_path(root: &Path, acf: &str) -> PathBuf {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in acf.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut name: String = acf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    name.truncate(80);
+    root.join(format!(
+        ".patchwork/index/bindings/{name}-{:08x}.json",
+        h as u32
+    ))
 }
 
-/// Remember this snapshot's bindings, keeping names that are lost now (so a later snapshot can
-/// still offer candidates for them).
+/// A binding history as stored: whose it is, what it was observed with, and the bindings.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct History {
+    /// The ACF's identity.
+    acf: String,
+    /// The pack that made the observations (`rust 0.1.0 (syntax)`).
+    #[serde(default)]
+    pack: String,
+    /// A digest of the claims they were observed against.
+    #[serde(default)]
+    claims: String,
+    /// Bumped by every save: an analysis publishes only over the generation it read.
+    #[serde(default)]
+    generation: u64,
+    bindings: std::collections::BTreeMap<String, Binding>,
+}
+
+/// An ACF's binding history as read, with what a reader should know about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRead {
+    pub bindings: std::collections::BTreeMap<String, Binding>,
+    pub file: PathBuf,
+    /// The generation read (0: none yet); a save names it.
+    pub generation: u64,
+    /// Seeded from the shared history, unreadable, another ACF's file, another pack, claims
+    /// changed since: never silent (rule 5).
+    pub notes: Vec<String>,
+}
+
+/// `acf`'s bindings from its last snapshot. `pack` and `claims` (a digest of the ACF's claims)
+/// are what the caller observes with now: history from another pack is reported and not used
+/// (its paths and fingerprints are another tier's); claims changed since are reported, and each
+/// binding is still used for its own claim while that claim is unchanged (`Binding::claim`). With
+/// no history of its own, there is none: the shared history from before is not guessed into it.
+pub fn load_bindings(root: &Path, acf: &str, pack: &str, claims: &str) -> HistoryRead {
+    let file = bindings_path(root, acf);
+    let mut notes = Vec::new();
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            notes.push(format!(
+                "{}: unreadable ({e}); no rename memory used",
+                file.display()
+            ));
+            return HistoryRead {
+                bindings: Default::default(),
+                file,
+                generation: 0,
+                notes,
+            };
+        }
+    };
+    let Some(text) = text else {
+        if legacy_bindings_path(root).exists() {
+            notes.push(format!(
+                "no history of its own yet; the shared {} from before per-ACF histories is not used (which ACF its entries belong to cannot be established)",
+                legacy_bindings_path(root).display()
+            ));
+        }
+        return HistoryRead {
+            bindings: Default::default(),
+            file,
+            generation: 0,
+            notes,
+        };
+    };
+    let h: History = match serde_json::from_str(&text) {
+        Ok(h) => h,
+        Err(e) => {
+            notes.push(format!(
+                "{}: does not parse ({e}); no rename memory used, and the next save sets it aside as .corrupt",
+                file.display()
+            ));
+            return HistoryRead {
+                bindings: Default::default(),
+                file,
+                generation: 0,
+                notes,
+            };
+        }
+    };
+    if h.acf != acf {
+        notes.push(format!(
+            "{}: holds the history of `{}`, not `{acf}`; not used and not overwritten",
+            file.display(),
+            h.acf
+        ));
+        return HistoryRead {
+            bindings: Default::default(),
+            file,
+            generation: h.generation,
+            notes,
+        };
+    }
+    if !pack.is_empty() && !h.pack.is_empty() && h.pack != pack {
+        notes.push(format!(
+            "observed with `{}`, now `{pack}`: another tier's paths and fingerprints, not used",
+            h.pack
+        ));
+        return HistoryRead {
+            bindings: Default::default(),
+            file,
+            generation: h.generation,
+            notes,
+        };
+    }
+    if !claims.is_empty() && !h.claims.is_empty() && h.claims != claims {
+        notes.push(
+            "the ACF's claims changed since this history was saved; it is used per claim".into(),
+        );
+    }
+    HistoryRead {
+        bindings: h.bindings,
+        file,
+        generation: h.generation,
+        notes,
+    }
+}
+
+/// Serializes history saves within this process (a desktop mapping and a script run).
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How long a save waits for another process's save of the same history.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Remember this snapshot's bindings for `acf` (observed with `pack` against `claims`), keeping
+/// names lost now so a later snapshot can still offer candidates for them. Fail-closed: within
+/// the process one save at a time; across processes a lock file taken with `create_new` and never
+/// stolen (a lock still held after [`LOCK_WAIT`] fails the save, naming the lock and its age, and
+/// nothing is written); under it the history is re-read, and a save that started from an older
+/// generation (`read_at`) than the one there is refused, so an older analysis never overwrites a
+/// newer one; then it is written to a sibling temporary file renamed into place. A history holding another
+/// ACF's identity is never overwritten; an unreadable one is set aside as `.corrupt` first.
 pub fn save_bindings(
     root: &Path,
+    acf: &str,
+    pack: &str,
+    claims: &str,
+    read_at: u64,
     current: &std::collections::BTreeMap<String, Binding>,
     lost: &[String],
 ) -> Result<(), String> {
-    let mut all = load_bindings(root);
-    all.retain(|k, _| lost.contains(k));
-    all.extend(current.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let path = bindings_path(root);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let _in_process = SAVING
+        .lock()
+        .map_err(|_| "a binding save panicked earlier")?;
+    let path = bindings_path(root, acf);
+    let dir = path.parent().ok_or("no folder for bindings")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = path.with_extension("lock");
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut f) => {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{}", std::process::id());
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if started.elapsed() > LOCK_WAIT {
+                    let age = std::fs::metadata(&lock)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map_or_else(|| "unknown".to_owned(), |d| format!("{}s", d.as_secs()));
+                    return Err(format!(
+                        "{} is held (age {age}): another save of this history is running, or one stopped without finishing (delete the lock if no PatchWork is running); this snapshot's rename memory was not written",
+                        lock.display()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("{}: {e}", lock.display())),
+        }
     }
-    let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    let result = (|| {
+        let before = load_bindings(root, acf, pack, claims);
+        if before
+            .notes
+            .iter()
+            .any(|n| n.contains("holds the history of"))
+        {
+            return Err(before.notes.join("; "));
+        }
+        // An older analysis never overwrites a newer one's observations.
+        if before.generation > read_at {
+            return Err(format!(
+                "{}: a newer analysis saved this history (generation {}) after this one read it (generation {read_at}); this snapshot's rename memory was not written",
+                path.display(),
+                before.generation
+            ));
+        }
+        if before.notes.iter().any(|n| n.contains("does not parse")) {
+            let _ = std::fs::rename(&path, path.with_extension("json.corrupt"));
+        }
+        let mut all = before.bindings;
+        all.retain(|k, _| lost.contains(k));
+        all.extend(current.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let text = serde_json::to_string_pretty(&History {
+            acf: acf.to_owned(),
+            pack: pack.to_owned(),
+            claims: claims.to_owned(),
+            generation: before.generation + 1,
+            bindings: all,
+        })
+        .map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })
+    })();
+    let _ = std::fs::remove_file(&lock);
+    result
 }
 
 /// A connection to a language pack.
@@ -781,6 +1012,176 @@ mod tests {
             },
         ];
         (dir, parts)
+    }
+
+    fn binding(path: &str) -> Binding {
+        Binding {
+            path: path.into(),
+            file: "src/lib.rs".into(),
+            line: 1,
+            kind: "fn".into(),
+            fingerprint: format!("fp-{path}"),
+            claim: String::new(),
+        }
+    }
+
+    fn bmap(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, Binding> {
+        pairs
+            .iter()
+            .map(|(k, p)| ((*k).to_owned(), binding(p)))
+            .collect()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pw-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    const PACK: &str = "rust 0.1.0 (syntax)";
+
+    /// Read, then save from what was read (one analysis).
+    fn save(
+        root: &Path,
+        acf: &str,
+        claims: &str,
+        current: &std::collections::BTreeMap<String, Binding>,
+        lost: &[&str],
+    ) -> Result<(), String> {
+        let read = load_bindings(root, acf, PACK, claims);
+        let lost: Vec<String> = lost.iter().map(|l| (*l).to_owned()).collect();
+        save_bindings(root, acf, PACK, claims, read.generation, current, &lost)
+    }
+
+    #[test]
+    fn each_acf_keeps_its_own_binding_history() {
+        // Astra's sequence: check A, check B, rename what A describes, check A again.
+        let root = scratch("bindings");
+        let (a, b) = ("me:architecture/a.acf", "me:docs/architecture.acf");
+        // The shared history from before is never guessed into an ACF's own; it is reported.
+        std::fs::create_dir_all(root.join(".patchwork/index")).unwrap();
+        std::fs::write(
+            legacy_bindings_path(&root),
+            serde_json::to_string(&bmap(&[("symbol:old", "x::old")])).unwrap(),
+        )
+        .unwrap();
+        let first = load_bindings(&root, a, PACK, "c1");
+        assert!(first.bindings.is_empty());
+        assert!(first.notes[0].contains("is not used"), "{:?}", first.notes);
+        save(&root, a, "c1", &bmap(&[("symbol:ep.a", "x::write")]), &[]).unwrap();
+        // The same block id in another ACF is that ACF's own.
+        save(&root, b, "c2", &bmap(&[("symbol:ep.a", "y::other")]), &[]).unwrap();
+        let read_a = load_bindings(&root, a, PACK, "c1");
+        assert_eq!(read_a.bindings["symbol:ep.a"].path, "x::write");
+        assert!(read_a.notes.is_empty(), "{:?}", read_a.notes);
+        assert_eq!(
+            load_bindings(&root, b, PACK, "c2").bindings["symbol:ep.a"].path,
+            "y::other"
+        );
+        // A's item is renamed: the lost name keeps its last binding through B's saves.
+        save(&root, a, "c1", &bmap(&[]), &["symbol:ep.a"]).unwrap();
+        save(&root, b, "c2", &bmap(&[("symbol:ep.b", "y::b")]), &[]).unwrap();
+        assert_eq!(
+            load_bindings(&root, a, PACK, "c1").bindings["symbol:ep.a"].path,
+            "x::write"
+        );
+        // Two paths with one file name are two identities, and the file says whose it is.
+        assert_ne!(
+            bindings_path(&root, a),
+            bindings_path(&root, "me:other/a.acf")
+        );
+        assert!(bindings_path(&root, a)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("me_architecture_a.acf-"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_trusted_is_reported_never_silently_dropped() {
+        let root = scratch("untrusted");
+        let a = "me:a.acf";
+        save(&root, a, "c1", &bmap(&[("symbol:e", "x::e")]), &[]).unwrap();
+        // Claims edited since: still used per claim, and said.
+        let r = load_bindings(&root, a, PACK, "c2");
+        assert!(r.bindings.contains_key("symbol:e"));
+        assert!(r.notes[0].contains("claims changed"), "{:?}", r.notes);
+        // Another pack observed it: not used, and said.
+        let r = load_bindings(&root, a, "rust 0.2.0 (semantic)", "c1");
+        assert!(
+            r.bindings.is_empty() && r.notes[0].contains("another tier"),
+            "{:?}",
+            r.notes
+        );
+        // A file holding another identity is never read or overwritten.
+        let file = bindings_path(&root, a);
+        let other = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("me:a.acf", "me:b.acf");
+        std::fs::write(&file, &other).unwrap();
+        let r = load_bindings(&root, a, PACK, "c1");
+        assert!(
+            r.notes[0].contains("holds the history of `me:b.acf`"),
+            "{:?}",
+            r.notes
+        );
+        assert!(save(&root, a, "c1", &bmap(&[]), &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        // A corrupt file is reported, set aside on the next save and replaced.
+        std::fs::write(&file, "{ broken").unwrap();
+        let r = load_bindings(&root, a, PACK, "c1");
+        assert!(r.notes[0].contains("does not parse"), "{:?}", r.notes);
+        save(&root, a, "c1", &bmap(&[("symbol:e", "x::e")]), &[]).unwrap();
+        assert!(file.with_extension("json.corrupt").exists());
+        assert!(load_bindings(&root, a, PACK, "c1").notes.is_empty());
+        // A lock left by another process is never stolen: the save fails and says why.
+        let lock = file.with_extension("lock");
+        std::fs::write(&lock, "999999").unwrap();
+        let e = save(&root, a, "c1", &bmap(&[]), &[]).unwrap_err();
+        assert!(
+            e.contains("is held") && e.contains("was not written"),
+            "{e}"
+        );
+        assert!(lock.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_older_analysis_never_overwrites_a_newer_ones_history() {
+        let root = scratch("race");
+        let acf = "me:a.acf";
+        save(&root, acf, "c", &bmap(&[("symbol:e", "x::v1")]), &[]).unwrap();
+        // Eight analyses read the same generation, then race to publish: one wins, the others
+        // are refused as stale and say so; the winner's observations stand.
+        let read = load_bindings(&root, acf, PACK, "c").generation;
+        let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let root = &root;
+                    s.spawn(move || {
+                        let current = bmap(&[("symbol:e", &format!("x::v{}", i + 2))]);
+                        save_bindings(root, acf, PACK, "c", read, &current, &[])
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(results
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .all(|e| e.contains("a newer analysis saved")));
+        let after = load_bindings(&root, acf, PACK, "c");
+        assert_eq!(after.generation, read + 1);
+        assert_ne!(after.bindings["symbol:e"].path, "x::v1");
+        assert!(!bindings_path(&root, acf).with_extension("lock").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

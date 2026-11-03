@@ -992,6 +992,38 @@ Windows and Linux, or should saves go through the H1 session table instead? Shou
 be versioned beside the ACF (paths and fingerprints, no lines) so it travels between machines, or
 stay a local cache? Does the scope rule keep hard rule 5 (unknowns listed) for what crosses it?
 
+**Fable's review (at `7309e2c`): correctness under concurrent use 6/10, fit with the use case
+7/10. Adopted; these replace the decisions above where they differ.**
+
+| Finding | Decision |
+|---|---|
+| A stable id inside the file is what a copy duplicates; a path is not (Fable's reason for a path identity) | Path identity kept; the same file under two Work Space definitions has two histories (stated) |
+| "The change log records the move" is false: nothing records a rename of the ACF, and the change log, the Endpoint baseline and the history are all path siblings | `acf:move` (next step): one function through the session table that moves the file and its siblings together |
+| A hashed file name with a collision "treated as absent" loses a history silently | The file is named by the sanitized identity plus a short hash; a file whose recorded identity differs is reported, never read or overwritten |
+| The table is per process and holds ACF documents; the history is another file written by three processes | Its own discipline: an in-process mutex, a lock file taken with `create_new`, **never stolen** (a held lock fails the save and says so, with the lock's path and age), writes to a sibling temporary file renamed into place |
+| A crash mid-write corrupts the history, and `load_bindings` then returns nothing without a word | An unreadable history is reported, kept aside as `.corrupt`, and replaced on the next save |
+| The history has no pack identity; observations are pack-tier dependent | The history's header records the pack (`rust 0.1.0 (syntax)`) and a digest of the claims it was observed against; history from another pack is reported and not consulted; claims changed since are reported (the history is still consulted, per claim) |
+| The migration seed can point an ACF at another ACF's item under the same block id | Stated: one-time, self-correcting on the first save, and reported when it happens |
+| Runs key the history by the Run's root | Runs key it by the Run's ACF (`opts.acf_path`) |
+| New outcomes need envelope entries | `check` reports `code.bindingHistory` (`identity`, `file`, `notes`); the scope's outcomes (`notDescribed`, `outsideScope`) get theirs with the scope |
+| The scope must narrow the ownership rules, not the indexed universe: filtering the file list drops crates from unit discovery and misclassifies calls into them as external | The full universe is always indexed; `system.code-owned` and `system.paths-partition` apply inside the scope; files outside it are counted as "not described here"; references crossing it get their own kind, `outsideScope`, with the target's path; the scope is declared on a view-level block, and an ACF without one keeps today's whole-root behaviour |
+| CI and fresh clones have no history; islands start empty | Stated; clone and island creation (§6) copy the relevant entries of the origin's history |
+| A System of a partial map whose closure reaches outside the scope cannot be islanded at E1 | Cross-referenced to §11's per-input capabilities |
+
+**Astra's follow-up on Fable's review: adopted.**
+
+| Finding | Decision |
+|---|---|
+| A changed ACF should not make its whole history read as current, yet an unrelated edit should keep rename help for unchanged claims | Compatibility per claim: each binding records the claim it was observed for and is used only while that claim is unchanged; the document digest is reported when it differs |
+| Atomic writes and locks alone let an older analysis overwrite a newer one | The history carries a generation; a save names the generation it read and is refused, and reported, when a newer one was published |
+| The shared history cannot say which ACF owned an entry; seeding every new history from it gives wrong suggestions | Not used as a seed; its presence is reported. Clone and island transfer (§6) must validate and translate document and root identities |
+| `acf:move` (the file, its change log and baseline together) needs recovery if interrupted | Required of `acf:move`: a move plan recorded first, the files moved, the plan removed; an interrupted move is finished or rolled back the next time the table opens the file |
+
+**Built (2026-11-02):** per-ACF history (identity, file, header with pack, claims digest and
+generation, per-claim compatibility, fail-closed generation-checked saves, reports in
+`code.bindingHistory`), through `check`, the desktop and Runs. **Next:** `acf:move`, then the
+declared scope.
+
 ### Owner decision, 2026-11-02: user changes are logged beside the ACF
 
 The owner plans a record of user changes (a System added, an edge edited) that an AI reads to

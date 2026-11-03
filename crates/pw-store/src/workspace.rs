@@ -559,6 +559,23 @@ impl Workspace {
         self.roots.iter().find(|r| r.id == id)
     }
 
+    /// An ACF's identity for what is kept about it per file (its binding history, H3): its
+    /// path in the root that holds it, `<root id>:<path>` (`patchwork:architecture/workspace.acf`),
+    /// `/`-separated; a file outside every root, its absolute path. The full path, so two files
+    /// with one name stay distinct, and a copy never shares the original's identity; moving a
+    /// file gives it a new one. The same file under two Work Space definitions has two.
+    pub fn acf_identity(&self, path: &Path) -> String {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let slash = |p: &Path| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        match self
+            .owner_of(&path)
+            .and_then(|r| path.strip_prefix(&r.path).ok().map(|rel| (r, rel)))
+        {
+            Some((r, rel)) => format!("{}{ROOT_SEP}{}", r.id, slash(rel)),
+            None => slash(&path),
+        }
+    }
+
     /// Whether `path` is this Work Space's ACF (`acf`), whose code is every primary root's.
     pub fn is_workspace_acf(&self, path: &Path) -> bool {
         self.acf.as_deref().is_some_and(|a| {
@@ -1503,6 +1520,21 @@ mod tests {
         .unwrap();
         assert!(Workspace::load(&dir.join(FILE_NAME)).is_err_and(|e| e.contains("unknown field")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_acf_is_identified_by_its_root_and_path() {
+        let ws = Workspace::discover(&repo());
+        let me = ws.root("patchwork").unwrap();
+        assert_eq!(
+            ws.acf_identity(&me.path.join("architecture/workspace.acf")),
+            "patchwork:architecture/workspace.acf"
+        );
+        let plugins = ws.root("plugins").unwrap();
+        assert_eq!(
+            ws.acf_identity(&plugins.path.join("acf/x.acf")),
+            "plugins:acf/x.acf"
+        );
     }
 
     #[test]

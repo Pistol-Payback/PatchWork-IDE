@@ -192,11 +192,31 @@ pub fn map_code(
         None => pw_index::workspace_facts(&roots).ok(),
     };
     let facts = facts.or(fresh.as_ref());
-    let previous = pw_index::load_bindings(&root);
-    let m = pw_isolate::code::membership(acf, reg, &files, truncated, facts, &previous);
-    if facts.is_some() {
+    // The open ACF's own binding history (H3); with no file, nothing to remember it by.
+    let identity = acf_path.map(|p| ws.acf_identity(p));
+    let pack = facts.map(|f| f.pack.clone()).unwrap_or_default();
+    let claims = pw_store::search::claims_digest(acf);
+    let previous = identity
+        .as_deref()
+        .map(|id| pw_index::load_bindings(&root, id, &pack, &claims))
+        .unwrap_or_default();
+    for n in &previous.notes {
+        eprintln!("[bindings] {n}");
+    }
+    let m = pw_isolate::code::membership(acf, reg, &files, truncated, facts, &previous.bindings);
+    if let (Some(id), Some(_)) = (&identity, facts) {
         let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
-        let _ = pw_index::save_bindings(&root, &m.bindings, &lost);
+        if let Err(e) = pw_index::save_bindings(
+            &root,
+            id,
+            &pack,
+            &claims,
+            previous.generation,
+            &m.bindings,
+            &lost,
+        ) {
+            eprintln!("[bindings] {e}");
+        }
     }
     Some((m, fresh))
 }

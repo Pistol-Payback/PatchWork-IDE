@@ -307,19 +307,35 @@ impl Context {
             })
             .collect();
         let facts = pw_index::workspace_facts(&roots).ok();
+        // The Run's ACF's own binding history (H3), keyed by the ACF, not the Run's root.
+        let identity = ws.acf_identity(&opts.acf_path);
+        let pack = facts.as_ref().map(|f| f.pack.clone()).unwrap_or_default();
+        let claims = pw_store::search::claims_digest(&acf);
+        let previous = pw_index::load_bindings(&opts.root, &identity, &pack, &claims);
+        for n in &previous.notes {
+            eprintln!("[run] bindings: {n}");
+        }
         let membership = pw_isolate::code::membership(
             &acf,
             &registry,
             &files,
             truncated,
             facts.as_ref(),
-            &pw_index::load_bindings(&opts.root),
+            &previous.bindings,
         );
         // A Run remembers bindings as `check` does, so a rename it sees first is reported lost
         // with candidates next time, not as missing with none. Only with the pack's facts.
         if facts.is_some() {
             let lost: Vec<String> = membership.lost.iter().map(|l| l.key.clone()).collect();
-            if let Err(e) = pw_index::save_bindings(&opts.root, &membership.bindings, &lost) {
+            if let Err(e) = pw_index::save_bindings(
+                &opts.root,
+                &identity,
+                &pack,
+                &claims,
+                previous.generation,
+                &membership.bindings,
+                &lost,
+            ) {
                 eprintln!("[run] bindings not saved: {e}");
             }
         }
@@ -858,9 +874,10 @@ mod tests_lib {
             runs_dir: root.join(".patchwork/runs"),
         };
         let ws = pw_store::workspace::Workspace::discover(&root);
-        assert!(!pw_index::bindings_path(&root).exists());
+        let identity = ws.acf_identity(&opts.acf_path);
+        assert!(!pw_index::bindings_path(&root, &identity).exists());
         Context::load(&opts, &ws).unwrap();
-        let saved = pw_index::load_bindings(&root);
+        let saved = pw_index::load_bindings(&root, &identity, "", "").bindings;
         assert!(
             saved.contains_key("symbol:ep.b.write"),
             "the Endpoint's binding is remembered: {saved:#?}"

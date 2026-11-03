@@ -265,6 +265,13 @@ pub struct CodeRoot {
     pub rels: Vec<String>,
 }
 
+/// A digest of an ACF's content (its claims among it), as a binding history records what it was
+/// observed against (H3).
+pub fn claims_digest(acf: &ConceptFile) -> String {
+    let text = serde_json::to_string(acf).unwrap_or_default();
+    format!("{:016x}", crate::files::fingerprint(text.as_bytes()))
+}
+
 /// The primary roots `acf`'s code claims name by qualifier (`plugins:acf/**`), read by role
 /// (the field its types give the `code` role), in first-claimed order.
 pub fn claimed_roots(acf: &ConceptFile, reg: &Registry) -> Vec<String> {

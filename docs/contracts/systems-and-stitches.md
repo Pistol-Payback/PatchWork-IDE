@@ -174,9 +174,21 @@ repositories.
   `unclaimedSystems` (not a violation: a conceptual System may own nothing). An ACF with no
   block type declaring a `code` role gets `code: null` and `codeMapping` saying why, never a
   silently missing report.
-- **Bindings** are remembered by `check`, the desktop and **Runs** alike (`.patchwork/index/
-  bindings.json`, only with the pack's facts), so a rename a Run sees first is reported lost with
-  candidates next time.
+- **Bindings** (the last observed resolution of each claim) are remembered by `check`, the
+  desktop and **Runs** alike, only with the pack's facts, so a rename a Run sees first is reported
+  lost with candidates next time. **Each ACF has its own history** (H3), keyed by its identity
+  (`Workspace::acf_identity`: `<root id>:<path>`) at `.patchwork/index/bindings/<identity>-<hash>.json`
+  under its home root: two ACFs over one repository never share or erase each other's. The
+  history's header records the ACF's identity, the pack that observed it and a digest of the
+  claims; each binding records the claim it was observed for, and a lost name uses its history
+  only while that claim is unchanged. History from another pack is not used; a file holding
+  another identity is never read or overwritten; an unreadable one is set aside as `.corrupt`;
+  the shared `bindings.json` from before is not guessed into any ACF's history. Saves are
+  fail-closed (an in-process mutex, a lock file never stolen) and generation-checked: an analysis
+  publishes only over the generation it read, so an older one never overwrites a newer one's
+  observations. What reading or saving said is reported (`check`: `code.bindingHistory`, with
+  `identity`, `file`, `notes`), never silent. Moving an ACF starts a new history until `acf:move`
+  carries it.
 - **Ambiguous identities** (with a language pack): an item selector that binds to several items
   (`glob#helper` matching every `helper` in its files) carves all of them but remembers only the
   first as its binding, so it is reported (`multiBound`: System, selector, count, first items) to

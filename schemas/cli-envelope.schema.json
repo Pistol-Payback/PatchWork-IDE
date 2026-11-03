@@ -226,6 +226,29 @@
                 },
                 "unclaimedSystems": {
                   "type": "array"
+                },
+                "bindingHistory": {
+                  "description": "The ACF's own binding history (H3): its identity (`<root id>:<path>`), the file it is kept in, and what reading or saving it said (seeded from the shared history, another pack, claims changed since, unreadable, held lock); never silent.",
+                  "type": "object",
+                  "required": [
+                    "identity",
+                    "file",
+                    "notes"
+                  ],
+                  "properties": {
+                    "identity": {
+                      "type": "string"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "notes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             },

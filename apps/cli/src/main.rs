@@ -49,8 +49,8 @@ fn code_membership(
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
     save: bool,
-) -> Result<pw_isolate::code::Membership, String> {
-    code_facts(acf, acf_path, reg, ws_arg, save).map(|(m, _, _)| m)
+) -> Result<(pw_isolate::code::Membership, Value), String> {
+    code_facts(acf, acf_path, reg, ws_arg, save).map(|(m, _, _, h)| (m, h))
 }
 
 /// The roots a mapping indexes, as the language pack takes them.
@@ -65,7 +65,8 @@ fn root_files(parts: &[pw_store::search::CodeRoot]) -> Vec<pw_index::RootFiles> 
         .collect()
 }
 
-/// Code membership plus the language pack's facts and the primary root they were read from.
+/// Code membership plus the language pack's facts, the primary root they were read from, and
+/// what the ACF's binding history said (`code.bindingHistory`).
 fn code_facts(
     acf: &ConceptFile,
     acf_path: &Path,
@@ -77,6 +78,7 @@ fn code_facts(
         pw_isolate::code::Membership,
         Option<pw_index::Facts>,
         PathBuf,
+        Value,
     ),
     String,
 > {
@@ -101,17 +103,39 @@ fn code_facts(
         })
         .collect();
     let facts = pw_index::workspace_facts(&root_files(&parts));
-    let previous = pw_index::load_bindings(&root);
-    let m =
-        pw_isolate::code::membership(acf, reg, &files, truncated, facts.as_ref().ok(), &previous);
+    // This ACF's own binding history (H3), observed with this pack against these claims.
+    let identity = ws.acf_identity(acf_path);
+    let pack = facts.as_ref().map(|f| f.pack.clone()).unwrap_or_default();
+    let claims = pw_store::search::claims_digest(acf);
+    let previous = pw_index::load_bindings(&root, &identity, &pack, &claims);
+    let m = pw_isolate::code::membership(
+        acf,
+        reg,
+        &files,
+        truncated,
+        facts.as_ref().ok(),
+        &previous.bindings,
+    );
     if let Err(e) = &facts {
         eprintln!("[check] no language-pack facts: {e}");
     }
+    let mut notes = previous.notes.clone();
     if save && facts.is_ok() {
         let lost: Vec<String> = m.lost.iter().map(|l| l.key.clone()).collect();
-        pw_index::save_bindings(&root, &m.bindings, &lost)?;
+        if let Err(e) = pw_index::save_bindings(
+            &root,
+            &identity,
+            &pack,
+            &claims,
+            previous.generation,
+            &m.bindings,
+            &lost,
+        ) {
+            notes.push(e);
+        }
     }
-    Ok((m, facts.ok(), root))
+    let history = json!({ "identity": identity, "file": previous.file, "notes": notes });
+    Ok((m, facts.ok(), root, history))
 }
 
 /// What `patchwork impact` is about: a qualified path, `file:line`, or the lines changed
@@ -1057,7 +1081,8 @@ fn run(
                     .role_value(b, pw_core::registry::FieldRole::Code)
                     .is_some()
             }) {
-                let mut m = code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
+                let (mut m, binding_history) =
+                    code_membership(&file, &path, &loaded.registry, ws_arg, true)?;
                 // Crates of the Work Space's other repositories are crossings between
                 // repositories (checked above), not externals.
                 let own = ws
@@ -1135,6 +1160,7 @@ fn run(
                         "count": m.unresolved.iter().map(|u| u.count).sum::<usize>(),
                         "systems": m.unresolved,
                     },
+                    "bindingHistory": binding_history,
                     "packLimits": {
                         "unsupported": m.pack_limit_counts.0,
                         "problems": m.pack_limit_counts.1,
@@ -1555,7 +1581,7 @@ fn run(
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
-            let (m, facts, root) = code_facts(&acf, &file, &reg, ws_arg, false)?;
+            let (m, facts, root, _) = code_facts(&acf, &file, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
             let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
             if start.is_empty() && diff.is_none() {
@@ -1701,7 +1727,7 @@ fn run(
                 ));
             }
             // What each island stands for in code; undeclared crossings are its unknowns.
-            let m = code_membership(&acf, &file, &reg, ws_arg, false)?;
+            let (m, _) = code_membership(&acf, &file, &reg, ws_arg, false)?;
             let code: Vec<_> = plan
                 .islands
                 .iter()
