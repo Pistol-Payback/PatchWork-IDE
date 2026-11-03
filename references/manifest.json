@@ -12,7 +12,22 @@
       "local": "F:/Mods in Exile/Plugins Plus Page",
       "area": "version-control",
       "purpose": "Modfolio, the future host PatchWork pushes to: its planned native Source history (Scion-style, JJ-first clients, Git legacy) in docs/future-systems/modfolio-git-hosting.md, Page history provider, CAS/FileBlob exact-byte identity, push/draft review. Local, not cloned; read only.",
-      "exclude": [".next", ".vercel", ".vercel-static", ".vs", ".local-observability", ".verify", "dist", "dist-ssr", "logs", "tmp", "test-results", "docs/security/attack-runs", "modfolio-old-reference", "supabase/dump"]
+      "exclude": [
+        ".next",
+        ".vercel",
+        ".vercel-static",
+        ".vs",
+        ".local-observability",
+        ".verify",
+        "dist",
+        "dist-ssr",
+        "logs",
+        "tmp",
+        "test-results",
+        "docs/security/attack-runs",
+        "modfolio-old-reference",
+        "supabase/dump"
+      ]
     },
     {
       "id": "vscode",
@@ -253,6 +268,108 @@
       "url": "https://github.com/neo4j/neo4j-browser",
       "area": "ui",
       "purpose": "Neo4j Browser's graph view (d3-force based): force parameters, node drag and pinning, relationship drawing. GPL-3.0: read, don't vendor."
+    },
+    {
+      "id": "terminusdb-store",
+      "url": "https://github.com/terminusdb/terminusdb-store",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): immutable layers stacked into a database, compare-and-swap label publication, succinct structures. Apache-2.0. The model for sealed generations and manifest publication."
+    },
+    {
+      "id": "flatgraph",
+      "url": "https://github.com/joernio/flatgraph",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): Joern's in-memory graph: per-type columns, bidirectional adjacency, a compact serialized form. Apache-2.0. Read if a compact accelerator is measured to be needed."
+    },
+    {
+      "id": "redb",
+      "url": "https://github.com/cberner/redb",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): embedded key-value store, safe API, MVCC readers, crash-safe commit protocol. MIT/Apache-2.0. First engine candidate (secondary index only), and a reference for durable commit ordering."
+    },
+    {
+      "id": "roaring-rs",
+      "url": "https://github.com/RoaringBitmap/roaring-rs",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): compressed bitmaps for support and membership sets. MIT/Apache-2.0."
+    },
+    {
+      "id": "fst",
+      "url": "https://github.com/BurntSushi/fst",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): finite-state-transducer sets and maps: sorted-key entry-point search over sealed files. MIT/Unlicense."
+    },
+    {
+      "id": "tantivy",
+      "url": "https://github.com/quickwit-oss/tantivy",
+      "area": "storage",
+      "purpose": "ADR 0021 (fact store): full-text search with immutable segments, a meta.json publication point, searcher pins and segment GC. MIT. The closest model for segment publication, retention and readers."
+    },
+    {
+      "id": "petgraph",
+      "url": "https://github.com/petgraph/petgraph",
+      "area": "analysis",
+      "purpose": "ADR 0021 (fact store): graph algorithms (SCC, dominators, shortest paths) over projections that report their coverage. MIT/Apache-2.0."
+    },
+    {
+      "id": "rmcp",
+      "url": "https://github.com/modelcontextprotocol/rust-sdk",
+      "area": "agent",
+      "purpose": "ADR 0021 (fact store): the official Rust MCP SDK (rmcp): the provisional adapter exposing registered functions as MCP tools built at runtime. MIT/Apache-2.0."
+    },
+    {
+      "id": "oxigraph",
+      "url": "https://github.com/oxigraph/oxigraph",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): RDF store with spareval, a SPARQL evaluator usable over custom datasets. MIT/Apache-2.0. A deferred evaluator candidate (decision 9)."
+    },
+    {
+      "id": "datafusion",
+      "url": "https://github.com/apache/datafusion",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): Arrow query engine with recursive CTEs and memory pools. Apache-2.0. A deferred evaluator candidate; read for budgets inside operators."
+    },
+    {
+      "id": "nemo",
+      "url": "https://github.com/knowsys/nemo",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): rule engine (Datalog with existential rules) in Rust over columnar tries. MIT/Apache-2.0. A deferred evaluator candidate."
+    },
+    {
+      "id": "egglog",
+      "url": "https://github.com/egraphs-good/egglog",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): e-graphs plus Datalog; core-relations is its relational kernel. MIT. A deferred evaluator candidate."
+    },
+    {
+      "id": "datafrog",
+      "url": "https://github.com/rust-lang/datafrog",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): minimal semi-naive Datalog (Polonius's engine). MIT/Apache-2.0. The smallest model for our own bounded stratified evaluator."
+    },
+    {
+      "id": "ascent",
+      "url": "https://github.com/s-arash/ascent",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): Datalog as a Rust macro, with lattices and stratification. MIT. Reference for a bounded evaluator over typed tuples."
+    },
+    {
+      "id": "crepe",
+      "url": "https://github.com/ekzhang/crepe",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): compile-time stratified Datalog in Rust. MIT/Apache-2.0. Reference for stratification."
+    },
+    {
+      "id": "differential-dataflow",
+      "url": "https://github.com/TimelyDataflow/differential-dataflow",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): incremental computation over changing collections (DDlog's base). MIT. Reference for incremental rule maintenance."
+    },
+    {
+      "id": "cozo",
+      "url": "https://github.com/cozodb/cozo",
+      "area": "query",
+      "purpose": "ADR 0021 (fact store): Datalog graph database with stored relations and time travel. MPL-2.0: read, don't vendor. Reference for a query surface over stored relations."
     }
   ],
   "documentationOnly": [

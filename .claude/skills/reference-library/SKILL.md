@@ -1,6 +1,6 @@
 ---
 name: reference-library
-description: Use before designing or implementing any PatchWork subsystem that a researched project already solves — language packs (tree-sitter, SCIP, rust-analyzer, Charon, Aeneas), control/data flow and code property graphs (Joern, Fraunhofer CPG, CodeQL), code-graph storage, incremental indexing and impact (Atlas, Glean, LadybugDB, GitNexus, code-system-graph, codebase-memory-mcp), proofs and models (Lean, TLA+, Quint), statistics (Bend, OpenTelemetry), fuzzing and property testing, ZAP security scanning, isolation proxies, VS Code and Nif Kit UI. Points at local source clones and the exact files to read.
+description: Use before designing or implementing any PatchWork subsystem that a researched project already solves — language packs (tree-sitter, SCIP, rust-analyzer, Charon, Aeneas), control/data flow and code property graphs (Joern, Fraunhofer CPG, CodeQL), code-graph storage, incremental indexing and impact (Atlas, Glean, LadybugDB, GitNexus, code-system-graph, codebase-memory-mcp), fact stores (Tantivy, TerminusDB store, redb, Flatgraph, rmcp, Datalog engines), proofs and models (Lean, TLA+, Quint), statistics (Bend, OpenTelemetry), fuzzing and property testing, ZAP security scanning, isolation proxies, VS Code and Nif Kit UI. Points at local source clones and the exact files to read.
 ---
 
 # Reference library
@@ -30,6 +30,7 @@ The source of every researched project is cloned locally so you can read real co
 | Incremental recomputation of derived facts | [index/language.md](index/language.md) | `salsa/book/src/overview.md`, `rust-analyzer/docs/book/src/contributing/architecture.md` |
 | `flow.*` block types: CFG, CDG, PDG, data flow, taint | [index/analysis.md](index/analysis.md) | `fraunhofer-cpg/docs/docs/CPG/specs/`, Joern `x2cpg/.../cfgcreation/CfgCreator.scala`, CodeQL `shared/dataflow/` |
 | Code-graph store, incremental sync, impact / blast radius | [index/analysis.md](index/analysis.md) | `atlas/crates/atlas-engine/crates/db/src/schema.rs`, `code-system-graph/docs/DATA_MODEL.md`, `glean/website/docs/implementation/incrementality.md` |
+| Fact store: generations, publication, pins, GC, recovery; MCP adapter; deferred Datalog (ADR 0021) | [index/fact-store.md](index/fact-store.md) | `tantivy/src/directory/managed_directory.rs`, `terminusdb-store/src/storage/label.rs`, `redb/docs/design.md` |
 | Evidence, unknowns, honest partial results | [index/analysis.md](index/analysis.md) | `code-system-graph/docs/EXTRACTOR_COVERAGE.md`, `fraunhofer-cpg/.../assumptions/Assumption.kt`, `atlas/docs/trace-contract.md` |
 | Lean proofs, Lake | [index/verification.md](index/verification.md) | `lean4/src/Init/SimpLemmas.lean`, `theorem-proving-in-lean4/book/TPiL/Tactics.lean` |
 | TLA+ / Quint models of concurrency and ordering | [index/verification.md](index/verification.md) | `tlaplus/USE.md`, `quint/docs/content/docs/quint.md` |
