@@ -9,7 +9,10 @@
   layers, licences, process models, a benchmark plan; confidence 7/10). Fable's review of it
   (2026-11-02), whose order and corrections this ADR adopts, and Fable's additions to this draft
   (2026-11-02): the predicate flag, tool versions, excluding changed files, resolution in the
-  generation, facts never versioned, seeking by type, and the gate. The owner's origin conversation
+  generation, facts never versioned, seeking by type, and the gate. Astra's review of this draft
+  at `10f6e7d`: dependency projections, pinned claims, fact identity, the predicate flag as
+  classification, a recovery protocol, one publication authority, selective reads as planned
+  work, the whole publication path first, and two wording corrections. The owner's origin conversation
   ([provenance](../provenance.md)).
 
 ## Context
@@ -24,11 +27,11 @@ file's length and modified time) and the claims are ACF files; the joins are com
 
 The owner rejects SQL as the agents' query surface and wants a store agents query quickly
 through the CLI and MCP, assembled from existing work rather than invented. Astra surveyed ten
-layers. Its own numbers show that **storage is not the bottleneck**: at today's size the fact set
-is small, and even at 100x (1 million items, 5 million references) bidirectional adjacency has a
-lower bound of about 56 MB. What is slow is re-cutting on open and invalidating too coarsely
-(the F1 finding), and what is hard is correctness: stale analyses, crashes mid-publication, and
-caches that trust metadata over bytes.
+layers. **Current evidence prioritizes repeated analysis and invalidation; storage costs remain
+unmeasured.** At 100x (1 million items, 5 million references) bidirectional adjacency has a lower
+bound of about 56 MB, an arithmetic bound, not a measurement. What is slow today is re-cutting on
+open and invalidating too coarsely (the F1 finding), and what is hard is correctness: stale
+analyses, crashes mid-publication, and caches that trust metadata over bytes.
 
 ## Decisions
 
@@ -38,76 +41,117 @@ caches that trust metadata over bytes.
    tools at runtime from function declarations). SQLite is withdrawn from the Workspace Store
    contract as the fact or query store.
 
-2. **Facts are blocks.** A pack's predicates are **block types in its pack** (permanent numbers,
-   ledgers, field roles), a fact is a **block**, and a **generation segment is a sealed file in
-   the ACF binary encoding**, kept apart from authored claims by file, never by codec. One
-   descriptor model (the registry), one codec, one fuzz target, no second representation to keep
-   in step (Fable). Claims and facts keep separate authority: claims are authored and edited
-   through sessions; facts are published only by the analysis publisher and never edited.
-   **A type says it is a predicate** (`"predicate": true` in its pack; today types carry no kind,
-   only links do): the registry then knows which types are facts, so `acf:set`, `acf:push` and
-   script edits refuse to author one, render profiles and the Work Space view skip them, and the
-   claim rules (ownership, placement, code membership) never run on them. Keeping facts apart by
-   file is not enough once one registry describes both.
+2. **Facts are blocks, with a defined identity.** A pack's predicates are **block types in its
+   pack** (permanent numbers, ledgers, field roles), a fact is a **block**, and a **generation
+   segment is a sealed file in the ACF binary encoding**, kept apart from authored claims by file,
+   never by codec: one descriptor model (the registry), one codec, one fuzz target (Fable). Before
+   any fact is written this way, its addressing is fixed (Astra), so segment layout never decides
+   semantic identity:
+   - **Logical fact key:** the predicate's permanent identity plus the fact's declared key fields,
+     scoped by root, pack, tier and build configuration. Wire indices and record offsets are
+     file-local positions, never identities.
+   - **References between facts** name logical keys (as a link to another file names a mounted
+     key), so a reference resolves across segments and survives compaction.
+   - **Duplicates and support:** two contributions of the same logical fact are one fact with
+     several supports (Glean); replacing or deleting an input removes its support, and a fact with
+     none left disappears.
+   - **Compaction** preserves logical keys, references, supports, provenance and every query
+     result; a test compares results before and after.
 
-3. **One generation manifest is the single freshness record.** A generation binds: the claims
-   snapshot (each ACF's fingerprint, and each composed or mounted ACF's), the fact segments, the
-   descriptor identities, and an **input token** per input unit. The input token covers exactly
-   the set the H3 binding-history header and the N1 notes' `basis` cover: **source bytes**
-   (content digests, not length and time), the ACF fingerprint, pack identity and tier, the
-   **identity and version of every external tool the pack ran** (its grammar, rust-analyzer,
-   Charon), and build configuration (cargo features, cfg flags, target). One mechanism, three users: history, notes
-   and facts never disagree about freshness (Fable). Length and time may only schedule work; they
-   never establish that an input is unchanged.
-   **Claim-to-fact resolution is part of the generation:** the publisher derives, for each
-   generation, the record mapping every claim (an ACF key and member) to the fact it resolved to or
-   to an explicit unresolved state. That is where H3's bindings live from now on: the resolution
-   is per generation, and the binding history is the memory across generations (what a lost
-   claim resolved to before, for its rename candidates). This makes "one mechanism" concrete.
+   **`predicate: true` classifies; it does not authorize.** A type says it is a predicate in its
+   pack (today types carry no kind, only links do), and the flag is **part of the effective
+   descriptor identity** (so changing it is a descriptor change, never a reinterpretation of
+   existing data) and is inherited by subtypes. With it: `acf:set`, `acf:push` and script edits
+   refuse to author one; render profiles and the Work Space view skip them; the claim-specific
+   rules (ownership, placement, code membership) do not run on them, while generic schema and link
+   validation still does. A block carrying the flag is **not** an observation: facts become
+   query-visible only through the publisher's admission, with validated provenance and support.
 
-4. **Publication and pinning reuse P1's owner.** The publisher captures an input token, analyses,
-   writes a private segment, closes and validates it, then, under the publication lock, compares
-   the token and base generation with the current inputs: **an older analysis that finishes later
-   is refused** (as H3's generation check does for histories). It then writes one manifest
-   atomically; an interrupted publication leaves the previous complete generation. A reader pins a
-   generation (a shared pin taken under a brief catalogue lock) for the life of its query or
-   cursor; retirement never steals a pin. Limits on layers, segments, pinned generations and
-   retained bytes are admitted before anything is opened, and the publisher compacts or refuses
-   rather than a query silently omitting layers.
+3. **One input catalogue, with projections.** Freshness has one mechanism but several dependency
+   digests (Astra). The catalogue records every input unit: **source bytes** (content digests of
+   the bytes actually analysed, not length and time), build configuration (cargo features, cfg
+   flags, target), pack identity and tier, the **identity and version of every external tool the
+   pack ran** (its grammar, rust-analyzer, Charon), and each claims file's fingerprint. Each
+   consumer depends on a projection of it:
+   - **analysis** (the facts) on source, configuration, pack and tool inputs, never on claims, so a
+     claim-only edit does not re-run source analysis;
+   - **resolution** (which fact each claim resolved to) on the analysis inputs plus the claims;
+   - **a note's `basis`** (N1) on what the note describes (its owner block's content, and a
+     System's code digest), **excluding the note's own bookkeeping**, so writing a note does not
+     make it stale;
+   - **H3's binding history** on the resolution's projection.
+   Length and time may only schedule work; they never establish that an input is unchanged.
+   **Claim-to-fact resolution is part of each generation:** the publisher derives the record
+   mapping every claim (an ACF key and member) to the fact it resolved to or to an explicit
+   unresolved state. That is where H3's bindings live from now on; the binding history is the
+   memory across generations (what a lost claim resolved to before, for its rename candidates).
 
-5. **A pinned generation versus lazy mounts.** Composed ACFs (`core.acf`) are loaded lazily on
-   entry today, which conflicts with "a query sees one generation". Decided: a generation records
-   the fingerprint of every claims file a query may reach (the home ACF and every file it composes
-   or mounts, discovered when the generation is published); a query reads each composed file **at
-   the recorded fingerprint** (from the mount cache when it matches). A file whose bytes no longer
-   match is **excluded** from the query and the query's coverage is marked incomplete there, naming
-   the file: it never reads the new bytes into an answer built on the old generation, since mixed
-   versions give inconsistent results.
+4. **One publication authority, with a recovery protocol.** One Work Space catalogue and one
+   publisher own publication and retention for every root; a root's input is identified in the
+   catalogue (a read-only reference root is an input, never written; a root shared by two Work
+   Spaces is published by each of them, as each one's input). Segments may live elsewhere, but a
+   query **never selects each root's "latest" on its own**: it pins one catalogue generation.
+   P1's ownership (one writer per file, never stealing) is reused; its mechanism is not enough
+   (Astra: P1's save lock is a per-file marker that survives a crash, with no reader pins and no
+   recovery). The protocol:
+   - **Publication point:** the catalogue manifest's atomic replacement. Order: write each segment
+     to a private temporary file, flush and close it, validate it, rename it into place, flush the
+     directory where the platform allows; then write the new manifest the same way. A manifest
+     names only segments already durable.
+   - **Stale analyses are refused:** under the publication lock the publisher compares the
+     candidate's input token and base generation with the catalogue's current inputs; an older
+     analysis that finishes later is refused (as H3's generation check does for histories). A
+     demand-driven tier finishing against obsolete inputs is refused the same way.
+   - **The input token describes the bytes actually analysed:** the publisher hashes what it hands
+     the pack, or the pack reports digests of what it read; a tool that rereads a mutable file
+     after hashing is detected by comparing those digests.
+   - **Restart and cleanup:** on start the publisher reads the newest valid manifest, removes
+     temporary and unreferenced segment files no retained manifest names, and reports what it
+     removed. A crash at any point leaves the previous complete generation readable.
+   - **Lock ordering:** the catalogue lock, then a generation's pin, never the reverse. A reader
+     takes a shared pin on a generation under a brief catalogue lock and keeps it for its query or
+     cursor. Retirement takes the catalogue lock, **tries** each candidate generation's exclusive
+     pin without waiting, skips a pinned generation, and retains any segment another retained
+     generation shares. A pin is never stolen; a crashed reader's pin is released by the operating
+     system's file lock.
+   - Limits on layers, segments, pinned generations, retained bytes and manifest size are admitted
+     before anything is opened; the publisher compacts or refuses rather than a query omitting
+     layers.
+
+5. **Pinned claims.** Composed ACFs (`core.acf`) are loaded lazily today, which conflicts with
+   "a query sees one generation". Decided: a generation **retains the exact bytes of every claims
+   file it binds** (the home ACF and every file it composes or mounts) for as long as it is
+   pinned, as part of the generation, so every query and every continuation against generation G
+   sees the same claims and the same stored resolutions. A newer edit of a claims file is the next
+   generation's business. Test: page one of a query succeeds, a mounted ACF changes, page two
+   resumes against the same claims and returns consistent results.
 
 6. **Incremental and demand-driven.** The syntax tier is cut eagerly; semantic and deep tiers
    (rust-analyzer, Charon, control and data flow) are computed **on request** for the units asked
    about, and published as layers (Fable, from the origin conversation). Invalidation follows the
    pack's declared dependency closure (a manifest, feature or macro change re-cuts the units it
-   affects, or the coverage says incomplete); support sets follow Glean's ownership model when
-   a fact has several contributors, with conservative whole-unit replacement as the first,
-   honest implementation.
+   affects, or the coverage says incomplete); support sets follow decision 2, with conservative
+   whole-unit replacement as the first, honest implementation.
 
-7. **Queries are bounded inside operators.** One budget record caps rows and bytes emitted,
-   records scanned, edges visited, depth, intermediate rows, rounds, time and pins, checked inside
-   each operator, not only on output (Astra: pagination, top-N, round limits and cancellation
-   tokens each cover a part). Positive results may be truncated with a frontier; negative and
-   universal results ("no undeclared crossing") require complete coverage or say unknown. Every
-   answer names its generation, coverage, consumed budget and unknowns.
+7. **Bounded inside operators.** One budget record caps rows and bytes emitted, records scanned,
+   edges visited, depth, intermediate rows and bytes, decoded bytes, rounds, time and pins,
+   checked inside each operator, not only on output (Astra: pagination, top-N, round limits and
+   cancellation tokens each cover a part); analysis work is bounded too. Positive results may be
+   truncated with a frontier; negative and universal results ("no undeclared crossing") require
+   complete coverage or say unknown. Every answer names its generation, coverage, consumed budget
+   and unknowns.
 
 8. **An engine only when a measured target is missed.** The first store is sealed segment files of
-   today's facts in our encoding, with in-memory indexes per generation. Reading a segment whole is
-   the **first implementation, not the format's limit**: the encoding's block directory (each
-   block's type entry, record offset and length) and sorted key table, read over `Read + Seek`,
-   already let a reader load one type's blocks, or one key, without the rest of the file (ADR 0019,
-   `acf-encoding.md`). A CLI call per agent query at 100x will need that; a per-type index is an
-   optional extension section (kind 0x8000 and above) if scanning the directory is measured too
-   slow.
-   A storage engine is chosen only when a sealed-file scan misses a measured target; the first
+   today's facts in our encoding, read whole, with in-memory indexes per generation. Selective
+   reads are **planned reader work**, not a property the code has today (Astra: the decoder takes
+   the whole byte slice, and checksums cover whole sections). The format's block directory (each
+   block's type entry, record offset and length) and sorted key table are what selective reads
+   build on, over `Read + Seek`; before relying on them, decide how a selective read validates
+   integrity without scanning the whole Blocks section on every CLI invocation (per-record or
+   per-type checksums in an optional extension section, kind 0x8000 and above, or validation once
+   at publication with the manifest pinning a segment digest). The benchmark includes the shared
+   string table's cost, decoded-memory limits and the existing 256 MiB file bound.
+   A storage engine is chosen only when a sealed-file read misses a measured target; the first
    candidate then is **redb** (MIT/Apache, safe API, sealed multi-reader mode; Astra's ranking),
    as a secondary index, not the foundation. LMDB stays out (its open call is `unsafe` at our call
    site, rule 8). Fjall and RocksDB are excluded as shared live stores by their process models.
@@ -130,26 +174,32 @@ caches that trust metadata over bytes.
 
 ## Order of work
 
-1. **The publisher, with its correctness cases as acceptance tests** (one step: the cases are
-   written against the publisher as it is built, and they decide its design):
-   - a stale analysis: A starts at input 7, B at input 8 finishes first, then A tries to publish;
-   - a real child-process crash matrix on NTFS and a Linux filesystem, killing the publisher
-     around segment close and manifest swap;
-   - a file whose bytes change while its length and modified time do not (F1's cache, which
-     trusts metadata, fails this today);
-   built as the input token and generation manifest (decision 3) over sealed segment files of
-   today's facts, replacing F1's single-blob cache: the user-felt win (a fast reopen) and the
-   research's experiment zero are the same work. **The cases go into the gate**
-   (`scripts/check.ps1` and `check.sh`, so both platforms), with P1's publication races, so they
-   cannot regress silently.
-2. Coverage records and the pin protocol (decisions 4 and 7), then the bounded registered
-   functions over a pinned generation (A1's code-fact reads: entities, references, units,
-   including a file range as input).
-3. Facts as blocks (decision 2): the predicate flag, the Rust pack's predicates declared as block
-   types, facts written in the ACF encoding, claim-to-fact resolution per generation.
-4. Throughput benchmarks, and an engine only if a target is missed (decision 8). With fast reopen
-   in place, **the gate gets a release-build open-time budget** for the Work Space ACF (rule 1:
-   performance is a feature; this is the number the owner felt).
+1. **The first complete publication path, built together** (Astra: a cache that serves independent
+   readers needs all of it), with its correctness cases as acceptance tests written against it as
+   it is built:
+   - the input catalogue and its projections, the generation manifest, admission, coverage
+     records, pins and recovery (decisions 3 to 5 and 7), over sealed segment files of today's
+     facts, replacing F1's single-blob cache: the user-felt win (a fast reopen) and the research's
+     experiment zero are the same work;
+   - acceptance cases: a stale analysis (A starts at input 7, B at input 8 finishes first, A tries
+     to publish); a demand-driven tier finishing against obsolete inputs; a real child-process
+     crash matrix on NTFS and a Linux filesystem, killing the publisher around segment close and
+     manifest swap; a file whose bytes change while its length and modified time do not (F1's
+     cache fails this today); a reader acquiring a generation while retirement runs; a segment
+     shared by two generations retained while either is pinned; an interrupted compaction; a
+     mounted claims file changing between two pages of one query;
+   - **the cases go into the gate** (`scripts/check.ps1` and `check.sh`, so both platforms), with
+     P1's publication races, so they cannot regress silently.
+   A private prototype may come first; nothing serves readers before the whole path exists.
+2. The bounded registered functions over a pinned generation (A1's code-fact reads: entities,
+   references, units, including a file range as input).
+3. Facts as blocks (decision 2): logical fact keys and references, the predicate flag, the Rust
+   pack's predicates declared as block types, facts written in the ACF encoding, claim-to-fact
+   resolution per generation; compaction preserving keys and results.
+4. Selective reads and their integrity (decision 8), throughput benchmarks, and an engine only if
+   a target is missed. With fast reopen in place, **the gate gets a release-build open-time
+   budget** for the Work Space ACF (rule 1: performance is a feature; this is the number the
+   owner felt).
 
 ## Consequences
 
@@ -157,14 +207,15 @@ caches that trust metadata over bytes.
   revisioned source store it describes is a separate question and not decided here.
 - Packs declare fact predicates as block types: the registry, ledgers and the codec carry facts
   too, and a pack's predicate change follows the same allocation rules as its block types.
-- Three freshness mechanisms become one: H3's history header and N1's note `basis` take their
-  input set from the manifest's input token.
+- One freshness mechanism with projections: H3's history and N1's note `basis` take their inputs
+  from the catalogue, each through its own projection.
 - F1's facts cache is replaced by the generation manifest. Until then it is known to trust
   length and modified time (a change that keeps both is missed); recorded in the roadmap's known
   gaps.
-- **Facts are local and never versioned.** Generations live under each root's `.patchwork/`,
-  which git ignores; a clone, a fresh checkout or CI re-analyses. Only claims (ACFs), their change
-  logs and baselines travel in version control.
+- **Fact generations are local derived data and are not committed to version control.** A clone, a
+  fresh checkout or CI re-analyses. Generation identity and retained historical views still exist
+  locally (pins, continuations, the resolution history); only claims (ACFs), their change logs and
+  baselines travel in version control.
 
 ## Open questions
 
@@ -173,5 +224,7 @@ caches that trust metadata over bytes.
   home ACF and its mounts), and the bound on that walk.
 - Whether the desktop or a resident process is the usual publisher, and how a CLI invocation
   acquires publication when neither runs.
+- Where the catalogue lives for a Work Space whose roots span several repositories (the
+  definition's folder, or the home root).
 - The proposed latency targets (warm lookup p95 under 100 ms, bounded impact p95 under 500 ms,
   cancellation p99 under 100 ms) need the owner's agreement before qualification.
