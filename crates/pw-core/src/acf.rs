@@ -14,6 +14,10 @@ use crate::registry::{
     diag, Cardinality, DeletePolicy, Diagnostic, FieldDecl, FieldType, LinkDecl, Registry, Role,
 };
 
+/// The rule that keeps facts (blocks of predicate types, ADR 0021) out of claims files: every
+/// edit validates its candidate, so no edit authors one.
+pub const PREDICATE_AUTHORED: &str = "block.predicate-authored";
+
 pub const ACF_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -48,6 +52,14 @@ impl ConceptFile {
     /// document, ownerships once, and the cycle, owner-chain and placement checks visit each
     /// block a bounded number of times (placement searches only when an owner does not place
     /// its block directly, once per such owner).
+    /// A fact segment's checks (ADR 0021): the same schema and link rules, without the one
+    /// that keeps facts out of claims files.
+    pub fn validate_facts(&self, reg: &Registry) -> Vec<Diagnostic> {
+        let mut d = self.validate(reg);
+        d.retain(|x| x.rule != PREDICATE_AUTHORED);
+        d
+    }
+
     pub fn validate(&self, reg: &Registry) -> Vec<Diagnostic> {
         let mut d = Vec::new();
         if self.schema_version != ACF_SCHEMA_VERSION {
@@ -84,6 +96,16 @@ impl ConceptFile {
                     format!("type `{}` is not registered", b.ty),
                 ));
                 continue;
+            }
+            if reg.is_predicate(&b.ty) {
+                d.push(diag(
+                    PREDICATE_AUTHORED,
+                    &b.id,
+                    format!(
+                        "`{}` is a predicate: its blocks are facts the fact catalogue publishes, never claims in an ACF",
+                        b.ty
+                    ),
+                ));
             }
             check_fields(&types, b, &mut d);
             check_links(&types, b, &by_id, &mut d);

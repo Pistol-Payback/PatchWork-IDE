@@ -39,6 +39,13 @@
           "description": "Local id; the registered id is `<namespace>.<id>`.",
           "type": "string"
         },
+        "key": {
+          "description": "A predicate's key fields: with its type and its scope (root and tier) they are a fact's logical identity, which survives re-encoding and compaction. Inherited unless a subtype declares its own.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "links": {
           "items": {
             "$ref": "#/definitions/LinkDecl"
@@ -56,6 +63,10 @@
         },
         "openFields": {
           "description": "Accept fields that are not declared (not inherited by subtypes).",
+          "type": "boolean"
+        },
+        "predicate": {
+          "description": "A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact catalogue publishes, never claims anyone authors. A claims file holding one is invalid (`block.predicate-authored`), so no edit authors one and no view of a claims file shows one; fact segments are checked by the same schema and link rules. It classifies, never authorizes: a fact is visible only once the publisher admits it. Part of the effective descriptor; inherited by subtypes.",
           "type": "boolean"
         },
         "title": {

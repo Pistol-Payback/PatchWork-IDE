@@ -93,7 +93,7 @@ unless a feature flag requires them.
   the record.
 - **Roots:** `targets`.
 
-## Effective descriptor (`descriptorEncodingVersion` 1)
+## Effective descriptor (`descriptorEncodingVersion` 2)
 
 Layout (`s` = a string: inline in the canonical form, a `str` index in the stored form):
 `varuint ancestorCount, s…` (qualified names, nearest first, the type itself excluded), then
@@ -103,7 +103,9 @@ memberKind (0 field, 1 link)`, and for a field `u8 valueKind (0 string, 1 int, 2
 stringList, 5 json), u8 required`, for a link `s kind, u8 role (0 forward, 1 back), u8 delete (0
 owned, 1 back), u8 cardinality (0 one, 1 many), u8 ordering (0 sequence, 1 set), u8 owner, u8
 crossing (0 none, 1 sides, 2 via), u8 required, varuint targetCount, s…`; then `u8 openFields`,
-`varuint distinctGroupCount` and per group `varuint count, s…`. Titles, descriptions and other
+`varuint distinctGroupCount` and per group `varuint count, s…`; then `u8 predicate` and `varuint
+keyCount, s…` (a predicate's key fields, ADR 0021: a type that becomes or stops being a predicate
+has another descriptor, so existing data is never reinterpreted). Titles, descriptions and other
 presentation text are not part of it. Every type and member must have its permanent number
 (`encoding.type-unnumbered`).
 

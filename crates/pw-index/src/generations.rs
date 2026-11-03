@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::blocks::{Codec, Scope};
 use crate::{FactLimit, Facts, RootFiles};
+use std::sync::Arc;
 
 /// The manifest's format name and version.
 pub const FORMAT: &str = "patchwork.facts.generation";
@@ -66,7 +68,7 @@ impl Default for Limits {
             max_file_bytes: 256 << 20,
             max_generation_bytes: 2 << 30,
             max_input_bytes: 64 << 20,
-            lock_wait: Duration::from_secs(10),
+            lock_wait: Duration::from_secs(30),
         }
     }
 }
@@ -350,7 +352,7 @@ pub struct SegmentRef {
     /// The unit a demand-driven layer covers; none for a root's syntax cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    /// File name under `segments/` (its digest).
+    /// File name under `segments/` (its digest): an ACF of fact blocks ([`crate::blocks`]).
     pub file: String,
     pub sha256: String,
     pub bytes: u64,
@@ -410,20 +412,6 @@ pub struct Manifest {
     pub claims: Vec<ClaimRef>,
     pub coverage: Coverage,
 }
-
-/// A segment's content: one root's facts (unqualified) for one tier.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Segment {
-    format: String,
-    prefix: String,
-    tier: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unit: Option<String>,
-    facts: Facts,
-}
-
-const SEGMENT_FORMAT: &str = "patchwork.facts.segment";
 
 /// New content for a candidate generation.
 #[derive(Debug, Clone)]
@@ -486,6 +474,7 @@ pub struct Cleanup {
 pub struct Store {
     dir: PathBuf,
     pub limits: Limits,
+    codec: Option<Arc<Codec>>,
 }
 
 /// A reader's hold on one generation: while it lives, retirement skips that generation.
@@ -494,6 +483,7 @@ pub struct Pinned {
     pub manifest: Manifest,
     dir: PathBuf,
     max_file_bytes: u64,
+    codec: Option<Arc<Codec>>,
     _pin: File,
 }
 
@@ -618,7 +608,16 @@ impl Store {
         Ok(Store {
             dir: dir.to_path_buf(),
             limits: Limits::default(),
+            codec: None,
         })
+    }
+
+    /// The store writing and reading segments with `codec` (the predicate types facts are
+    /// blocks of). Without one, generations can be pinned and their claims read, but no
+    /// segment is written or decoded.
+    pub fn with_codec(mut self, codec: Codec) -> Store {
+        self.codec = Some(Arc::new(codec));
+        self
     }
 
     /// The catalogue of the Work Space whose home root is `home`.
@@ -747,6 +746,7 @@ impl Store {
             manifest,
             dir: self.dir.clone(),
             max_file_bytes: self.limits.max_file_bytes,
+            codec: self.codec.clone(),
             _pin: f,
         })
     }
@@ -756,8 +756,18 @@ impl Store {
     /// from what is on disk now is refused.
     pub fn publish(&self, c: Candidate, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
         let _l = self.lock(false)?;
-        let mut cleanup = self.clean_locked();
         let (newest, _) = self.newest();
+        // The current generation already is this candidate: nothing to publish or verify.
+        if let Some(n) = &newest {
+            let same_parts = c.parts.iter().all(|p| matches!(p, Part::Keep(_)))
+                && c.parts.len() == n.segments.len();
+            if n.resolution == c.inputs.resolution() && same_parts {
+                return Ok(Outcome::Unchanged {
+                    generation: n.generation,
+                });
+            }
+        }
+        let mut cleanup = self.clean_locked();
         let now = recheck();
         if now.analysis() != c.inputs.analysis() {
             let changed = now.changed_files(&c.inputs);
@@ -773,15 +783,6 @@ impl Store {
             return Ok(Outcome::Refused {
                 reason: "a claims file changed during analysis: the resolution is stale".into(),
             });
-        }
-        if let Some(n) = &newest {
-            let same_parts = c.parts.iter().all(|p| matches!(p, Part::Keep(_)))
-                && c.parts.len() == n.segments.len();
-            if n.resolution == c.inputs.resolution() && same_parts {
-                return Ok(Outcome::Unchanged {
-                    generation: n.generation,
-                });
-            }
         }
         if c.parts.len() > self.limits.max_segments {
             return Ok(Outcome::Refused {
@@ -804,21 +805,25 @@ impl Store {
                     inputs,
                     facts,
                 } => {
-                    let bytes = serde_json::to_vec(&Segment {
-                        format: SEGMENT_FORMAT.into(),
-                        prefix: prefix.clone(),
-                        tier: tier.clone(),
-                        unit: unit.clone(),
-                        facts,
-                    })
-                    .map_err(|e| e.to_string())?;
+                    let codec = self
+                        .codec
+                        .as_ref()
+                        .ok_or("the fact store has no codec: segments cannot be written")?;
+                    let bytes = codec.encode(
+                        &facts,
+                        &Scope {
+                            prefix: prefix.clone(),
+                            tier: tier.clone(),
+                            unit: unit.clone(),
+                        },
+                    )?;
                     if bytes.len() as u64 > self.limits.max_file_bytes {
                         return Ok(Outcome::Refused {
                             reason: format!("a segment of {prefix:?} is over the file bound"),
                         });
                     }
                     let sha = digest(&bytes);
-                    let file = format!("{sha}.json");
+                    let file = format!("{sha}.acf");
                     write_sealed(&self.dir.join("segments"), &file, &bytes, "segment-written")?;
                     SegmentRef {
                         prefix,
@@ -988,34 +993,38 @@ impl Store {
     pub fn compact(&self, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
         let pinned = self.pin(None)?;
         let m = pinned.manifest.clone();
-        let mut prefixes: Vec<String> = Vec::new();
+        // One segment per root and tier: a tier's per-unit layers are merged, never a tier into
+        // another (a fact's logical key is scoped by its tier, and keeps it).
+        let mut groups: Vec<(String, String)> = Vec::new();
         for s in &m.segments {
-            if !prefixes.contains(&s.prefix) {
-                prefixes.push(s.prefix.clone());
+            let g = (s.prefix.clone(), s.tier.clone());
+            if !groups.contains(&g) {
+                groups.push(g);
             }
         }
-        if prefixes.len() == m.segments.len() {
+        if groups.len() == m.segments.len() && m.segments.iter().all(|s| s.unit.is_none()) {
             return Ok(Outcome::Unchanged {
                 generation: m.generation,
             });
         }
         let mut parts = Vec::new();
-        for p in &prefixes {
-            let mut facts = Facts::default();
+        for (p, t) in &groups {
+            let mut facts: Option<Facts> = None;
             let mut inputs = String::new();
-            for s in m.segments.iter().filter(|s| &s.prefix == p) {
+            for s in m.segments.iter().filter(|s| &s.prefix == p && &s.tier == t) {
                 let seg = pinned.segment(s)?;
-                if s.tier == SYNTAX {
-                    inputs = s.inputs.clone();
-                }
-                facts = facts.layer(seg.facts);
+                inputs = s.inputs.clone();
+                facts = Some(match facts {
+                    Some(f) => f.layer(seg),
+                    None => seg,
+                });
             }
             parts.push(Part::New {
                 prefix: p.clone(),
-                tier: SYNTAX.into(),
+                tier: t.clone(),
                 unit: None,
                 inputs,
-                facts,
+                facts: facts.unwrap_or_default(),
             });
         }
         let claims = m
@@ -1024,8 +1033,7 @@ impl Store {
             .map(|c| pinned.claim_bytes(&c.path))
             .collect::<Result<Vec<_>, _>>()?;
         drop(pinned);
-        // The tiers are merged into the syntax segments; the coverage keeps saying which units
-        // the deep tiers covered.
+        // The coverage keeps saying which units each deep tier covered.
         let coverage = m.coverage.clone();
         let c = Candidate {
             base: Some(m.generation),
@@ -1130,14 +1138,19 @@ impl Pinned {
         Ok(bytes)
     }
 
-    fn segment(&self, s: &SegmentRef) -> Result<Segment, String> {
+    fn segment(&self, s: &SegmentRef) -> Result<Facts, String> {
         let bytes = self.sealed("segments", &s.file, &s.sha256)?;
-        let seg: Segment =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", s.file))?;
-        if seg.format != SEGMENT_FORMAT || seg.prefix != s.prefix || seg.tier != s.tier {
+        let codec = self
+            .codec
+            .as_ref()
+            .ok_or("the fact store has no codec: segments cannot be read")?;
+        let (facts, scope) = codec
+            .decode(&bytes)
+            .map_err(|e| format!("{}: {e}", s.file))?;
+        if scope.prefix != s.prefix || scope.tier != s.tier || scope.unit != s.unit {
             return Err(format!("{}: not the segment the manifest names", s.file));
         }
-        Ok(seg)
+        Ok(facts)
     }
 
     /// One root's facts in this generation (unqualified): its syntax segment with every tier
@@ -1147,8 +1160,8 @@ impl Pinned {
         for s in self.manifest.segments.iter().filter(|s| s.prefix == prefix) {
             let seg = self.segment(s)?;
             out = Some(match out {
-                Some(f) => f.layer(seg.facts),
-                None => seg.facts,
+                Some(f) => f.layer(seg),
+                None => seg,
             });
         }
         Ok(out)
@@ -1355,7 +1368,20 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
     }
     let facts = Facts::combine(joined);
     let base = current.as_ref().map(Pinned::generation);
-    drop(current);
+    // Every root reused and the same claims: the current generation answers, no lock taken.
+    if let Some(c) = current.filter(|c| {
+        c.manifest.resolution == inputs.resolution()
+            && out_parts.len() == c.manifest.segments.len()
+            && out_parts.iter().all(|p| matches!(p, Part::Keep(_)))
+    }) {
+        return Ok(Opened {
+            facts,
+            pinned: Some(c),
+            reused,
+            recut,
+            notes,
+        });
+    }
     let candidate = Candidate {
         base,
         inputs,
@@ -1438,10 +1464,11 @@ mod tests {
                 path: format!("k::{entity}"),
                 name: entity.into(),
                 kind: "fn".into(),
+                // Its own place in the file: another item is another logical fact.
                 span: crate::Span {
                     start_line: 1,
                     end_line: 1,
-                    start_byte: 0,
+                    start_byte: entity.bytes().map(usize::from).sum(),
                     end_byte: 1,
                 },
                 fingerprint: entity.into(),
@@ -1491,7 +1518,9 @@ mod tests {
     #[test]
     fn a_stale_analysis_is_refused() {
         // A starts at input 7, B at input 8 and finishes first; then A tries to publish.
-        let s = Store::open(&scratch("stale")).unwrap();
+        let s = Store::open(&scratch("stale"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("7", "c"));
         let a = candidate(&disk.borrow(), "seven", "c", None);
         *disk.borrow_mut() = inputs("8", "c");
@@ -1516,7 +1545,9 @@ mod tests {
 
     #[test]
     fn a_tier_finishing_against_obsolete_inputs_is_refused() {
-        let s = Store::open(&scratch("tier")).unwrap();
+        let s = Store::open(&scratch("tier"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("1", "c"));
         let recheck = || disk.borrow().clone();
         let g1 = published(
@@ -1555,7 +1586,9 @@ mod tests {
 
     #[test]
     fn a_reader_pinning_a_generation_keeps_it_through_retirement() {
-        let mut s = Store::open(&scratch("pins")).unwrap();
+        let mut s = Store::open(&scratch("pins"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         s.limits.keep = 1;
         let disk = RefCell::new(inputs("1", "c"));
         let g1 = published(
@@ -1615,7 +1648,9 @@ mod tests {
 
     #[test]
     fn a_segment_shared_by_two_generations_is_retained_while_either_names_it() {
-        let mut s = Store::open(&scratch("shared")).unwrap();
+        let mut s = Store::open(&scratch("shared"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         s.limits.keep = 1;
         let disk = RefCell::new(inputs("1", "c"));
         let g1 = published(
@@ -1654,7 +1689,9 @@ mod tests {
 
     #[test]
     fn compaction_keeps_every_answer() {
-        let s = Store::open(&scratch("compact")).unwrap();
+        let s = Store::open(&scratch("compact"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("1", "c"));
         let recheck = || disk.borrow().clone();
         let g1 = published(
@@ -1665,21 +1702,51 @@ mod tests {
             s.publish_layer(g1, "", "semantic", "k", facts("deep"), &recheck)
                 .unwrap(),
         );
-        let before = s.pin(Some(g2)).unwrap().facts().unwrap();
-        let g3 = published(s.compact(&recheck).unwrap());
-        let p = s.pin(Some(g3)).unwrap();
-        assert_eq!(p.manifest.segments.len(), 2, "one segment per root");
-        assert_eq!(p.manifest.coverage.tiers["semantic"], ["k"]);
+        let g3 = published(
+            s.publish_layer(g2, "", "semantic", "j", facts("deeper"), &recheck)
+                .unwrap(),
+        );
+        let was = s.pin(Some(g3)).unwrap();
+        assert_eq!(was.manifest.segments.len(), 4);
+        let before = was.facts().unwrap();
+        let g4 = published(s.compact(&recheck).unwrap());
+        let p = s.pin(Some(g4)).unwrap();
+        assert_eq!(
+            p.manifest.segments.len(),
+            3,
+            "one segment per root and tier"
+        );
+        assert_eq!(p.manifest.coverage.tiers["semantic"], ["j", "k"]);
         let after = p.facts().unwrap();
         assert_eq!(paths(&after), paths(&before));
         assert_eq!(after.files, before.files);
+        // Every logical key survives: the same fact blocks, keyed the same.
+        let keys = |p: &Pinned| -> BTreeSet<String> {
+            p.manifest
+                .segments
+                .iter()
+                .flat_map(|r| {
+                    let b = std::fs::read(s.dir().join("segments").join(&r.file)).unwrap();
+                    pw_core::encoding::decode(&b, None)
+                        .unwrap()
+                        .acf
+                        .blocks
+                        .into_iter()
+                        .filter(|b| b.ty != "test.segment")
+                        .map(|b| b.id)
+                })
+                .collect()
+        };
+        assert_eq!(keys(&p), keys(&was));
     }
 
     #[test]
     fn a_generation_retains_the_claims_it_bound() {
         // Page one of a query against generation G, then the mounted ACF changes and a new
         // generation is published; page two, against G, sees G's claims.
-        let s = Store::open(&scratch("claims")).unwrap();
+        let s = Store::open(&scratch("claims"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("1", "first claims"));
         let recheck = || disk.borrow().clone();
         let g = published(
@@ -1732,7 +1799,9 @@ mod tests {
 
     #[test]
     fn a_corrupted_segment_is_an_error_never_other_facts() {
-        let s = Store::open(&scratch("corrupt")).unwrap();
+        let s = Store::open(&scratch("corrupt"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("1", "c"));
         published(
             s.publish(candidate(&disk.borrow(), "one", "c", None), &|| {
@@ -1757,7 +1826,9 @@ mod tests {
         let Some(dir) = std::env::var_os("PW_FACTS_CHILD_DIR") else {
             return;
         };
-        let s = Store::open(Path::new(&dir)).unwrap();
+        let s = Store::open(Path::new(&dir))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let what = std::env::var("PW_FACTS_CRASH").unwrap_or_default();
         if what == "compaction-started" {
             let _ = s.compact(&|| inputs("1", "c"));
@@ -1792,7 +1863,9 @@ mod tests {
             "compaction-started",
         ] {
             let dir = scratch(&format!("crash-{point}"));
-            let s = Store::open(&dir).unwrap();
+            let s = Store::open(&dir)
+                .unwrap()
+                .with_codec(crate::blocks::test_codec());
             let one = inputs("1", "c");
             let g1 = published(
                 s.publish(candidate(&one, "one", "c", None), &|| one.clone())
@@ -1849,7 +1922,9 @@ mod tests {
     #[test]
     fn reopening_reuses_and_a_same_length_same_time_edit_is_seen() {
         let (dir, parts) = crate::tests::two_roots("generations");
-        let s = Store::open(&dir.join("facts")).unwrap();
+        let s = Store::open(&dir.join("facts"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
         let first = open(&s, &parts, &[]).unwrap();
         assert_eq!(first.recut.len(), 2);
         let g = first.pinned.as_ref().unwrap().generation();

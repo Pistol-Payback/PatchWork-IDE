@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use pw_index::blocks::Codec;
 use pw_index::generations::{self, ClaimFile, Pinned, Store};
 use pw_index::query::{self, Budget, Cursor, Filter, Kind};
 use serde_json::{json, Value};
@@ -66,7 +67,9 @@ fn roots(ctx: &Context, acf: &Path) -> Result<(Store, Vec<pw_index::RootFiles>),
             files: p.rels,
         })
         .collect();
-    Ok((Store::for_home(&home)?, parts))
+    // Facts are blocks of the predicate types the pack names (ADR 0021).
+    let codec = Codec::for_rust_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())?;
+    Ok((Store::for_home(&home)?.with_codec(codec), parts))
 }
 
 /// The generation a read answers from, with its facts: the cursor's (pinned, never re-cut),

@@ -3291,6 +3291,7 @@ dependencies = [
 name = "pw-index"
 version = "0.1.0"
 dependencies = [
+ "pw-core",
  "pw-pack-rust",
  "schemars 0.8.22",
  "serde",

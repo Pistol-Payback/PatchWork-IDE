@@ -1,6 +1,6 @@
 # ADR 0021 — The fact store: facts as blocks in sealed generations, queried without SQL
 
-- **Status:** accepted (owner, 2026-11-02). Built: steps 1 and 2 of the order of work (see
+- **Status:** accepted (owner, 2026-11-02). Built: steps 1 to 3 of the order of work (see
   *Implementation*).
 - **Date:** 2026-11-02
 - **Amends:** the Workspace Store contract (`docs/contracts/workspace-store.md`), which plans one
@@ -229,9 +229,19 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
 - **Step 2** (`pw_index::query`, `pw_host::facts`): `patchwork:facts`, `patchwork:entities`,
   `patchwork:references`, `patchwork:units`, over a pinned generation, with cursors bound to the
   generation and the filter, and budgets checked inside the scan.
+- **Step 3** (`pw_index::blocks`, block-model contract): `predicate` and `key` on block types
+  (part of the effective descriptor, `descriptorEncodingVersion` 2; inherited);
+  `block.predicate-authored` keeps facts out of claims files, so every edit path refuses to author
+  one; segments are ACFs of the code plugin's five predicate types in the binary encoding, named by
+  the pack's `predicates` declaration (never by core code); logical keys from root, tier, type and
+  key fields; `supports` for repeated contributions; compaction keeps every key (tested).
 - **Decided in building:** the catalogue lives under the home root (`.patchwork/facts`); segments
-  are one per root and tier (per unit for a layer); a deep tier merges into the syntax segment on
-  compaction (the coverage keeps naming the units it covered).
+  are one per root and tier (per unit for a layer, merged by compaction into one per tier); a
+  fact's logical key leaves the layer's unit out, so merging layers keeps it. References between
+  facts name the target's qualified path (a reference's `resolved`), resolved across segments by
+  the reader; links between fact blocks across segments are not used yet. Claim-to-fact
+  resolution per generation stays with H3's binding history for now (its projection is the
+  catalogue's `resolution`); moving the bindings into the generation is listed in the roadmap.
 
 ## Open questions
 

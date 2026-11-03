@@ -22,6 +22,14 @@ pub fn capabilities() -> Value {
         // facts depend on both, so either changing re-cuts.
         "source": env!("PW_PACK_SOURCE"),
         "tools": ["tree-sitter 0.25", "tree-sitter-rust 0.24", "cargo metadata (the cargo on PATH)"],
+        // The predicate types its facts are written as (ADR 0021): the code plugin's.
+        "predicates": {
+            "entity": "code.entity",
+            "reference": "code.reference",
+            "unit": "code.unit",
+            "limit": "code.limit",
+            "segment": "code.segment"
+        },
         "languages": ["rust"],
         "capabilities": {
             "cut": {

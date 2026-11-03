@@ -231,6 +231,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
+- ADR 0021 step 3 leaves claim-to-fact resolution where H3 put it: the binding history beside each
+  ACF (its projection is the catalogue's `resolution`), not yet a record inside each generation.
+  Render plugins do not filter predicate blocks themselves: claims files cannot hold them
+  (`block.predicate-authored`) and segments live under `.patchwork/`, which the Explorer skips.
 - One Work Space ACF (W1, ADR 0018 amendment 2) has no Lean model of its own: root-qualified
   paths and joined facts are checked by Rust tests and `patchwork check`. Isolated builds (E1)
   and `impact --diff` cover only the home root; incremental re-cuts re-cut each changed root on

@@ -10,6 +10,8 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+# Facts are blocks of predicate types in the ACF binary encoding (ADR 0021).
+pw-core.workspace = true
 # Content digests of fact inputs and sealed segments (ADR 0021).
 sha2 = "0.10"
 # The built-in Rust pack, called in process through the pack protocol.

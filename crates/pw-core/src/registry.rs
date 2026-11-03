@@ -64,6 +64,19 @@ pub struct BlockTypeDecl {
     /// children shown in their place. Full mode shows them. Inherited by subtypes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub conceal_in_simple: bool,
+    /// A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact
+    /// catalogue publishes, never claims anyone authors. A claims file holding one is invalid
+    /// (`block.predicate-authored`), so no edit authors one and no view of a claims file shows
+    /// one; fact segments are checked by the same schema and link rules. It classifies, never
+    /// authorizes: a fact is visible only once the publisher admits it. Part of the effective
+    /// descriptor; inherited by subtypes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub predicate: bool,
+    /// A predicate's key fields: with its type and its scope (root and tier) they are a fact's
+    /// logical identity, which survives re-encoding and compaction. Inherited unless a subtype
+    /// declares its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -334,6 +347,22 @@ impl Registry {
             .any(|t| self.get(t).is_some_and(|rt| rt.decl.conceal_in_simple))
     }
 
+    /// Whether `id` is a predicate (declared on it or an ancestor): its blocks are facts.
+    pub fn is_predicate(&self, id: &str) -> bool {
+        self.ancestry(id)
+            .iter()
+            .any(|t| self.get(t).is_some_and(|rt| rt.decl.predicate))
+    }
+
+    /// A predicate's key fields: the nearest declaration on `id` or an ancestor.
+    pub fn predicate_key(&self, id: &str) -> &[String] {
+        self.ancestry(id)
+            .into_iter()
+            .filter_map(|t| self.get(t))
+            .find(|rt| !rt.decl.key.is_empty())
+            .map_or(&[], |rt| rt.decl.key.as_slice())
+    }
+
     /// Links declared on `id` and its ancestors, nearest-ancestor-last.
     pub fn links(&self, id: &str) -> Vec<&LinkDecl> {
         let mut chain = self.ancestry(id);
@@ -552,6 +581,25 @@ impl Registry {
                 format!("`{id}` does not inherit from {ABSTRACT} (cycle)"),
             ));
             return d;
+        }
+        if let Some(rt) = self.get(id) {
+            if !rt.decl.key.is_empty() && !self.is_predicate(id) {
+                d.push(diag(
+                    "type.key-predicate",
+                    plugin,
+                    format!("`{id}` declares key fields but is not a predicate"),
+                ));
+            }
+            let fields: Vec<&str> = self.fields(id).iter().map(|f| f.name.as_str()).collect();
+            for k in &rt.decl.key {
+                if !fields.contains(&k.as_str()) {
+                    d.push(diag(
+                        "type.key-field",
+                        plugin,
+                        format!("`{id}`'s key field `{k}` is not one of its fields"),
+                    ));
+                }
+            }
         }
         let mut labels = HashSet::new();
         for l in self.links(id) {

@@ -199,7 +199,10 @@ pub fn map_code(
                 })
                 .into_iter()
                 .collect();
-            match pw_index::generations::Store::for_home(&root)
+            // Facts are written as the code plugin's predicate blocks: without its types the
+            // catalogue cannot publish, and the fresh facts are not had either (said on stderr).
+            match pw_index::blocks::Codec::for_rust_pack(reg, Default::default())
+                .and_then(|c| Ok(pw_index::generations::Store::for_home(&root)?.with_codec(c)))
                 .and_then(|s| pw_index::generations::open(&s, &roots, &claims))
             {
                 Ok(o) => {
@@ -5657,7 +5660,7 @@ mod tests {
             "Snapshot Stitch stays live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("17 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("18 inbound"),
             "{}",
             p["info"]
         );

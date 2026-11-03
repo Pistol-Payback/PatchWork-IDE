@@ -230,7 +230,7 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   with the pack, tools and configuration), the facts on `analysis` (never on claims), claim
   resolution on `resolution` (the analysis plus the claims). A claim-only edit publishes a
   generation naming the same segments.
-- **Layout:** `gen-<n>.json` manifests (numbered, immutable); `segments/<sha256>.json` (one root's
+- **Layout:** `gen-<n>.json` manifests (numbered, immutable); `segments/<sha256>.acf` (one root's
   facts for one tier, sealed and content-addressed, so an unchanged root's segment is shared by
   generations); `claims/<sha256>.bin` (the exact bytes of every claims file a generation binds);
   `pins/<n>.pin`; `catalogue.lock`.
@@ -239,15 +239,25 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   platform allows). The newest manifest that parses and whose files exist with their recorded
   lengths is current; a reader checks each file's digest as it reads it.
 - **Locks:** the catalogue lock is an operating-system file lock, so a dead holder releases it:
-  exclusive to publish, compact or retire, shared to pin; acquisition waits at most 10 s, then
+  exclusive to publish, compact or retire, shared to pin; acquisition waits at most 30 s, then
   reports the lock held. Order: the catalogue lock, then a generation's pin, never the reverse.
 - **Opening** (`generations::open`): the inputs are read; a root whose `root_analysis` matches the
   current generation's segment is reused without running the pack; another is re-cut (only its
   changed files when the generation holds its facts and the pack, tools and configuration are the
   same) and the result is published. The desktop and the `patchwork:*` fact reads open this way;
   `patchwork check` cuts fresh.
+- **Facts are blocks** (`pw_index::blocks`): a segment is an ACF in the binary encoding whose
+  blocks are of the predicate types the pack declares (`initialize`'s `predicates`; the Rust pack
+  names the code plugin's `code.segment`, `code.unit`, `code.entity`, `code.reference`,
+  `code.limit`), checked by the block model's rules for facts before it is sealed. A fact's block
+  key is its **logical key** (a digest of its root, tier, type and key fields), so it is the same
+  in every generation and through compaction; two contributions of one logical fact are one block
+  whose `supports` counts them. A segment whose types' installed descriptors differ from the
+  recorded ones is an error (re-cut), never partly read. Without the predicate types installed
+  nothing is published (the fresh facts still answer, said so).
 - **Tiers and compaction:** `publish_layer` adds a demand-driven tier's facts for one unit over the
-  current generation; `compact` merges each root's layers into one segment, every answer unchanged.
+  current generation; `compact` merges each root's layers of one tier into one segment, every key
+  and every answer unchanged (a tier never merges into another: a key is scoped by its tier).
 - **Bounds:** generations kept (the 3 newest besides pinned ones), segments per generation (4096),
   bytes per file (256 MiB) and per generation (2 GiB), bytes of one input file read for its digest
   (64 MiB; a larger one is recorded unreadable and the coverage incomplete).

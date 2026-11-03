@@ -76,6 +76,14 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
   plugin's `from` and `to`). Inherited.
 - `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
   `concealSupporting`): no row, their forward-link children in their place. Inherited.
+- `predicate: true` (ADR 0021): the type's blocks are **facts**, derived by an analysis and
+  published by the fact catalogue, never claims. A claims file holding one is invalid
+  (`block.predicate-authored`), so no edit (`acf:set`, `acf:push`, a script, the desktop) authors
+  one; fact segments are checked by every other document rule (`validate_facts`). The flag
+  classifies, never authorizes: a fact is visible only once the publisher admits it. `key`: the
+  predicate's key fields, which with the type, root and tier are a fact's logical identity (its
+  block key in a segment). Both are part of the effective descriptor and inherited (`key` unless a
+  subtype declares its own).
 - `incoming` on a link: its name seen from its targets (`subsystems` → `Placed under`, `owner`
   → `Owns`, `includes` →
   `In groups`, `systems` → `Stitches`). Block Details tags each row of its **Referenced By**
@@ -109,6 +117,7 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 | `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
+| `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.
@@ -173,6 +182,7 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `block.tree-acyclic` | Forward links never form a cycle. |
 | `block.owner-acyclic` | No block owns itself through its chain of owners. |
 | `block.owner-placed` | A block is placed somewhere under its owner (a forward-link path leads from the owner to it), so a reader finds it in its owner's scope. |
+| `block.predicate-authored` | No block of a predicate type is in a claims file: facts live in the fact catalogue's segments (ADR 0021). |
 
 Shared non-owned forward targets are allowed: the tree shows one row per *occurrence*, as in
 Nif Kit's grouped tree.

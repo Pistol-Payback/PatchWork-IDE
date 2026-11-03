@@ -26,7 +26,7 @@ use crate::registry::{
 
 pub const MAGIC: [u8; 4] = *b"ACF\0";
 pub const FORMAT_VERSION: u16 = 1;
-pub const DESCRIPTOR_ENCODING_VERSION: u16 = 1;
+pub const DESCRIPTOR_ENCODING_VERSION: u16 = 2;
 const HEADER_BYTES: usize = 24;
 const DIRECTORY_ENTRY_BYTES: usize = 28;
 
@@ -348,6 +348,11 @@ pub struct Descriptor {
     pub members: Vec<Member>,
     pub open_fields: bool,
     pub distinct: Vec<Vec<String>>,
+    /// A predicate's blocks are facts (ADR 0021): changing the flag is a descriptor change,
+    /// never a reinterpretation of existing data.
+    pub predicate: bool,
+    /// A predicate's key fields.
+    pub key: Vec<String>,
 }
 
 impl Descriptor {
@@ -355,7 +360,7 @@ impl Descriptor {
         matches!(self.members[i].shape, MemberShape::Link { .. })
     }
 
-    /// Canonical bytes (`descriptorEncodingVersion` 1): strings inline, independent of any
+    /// Canonical bytes (`descriptorEncodingVersion` 2): strings inline, independent of any
     /// file. What the type entry's hash covers.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::default();
@@ -431,6 +436,11 @@ impl Descriptor {
                 put(w, l);
             }
         }
+        w.u8(self.predicate as u8);
+        w.varuint(self.key.len() as u64);
+        for k in &self.key {
+            put(w, k);
+        }
     }
 
     fn read_with(r: &mut Reader, get: &mut dyn FnMut(&mut Reader) -> R<String>) -> R<Descriptor> {
@@ -484,11 +494,16 @@ impl Descriptor {
             let g = r.count(limits::MEMBERS, "distinct links")?;
             distinct.push((0..g).map(|_| get(r)).collect::<R<Vec<_>>>()?);
         }
+        let predicate = r.u8()? != 0;
+        let n = r.count(limits::MEMBERS, "key fields")?;
+        let key = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         Ok(Descriptor {
             ancestors,
             members,
             open_fields,
             distinct,
+            predicate,
+            key,
         })
     }
 }
@@ -582,6 +597,8 @@ pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
         members,
         open_fields: rt.decl.open_fields,
         distinct: reg.distinct_links(ty).into_iter().cloned().collect(),
+        predicate: reg.is_predicate(ty),
+        key: reg.predicate_key(ty).to_vec(),
     })
 }
 
