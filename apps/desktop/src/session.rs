@@ -3253,6 +3253,8 @@ impl Session {
             Run::Cli(args) => {
                 let mut c = Command::new(&exe);
                 c.args(args);
+                // The job acts for the person at the desktop (ADR 0022).
+                c.env("PW_CALLER", pw_host::influence::caller());
                 c
             }
             Run::Shell(line) if cfg!(windows) => {
@@ -4019,6 +4021,66 @@ impl Session {
         }
     }
 
+    /// A code tab's Save as an influence proposal: the changed region against the file on disk,
+    /// a new revision of the person's own pending proposal there, else a new one.
+    fn propose_code_save(&mut self, path: &Path, source: &str) -> Result<String, String> {
+        use pw_store::influence as inf;
+        let old = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if old == source {
+            return Ok("Nothing changed".into());
+        }
+        let (a, b) = inf::changed_region(old.as_bytes(), source.as_bytes());
+        let (mut a, mut b) = (a, b);
+        while !old.is_char_boundary(a) {
+            a -= 1;
+        }
+        while !old.is_char_boundary(b) {
+            b += 1;
+        }
+        let tail = old.len() - b;
+        let replacement = &source[a..source.len() - tail];
+        let fid = self.ws.acf_identity(path);
+        let anchor = inf::Anchor::code(&fid, &old, a, b)?;
+        let change = json!({ "text": replacement });
+        let me = pw_host::influence::caller();
+        let sessions = pw_host::acf::sessions();
+        let mine = inf::proposals(sessions, &self.ws)?.into_iter().find(|p| {
+            p.author == me
+                && p.state().lifecycle == "pending"
+                && p.current().anchor.file == fid
+                && matches!(inf::assess(&p.current().anchor, &old).located(), Some((s, e)) if s <= b && a <= e)
+        });
+        let rel = self.ws.acf_identity(path);
+        Ok(match mine {
+            Some(p) => {
+                inf::revise(
+                    sessions,
+                    &self.ws,
+                    pw_store::changes::Actor::User,
+                    &p.id,
+                    &me,
+                    anchor,
+                    change,
+                )?;
+                format!("Saved as a new revision of influence proposal {} on {rel}: apply it to write the file", p.id)
+            }
+            None => {
+                let (id, _) = inf::propose(
+                    sessions,
+                    &self.ws,
+                    pw_store::changes::Actor::User,
+                    &me,
+                    "code",
+                    anchor,
+                    change,
+                    vec![],
+                    None,
+                )?;
+                format!("Saved as influence proposal {id} on {rel}: apply it to write the file")
+            }
+        })
+    }
+
     /// Save a code tab's text (the shared editor's `getSource()`, line endings preserved).
     pub fn save_file(&mut self, path: &Path, source: &str) -> Patch {
         if crate::scripts::is_script_doc(path) {
@@ -4030,6 +4092,27 @@ impl Session {
             p.insert("status", self.status_html());
             return p;
         };
+        // Influence editing (ADR 0022 D1): the person's Save records a proposal the AI reads;
+        // the file is written only when the proposal is applied.
+        if pw_store::prefs::load().influence_edits
+            && self.ws.edits.as_deref().is_some_and(Path::is_file)
+            && !self.ws.is_edits_acf(path)
+        {
+            let r = self.propose_code_save(path, source);
+            let mut p = Patch::new();
+            match r {
+                Ok(note) => {
+                    let t = &mut self.code_tabs[i];
+                    t.dirty = false;
+                    self.last_error = None;
+                    self.notice = Some(note);
+                    p.extend(self.patch_center(vec![json!({ "action": "saved", "id": path })]));
+                }
+                Err(e) => self.last_error = Some(e),
+            }
+            p.insert("status", self.status_html());
+            return p;
+        }
         match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base, &[]) {
             Ok(base) => {
                 let t = &mut self.code_tabs[i];

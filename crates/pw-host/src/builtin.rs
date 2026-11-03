@@ -60,6 +60,8 @@ impl Plugin for Patchwork {
         crate::acf::register(r)?;
         // Bounded reads of the code facts over the Work Space's fact catalogue (A1, ADR 0021).
         crate::facts::register(r)?;
+        // Influence proposals: a person's edits held for the AI (ADR 0022).
+        crate::influence::register(r)?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",
@@ -252,8 +254,10 @@ impl Plugin for Patchwork {
                     Param::optional("density", ParamType::Text, "`compact` or `comfortable`."),
                     Param::optional("showDiagnostics", ParamType::Bool, "Show the header's Warnings summary."),
                     Param::optional("autosaveMinutes", ParamType::Int, "Back up unsaved code tabs every 1 to 1440 minutes; 0 turns it off."),
+                    Param::optional("influenceEdits", ParamType::Bool, "Influence editing (ADR 0022): Save records a pending proposal; false writes directly."),
+                    Param::optional("userName", ParamType::Text, "Your name as edits and decisions record it (`user:<name>`); empty clears it."),
                 ],
-                "{ file, version, workspace, recent, pluginDirs, pluginOrder, defaultViews, density, showDiagnostics, autosaveMinutes }",
+                "{ file, version, workspace, recent, pluginDirs, pluginOrder, defaultViews, density, showDiagnostics, autosaveMinutes, influenceEdits, userName }",
             ),
             Box::new(|_: &Context, a: &Args| preferences(a)),
         )?;
@@ -466,6 +470,8 @@ fn preferences(a: &Args) -> Result<Value, String> {
         "density",
         "showDiagnostics",
         "autosaveMinutes",
+        "influenceEdits",
+        "userName",
     ];
     let p = if changes.iter().any(|k| a.contains_key(*k)) {
         prefs::update(|p| {
@@ -500,6 +506,12 @@ fn preferences(a: &Args) -> Result<Value, String> {
             if let Some(m) = a.get("autosaveMinutes").and_then(Value::as_i64) {
                 p.autosave_minutes =
                     u32::try_from(m).map_err(|_| "autosaveMinutes is 0 to 1440")?;
+            }
+            if let Some(b) = a.get("influenceEdits").and_then(Value::as_bool) {
+                p.influence_edits = b;
+            }
+            if let Some(n) = text(a, "userName") {
+                p.user_name = Some(n.trim().to_owned()).filter(|n| !n.is_empty());
             }
             Ok(())
         })?

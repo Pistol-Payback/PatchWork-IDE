@@ -738,10 +738,10 @@ const SAVE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// with `create_new` (holding this process's id) and removed when dropped. Never stolen: a lock
 /// still held after [`SAVE_LOCK_WAIT`] fails the save, naming the lock and its age, so a crashed
 /// save is a visible lock to delete, never a silent overwrite.
-pub(crate) struct SaveLock(PathBuf);
+pub struct SaveLock(PathBuf);
 
 impl SaveLock {
-    pub(crate) fn take(path: &Path) -> Result<SaveLock, String> {
+    pub fn take(path: &Path) -> Result<SaveLock, String> {
         let name = path
             .file_name()
             .ok_or_else(|| format!("{} has no file name", path.display()))?;

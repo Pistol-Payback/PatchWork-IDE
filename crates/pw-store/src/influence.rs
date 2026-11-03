@@ -936,6 +936,10 @@ pub struct Operation {
     pub target: PathBuf,
     pub before: String,
     pub after: String,
+    /// For an ACF target: the digest of the applied document's content (its canonical JSON),
+    /// by which recovery recognizes it whatever the file's encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<String>,
     pub approved_by: String,
     /// `prepared`, `completed`, `abandoned` or `diverged`.
     pub state: String,
@@ -967,6 +971,70 @@ fn write_record(dir: &Path, op: &Operation) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
     })
+}
+
+/// A durable prepared record for an Apply (written before any target is).
+#[allow(clippy::too_many_arguments)]
+pub fn prepare(
+    ws: &Workspace,
+    proposal: &str,
+    revision: &str,
+    target: &Path,
+    before: &str,
+    after: &str,
+    semantic: Option<String>,
+    approved_by: &str,
+) -> Result<Operation, String> {
+    let seed = format!(
+        "{proposal}/{revision}/{}/{}",
+        crate::changes::now_ms(),
+        std::process::id()
+    );
+    let op = Operation {
+        id: format!("op-{}", &digest(seed.as_bytes())[..16]),
+        proposal: proposal.to_owned(),
+        revision: revision.to_owned(),
+        target: target.to_path_buf(),
+        before: before.to_owned(),
+        after: after.to_owned(),
+        semantic,
+        approved_by: approved_by.to_owned(),
+        state: "prepared".into(),
+    };
+    write_record(&operations_dir(ws)?, &op)?;
+    Ok(op)
+}
+
+/// After the target is written: the apply event, then the completed record. When the event
+/// cannot be recorded the operation stays prepared, for [`recover`]; the reason is returned.
+pub fn complete(
+    sessions: &Sessions,
+    ws: &Workspace,
+    actor: Actor,
+    op: &Operation,
+) -> (Option<String>, Option<String>) {
+    match record(
+        sessions,
+        ws,
+        actor,
+        &op.proposal,
+        "apply",
+        &op.approved_by,
+        None,
+        Some(&op.id),
+    ) {
+        Ok(e) => {
+            let done = Operation {
+                state: "completed".into(),
+                ..op.clone()
+            };
+            match operations_dir(ws).and_then(|d| write_record(&d, &done)) {
+                Ok(()) => (Some(e), None),
+                Err(w) => (Some(e), Some(w)),
+            }
+        }
+        Err(e) => (None, Some(e)),
+    }
 }
 
 /// The file a Work Space path names: `<root id>:<path>` as [`Workspace::acf_identity`] writes it,
@@ -1080,45 +1148,19 @@ pub fn apply_code(
     };
     let next = format!("{}{}{}", &current[..start], text, &current[end..]);
     admit(&all, &r.anchor.file, &current, &next, considered, Some(id))?;
-    let dir = operations_dir(ws)?;
-    let op = Operation {
-        id: format!(
-            "op-{}",
-            &digest(format!("{id}\0{revision}\0{}", crate::changes::now_ms()).as_bytes())[..16]
-        ),
-        proposal: id.to_owned(),
-        revision: revision.to_owned(),
-        target: target.clone(),
-        before: digest(current.as_bytes()),
-        after: digest(next.as_bytes()),
-        approved_by: approved_by.to_owned(),
-        state: "prepared".into(),
-    };
-    write_record(&dir, &op)?;
+    let op = prepare(
+        ws,
+        id,
+        revision,
+        &target,
+        &digest(current.as_bytes()),
+        &digest(next.as_bytes()),
+        None,
+        approved_by,
+    )?;
     crate::files::replace_locked(&target, &next)?;
     drop(_lock);
-    let (event, pending_record) = match record(
-        sessions,
-        ws,
-        actor,
-        id,
-        "apply",
-        approved_by,
-        None,
-        Some(&op.id),
-    ) {
-        Ok(e) => {
-            write_record(
-                &dir,
-                &Operation {
-                    state: "completed".into(),
-                    ..op.clone()
-                },
-            )?;
-            (Some(e), None)
-        }
-        Err(e) => (None, Some(e)),
-    };
+    let (event, pending_record) = complete(sessions, ws, actor, &op);
     Ok(Applied {
         operation: op.id,
         target,
@@ -1167,7 +1209,14 @@ pub fn recover(
         let now = std::fs::read(&op.target)
             .map(|b| digest(&b))
             .unwrap_or_default();
-        let outcome = if now == op.after {
+        let content = op.semantic.as_ref().and_then(|_| {
+            View::open(&op.target)
+                .ok()
+                .and_then(|v| serde_json::to_string(&v.acf).ok())
+                .map(|t| digest(t.as_bytes()))
+        });
+        let applied_now = now == op.after || (op.semantic.is_some() && content == op.semantic);
+        let outcome = if applied_now {
             let applied = proposals(sessions, ws)?
                 .iter()
                 .find(|p| p.id == op.proposal)
@@ -1463,6 +1512,7 @@ mod tests {
             target: file.clone(),
             before: digest(text.as_bytes()),
             after: digest(b"a\nB\nc\n"),
+            semantic: None,
             approved_by: "user:pat".into(),
             state: "prepared".into(),
         };

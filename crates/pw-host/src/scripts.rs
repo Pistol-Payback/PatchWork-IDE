@@ -654,6 +654,8 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     // One admission into the file's session (H1): refused when anything in this process edited
     // the file since the run read it (another revision), or another process did (the save's
     // baseline check).
+    // Pending influence proposals on the blocks the run changes must be decided first (D10).
+    pending_admits(ws, &m.path, &m.acf, &run.result.candidate)?;
     let packs = loaded.pack_identities();
     let read_at = m.revision;
     let candidate = run.result.candidate.clone();
@@ -674,9 +676,41 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     Ok(prior)
 }
 
+/// Refused when a pending influence proposal (ADR 0022 D10) anchors a block `after` changes
+/// from `before` in `path`: a script writes without considerations, so they are decided first.
+fn pending_admits(
+    ws: &Workspace,
+    path: &Path,
+    before: &ConceptFile,
+    after: &ConceptFile,
+) -> Result<(), String> {
+    let Some(edits) = ws
+        .edits
+        .as_deref()
+        .filter(|e| e.is_file() && !ws.is_edits_acf(path))
+    else {
+        return Ok(());
+    };
+    let all = pw_store::influence::read(&pw_store::mount::View::open(edits)?)?;
+    let old: BTreeMap<&str, &pw_core::acf::Block> =
+        before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let new: BTreeMap<&str, &pw_core::acf::Block> =
+        after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let keys: BTreeSet<String> = old
+        .keys()
+        .chain(new.keys())
+        .filter(|k| old.get(*k) != new.get(*k))
+        .map(|k| (*k).to_owned())
+        .collect();
+    pw_store::influence::admit_acf(&all, &ws.acf_identity(path), &keys, &[], None)
+}
+
 /// Undo an applied run: write `prior` back, only while the file is still exactly what the run
-/// wrote (`written`), so a later change is never lost.
-pub fn undo(path: &Path, prior: &[u8], written: &[u8]) -> Result<(), String> {
+/// wrote (`written`), so a later change is never lost. Under the file's save lock, through a
+/// temporary file of this process's own, and refused like any write over a block a pending
+/// influence proposal anchors (D10).
+pub fn undo(ws: &Workspace, path: &Path, prior: &[u8], written: &[u8]) -> Result<(), String> {
+    let _lock = pw_store::mount::SaveLock::take(path)?;
     let now = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if now != written {
         return Err(format!(
@@ -684,9 +718,13 @@ pub fn undo(path: &Path, prior: &[u8], written: &[u8]) -> Result<(), String> {
             path.display()
         ));
     }
-    let tmp = path.with_extension("patchwork-undo");
-    std::fs::write(&tmp, prior).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    if let (Ok(w), Ok(p)) = (
+        pw_core::encoding::read_acf(written),
+        pw_core::encoding::read_acf(prior),
+    ) {
+        pending_admits(ws, path, &w, &p)?;
+    }
+    pw_store::files::replace_bytes_locked(path, prior)
 }
 
 /// An action by id, or a script file (`.pws`) read bounded, as source text.
@@ -771,10 +809,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a.acf");
         std::fs::write(&f, b"after").unwrap();
-        undo(&f, b"before", b"after").unwrap();
+        let ws = Workspace::implicit(&dir);
+        undo(&ws, &f, b"before", b"after").unwrap();
         let restored = std::fs::read(&f).unwrap();
         std::fs::write(&f, b"edited later").unwrap();
-        let refused = undo(&f, b"before", b"after");
+        let refused = undo(&ws, &f, b"before", b"after");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(restored, b"before");
         assert!(refused.unwrap_err().contains("changed after the run"));

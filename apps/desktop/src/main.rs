@@ -936,6 +936,8 @@ fn main() {
             eprintln!("preferences: {e}");
         }
     }
+    // The desktop acts for the person (ADR 0022): their saves are influences, theirs to apply.
+    pw_host::influence::set_caller(&pw_store::prefs::load().person());
     let mut session = Session::new(ws);
     // F1: an opened ACF is drawn at once and its code mapped by the watcher.
     session.map_in_background = true;

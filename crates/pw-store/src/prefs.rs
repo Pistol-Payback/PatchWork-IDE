@@ -81,6 +81,14 @@ pub struct Preferences {
     /// folder's `backups` ([`crate::backups`]): never over the file, and never marking it saved.
     #[serde(default = "twenty")]
     pub autosave_minutes: u32,
+    /// Influence editing (ADR 0022 D7): a person's Save records a pending proposal the AI reads
+    /// before it is applied; off, Save writes directly like any IDE. A property of the app.
+    #[serde(default = "yes")]
+    pub influence_edits: bool,
+    /// The person's name as edits and decisions record it (`user:<name>`); the system user
+    /// name when unset. A linked GitHub or Modfolio account will default it (deferred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
     /// The Work Space opened when none is named on the command line: a definition file
     /// (`patchwork.workspace.json`) or a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +118,8 @@ impl Default for Preferences {
             density: Density::Compact,
             show_diagnostics: true,
             autosave_minutes: twenty(),
+            influence_edits: true,
+            user_name: None,
             workspace: None,
             recent: vec![],
             plugin_dirs: vec![],
@@ -120,6 +130,18 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    /// The person's identity for edits and decisions: `user:<name>`.
+    pub fn person(&self) -> String {
+        let name = self
+            .user_name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| std::env::var("USERNAME").ok())
+            .or_else(|| std::env::var("USER").ok())
+            .unwrap_or_else(|| "unknown".to_owned());
+        format!("user:{}", name.trim())
+    }
+
     /// The default view for a file, by its extension's pattern (`*.acf`).
     pub fn default_view(&self, path: &Path) -> Option<&str> {
         self.default_views
@@ -217,6 +239,15 @@ impl Preferences {
             return Err(format!(
                 "at most {MAX_RECENT} recent Work Spaces, {MAX_PLUGIN_DIRS} plugin folders and {MAX_PLUGIN_ORDER} plugins in the load order"
             ));
+        }
+        if self
+            .user_name
+            .as_deref()
+            .is_some_and(|n| n.len() > 64 || n.chars().any(|c| c.is_control() || c == ':'))
+        {
+            return Err(
+                "a user name is at most 64 characters, without `:` or control characters".into(),
+            );
         }
         if self.autosave_minutes > MAX_AUTOSAVE_MINUTES {
             return Err(format!(

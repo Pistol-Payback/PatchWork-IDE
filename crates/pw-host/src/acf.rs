@@ -20,7 +20,8 @@ use serde_json::{json, Value};
 
 use crate::{list, text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
 
-/// The host's functions in the `acf:` namespace: no plugin may register these names.
+/// The host's functions in the `acf:` and `influence:` namespaces: no plugin may register these
+/// names.
 pub const RESERVED: &[&str] = &[
     "acf:info",
     "acf:get",
@@ -34,6 +35,16 @@ pub const RESERVED: &[&str] = &[
     "acf:convert",
     "acf:move",
     "acf:copy",
+    // Influence proposals (ADR 0022): the IDE's own, like the ACF functions.
+    "influence:list",
+    "influence:get",
+    "influence:check",
+    "influence:propose",
+    "influence:comment",
+    "influence:decide",
+    "influence:reject",
+    "influence:apply",
+    "influence:recover",
 ];
 
 /// Most blocks a walk visits, a find returns or a subtree pull carries.
@@ -106,6 +117,22 @@ fn block_json(b: &Block) -> Value {
 }
 
 /// Blocks given as JSON text: one block or an array.
+/// The pending influence proposals a write took into account (ADR 0022 D10).
+pub fn considered_param() -> Param {
+    Param::optional(
+        "considered",
+        ParamType::List,
+        "Pending influence proposals this write decided on, as `proposal@revision:decision` (ADR 0022): required for each one the write touches.",
+    )
+}
+
+pub fn considered(a: &Args) -> Result<Vec<pw_store::influence::Consideration>, String> {
+    list(a, "considered")
+        .iter()
+        .map(|c| pw_store::influence::Consideration::parse(c))
+        .collect()
+}
+
 fn blocks_arg(a: &Args) -> Result<Vec<Block>, String> {
     let raw = text(a, "blocks").unwrap_or_default();
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("blocks: {e}"))?;
@@ -126,6 +153,10 @@ fn base_of(path: &Path) -> Result<String, String> {
 /// repositories its links reach), and save; the change is logged beside the file (L1) as made
 /// by `actor`, with `note` (why) when given. With `base`, refused unless the file is still the
 /// one pulled. Returns the revision saved and the file's encoding.
+///
+/// An edit of blocks a pending influence proposal anchors (ADR 0022 D10) is refused unless
+/// `considered` names that proposal's current revision.
+#[allow(clippy::too_many_arguments)]
 pub fn edit(
     ctx: &Context,
     file: &str,
@@ -133,9 +164,15 @@ pub fn edit(
     actor: Actor,
     note: Option<&str>,
     e: Edit,
+    considered: &[pw_store::influence::Consideration],
 ) -> Result<Value, String> {
     let path = ctx.path(file);
     finish_move(ctx, &path)?;
+    // A person's edit with influence editing on (ADR 0022 D1, D12): the direct part lands, the
+    // rest becomes a proposal.
+    if crate::influence::takes_influence(ctx, &path) {
+        return crate::influence::person_edit(ctx, file, base, actor, note, e, considered);
+    }
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
     let ws = ctx.workspace;
@@ -150,6 +187,16 @@ pub fn edit(
                     path.display()
                 ));
             }
+        }
+        // Admission against pending proposals, read from disk (never through the session table,
+        // which this closure holds); the edits ACF itself takes none.
+        if let Some(edits) = ws.edits.as_deref().filter(|e| e.is_file() && !ws.is_edits_acf(&path)) {
+            let all = pw_store::influence::read(&View::open(edits)?)?;
+            let keys: std::collections::BTreeSet<String> = match &e {
+                Edit::Upsert { blocks, .. } => blocks.iter().map(|b| b.id.clone()).collect(),
+                Edit::Remove { keys } => keys.iter().cloned().collect(),
+            };
+            pw_store::influence::admit_acf(&all, &ws.acf_identity(&path), &keys, considered, None)?;
         }
         m.apply(m.revision, e, |acf: &ConceptFile| {
             acf.validate_mounted(reg, &mounts_for(ws, acf))
@@ -429,6 +476,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::required("blocks", ParamType::Text, "JSON: one block or an array."),
                 Param::required("base", ParamType::Text, "The `base` the pull returned."),
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
+                considered_param(),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -445,6 +493,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     blocks,
                     roots: vec![],
                 },
+                &considered(a)?,
             )
         }),
     )?;
@@ -458,6 +507,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("roots", ParamType::List, "Also make these keys roots."),
                 Param::optional("base", ParamType::Text, "Refuse unless the file is still the one with this `base` (from `acf:info` or `acf:pull`)."),
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
+                considered_param(),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -474,6 +524,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     blocks,
                     roots: list(a, "roots"),
                 },
+                &considered(a)?,
             )
         }),
     )?;
@@ -486,6 +537,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::required("keys", ParamType::List, "Keys to remove (`a,b`)."),
                 Param::optional("base", ParamType::Text, "Refuse unless the file is still the one with this `base`."),
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
+                considered_param(),
             ],
             "{ file, encoding, revision, blocks }",
             Effects::Write,
@@ -500,6 +552,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Edit::Remove {
                     keys: list(a, "keys"),
                 },
+                &considered(a)?,
             )
         }),
     )?;

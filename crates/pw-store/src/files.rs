@@ -128,6 +128,13 @@ pub fn write_file(
 /// Replace `path`'s bytes with `text` through a temporary file private to this process and a
 /// rename. The caller holds the file's save lock.
 pub(crate) fn replace_locked(path: &Path, text: &str) -> Result<(), String> {
+    replace_bytes_locked(path, text.as_bytes())
+}
+
+/// [`replace_locked`] for bytes. The caller holds the file's save lock
+/// ([`crate::mount::SaveLock`]).
+pub fn replace_bytes_locked(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let text = bytes;
     let name = path
         .file_name()
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
@@ -138,7 +145,7 @@ pub(crate) fn replace_locked(path: &Path, text: &str) -> Result<(), String> {
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())

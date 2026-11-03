@@ -118,6 +118,15 @@ struct Source {
     notes: Vec<String>,
 }
 
+/// The code facts an ACF maps onto, and their generation (0: cut in memory), for checks that
+/// need them (an influence proposal's mapping report).
+pub(crate) fn facts_for(ctx: &Context, acf: &Path) -> Result<(pw_index::Facts, u64), String> {
+    let mut a = Args::new();
+    a.insert("acf".into(), json!(acf.to_string_lossy()));
+    let s = source(ctx, &a, None)?;
+    Ok((s.facts, s.generation))
+}
+
 /// The catalogue id of facts cut in memory.
 const MEMORY: &str = "memory";
 

@@ -1203,7 +1203,7 @@ impl Session {
     pub fn script_undo(&mut self) -> Patch {
         for (path, prior, written) in std::mem::take(&mut self.settings.scripts.undo) {
             let name = self.display_path(&path);
-            match host::undo(&path, &prior, &written) {
+            match host::undo(&self.ws, &path, &prior, &written) {
                 Ok(()) => self
                     .console
                     .push(Level::Success, "script", &format!("{name}: undone")),

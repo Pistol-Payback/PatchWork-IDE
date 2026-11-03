@@ -12,6 +12,8 @@ pw-plugins.workspace = true
 pw-render.workspace = true
 pw-store.workspace = true
 pw-index.workspace = true
+# Influence Apply's code-mapping report (ADR 0022 D4).
+pw-isolate.workspace = true
 pw-script.workspace = true
 pw-plugin-abi.workspace = true
 libloading = "0.8"
