@@ -106,6 +106,10 @@ pub enum Effects {
     /// never sources, claims or settings. Read-only callers (scripts' reads, `patchwork mcp`
     /// without `--writes`) may call it; it is declared so they can tell.
     Derive,
+    /// Writes intent only (ADR 0022): proposals, comments and decisions in the edits ACF, never
+    /// a canonical file, so no analysis changes. `patchwork mcp` serves it in read mode, so an
+    /// agent can answer and decide; scripts count it as a write.
+    Intent,
     Write,
 }
 

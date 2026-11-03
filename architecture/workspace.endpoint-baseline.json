@@ -332,13 +332,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "pw_host::admission::data_dir",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_host::builtin::Patchwork::load",
       "provider": "sys.script",
       "target": "pw_script::check_inputs",
@@ -355,28 +348,7 @@
       "consumer": "sys.plugins",
       "caller": "pw_host::builtin::preferences",
       "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::preferences",
-      "provider": "sys.workspace",
       "target": "pw_store::prefs::update",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::saved_dir",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
-      "caller": "pw_host::builtin::script_categories",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
       "kind": "call"
     },
     {

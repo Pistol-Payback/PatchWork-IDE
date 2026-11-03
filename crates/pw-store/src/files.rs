@@ -92,7 +92,7 @@ pub fn write_file(
     text: &str,
     base: u64,
     considered: &[crate::influence::Consideration],
-) -> Result<u64, String> {
+) -> Result<Saved, String> {
     let root = owner(ws, path)?;
     if root.read_only || root.role == Role::Reference {
         return Err(format!(
@@ -109,20 +109,30 @@ pub fn write_file(
             path.display()
         ));
     }
-    // Lock order: this file's save lock, then (reading only) the edits ACF.
-    if let Some(edits) = ws.edits.as_deref().filter(|e| e.is_file()) {
-        let all = crate::influence::read(&crate::mount::View::open(edits)?)?;
-        crate::influence::admit(
-            &all,
-            &ws.acf_identity(path),
-            &String::from_utf8_lossy(&current),
-            text,
-            considered,
-            None,
-        )?;
-    }
+    // Lock order: this file's save lock, then (reading only) the edits ACF. A configured edits
+    // ACF that is missing refuses the write (influence state unavailable).
+    let all = crate::influence::proposals(ws)?;
+    let notes = crate::influence::admit(
+        &all,
+        &ws.acf_identity(path),
+        &String::from_utf8_lossy(&current),
+        text,
+        considered,
+        None,
+    )?;
     replace_locked(path, text)?;
-    Ok(fingerprint(text.as_bytes()))
+    Ok(Saved {
+        fingerprint: fingerprint(text.as_bytes()),
+        notes,
+    })
+}
+
+/// What [`write_file`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub fingerprint: u64,
+    /// Pending proposals on the file that no longer locate (reattach or reject them).
+    pub notes: Vec<String>,
 }
 
 /// Replace `path`'s bytes with `text` through a temporary file private to this process and a
@@ -183,7 +193,9 @@ mod tests {
         let f = read_file(&ws, &path).unwrap();
         assert_eq!((f.rel.as_str(), f.read_only), ("a.txt", false));
         assert_eq!(f.text, "one\r\ntwo\r\n", "line endings preserved");
-        let next = write_file(&ws, &path, "one\r\nTWO\r\n", f.base, &[]).unwrap();
+        let next = write_file(&ws, &path, "one\r\nTWO\r\n", f.base, &[])
+            .unwrap()
+            .fingerprint;
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nTWO\r\n");
         // Saving again on the old base is a conflict; on the new one it succeeds.
         assert!(write_file(&ws, &path, "x", f.base, &[])
@@ -210,7 +222,7 @@ mod tests {
         let path = dir.join("c.txt");
         std::fs::write(&path, "base").unwrap();
         let base = read_file(&ws, &path).unwrap().base;
-        let results: Vec<(String, Result<u64, String>)> = std::thread::scope(|s| {
+        let results: Vec<(String, Result<Saved, String>)> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..6)
                 .map(|i| {
                     let (ws, path) = (&ws, &path);

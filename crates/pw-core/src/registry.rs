@@ -641,7 +641,8 @@ impl Registry {
             }
         }
         if let Some(rt) = self.get(id) {
-            if rt.decl.edit == Some(EditMode::Direct) {
+            // The effective mode: a type inheriting `direct` is held to the same rule.
+            if self.edit_mode(id) == EditMode::Direct {
                 let structural = self.fields(id).iter().any(|f| f.role.is_some());
                 if structural || self.is_predicate(id) {
                     d.push(diag(
@@ -847,6 +848,8 @@ mod tests {
             r#"{"id":"s","number":1,"title":"S","edit":"direct","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,
             r#"{"id":"s","number":1,"title":"S","links":[{"label":"subs","number":1,"kind":"child","targets":["core.abstract"],"role":"forward","delete":"back","edit":"direct"}]}"#,
             r#"{"id":"s","number":1,"title":"S","edit":"direct","predicate":true}"#,
+            // Inheriting `direct` and adding a code-role field: refused like declaring it.
+            r#"{"id":"base","number":2,"title":"B","edit":"direct"},{"id":"s","number":1,"title":"S","extends":"b.base","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,
         ] {
             let p = pack(&format!(r#"{{"namespace":"b","types":[{bad}]}}"#));
             let (_, d) = Registry::build([("b".to_owned(), p)]);

@@ -1,6 +1,7 @@
-//! Influence edits in the host (ADR 0022): who is calling, how a person's ACF edit splits into
-//! what lands directly and what becomes a proposal, the code-mapping report an ACF Apply must be
-//! confirmed against, and the `influence:*` registered functions over `pw_store::influence`.
+//! Influence edits in the host (ADR 0022): who is calling and how that was established, how a
+//! person's ACF edit splits into what lands directly and what becomes a proposal, the
+//! code-mapping report an ACF Apply must be confirmed against, and the `influence:*` registered
+//! functions over `pw_store::influence`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -9,19 +10,22 @@ use std::sync::RwLock;
 use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::{EditMode, Registry};
 use pw_store::changes::Actor;
-use pw_store::influence::{self as inf, Anchor, Consideration, Proposal};
-use pw_store::mount::{Edit, View};
+use pw_store::influence::{self as inf, AcfChange, Anchor, Consideration, Proposal};
+use pw_store::mount::{Edit, Mount, View};
 use serde_json::{json, Value};
 
 use crate::acf::sessions;
 use crate::{list, text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
 
 static CALLER: RwLock<Option<String>> = RwLock::new(None);
+static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 
-/// Who this process acts for: `user:<name>`, a model id, or `script:<id>`. Declared, not
-/// verified (ADR 0022 open question 5): set by the desktop for itself and its jobs, else
-/// `PW_CALLER`; a process that declares nothing is `unknown`, never taken for a person, so
-/// tests and agents are never turned into proposals by surprise.
+/// Tokens the desktop has issued, kept at most.
+const MAX_TOKENS: usize = 64;
+
+/// Who this process acts for: `user:<name>`, a model id, or `script:<id>`. Set in-process by the
+/// desktop for itself, else `PW_CALLER`; a process that declares nothing is `unknown`, never
+/// taken for a person, so tests and agents are never turned into proposals by surprise.
 pub fn caller() -> String {
     if let Some(c) = CALLER.read().ok().and_then(|c| c.clone()) {
         return c;
@@ -32,29 +36,145 @@ pub fn caller() -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
+/// The desktop's own identity (the person at it), for this process.
 pub fn set_caller(c: &str) {
     if let Ok(mut w) = CALLER.write() {
         *w = Some(c.to_owned());
     }
 }
 
-thread_local! {
-    static DIRECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+fn tokens_file() -> std::path::PathBuf {
+    pw_store::prefs::data_dir().join("caller-tokens")
+}
+
+/// The desktop's session secret for the jobs it starts: its digest is kept in the per-user data
+/// folder, the secret only in this process and its jobs' `PW_CALLER_TOKEN`. A job presenting it
+/// was started by the desktop (`established: desktop`); one that only declares `PW_CALLER` is
+/// `declared`.
+pub fn issue_token() -> Result<(), String> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut secret = String::new();
+    for i in 0..4u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i ^ pw_store::changes::now_ms());
+        h.write_u32(std::process::id());
+        secret.push_str(&format!("{:016x}", h.finish()));
+    }
+    let path = tokens_file();
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let mut kept: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    kept.push(inf::digest(secret.as_bytes()));
+    let from = kept.len().saturating_sub(MAX_TOKENS);
+    std::fs::write(&path, kept[from..].join("\n") + "\n")
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Ok(mut w) = TOKEN.write() {
+        *w = Some(secret);
+    }
+    Ok(())
+}
+
+/// The environment a job the desktop starts gets: its caller and, when issued, the token.
+pub fn job_env() -> Vec<(&'static str, String)> {
+    let mut v = vec![("PW_CALLER", caller())];
+    if let Some(t) = TOKEN.read().ok().and_then(|t| t.clone()) {
+        v.push(("PW_CALLER_TOKEN", t));
+    }
+    v
+}
+
+/// How [`caller`] was established: `desktop` (set by the desktop, or a job presenting its
+/// token), `delegated` (an agent run with `PW_INFLUENCE_DELEGATE=1`), `declared` (only
+/// `PW_CALLER`), or `process` (nothing declared).
+pub fn established() -> &'static str {
+    if CALLER.read().ok().is_some_and(|c| c.is_some()) {
+        return "desktop";
+    }
+    if let Ok(t) = std::env::var("PW_CALLER_TOKEN") {
+        let d = inf::digest(t.as_bytes());
+        if std::fs::read_to_string(tokens_file()).is_ok_and(|f| f.lines().any(|l| l == d)) {
+            return "desktop";
+        }
+    }
+    if std::env::var("PW_INFLUENCE_DELEGATE").as_deref() == Ok("1") {
+        return "delegated";
+    }
+    if std::env::var("PW_CALLER").is_ok_and(|c| !c.trim().is_empty()) {
+        "declared"
+    } else {
+        "process"
+    }
+}
+
+/// Whether `caller` is a person (influence editing applies to people's saves, D1).
+pub fn is_person(caller: &str) -> bool {
+    caller.starts_with("user:")
 }
 
 /// Whether an ACF edit of `path` now is a person's with influence editing on (D1): then it
-/// splits into a direct part and a proposal. Never for the edits ACF itself, nor inside the
-/// direct part's own write.
-pub fn takes_influence(ctx: &Context, path: &Path) -> bool {
-    !DIRECT.with(std::cell::Cell::get)
-        && is_person(&caller())
-        && ctx.workspace.edits.as_deref().is_some_and(Path::is_file)
-        && !ctx.workspace.is_edits_acf(path)
-        && pw_store::prefs::load().influence_edits
+/// splits into a direct part and a proposal. Never for the edits ACF itself. A Work Space whose
+/// configured edits ACF is missing refuses (influence state unavailable), never writes directly.
+pub fn takes_influence(ctx: &Context, path: &Path) -> Result<bool, String> {
+    if !is_person(&caller())
+        || ctx.workspace.is_edits_acf(path)
+        || !pw_store::prefs::load().influence_edits
+    {
+        return Ok(false);
+    }
+    Ok(inf::edits_path(ctx.workspace)?.is_some())
 }
 
-/// A person's ACF edit: the direct part (D12) written at once, the rest recorded as one `acf`
-/// proposal made against the bytes after the direct part.
+/// Whether a direct write of `path` now is entered in the save log (a person's, in a Work Space
+/// with influence state).
+pub fn logs_saves(ctx: &Context, path: &Path) -> bool {
+    is_person(&caller()) && ctx.workspace.edits.is_some() && !ctx.workspace.is_edits_acf(path)
+}
+
+/// Enter a direct write of `path` (which held `before`) in the save log; observational, so a
+/// failure only goes to stderr.
+pub fn log_direct(ctx: &Context, path: &Path, before: &[u8]) {
+    let after = std::fs::read(path).unwrap_or_default();
+    if let Err(e) = inf::log_save(
+        ctx.workspace,
+        &inf::SaveEntry {
+            path: ctx.workspace.acf_identity(path),
+            before: inf::digest(before),
+            after: inf::digest(&after),
+            actor: caller(),
+            channel: "direct".into(),
+            at: inf::utc(pw_store::changes::now_ms()),
+        },
+    ) {
+        eprintln!("[influence] the save log was not written: {e}");
+    }
+}
+
+/// `acf` with an edit made, as the session would make it.
+fn edited(acf: &ConceptFile, e: &Edit) -> ConceptFile {
+    match e {
+        Edit::Upsert { blocks, roots } => AcfChange {
+            upserts: blocks.clone(),
+            removes: vec![],
+            roots: roots.clone(),
+        }
+        .applied_to(acf),
+        Edit::Remove { keys } => AcfChange {
+            removes: keys.clone(),
+            ..Default::default()
+        }
+        .applied_to(acf),
+    }
+}
+
+/// A person's ACF edit: the base checked first (a stale edit is refused whole), then the direct
+/// part (D12) written in one transaction, then the rest recorded as one `acf` proposal made
+/// against the bytes after the direct part. When the direct part landed but the proposal could
+/// not be recorded, the result says so (`partial`), with the change that was not held.
 pub fn person_edit(
     ctx: &Context,
     file: &str,
@@ -65,112 +185,90 @@ pub fn person_edit(
     considered: &[Consideration],
 ) -> Result<Value, String> {
     let path = ctx.path(file);
-    let before = sessions().read(&path)?.acf;
-    let mut after = before.clone();
-    match &e {
-        Edit::Upsert { blocks, roots } => {
-            for b in blocks {
-                match after.blocks.iter_mut().find(|x| x.id == b.id) {
-                    Some(x) => *x = b.clone(),
-                    None => after.blocks.push(b.clone()),
-                }
+    let reg = &ctx.plugins.registry;
+    let packs = ctx.plugins.pack_identities();
+    let ws = ctx.workspace;
+    let before_bytes = std::fs::read(&path).unwrap_or_default();
+    let ((s, bytes, revision), log) =
+        sessions().edit(&path, reg, &packs, actor_, note, |m: &mut Mount| {
+            crate::acf::check_base(m, &path, base)?;
+            let before = m.acf.clone();
+            let s = split(reg, &before, &edited(&before, &e));
+            if !s.direct.is_empty() {
+                let direct = s.direct.applied_to(&before);
+                let keys = inf::changed_keys(&before, &direct);
+                crate::acf::admit_here(ws, &path, &keys, considered, None)?;
+                m.admit(m.revision, direct, |acf: &ConceptFile| {
+                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf))
+                })
+                .map_err(|d| {
+                    d.iter()
+                        .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })?;
+                m.save(ws, reg, &packs)?;
             }
-            for r in roots {
-                if !after.roots.contains(r) {
-                    after.roots.push(r.clone());
-                }
-            }
-        }
-        Edit::Remove { keys } => after.blocks.retain(|b| !keys.contains(&b.id)),
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok((s, bytes, m.revision))
+        })?;
+    let mut out = json!({ "file": path, "revision": revision });
+    if let Some(l) = log {
+        out["changeLog"] = json!(l);
     }
-    let s = split(&ctx.plugins.registry, &before, &after);
-    let mut out = json!({ "file": path });
-    DIRECT.with(|d| d.set(true));
-    let direct = (|| -> Result<(), String> {
-        if !s.direct_upserts.is_empty() {
-            out["direct"] = crate::acf::edit(
-                ctx,
-                file,
-                base,
-                actor_.clone(),
-                note,
-                Edit::Upsert {
-                    blocks: s.direct_upserts.clone(),
-                    roots: vec![],
-                },
-                considered,
-            )?;
-        }
-        if !s.direct_removes.is_empty() {
-            out["direct"] = crate::acf::edit(
-                ctx,
-                file,
-                None,
-                actor_.clone(),
-                note,
-                Edit::Remove {
-                    keys: s.direct_removes.clone(),
-                },
-                considered,
-            )?;
-        }
-        Ok(())
-    })();
-    DIRECT.with(|d| d.set(false));
-    direct?;
-    if s.influence_upserts.is_empty() && s.influence_removes.is_empty() {
+    if !s.direct.is_empty() {
+        out["direct"] = json!(s.direct.keys());
+        log_direct(ctx, &path, &before_bytes);
+    }
+    if s.influence.is_empty() {
         return Ok(out);
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let keys: Vec<String> = s
-        .influence_upserts
-        .iter()
-        .map(|b| b.id.clone())
-        .chain(s.influence_removes.iter().cloned())
-        .collect();
-    let anchor = Anchor::acf(&ctx.workspace.acf_identity(&path), &bytes, keys);
-    let change = json!({ "upserts": s.influence_upserts, "removes": s.influence_removes });
-    let (id, revision) = inf::propose(
+    let anchor = Anchor::acf(&ws.acf_identity(&path), &bytes, s.influence.keys());
+    let change = serde_json::to_value(&s.influence).map_err(|e| e.to_string())?;
+    match inf::propose(
         sessions(),
-        ctx.workspace,
+        ws,
         Actor::User,
         &caller(),
         "acf",
         anchor,
-        change,
+        change.clone(),
         vec![],
         None,
-    )?;
-    out["proposal"] = json!({ "id": id, "revision": revision, "note": "held as an influence proposal: apply it (influence:apply) to write it" });
-    Ok(out)
-}
-
-/// Whether `caller` is a person (influence editing applies to people's saves, D1).
-pub fn is_person(caller: &str) -> bool {
-    caller.starts_with("user:")
+    ) {
+        Ok((id, revision)) => {
+            out["proposal"] = json!({ "id": id, "revision": revision, "note": "held as an influence proposal: apply it (influence:apply) to write it" });
+            Ok(out)
+        }
+        Err(e) if !s.direct.is_empty() => {
+            out["partial"] = json!({ "landed": "direct", "notHeld": change, "error": e });
+            Ok(out)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// A person's change of `before` into `after`, split by the types' `edit` declarations (D12):
-/// blocks of a direct type (created, changed or removed), and changes only to a block's direct
-/// links, land directly; everything else is an influence. The direct part comes first; the
-/// proposal is made against the bytes after it.
+/// a block created or removed lands directly when its type is direct; a changed block when its
+/// old and new types are both direct, or when only its direct links changed. Everything else,
+/// new roots included, is an influence. The direct part comes first; the proposal is made
+/// against the bytes after it.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Split {
-    pub direct_upserts: Vec<Block>,
-    pub direct_removes: Vec<String>,
-    pub influence_upserts: Vec<Block>,
-    pub influence_removes: Vec<String>,
+    pub direct: AcfChange,
+    pub influence: AcfChange,
 }
 
 pub fn split(reg: &Registry, before: &ConceptFile, after: &ConceptFile) -> Split {
     let old: BTreeMap<&str, &Block> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let new: BTreeMap<&str, &Block> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let direct_type = |t: &str| reg.edit_mode(t) == EditMode::Direct;
     let mut s = Split::default();
     for (id, b) in &new {
         let direct = match old.get(id) {
             Some(o) if *o == *b => continue,
             Some(o) => {
-                reg.edit_mode(&b.ty) == EditMode::Direct
+                (direct_type(&o.ty) && direct_type(&b.ty))
                     || (o.ty == b.ty
                         && o.name == b.name
                         && o.fields == b.fields
@@ -179,29 +277,40 @@ pub fn split(reg: &Registry, before: &ConceptFile, after: &ConceptFile) -> Split
                                 || reg.link_edit_mode(&b.ty, l) == EditMode::Direct
                         }))
             }
-            None => reg.edit_mode(&b.ty) == EditMode::Direct,
+            None => direct_type(&b.ty),
         };
         if direct {
-            s.direct_upserts.push((*b).clone());
+            s.direct.upserts.push((*b).clone());
         } else {
-            s.influence_upserts.push((*b).clone());
+            s.influence.upserts.push((*b).clone());
         }
     }
     for (id, b) in &old {
         if !new.contains_key(id) {
-            if reg.edit_mode(&b.ty) == EditMode::Direct {
-                s.direct_removes.push((*id).to_owned());
+            if direct_type(&b.ty) {
+                s.direct.removes.push((*id).to_owned());
             } else {
-                s.influence_removes.push((*id).to_owned());
+                s.influence.removes.push((*id).to_owned());
             }
         }
     }
+    s.influence.roots = after
+        .roots
+        .iter()
+        .filter(|r| !before.roots.contains(r))
+        .cloned()
+        .collect();
     s
 }
 
-/// The code-mapping problems `candidate` would introduce over `current` (D4), and the digest a
-/// confirmation must name: bound to the candidate, the registry, the facts' generation and the
-/// warnings.
+/// Problems of one kind listed at most.
+const MAX_LISTED: usize = 200;
+
+/// The code-mapping problems `candidate` would introduce over `current` (D4), over one scope
+/// (the files either version claims), with the facts' coverage and notes, what was left out, and
+/// the digest a confirmation must name: bound to the candidate, the packs, the facts'
+/// generation, the warnings and the unknowns. Unknowns need confirming too: an empty warning
+/// list over incomplete facts is not a clean bill.
 pub fn mapping_report(
     ctx: &Context,
     acf_path: &Path,
@@ -209,7 +318,12 @@ pub fn mapping_report(
     candidate: &ConceptFile,
 ) -> Value {
     let reg = &ctx.plugins.registry;
-    let claimed = pw_store::search::claimed_roots(candidate, reg);
+    let mut claimed = pw_store::search::claimed_roots(current, reg);
+    for r in pw_store::search::claimed_roots(candidate, reg) {
+        if !claimed.contains(&r) {
+            claimed.push(r);
+        }
+    }
     let (files, truncated, _) = pw_store::search::code_files_for(
         ctx.workspace,
         acf_path,
@@ -223,16 +337,27 @@ pub fn mapping_report(
             abs: f.abs,
         })
         .collect();
-    let (facts, generation, mut unknowns) = match crate::facts::facts_for(ctx, acf_path) {
-        Ok((f, g)) => (Some(f), g, Vec::new()),
-        Err(e) => (
-            None,
-            0,
-            vec![format!(
+    let mut unknowns = Vec::new();
+    let (facts, generation, coverage, notes) = match crate::facts::facts_for(ctx, acf_path) {
+        Ok((f, g, c, n)) => {
+            if !c.complete {
+                unknowns.push(
+                    "the code facts do not cover everything (see `coverage`): problems in what they miss are not seen"
+                        .to_owned(),
+                );
+            }
+            (Some(f), g, json!(c), n)
+        }
+        Err(e) => {
+            unknowns.push(format!(
                 "no code facts ({e}): only file membership was checked"
-            )],
-        ),
+            ));
+            (None, 0, Value::Null, vec![])
+        }
     };
+    if truncated {
+        unknowns.push("the file list was cut at its bound: problems beyond it are not seen".into());
+    }
     let m0 = pw_isolate::code::membership(
         current,
         reg,
@@ -250,10 +375,23 @@ pub fn mapping_report(
         &m0.bindings,
     );
     let mut warnings: Vec<String> = Vec::new();
+    let mut omitted: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut list_some = |kind: &'static str, all: Vec<String>, w: &mut Vec<String>| {
+        if all.len() > MAX_LISTED {
+            omitted.insert(kind, all.len() - MAX_LISTED);
+        }
+        w.extend(all.into_iter().take(MAX_LISTED));
+    };
     let before: BTreeSet<&String> = m0.unowned.iter().collect();
-    for f in m1.unowned.iter().filter(|f| !before.contains(f)).take(200) {
-        warnings.push(format!("no System would own `{f}`"));
-    }
+    list_some(
+        "unowned",
+        m1.unowned
+            .iter()
+            .filter(|f| !before.contains(f))
+            .map(|f| format!("no System would own `{f}`"))
+            .collect(),
+        &mut warnings,
+    );
     let undeclared = |m: &pw_isolate::code::Membership| -> BTreeSet<(String, String)> {
         m.crossings
             .iter()
@@ -262,11 +400,14 @@ pub fn mapping_report(
             .collect()
     };
     let u0 = undeclared(&m0);
-    for (c, p) in undeclared(&m1).difference(&u0).take(200) {
-        warnings.push(format!(
-            "`{c}` would depend on `{p}` with no Stitch declaring it"
-        ));
-    }
+    list_some(
+        "undeclared",
+        undeclared(&m1)
+            .difference(&u0)
+            .map(|(c, p)| format!("`{c}` would depend on `{p}` with no Stitch declaring it"))
+            .collect(),
+        &mut warnings,
+    );
     let unresolved = |m: &pw_isolate::code::Membership| -> BTreeSet<(String, String)> {
         m.symbols
             .iter()
@@ -281,22 +422,37 @@ pub fn mapping_report(
             .collect()
     };
     let s0 = unresolved(&m0);
-    for (b, sym) in unresolved(&m1).difference(&s0).take(200) {
-        warnings.push(format!("`{b}`'s symbol `{sym}` would not resolve"));
-    }
+    list_some(
+        "unresolved",
+        unresolved(&m1)
+            .difference(&s0)
+            .map(|(b, sym)| format!("`{b}`'s symbol `{sym}` would not resolve"))
+            .collect(),
+        &mut warnings,
+    );
     let g0: BTreeSet<&(String, String)> = m0.empty_globs.iter().collect();
-    for (b, g) in m1.empty_globs.iter().filter(|g| !g0.contains(g)).take(200) {
-        warnings.push(format!("`{b}`'s glob `{g}` would match nothing"));
-    }
-    for l in m1.lost.iter().take(200) {
-        warnings.push(format!(
-            "`{}` would lose its binding ({}; candidates {:?})",
-            l.key, l.verdict, l.candidates
-        ));
-    }
-    if truncated {
-        unknowns.push("the file list was cut at its bound: problems beyond it are not seen".into());
-    }
+    list_some(
+        "emptyGlobs",
+        m1.empty_globs
+            .iter()
+            .filter(|g| !g0.contains(g))
+            .map(|(b, g)| format!("`{b}`'s glob `{g}` would match nothing"))
+            .collect(),
+        &mut warnings,
+    );
+    list_some(
+        "lost",
+        m1.lost
+            .iter()
+            .map(|l| {
+                format!(
+                    "`{}` would lose its binding ({}; candidates {:?})",
+                    l.key, l.verdict, l.candidates
+                )
+            })
+            .collect(),
+        &mut warnings,
+    );
     let packs: Vec<String> = ctx
         .plugins
         .pack_identities()
@@ -304,11 +460,15 @@ pub fn mapping_report(
         .map(|(k, v)| format!("{k}={}", v.version))
         .collect();
     let digest = inf::digest(
-        json!({ "candidate": candidate, "packs": packs, "generation": generation, "warnings": warnings, "unknowns": unknowns })
+        json!({ "candidate": candidate, "packs": packs, "generation": generation, "warnings": warnings, "unknowns": unknowns, "omitted": omitted })
             .to_string()
             .as_bytes(),
     );
-    json!({ "warnings": warnings, "unknowns": unknowns, "generation": generation, "digest": digest })
+    json!({
+        "warnings": warnings, "unknowns": unknowns, "omitted": omitted, "generation": generation,
+        "coverage": coverage, "notes": notes, "files": files.len(), "digest": digest,
+        "needsConfirm": !warnings.is_empty() || !unknowns.is_empty(),
+    })
 }
 
 fn state_json(p: &Proposal, ws: &pw_store::workspace::Workspace) -> Value {
@@ -364,72 +524,38 @@ fn actor(f: &str) -> Actor {
     }
 }
 
-/// The events of `all` not at or before `heads` (an event cursor), and whether some head is
-/// unknown (a gap: the cursor's events were rewritten or are on another branch).
-fn since(all: &[Proposal], heads: &[String]) -> (Vec<Value>, bool) {
-    let known: BTreeSet<&str> = all
-        .iter()
-        .flat_map(|p| p.events.iter().map(|e| e.id.as_str()))
-        .collect();
-    let gap = heads.iter().any(|h| !known.contains(h.as_str()));
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    for p in all {
-        let by: BTreeMap<&str, &inf::Event> = p.events.iter().map(|e| (e.id.as_str(), e)).collect();
-        let mut stack: Vec<&str> = heads
-            .iter()
-            .map(String::as_str)
-            .filter(|h| by.contains_key(h))
-            .collect();
-        while let Some(e) = stack.pop() {
-            if seen.insert(e.to_owned()) {
-                if let Some(ev) = by.get(e) {
-                    stack.extend(ev.parents.iter().map(String::as_str));
-                }
-            }
-        }
-    }
-    let events = all
-        .iter()
-        .flat_map(|p| p.events.iter().map(move |e| (p, e)))
-        .filter(|(_, e)| gap || !seen.contains(&e.id))
-        .take(10_000)
-        .map(|(p, e)| json!({ "proposal": p.id, "event": e }))
-        .collect();
-    (events, gap)
-}
-
 pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:list",
-            "Pending and decided influence proposals (ADR 0022): the person's edits held for the AI. Each with its state (lifecycle, discussion, conflicts) and its anchor's assessment against the file now. `since` (an event cursor: the `heads` of an earlier answer) also returns the events made after it, with `gap` when the cursor is unknown.",
+            "Pending and decided influence proposals (ADR 0022): the person's edits held for the AI. Each with its state (lifecycle, discussion about its current revision, conflicts) and its anchor's assessment against the file now. `since` (a cursor: the `next` of an earlier answer) also returns the revisions and events made after it, parents first, at most `changes` of them (`truncated`: read again with `next`; `gap`: the cursor is unknown, everything is returned).",
             vec![
                 Param::optional("lifecycle", ParamType::Text, "pending, applied, rejected or superseded."),
                 Param::optional("file", ParamType::Text, "A file's Work Space identity (`root:path`)."),
                 Param::optional("author", ParamType::Text, "Who proposed it."),
-                Param::optional("since", ParamType::List, "An event cursor: the `heads` an earlier list returned."),
+                Param::optional("since", ParamType::List, "A cursor: the `next` an earlier list returned (empty: from the start)."),
+                Param::optional("changes", ParamType::Int, "Most revisions and events after `since` (default 1000, at most 10000)."),
                 Param::optional("limit", ParamType::Int, "Most proposals (default 200, at most 10000)."),
             ],
-            "{ proposals, events?, gap?, heads, truncated }",
+            "{ proposals, truncated, changes?: { items, next, truncated, gap } }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let all = inf::proposals(sessions(), ctx.workspace)?;
+            let all = inf::proposals(ctx.workspace)?;
             let limit = a.get("limit").and_then(Value::as_u64).map_or(200, |n| n.clamp(1, 10_000) as usize);
             let rows: Vec<Value> = all
                 .iter()
                 .filter(|p| text(a, "lifecycle").is_none_or(|l| p.state().lifecycle == l))
                 .filter(|p| text(a, "file").is_none_or(|f| p.current().anchor.file == f))
                 .filter(|p| text(a, "author").is_none_or(|w| p.author == w))
+                .take(limit + 1)
                 .map(|p| state_json(p, ctx.workspace))
                 .collect();
             let truncated = rows.len() > limit;
-            let heads: Vec<String> = all.iter().flat_map(Proposal::heads).collect();
-            let mut v = json!({ "proposals": rows.into_iter().take(limit).collect::<Vec<_>>(), "heads": heads, "truncated": truncated });
+            let mut v = json!({ "proposals": rows.into_iter().take(limit).collect::<Vec<_>>(), "truncated": truncated });
             if a.contains_key("since") {
-                let (events, gap) = since(&all, &list(a, "since"));
-                v["events"] = json!(events);
-                v["gap"] = json!(gap);
+                let n = a.get("changes").and_then(Value::as_u64).map_or(1000, |n| n.clamp(1, inf::MAX_CHANGES as u64) as usize);
+                v["changes"] = json!(inf::changes(&all, &list(a, "since"), n));
             }
             Ok(v)
         }),
@@ -437,13 +563,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:get",
-            "One proposal: its revisions (each immutable: kind, anchor, change), its events (comments and decisions with their causal parents), its derived state and its anchor's assessment.",
+            "One proposal: its revisions (each immutable, named by its digest: kind, anchor, change, parent), its events (comments and decisions, each about one revision, with their causal parents), its derived state and its anchor's assessment.",
             vec![Param::required("id", ParamType::Text, "The proposal.")],
             "{ proposal, state }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let all = inf::proposals(sessions(), ctx.workspace)?;
+            let all = inf::proposals(ctx.workspace)?;
             let p = find(&all, text(a, "id").unwrap_or_default())?;
             Ok(json!({ "proposal": p, "state": state_json(p, ctx.workspace) }))
         }),
@@ -451,13 +577,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:check",
-            "What applying a proposal's current revision would do, computed in memory: for code, where its anchor stands and the text after it; for an ACF, its validity and the code-mapping problems it would introduce (D4), with the `digest` a confirmation must name.",
+            "What applying a proposal's current revision would do, computed in memory: for code, where its anchor stands and the text after it (Apply needs the exact base: a moved span is rebased as a new revision); for an ACF, its validity and the code-mapping report (D4) with the `digest` a confirmation must name when it has warnings or unknowns.",
             vec![Param::required("id", ParamType::Text, "The proposal.")],
-            "{ assessment?, preview?, valid?, problems?, mapping? }",
+            "{ revision, assessment?, preview?, valid?, problems?, mapping? }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let all = inf::proposals(sessions(), ctx.workspace)?;
+            let all = inf::proposals(ctx.workspace)?;
             let p = find(&all, text(a, "id").unwrap_or_default())?;
             let r = p.current();
             let target = inf::resolve(ctx.workspace, &r.anchor.file)?;
@@ -465,7 +591,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 let (current, candidate) = acf_candidate(&target, &r.change)?;
                 let problems = candidate.validate(&ctx.plugins.registry);
                 let mapping = mapping_report(ctx, &target, &current, &candidate);
-                return Ok(json!({ "valid": problems.is_empty(), "problems": problems, "mapping": mapping }));
+                return Ok(json!({ "revision": r.digest, "valid": problems.is_empty(), "problems": problems, "mapping": mapping }));
             }
             let text_now = std::fs::read_to_string(&target).map_err(|e| format!("{}: {e}", target.display()))?;
             let a = inf::assess(&r.anchor, &text_now);
@@ -473,13 +599,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 let new = r.change["text"].as_str().unwrap_or("");
                 json!({ "start": s, "end": e, "before": &text_now[s..e], "after": new })
             });
-            Ok(json!({ "assessment": a, "preview": preview }))
+            Ok(json!({ "revision": r.digest, "assessment": a, "preview": preview }))
         }),
     )?;
     r.function(
         decl(
             "influence:propose",
-            "Make a proposal: a code edit (`file`, the span `start`-`end` in bytes or `lines` `a-b`, the replacement `text`; `kind` pseudo for pseudo-code) or an ACF edit (`blocks`, JSON upserts, and `removes`). The real file is not touched. The author is this process's caller.",
+            "Make a proposal: a code edit (`file`, the span `start`-`end` in bytes or `lines` `a-b`, the replacement `text`; `kind` pseudo for pseudo-code) or an ACF edit (`blocks`, JSON upserts, `removes`, and `roots` to add). The real file is not touched. The author is this process's caller. `revise` (with `parent`, the revision it was made from) makes a new revision of a pending proposal of yours instead.",
             vec![
                 Param::required("file", ParamType::Path, "The file, relative to the caller's folder."),
                 Param::optional("kind", ParamType::Text, "code (default for other files), pseudo, or acf (default for .acf)."),
@@ -489,27 +615,34 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("text", ParamType::Text, "Code: the replacement."),
                 Param::optional("blocks", ParamType::Text, "ACF: JSON block or array to create or replace."),
                 Param::optional("removes", ParamType::List, "ACF: keys to remove."),
+                Param::optional("roots", ParamType::List, "ACF: root keys to add."),
                 Param::optional("about", ParamType::List, "Blocks it concerns."),
                 Param::optional("realizes", ParamType::Text, "The pseudo-code proposal this code realizes."),
                 Param::optional("revise", ParamType::Text, "A pending proposal of yours this is a new revision of."),
+                Param::optional("parent", ParamType::Text, "With `revise`: the revision this edit was made from (its current one)."),
             ],
             "{ id, revision }",
-            Effects::Write,
+            Effects::Intent,
         ),
         Box::new(|ctx: &Context, a: &Args| propose(ctx, a)),
     )?;
     for (name, kind, about) in [
-        ("influence:comment", "comment", "Comment on a proposal's current revision (the AI's answer or question, or the person's); discussion becomes `answered`."),
-        ("influence:decide", "", "Record a decision on a proposal's current revision: `decision` accept or decline, with a reason (`text`). A declined proposal is kept, never dropped."),
-        ("influence:reject", "reject", "The person rejects a proposal: it will not be applied."),
+        ("influence:comment", "comment", "Comment on a proposal's revision (the AI's answer or question, or the person's); discussion about that revision becomes `answered`."),
+        ("influence:decide", "", "Record a decision on a proposal's current revision: `decision` accept or decline, with a reason (`text`). `revision` must be the current one (the one you read). A declined proposal is kept, never dropped; a new revision needs a new decision."),
+        ("influence:reject", "reject", "The person rejects a proposal at its current revision: it will not be applied."),
+        ("influence:supersede", "supersede", "Retire a proposal at its current revision: a later edit or proposal took its place."),
     ] {
         let k = kind.to_owned();
+        let effects = if kind == "reject" || kind == "supersede" { Effects::Write } else { Effects::Intent };
         r.function(
             decl(
                 name,
                 about,
                 {
-                    let mut p = vec![Param::required("id", ParamType::Text, "The proposal.")];
+                    let mut p = vec![
+                        Param::required("id", ParamType::Text, "The proposal."),
+                        Param::optional("revision", ParamType::Text, "The revision (default: the current one; required to decide)."),
+                    ];
                     if k.is_empty() {
                         p.push(Param::required("decision", ParamType::Text, "accept or decline."));
                     }
@@ -517,7 +650,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     p
                 },
                 "{ event, state }",
-                Effects::Write,
+                effects,
             ),
             Box::new(move |ctx: &Context, a: &Args| {
                 let kind = if k.is_empty() {
@@ -529,9 +662,20 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     k.clone()
                 };
                 let id = text(a, "id").unwrap_or_default();
+                let all = inf::proposals(ctx.workspace)?;
+                let revision = match text(a, "revision") {
+                    Some(r) => r.to_owned(),
+                    None if kind == "accept" || kind == "decline" => {
+                        return Err("name the `revision` you decided on (influence:get shows the current one)".into())
+                    }
+                    None => find(&all, id)?.current().digest.clone(),
+                };
+                if (kind == "reject" || kind == "supersede") && !is_person(&caller()) {
+                    return Err(format!("{kind} is the person's: {} is not a person", caller()));
+                }
                 let fname = format!("influence:{kind}");
-                let event = inf::record(sessions(), ctx.workspace, actor(&fname), id, &kind, &caller(), text(a, "text"), None)?;
-                let all = inf::proposals(sessions(), ctx.workspace)?;
+                let event = inf::record(sessions(), ctx.workspace, actor(&fname), id, &kind, &caller(), established(), &revision, text(a, "text"), None)?;
+                let all = inf::proposals(ctx.workspace)?;
                 Ok(json!({ "event": event, "state": state_json(find(&all, id)?, ctx.workspace) }))
             }),
         )?;
@@ -539,14 +683,14 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:apply",
-            "Apply a proposal's current revision to the real document, as a durable operation (prepared, written, recorded). `revision` must be the one reviewed. For an ACF proposal, code-mapping warnings need `confirm` set to the `mapping.digest` influence:check returned. Other pending proposals the write touches need `considered`.",
+            "Apply a proposal's revision to the real document as one durable operation (reserved, prepared, written, recorded; a retry returns the recorded outcome). `revision` must be the current one, as reviewed, and the file must still be its base. For an ACF proposal whose mapping report has warnings or unknowns, `confirm` names the report's digest. Other pending proposals the write touches need `considered`. Needs a person at the desktop, or an agent run with PW_INFLUENCE_DELEGATE=1.",
             vec![
                 Param::required("id", ParamType::Text, "The proposal."),
                 Param::required("revision", ParamType::Text, "Its current revision's digest, as reviewed."),
-                Param::optional("confirm", ParamType::Text, "The mapping report's digest, for an ACF proposal with warnings."),
+                Param::optional("confirm", ParamType::Text, "The mapping report's digest, for an ACF proposal with warnings or unknowns."),
                 crate::acf::considered_param(),
             ],
-            "{ operation, target, before, after, event, pendingRecord? }",
+            "{ operation, target, before, expect, event, pendingRecord?, already, mapping? }",
             Effects::Write,
         ),
         Box::new(|ctx: &Context, a: &Args| apply(ctx, a)),
@@ -554,14 +698,27 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:recover",
-            "Finish or classify every interrupted Apply: committed (the target holds the applied bytes: its event is recorded now), not committed (abandoned) or diverged (neither: reported).",
+            "Finish or classify every interrupted Apply: committed (the target holds what was expected: its event is recorded now), not committed (abandoned), diverged (neither), in progress (its reservation is held), unresolved (the target cannot be read or decoded: left for later).",
             vec![],
-            "{ recovered: List<{ operation, outcome }> }",
+            "{ recovered: List<{ operation, outcome, reason? }> }",
             Effects::Write,
         ),
         Box::new(|ctx: &Context, _a: &Args| {
             let r = inf::recover(sessions(), ctx.workspace, actor("influence:recover"))?;
             Ok(json!({ "recovered": r }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:init",
+            "Create the empty edits ACF the Work Space names when it is missing (`influence.unavailable`): a person's explicit choice, since pending proposals it held are not recovered.",
+            vec![],
+            "{ file }",
+            Effects::Write,
+        ),
+        Box::new(|ctx: &Context, _a: &Args| {
+            let p = inf::init(ctx.workspace)?;
+            Ok(json!({ "file": p }))
         }),
     )?;
     Ok(())
@@ -621,15 +778,17 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
                 }
             }
         };
-        let removes = list(a, "removes");
-        let keys: Vec<String> = upserts
-            .iter()
-            .map(|b| b.id.clone())
-            .chain(removes.iter().cloned())
-            .collect();
+        let change = AcfChange {
+            upserts,
+            removes: list(a, "removes"),
+            roots: list(a, "roots"),
+        };
+        if change.is_empty() {
+            return Err("an ACF proposal changes something: `blocks`, `removes` or `roots`".into());
+        }
         (
-            Anchor::acf(&fid, &bytes, keys),
-            json!({ "upserts": upserts, "removes": removes }),
+            Anchor::acf(&fid, &bytes, change.keys()),
+            serde_json::to_value(&change).map_err(|e| e.to_string())?,
         )
     } else {
         let text_now = String::from_utf8(bytes)
@@ -639,7 +798,10 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
             a.get("end").and_then(Value::as_u64),
             text(a, "lines"),
         ) {
-            (Some(s), Some(e), _) => (s as usize, e as usize),
+            (Some(s), Some(e), _) => (
+                usize::try_from(s).map_err(|_| "`start` is out of range")?,
+                usize::try_from(e).map_err(|_| "`end` is out of range")?,
+            ),
             (_, _, Some(l)) => lines_span(&text_now, l)?,
             _ => {
                 return Err("a code proposal names its span: `start` and `end`, or `lines`".into())
@@ -652,12 +814,15 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
         )
     };
     if let Some(prev) = text(a, "revise") {
+        let parent = text(a, "parent")
+            .ok_or("`revise` needs `parent`: the revision the edit was made from")?;
         let rev = inf::revise(
             sessions(),
             ws,
             actor("influence:propose"),
             prev,
             &author,
+            parent,
             anchor,
             change,
         )?;
@@ -677,175 +842,251 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
     Ok(json!({ "id": id, "revision": rev }))
 }
 
-/// The ACF at `target` now, and with an `acf` change applied.
+/// The ACF at `target` now, and with an `acf` change made.
 fn acf_candidate(target: &Path, change: &Value) -> Result<(ConceptFile, ConceptFile), String> {
     let current = View::open(target)?.acf;
-    let mut candidate = current.clone();
-    let upserts: Vec<Block> = serde_json::from_value(change["upserts"].clone()).unwrap_or_default();
-    let removes: Vec<String> =
-        serde_json::from_value(change["removes"].clone()).unwrap_or_default();
-    for b in upserts {
-        match candidate.blocks.iter_mut().find(|x| x.id == b.id) {
-            Some(x) => *x = b,
-            None => candidate.blocks.push(b),
-        }
-    }
-    candidate.blocks.retain(|b| !removes.contains(&b.id));
-    candidate.roots.retain(|r| !removes.contains(r));
+    let candidate = AcfChange::from_value(change)?.applied_to(&current);
     Ok((current, candidate))
 }
 
 fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
     let ws = ctx.workspace;
     let who = caller();
-    if !is_person(&who) && std::env::var("PW_INFLUENCE_DELEGATE").as_deref() != Ok("1") {
+    let how = established();
+    let person = is_person(&who) && how == "desktop";
+    if !person && how != "delegated" {
         return Err(format!(
-            "Apply needs a person's approval (D11 authority): {who} is not a person; a delegated agent runs with PW_INFLUENCE_DELEGATE=1"
+            "Apply needs a person's approval (D11 authority): {who} is {how}, not a person at the desktop; a delegated agent runs with PW_INFLUENCE_DELEGATE=1"
         ));
     }
     let id = text(a, "id").unwrap_or_default();
     let revision = text(a, "revision").unwrap_or_default();
     let considered = crate::acf::considered(a)?;
-    let all = inf::proposals(sessions(), ws)?;
-    let p = find(&all, id)?;
-    if p.current().kind != "acf" {
-        let r = inf::apply_code(
+    let all = inf::proposals(ws)?;
+    let kind = find(&all, id)?
+        .revision(revision)
+        .map(|r| r.kind.clone())
+        .ok_or_else(|| format!("`{id}` has no revision {revision}"))?;
+    let applied = if kind != "acf" {
+        inf::apply_code(
             sessions(),
             ws,
             actor("influence:apply"),
             id,
             revision,
             &who,
+            how,
             &considered,
-        )?;
-        let _ = inf::log_save(
+        )?
+    } else {
+        apply_acf(ctx, a, id, revision, &who, how, &considered)?
+    };
+    if !applied.already {
+        if let Err(e) = inf::log_save(
             ws,
             &inf::SaveEntry {
-                path: p.current().anchor.file.clone(),
-                before: r.before.clone(),
-                after: r.after.clone(),
-                actor: who.clone(),
+                path: ws.acf_identity(&applied.target),
+                before: applied.before.clone(),
+                after: inf::digest(&std::fs::read(&applied.target).unwrap_or_default()),
+                actor: who,
                 channel: "apply".into(),
                 at: inf::utc(pw_store::changes::now_ms()),
             },
-        );
-        return serde_json::to_value(r).map_err(|e| e.to_string());
+        ) {
+            eprintln!("[influence] the save log was not written: {e}");
+        }
     }
-    let st = p.state();
-    if !st.conflicts.is_empty() {
-        return Err(format!(
-            "`{id}` has conflicting decisions: {}",
-            st.conflicts.join("; ")
-        ));
-    }
-    if st.lifecycle != "pending" {
-        return Err(format!("`{id}` is {}: nothing to apply", st.lifecycle));
-    }
-    let r = p.current();
-    if r.digest != revision {
-        return Err(format!(
-            "`{id}`'s current revision is {}, not {revision}: review it again",
-            r.digest
-        ));
-    }
+    serde_json::to_value(applied).map_err(|e| e.to_string())
+}
+
+/// An `acf` proposal's revision applied as one transaction on the target's session: reserved,
+/// the base checked inside the session, the whole candidate (blocks, removals, roots) admitted
+/// in one step, the prepared record written before the save, the apply event recorded after.
+#[allow(clippy::too_many_arguments)]
+fn apply_acf(
+    ctx: &Context,
+    a: &Args,
+    id: &str,
+    revision: &str,
+    who: &str,
+    how: &str,
+    considered: &[Consideration],
+) -> Result<inf::Applied, String> {
+    let ws = ctx.workspace;
+    let res = match inf::reserve(ws, id, revision)? {
+        inf::Reserved::Done(op) => {
+            return Ok(inf::Applied {
+                operation: op.id,
+                target: op.target,
+                before: op.before,
+                expect: op.expect,
+                event: None,
+                pending_record: None,
+                already: true,
+            })
+        }
+        inf::Reserved::Interrupted(op) => {
+            return Err(format!(
+                "Apply {} of `{id}` was interrupted: run influence:recover",
+                op.id
+            ))
+        }
+        inf::Reserved::Fresh(r) => r,
+    };
+    let all = inf::proposals(ws)?;
+    let r = inf::applicable(&all, id, revision)?.current().clone();
     let target = inf::resolve(ws, &r.anchor.file)?;
-    let before = std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-    if inf::digest(&before) != r.anchor.base {
+    let (current, candidate) = acf_candidate(&target, &r.change)?;
+    if inf::digest(&std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?)
+        != r.anchor.base
+    {
         return Err(format!(
             "{} changed since `{id}` was made: rebase the proposal (a new revision) before applying",
             target.display()
         ));
     }
-    let (current, candidate) = acf_candidate(&target, &r.change)?;
     let mapping = mapping_report(ctx, &target, &current, &candidate);
-    let warned = mapping["warnings"]
-        .as_array()
-        .is_some_and(|w| !w.is_empty());
-    if warned && text(a, "confirm") != mapping["digest"].as_str() {
+    if mapping["needsConfirm"] == json!(true) && text(a, "confirm") != mapping["digest"].as_str() {
         return Err(format!(
-            "applying `{id}` would break the code mapping: confirm with the report's digest {} (warnings: {})",
+            "applying `{id}` needs confirming against its code-mapping report: confirm with its digest {} (warnings: {}; unknowns: {})",
             mapping["digest"].as_str().unwrap_or(""),
-            mapping["warnings"]
+            mapping["warnings"],
+            mapping["unknowns"]
         ));
     }
-    let mut considered = considered;
-    considered.push(Consideration {
-        proposal: id.to_owned(),
-        revision: revision.to_owned(),
-        decision: "apply".into(),
-    });
-    // The file's own encoding decides its bytes: recovery recognizes the applied state by the
-    // document's content (`semantic`), not by bytes predicted here.
-    let semantic = inf::digest(
-        serde_json::to_string(&candidate)
-            .map_err(|e| e.to_string())?
-            .as_bytes(),
-    );
-    let op = inf::prepare(
-        ws,
-        id,
-        revision,
+    let change = AcfChange::from_value(&r.change)?;
+    let mut op: Option<inf::Operation> = None;
+    crate::acf::transact(
+        ctx,
         &target,
-        &inf::digest(&before),
-        "",
-        Some(semantic),
-        &who,
-    )?;
-    let upserts: Vec<Block> =
-        serde_json::from_value(r.change["upserts"].clone()).unwrap_or_default();
-    let removes: Vec<String> =
-        serde_json::from_value(r.change["removes"].clone()).unwrap_or_default();
-    let file = target.to_string_lossy().into_owned();
-    // Apply writes the real document: never through the person branch again.
-    DIRECT.with(|d| d.set(true));
-    let wrote = (|| -> Result<(), String> {
-        if !upserts.is_empty() {
-            crate::acf::edit(
-                ctx,
-                &file,
-                None,
-                actor("influence:apply"),
-                Some(&format!("apply {id}")),
-                Edit::Upsert {
-                    blocks: upserts,
-                    roots: vec![],
-                },
-                &considered,
-            )?;
-        }
-        if !removes.is_empty() {
-            crate::acf::edit(
-                ctx,
-                &file,
-                None,
-                actor("influence:apply"),
-                Some(&format!("apply {id}")),
-                Edit::Remove { keys: removes },
-                &considered,
-            )?;
-        }
-        Ok(())
-    })();
-    DIRECT.with(|d| d.set(false));
-    wrote?;
-    let written = std::fs::read(&target).unwrap_or_default();
-    let op = inf::Operation {
-        after: inf::digest(&written),
-        ..op
-    };
-    let (event, pending) = inf::complete(sessions(), ws, actor("influence:apply"), &op);
-    let _ = inf::log_save(
-        ws,
-        &inf::SaveEntry {
-            path: r.anchor.file.clone(),
-            before: op.before.clone(),
-            after: op.after.clone(),
-            actor: who,
-            channel: "apply".into(),
-            at: inf::utc(pw_store::changes::now_ms()),
+        crate::acf::Guard {
+            base: None,
+            digest: Some(&r.anchor.base),
+            considered,
+            except: Some(id),
         },
-    );
-    Ok(
-        json!({ "operation": op.id, "target": target, "before": op.before, "after": op.after, "event": event, "pendingRecord": pending, "mapping": mapping }),
-    )
+        actor("influence:apply"),
+        Some(&format!("apply {id}@{revision}")),
+        |cur| Ok(change.applied_to(cur)),
+        |acf| {
+            // Still applicable as the edits ACF stands now (a reject in another process).
+            inf::applicable(&inf::proposals(ws)?, id, revision)?;
+            op = Some(inf::prepare(
+                &res,
+                id,
+                revision,
+                &target,
+                &r.anchor.base,
+                inf::Expected::Acf(inf::content_digest(acf)?),
+                who,
+                how,
+            )?);
+            Ok(())
+        },
+    )?;
+    let op = op.ok_or("the operation was not prepared")?;
+    let (event, pending_record) = inf::complete(sessions(), ws, actor("influence:apply"), &op);
+    drop(res);
+    Ok(inf::Applied {
+        operation: op.id,
+        target,
+        before: op.before,
+        expect: op.expect,
+        event,
+        pending_record,
+        already: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reg() -> Registry {
+        let p: pw_core::registry::BlockPack = serde_json::from_str(
+            r#"{"namespace":"n","types":[
+            {"id":"note","number":1,"title":"Note","edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
+            {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
+            {"id":"tag","number":3,"title":"Tag"},
+            {"id":"thing","number":4,"title":"Thing","links":[
+              {"label":"tags","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
+              {"label":"parts","number":2,"kind":"child","targets":["n.tag"],"role":"forward","delete":"back"}]}]}"#,
+        )
+        .unwrap();
+        let (r, d) = Registry::build([("n".to_owned(), p)]);
+        assert!(d.is_empty(), "{d:?}");
+        r
+    }
+
+    fn b(id: &str, ty: &str, links: &[(&str, &str)]) -> Block {
+        let mut x: Block = serde_json::from_value(json!({ "id": id, "type": ty })).unwrap();
+        for (l, t) in links {
+            x.links
+                .entry((*l).to_owned())
+                .or_default()
+                .push((*t).to_owned());
+        }
+        x
+    }
+
+    fn acf(blocks: Vec<Block>, roots: &[&str]) -> ConceptFile {
+        ConceptFile {
+            schema_version: pw_core::acf::ACF_SCHEMA_VERSION,
+            roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+            blocks,
+        }
+    }
+
+    #[test]
+    fn the_split_follows_effective_modes_both_types_and_links() {
+        let r = reg();
+        let before = acf(vec![b("t", "n.thing", &[]), b("x", "n.thing", &[])], &["t"]);
+        // An inherited direct type lands directly; a tag (reference link) too.
+        let after = acf(
+            vec![
+                b("t", "n.thing", &[("tags", "g")]),
+                b("x", "n.thing", &[]),
+                b("s", "n.sub", &[]),
+            ],
+            &["t"],
+        );
+        let s = split(&r, &before, &after);
+        assert_eq!(
+            s.direct.keys(),
+            vec!["s".to_owned(), "t".to_owned()],
+            "{s:?}"
+        );
+        assert!(s.influence.is_empty(), "{s:?}");
+        // A structural link is an influence.
+        let after = acf(
+            vec![b("t", "n.thing", &[("parts", "g")]), b("x", "n.thing", &[])],
+            &["t"],
+        );
+        assert_eq!(
+            split(&r, &before, &after).influence.keys(),
+            vec!["t".to_owned()]
+        );
+        // Retyping a structural block into a direct type is an influence (both types count),
+        // and so is retyping a note into a structural type.
+        let after = acf(vec![b("t", "n.note", &[]), b("x", "n.thing", &[])], &["t"]);
+        assert_eq!(
+            split(&r, &before, &after).influence.keys(),
+            vec!["t".to_owned()]
+        );
+        let notes = acf(vec![b("t", "n.note", &[])], &[]);
+        let retyped = acf(vec![b("t", "n.thing", &[])], &[]);
+        assert_eq!(
+            split(&r, &notes, &retyped).influence.keys(),
+            vec!["t".to_owned()]
+        );
+        // A new root is an influence, carried in the change.
+        let after = acf(
+            vec![b("t", "n.thing", &[]), b("x", "n.thing", &[])],
+            &["t", "x"],
+        );
+        let s = split(&r, &before, &after);
+        assert_eq!(s.influence.roots, vec!["x".to_owned()]);
+        let applied = s.influence.applied_to(&before);
+        assert_eq!(applied.roots, vec!["t".to_owned(), "x".to_owned()]);
+    }
 }

@@ -1,29 +1,38 @@
 //! Influence proposals (ADR 0022): a person's edit held in the Work Space's edits ACF as a
 //! proposal the AI reads and decides on before it is applied to the real documents.
 //!
-//! - A **proposal** (`core.influence`) has immutable **revisions** (`core.influence-revision`:
-//!   kind, anchor, change, keyed by their digest) and appended **events**
-//!   (`core.influence-event`: comment, accept, decline, apply, reject, supersede), each naming
-//!   its causal parents and the exact revision it is about. Its state is derived, never stored, in
-//!   three dimensions: lifecycle, discussion and (against current bytes) the anchor's assessment.
-//!   Concurrent incompatible events (one branch applied, another declined) are a **conflict**,
-//!   never resolved by time.
-//! - **Anchors** keep three mechanisms apart: the exact base digest and before-span text guard the
-//!   write; the locator (file, item) says where to look; the whitespace-normalised span digest
-//!   (comments kept) tells a reformat from a change and only ever suggests, never permits.
-//! - **Admission:** a canonical write to a region a pending proposal anchors must carry a
-//!   [`Consideration`] of that proposal's current revision. Lock order: the target's save lock,
-//!   then the edits ACF's.
-//! - **Apply** is an operation: a durable prepared record before the target is written, the
-//!   apply event and a completed record after; [`recover`] classifies an interrupted one as
-//!   committed, not committed or diverged.
-//! - Every save can be logged in the Work Space's save log ([`log_save`]): observational,
-//!   local, never the authority.
+//! - **Identity.** A proposal (`core.influence`) is written once. Its **revisions**
+//!   (`core.influence-revision`) and **events** (`core.influence-event`) are blocks of their own
+//!   that name it, so two branches adding to one proposal add lines and merge by union. A
+//!   revision's id comes from its digest (kind, anchor, change, parent), which is recomputed on
+//!   every read; two concurrent revisions are two heads, reported as a conflict.
+//! - **State** is derived per proposal: lifecycle (applied, rejected, superseded, pending) from its
+//!   events, and discussion (unanswered, answered, accepted, declined) from the events about its
+//!   **current revision only**, so a decision on revision 1 never covers revision 2. Concurrent
+//!   incompatible events are conflicts, never resolved by time.
+//! - **Writes** to the edits ACF read and check its state inside its session's edit (the edits
+//!   lock), so a decision names the revision current at that moment.
+//! - **Anchors** keep the write guard (the file's digest, the exact span and its context) apart from
+//!   the whitespace-normalised digest that only tells a reformat from a change. Apply requires the
+//!   exact base: a moved span is rebased as a new revision, never relocated by Apply.
+//! - **Apply** is one protocol for code and ACF targets: an OS-locked reservation per exact
+//!   revision (at most once; a retry returns the recorded outcome), a prepared record with a typed
+//!   expectation, one canonical replacement, an idempotent apply event about that exact revision,
+//!   a completed record. [`recover`] honours live reservations and classifies an interrupted
+//!   operation by what its target holds; an unreadable target stays unresolved.
+//! - **Admission:** a canonical write touching what a pending proposal anchors must carry a
+//!   [`Consideration`] naming the proposal's current revision and a decision that is recorded as
+//!   an event. Lock order: the target's save lock, then the edits ACF's.
+//! - A configured edits ACF that is missing makes influence state **unavailable**: writes and
+//!   saves are refused and reported, never quietly turned into direct writes.
 //!
 //! Core types named here are `core.*` (the core pack's), as the Work Space view's are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::fs::{File, OpenOptions};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pw_core::acf::{Block, ConceptFile};
 use pw_core::registry::Registry;
@@ -32,7 +41,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::changes::Actor;
-use crate::mount::{Edit, Mount, SaveLock, Sessions, View};
+use crate::mount::{Edit, Mount, SaveLock, Sessions};
 use crate::workspace::Workspace;
 
 pub const PROPOSAL: &str = "core.influence";
@@ -43,14 +52,18 @@ pub const EVENT: &str = "core.influence-event";
 pub const MAX_CHANGE_BYTES: usize = 256 << 10;
 /// Bytes of an event's text.
 pub const MAX_TEXT_BYTES: usize = 4096;
-/// Bytes of the whole edits ACF (below the codec's 256 MiB file bound).
-pub const MAX_EDITS_BYTES: u64 = 128 << 20;
+/// Bytes of the whole edits ACF: well below the codec's bound until there is an index.
+pub const MAX_EDITS_BYTES: u64 = 32 << 20;
+/// Blocks of the edits ACF read at most.
+pub const MAX_BLOCKS: usize = 200_000;
 /// Lines of context kept on each side of an anchor.
 pub const CONTEXT_LINES: usize = 3;
 /// Occurrences an anchor search looks for before calling a span ambiguous.
 pub const MAX_CANDIDATES: usize = 64;
 /// Bytes of the save log before it rotates.
 pub const MAX_SAVE_LOG_BYTES: u64 = 4 << 20;
+/// Changes one cursor read returns at most.
+pub const MAX_CHANGES: usize = 10_000;
 
 pub fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -84,6 +97,17 @@ pub fn utc(ms: u64) -> String {
 
 fn now() -> String {
     utc(crate::changes::now_ms())
+}
+
+/// A process-unique suffix for ids made in one millisecond.
+fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}/{}/{}",
+        crate::changes::now_ms(),
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// Whitespace collapsed to single spaces, everything else (comments included) kept.
@@ -167,7 +191,7 @@ impl Anchor {
         })
     }
 
-    /// An anchor on blocks `keys` of an ACF (bytes `bytes`).
+    /// An anchor on blocks `keys` of an ACF whose bytes were `bytes`.
     pub fn acf(file: &str, bytes: &[u8], keys: Vec<String>) -> Anchor {
         Anchor {
             file: file.to_owned(),
@@ -191,9 +215,9 @@ impl Anchor {
 pub enum Assessment {
     /// The file is the one the proposal was made on.
     Exact { start: usize, end: usize },
-    /// The file changed, but the exact span is found once, here.
+    /// The file changed, but the exact span is found once, here: rebase before applying.
     Changed { start: usize, end: usize },
-    /// The span is there only up to whitespace: applying needs a merge.
+    /// The span is there only up to whitespace.
     Reformatted,
     /// The span is found more than once: no position is chosen.
     Ambiguous { candidates: usize },
@@ -210,6 +234,16 @@ impl Assessment {
             _ => None,
         }
     }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Assessment::Exact { .. } => "exact",
+            Assessment::Changed { .. } => "changed",
+            Assessment::Reformatted => "reformatted",
+            Assessment::Ambiguous { .. } => "ambiguous",
+            Assessment::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// Where `a`'s span is in `current`.
@@ -220,9 +254,8 @@ pub fn assess(a: &Anchor, current: &str) -> Assessment {
             end: a.end,
         };
     }
-    // Search the span with its context first (an insertion has nothing else), then alone.
     let needle = format!("{}{}{}", a.context_before, a.before, a.context_after);
-    let found: Vec<usize> = if a.before.is_empty() || !needle.is_empty() {
+    let found: Vec<usize> = if !needle.is_empty() {
         current
             .match_indices(needle.as_str())
             .take(MAX_CANDIDATES)
@@ -262,6 +295,8 @@ pub fn assess(a: &Anchor, current: &str) -> Assessment {
 pub struct Revision {
     pub id: String,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub kind: String,
     pub anchor: Anchor,
     pub change: Value,
@@ -276,6 +311,8 @@ pub struct Event {
     pub id: String,
     pub kind: String,
     pub author: String,
+    /// How the author was established: `process`, `desktop`, `delegated` or `declared`.
+    pub established: String,
     pub at: String,
     pub revision: String,
     pub parents: Vec<String>,
@@ -292,12 +329,15 @@ pub struct Proposal {
     pub id: String,
     pub author: String,
     pub created: String,
+    /// In causal order (parents first).
     pub revisions: Vec<Revision>,
     pub events: Vec<Event>,
     pub about: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub realizes: Option<String>,
     pub depends: Vec<String>,
+    /// Problems found reading it (a digest that does not match its content, a missing parent).
+    pub problems: Vec<String>,
 }
 
 /// A proposal's derived state.
@@ -306,13 +346,13 @@ pub struct Proposal {
 pub struct State {
     /// `pending`, `applied`, `rejected` or `superseded`.
     pub lifecycle: &'static str,
-    /// `unanswered`, `answered`, `accepted` or `declined`.
+    /// About the current revision only: `unanswered`, `answered`, `accepted` or `declined`.
     pub discussion: &'static str,
-    /// Concurrent incompatible events, each named.
+    /// Concurrent incompatible events, concurrent revisions, invalid content.
     pub conflicts: Vec<String>,
 }
 
-/// Event kinds and which pairs of them cannot both stand when concurrent.
+/// Event kinds, and which pairs of them cannot both stand when concurrent.
 pub const EVENT_KINDS: &[&str] = &[
     "comment",
     "accept",
@@ -332,9 +372,31 @@ fn incompatible(a: &str, b: &str) -> bool {
 }
 
 impl Proposal {
-    /// The latest revision (revisions only grow).
+    /// The revisions no other revision follows.
+    pub fn revision_heads(&self) -> Vec<&Revision> {
+        let followed: BTreeSet<&str> = self
+            .revisions
+            .iter()
+            .filter_map(|r| r.parent.as_deref())
+            .collect();
+        self.revisions
+            .iter()
+            .filter(|r| !followed.contains(r.digest.as_str()))
+            .collect()
+    }
+
+    /// The current revision: the one head (with several heads, the latest in causal order,
+    /// reported as a conflict by [`Proposal::state`]).
     pub fn current(&self) -> &Revision {
-        self.revisions.last().expect("a proposal has a revision")
+        self.revision_heads()
+            .last()
+            .copied()
+            .or(self.revisions.last())
+            .expect("a proposal has a revision")
+    }
+
+    pub fn revision(&self, digest: &str) -> Option<&Revision> {
+        self.revisions.iter().find(|r| r.digest == digest)
     }
 
     fn ancestors(&self, id: &str) -> BTreeSet<String> {
@@ -345,7 +407,7 @@ impl Proposal {
             .map(|e| e.parents.iter().map(String::as_str).collect())
             .unwrap_or_default();
         while let Some(p) = stack.pop() {
-            if out.len() > 100_000 {
+            if out.len() > MAX_BLOCKS {
                 break;
             }
             if out.insert(p.to_owned()) {
@@ -371,11 +433,31 @@ impl Proposal {
             .collect()
     }
 
+    /// Whether an event of `kind` about revision `rev` is recorded.
+    pub fn decided(&self, kind: &str, rev: &str) -> bool {
+        self.events
+            .iter()
+            .any(|e| e.kind == kind && e.revision == rev)
+    }
+
     pub fn state(&self) -> State {
-        let mut conflicts = Vec::new();
+        let mut conflicts = self.problems.clone();
+        let heads = self.revision_heads();
+        if heads.len() > 1 {
+            conflicts.push(format!(
+                "{} concurrent revisions ({}): revise again to choose",
+                heads.len(),
+                heads
+                    .iter()
+                    .map(|r| r.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         for (i, a) in self.events.iter().enumerate() {
             for b in &self.events[i + 1..] {
-                if incompatible(&a.kind, &b.kind)
+                if a.revision == b.revision
+                    && incompatible(&a.kind, &b.kind)
                     && !self.ancestors(&a.id).contains(&b.id)
                     && !self.ancestors(&b.id).contains(&a.id)
                 {
@@ -396,30 +478,29 @@ impl Proposal {
         } else {
             "pending"
         };
-        // The discussion's latest word, causally: an event no later event of a decision kind
-        // follows. Concurrent decisions are already conflicts.
-        let decided = |k: &str| {
-            self.events.iter().any(|e| {
-                e.kind == k
-                    && !self.events.iter().any(|f| {
-                        (f.kind == "accept" || f.kind == "decline")
-                            && f.id != e.id
-                            && self.ancestors(&f.id).contains(&e.id)
-                    })
-            })
-        };
-        let discussion = if decided("decline") {
-            "declined"
-        } else if decided("accept") {
-            "accepted"
-        } else if self
-            .events
+        let cur = self.current().digest.clone();
+        let about: Vec<&Event> = self.events.iter().filter(|e| e.revision == cur).collect();
+        // The latest decision about this revision, causally (concurrent ones are conflicts).
+        let decision = about
             .iter()
-            .any(|e| e.kind == "comment" && e.author != self.author)
-        {
-            "answered"
-        } else {
-            "unanswered"
+            .filter(|e| e.kind == "accept" || e.kind == "decline")
+            .find(|e| {
+                !about.iter().any(|f| {
+                    (f.kind == "accept" || f.kind == "decline")
+                        && f.id != e.id
+                        && self.ancestors(&f.id).contains(&e.id)
+                })
+            });
+        let discussion = match decision.map(|e| e.kind.as_str()) {
+            Some("decline") => "declined",
+            Some(_) => "accepted",
+            None if about
+                .iter()
+                .any(|e| e.kind == "comment" && e.author != self.author) =>
+            {
+                "answered"
+            }
+            None => "unanswered",
         };
         State {
             lifecycle,
@@ -437,45 +518,96 @@ fn str_field(b: &Block, k: &str) -> String {
         .to_owned()
 }
 
-/// Every proposal in an edits ACF.
-pub fn read(view: &View) -> Result<Vec<Proposal>, String> {
-    let by: BTreeMap<&str, &Block> = view.acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let mut out = Vec::new();
-    for b in view.acf.blocks.iter().filter(|b| b.ty == PROPOSAL) {
-        let links = |l: &str| b.links.get(l).cloned().unwrap_or_default();
-        let mut revisions = Vec::new();
-        for r in links("revisions") {
-            let rb = by
-                .get(r.as_str())
-                .ok_or_else(|| format!("{}: revision `{r}` is missing", b.id))?;
-            revisions.push(Revision {
-                id: rb.id.clone(),
-                digest: str_field(rb, "digest"),
-                kind: str_field(rb, "kind"),
-                anchor: serde_json::from_value(
-                    rb.fields.get("anchor").cloned().unwrap_or(Value::Null),
-                )
-                .map_err(|e| format!("{}: anchor: {e}", rb.id))?,
-                change: rb.fields.get("change").cloned().unwrap_or(Value::Null),
-                author: str_field(rb, "author"),
-                created: str_field(rb, "created"),
+fn revision_digest(kind: &str, anchor: &Anchor, change: &Value, parent: Option<&str>) -> String {
+    digest(
+        json!({ "kind": kind, "anchor": anchor, "change": change, "parent": parent })
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+/// Every proposal in an edits ACF, validated: revision digests are recomputed, parents and the
+/// proposal a revision or event names must exist; what does not hold is a problem on the proposal.
+pub fn read(acf: &ConceptFile) -> Result<Vec<Proposal>, String> {
+    if acf.blocks.len() > MAX_BLOCKS {
+        return Err(format!(
+            "the edits ACF has {} blocks, over its {MAX_BLOCKS}-block bound",
+            acf.blocks.len()
+        ));
+    }
+    let link = |b: &Block, l: &str| b.links.get(l).cloned().unwrap_or_default();
+    let mut out: BTreeMap<String, Proposal> = BTreeMap::new();
+    for b in acf.blocks.iter().filter(|b| b.ty == PROPOSAL) {
+        out.insert(
+            b.id.clone(),
+            Proposal {
+                id: b.id.clone(),
+                author: str_field(b, "author"),
+                created: str_field(b, "created"),
+                revisions: vec![],
+                events: vec![],
+                about: link(b, "about"),
+                realizes: link(b, "realizes").into_iter().next(),
+                depends: link(b, "depends"),
+                problems: vec![],
+            },
+        );
+    }
+    for b in &acf.blocks {
+        let Some(owner) = link(b, "proposal").into_iter().next() else {
+            continue;
+        };
+        let Some(p) = out.get_mut(&owner) else {
+            continue;
+        };
+        if b.ty == REVISION {
+            let anchor: Anchor = match serde_json::from_value(
+                b.fields.get("anchor").cloned().unwrap_or(Value::Null),
+            ) {
+                Ok(a) => a,
+                Err(e) => {
+                    p.problems.push(format!("{}: anchor: {e}", b.id));
+                    continue;
+                }
+            };
+            let kind = str_field(b, "kind");
+            let change = b.fields.get("change").cloned().unwrap_or(Value::Null);
+            let parent = b
+                .fields
+                .get("parent")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let d = str_field(b, "digest");
+            if revision_digest(&kind, &anchor, &change, parent.as_deref()) != d {
+                p.problems.push(format!(
+                    "{}: its digest does not match its content (edited by hand, or a bad merge)",
+                    b.id
+                ));
+            }
+            p.revisions.push(Revision {
+                id: b.id.clone(),
+                digest: d,
+                parent,
+                kind,
+                anchor,
+                change,
+                author: str_field(b, "author"),
+                created: str_field(b, "created"),
             });
-        }
-        if revisions.is_empty() {
-            return Err(format!("{}: a proposal with no revision", b.id));
-        }
-        let mut events = Vec::new();
-        for e in links("events") {
-            let eb = by
-                .get(e.as_str())
-                .ok_or_else(|| format!("{}: event `{e}` is missing", b.id))?;
-            events.push(Event {
-                id: eb.id.clone(),
-                kind: str_field(eb, "kind"),
-                author: str_field(eb, "author"),
-                at: str_field(eb, "at"),
-                revision: str_field(eb, "revision"),
-                parents: eb
+        } else if b.ty == EVENT {
+            p.events.push(Event {
+                id: b.id.clone(),
+                kind: str_field(b, "kind"),
+                author: str_field(b, "author"),
+                established: b
+                    .fields
+                    .get("established")
+                    .and_then(Value::as_str)
+                    .unwrap_or("declared")
+                    .to_owned(),
+                at: str_field(b, "at"),
+                revision: str_field(b, "revision"),
+                parents: b
                     .fields
                     .get("parents")
                     .and_then(Value::as_array)
@@ -485,95 +617,157 @@ pub fn read(view: &View) -> Result<Vec<Proposal>, String> {
                             .collect()
                     })
                     .unwrap_or_default(),
-                text: eb
+                text: b
                     .fields
                     .get("text")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                operation: eb
+                operation: b
                     .fields
                     .get("operation")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             });
         }
-        out.push(Proposal {
-            id: b.id.clone(),
-            author: str_field(b, "author"),
-            created: str_field(b, "created"),
-            revisions,
-            events,
-            about: links("about"),
-            realizes: links("realizes").into_iter().next(),
-            depends: links("depends"),
-        });
     }
-    Ok(out)
+    let mut list = Vec::new();
+    for (_, mut p) in out {
+        if p.revisions.is_empty() {
+            return Err(format!("{}: a proposal with no revision", p.id));
+        }
+        // Causal order: a revision after its parent.
+        let mut ordered: Vec<Revision> = Vec::new();
+        let mut left = std::mem::take(&mut p.revisions);
+        while !left.is_empty() {
+            let known: BTreeSet<String> = ordered.iter().map(|r| r.digest.clone()).collect();
+            let (ready, rest): (Vec<_>, Vec<_>) = left
+                .into_iter()
+                .partition(|r| r.parent.as_ref().is_none_or(|x| known.contains(x)));
+            if ready.is_empty() {
+                for r in &rest {
+                    p.problems
+                        .push(format!("{}: its parent revision is missing", r.id));
+                }
+                ordered.extend(rest);
+                break;
+            }
+            ordered.extend(ready);
+            left = rest;
+        }
+        p.revisions = ordered;
+        let revs: BTreeSet<&str> = p.revisions.iter().map(|r| r.digest.as_str()).collect();
+        for e in &p.events {
+            if !revs.contains(e.revision.as_str()) {
+                p.problems
+                    .push(format!("{}: about an unknown revision", e.id));
+            }
+        }
+        list.push(p);
+    }
+    Ok(list)
 }
 
-/// The edits ACF of `ws`, or why it has none.
-pub fn edits_path(ws: &Workspace) -> Result<PathBuf, String> {
-    ws.edits.clone().ok_or_else(|| {
-        "the Work Space names no edits ACF (`edits` in patchwork.workspace.json)".to_owned()
-    })
+/// The edits ACF of `ws`, or why there is none. `Ok(None)`: the Work Space names none (no
+/// influence state). A named one that is missing is **unavailable**, an error: never empty.
+pub fn edits_path(ws: &Workspace) -> Result<Option<PathBuf>, String> {
+    match ws.edits.clone() {
+        None => Ok(None),
+        Some(p) if p.is_file() => Ok(Some(p)),
+        Some(p) => Err(format!(
+            "influence.unavailable: the edits ACF {} is missing (deleted, on another branch, or not merged): pending proposals cannot be checked, so nothing is written; restore it, or create an empty one with influence:init",
+            p.display()
+        )),
+    }
 }
 
-/// Every proposal of `ws` as this process sees its edits ACF.
-pub fn proposals(sessions: &Sessions, ws: &Workspace) -> Result<Vec<Proposal>, String> {
-    let path = edits_path(ws)?;
-    let len = std::fs::metadata(&path)
+type Cached = Option<(String, Arc<Vec<Proposal>>)>;
+
+/// Parsed proposals by the edits ACF's content digest (admission and the desktop read it on every
+/// save).
+fn cache() -> &'static Mutex<Cached> {
+    static C: std::sync::OnceLock<Mutex<Cached>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// The proposals in the edits ACF at `path` as on disk, bounded.
+pub fn read_file(path: &Path) -> Result<Arc<Vec<Proposal>>, String> {
+    let len = std::fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .len();
     if len > MAX_EDITS_BYTES {
         return Err(format!(
-            "{}: {len} bytes, over the edits ACF bound",
+            "{}: {len} bytes, over the edits ACF's {MAX_EDITS_BYTES}-byte bound",
             path.display()
         ));
     }
-    read(&sessions.read(&path)?)
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let d = digest(&bytes);
+    if let Ok(c) = cache().lock() {
+        if let Some((k, v)) = c.as_ref() {
+            if *k == d {
+                return Ok(v.clone());
+            }
+        }
+    }
+    let acf =
+        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v = Arc::new(read(&acf)?);
+    if let Ok(mut c) = cache().lock() {
+        *c = Some((d, v.clone()));
+    }
+    Ok(v)
 }
 
-/// Write blocks into the edits ACF through its session (validated against the core types).
-fn upsert(
+/// Every proposal of `ws` as on disk (none when the Work Space names no edits ACF).
+pub fn proposals(ws: &Workspace) -> Result<Arc<Vec<Proposal>>, String> {
+    match edits_path(ws)? {
+        Some(p) => read_file(&p),
+        None => Ok(Arc::new(Vec::new())),
+    }
+}
+
+/// One write to the edits ACF: `f` reads the proposals as the session holds them (inside the
+/// session's edit, so under the edits lock) and returns the blocks to add.
+fn transact<R>(
     sessions: &Sessions,
     ws: &Workspace,
     actor: Actor,
     note: &str,
-    blocks: Vec<Block>,
-    roots: Vec<String>,
-) -> Result<(), String> {
-    let path = edits_path(ws)?;
+    f: impl FnOnce(&[Proposal]) -> Result<(Vec<Block>, Vec<String>, R), String>,
+) -> Result<R, String> {
+    let path = edits_path(ws)?.ok_or("the Work Space names no edits ACF (`edits`)")?;
     let reg = Registry::with_core();
     let packs = BTreeMap::new();
-    let bytes: usize = blocks
-        .iter()
-        .map(|b| serde_json::to_string(b).map_or(0, |t| t.len()))
-        .sum();
-    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    if len + bytes as u64 > MAX_EDITS_BYTES {
-        return Err(format!(
-            "{}: the edits ACF would pass its {MAX_EDITS_BYTES}-byte bound: apply, reject or archive proposals first",
-            path.display()
-        ));
-    }
-    let (_, log) = sessions.edit(&path, &reg, &packs, actor, Some(note), |m: &mut Mount| {
-        m.apply(
-            m.revision,
-            Edit::Upsert { blocks, roots },
-            |acf: &ConceptFile| acf.validate(&reg),
-        )
+    let (r, log) = sessions.edit(&path, &reg, &packs, actor, Some(note), |m: &mut Mount| {
+        let all = read(&m.acf)?;
+        let (blocks, roots, r) = f(&all)?;
+        let bytes: usize = blocks
+            .iter()
+            .map(|b| serde_json::to_string(b).map_or(0, |t| t.len()))
+            .sum();
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if len + bytes as u64 > MAX_EDITS_BYTES {
+            return Err(format!(
+                "{}: the edits ACF would pass its {MAX_EDITS_BYTES}-byte bound: apply, reject or archive proposals first",
+                path.display()
+            ));
+        }
+        m.apply(m.revision, Edit::Upsert { blocks, roots }, |acf: &ConceptFile| {
+            acf.validate(&reg)
+        })
         .map_err(|d| {
             d.iter()
                 .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        m.save(ws, &reg, &packs)
+        m.save(ws, &reg, &packs)?;
+        Ok(r)
     })?;
     if let Some(e) = log {
         eprintln!("[influence] {e}");
     }
-    Ok(())
+    Ok(r)
 }
 
 fn block(id: String, ty: &str, fields: Value, links: BTreeMap<String, Vec<String>>) -> Block {
@@ -589,15 +783,28 @@ fn block(id: String, ty: &str, fields: Value, links: BTreeMap<String, Vec<String
     }
 }
 
-fn revision_digest(kind: &str, anchor: &Anchor, change: &Value) -> String {
-    digest(
-        json!({ "kind": kind, "anchor": anchor, "change": change })
-            .to_string()
-            .as_bytes(),
+const KINDS: &[&str] = &["code", "pseudo", "acf", "pack"];
+
+fn revision_block(
+    proposal: &str,
+    kind: &str,
+    anchor: &Anchor,
+    change: &Value,
+    parent: Option<&str>,
+    author: &str,
+) -> (Block, String) {
+    let d = revision_digest(kind, anchor, change, parent);
+    let mut f = json!({ "digest": d, "kind": kind, "anchor": anchor, "change": change, "author": author, "created": now() });
+    if let Some(p) = parent {
+        f["parent"] = json!(p);
+    }
+    let mut links = BTreeMap::new();
+    links.insert("proposal".to_owned(), vec![proposal.to_owned()]);
+    (
+        block(format!("{proposal}.r{}", &d[..16]), REVISION, f, links),
+        d,
     )
 }
-
-const KINDS: &[&str] = &["code", "pseudo", "acf", "pack"];
 
 /// A new proposal by `author`: its first revision. Returns its id and the revision's digest.
 #[allow(clippy::too_many_arguments)]
@@ -623,15 +830,12 @@ pub fn propose(
     if author.trim().is_empty() {
         return Err("a proposal needs its author".into());
     }
-    let created = now();
-    let rev = revision_digest(kind, &anchor, &change);
     let id = format!(
         "inf.{}",
-        &digest(format!("{author}\0{created}\0{rev}").as_bytes())[..16]
+        &digest(format!("{author}/{}/{}", unique(), anchor.base).as_bytes())[..16]
     );
-    let rid = format!("{id}.r1");
+    let (rb, rev) = revision_block(&id, kind, &anchor, &change, None, author);
     let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    links.insert("revisions".into(), vec![rid.clone()]);
     if !about.is_empty() {
         links.insert("about".into(), about);
     }
@@ -641,102 +845,68 @@ pub fn propose(
     let p = block(
         id.clone(),
         PROPOSAL,
-        json!({ "author": author, "created": created }),
+        json!({ "author": author, "created": now() }),
         links,
     );
-    let r = block(
-        rid,
-        REVISION,
-        json!({ "digest": rev, "kind": kind, "anchor": anchor, "change": change, "author": author, "created": created }),
-        BTreeMap::new(),
-    );
-    upsert(
-        sessions,
-        ws,
-        actor,
-        &format!("propose {id}"),
-        vec![p, r],
-        vec![id.clone()],
-    )?;
+    let pid = id.clone();
+    transact(sessions, ws, actor, &format!("propose {id}"), move |_| {
+        Ok((vec![p, rb], vec![pid.clone()], ()))
+    })?;
     Ok((id, rev))
 }
 
-/// A new revision of `id` by its own author (another author's edit is another proposal).
+/// A new revision of `id` by its own author, following `parent` (the revision the edit was made
+/// from: refused when it is no longer the current one). Another author's edit is another
+/// proposal.
+#[allow(clippy::too_many_arguments)]
 pub fn revise(
     sessions: &Sessions,
     ws: &Workspace,
     actor: Actor,
     id: &str,
     author: &str,
+    parent: &str,
     anchor: Anchor,
     change: Value,
 ) -> Result<String, String> {
-    let all = proposals(sessions, ws)?;
-    let p = all
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("no proposal `{id}`"))?;
-    if p.author != author {
-        return Err(format!(
-            "`{id}` is {}'s: {author}'s edit of the same region is a proposal of its own",
-            p.author
-        ));
-    }
-    if p.state().lifecycle != "pending" {
-        return Err(format!(
-            "`{id}` is {}: it takes no new revision",
-            p.state().lifecycle
-        ));
-    }
-    let kind = p.current().kind.clone();
     if change.to_string().len() > MAX_CHANGE_BYTES {
         return Err(format!(
             "the change is over the {MAX_CHANGE_BYTES}-byte bound"
         ));
     }
-    let rev = revision_digest(&kind, &anchor, &change);
-    let rid = format!("{id}.r{}", p.revisions.len() + 1);
-    let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut revs: Vec<String> = p.revisions.iter().map(|r| r.id.clone()).collect();
-    revs.push(rid.clone());
-    links.insert("revisions".into(), revs);
-    let events: Vec<String> = p.events.iter().map(|e| e.id.clone()).collect();
-    if !events.is_empty() {
-        links.insert("events".into(), events);
-    }
-    if !p.about.is_empty() {
-        links.insert("about".into(), p.about.clone());
-    }
-    if let Some(r) = &p.realizes {
-        links.insert("realizes".into(), vec![r.clone()]);
-    }
-    if !p.depends.is_empty() {
-        links.insert("depends".into(), p.depends.clone());
-    }
-    let pb = block(
-        id.to_owned(),
-        PROPOSAL,
-        json!({ "author": p.author, "created": p.created }),
-        links,
-    );
-    let r = block(
-        rid,
-        REVISION,
-        json!({ "digest": rev, "kind": kind, "anchor": anchor, "change": change, "author": author, "created": now() }),
-        BTreeMap::new(),
-    );
-    upsert(
-        sessions,
-        ws,
-        actor,
-        &format!("revise {id}"),
-        vec![pb, r],
-        vec![],
-    )?;
-    Ok(rev)
+    transact(sessions, ws, actor, &format!("revise {id}"), |all| {
+        let p = all
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("no proposal `{id}`"))?;
+        if p.author != author {
+            return Err(format!(
+                "`{id}` is {}'s: {author}'s edit of the same region is a proposal of its own",
+                p.author
+            ));
+        }
+        let st = p.state();
+        if st.lifecycle != "pending" {
+            return Err(format!(
+                "`{id}` is {}: it takes no new revision",
+                st.lifecycle
+            ));
+        }
+        let cur = p.current();
+        if cur.digest != parent {
+            return Err(format!(
+                "`{id}`'s current revision is {}, not {parent}: the edit was made from an older one",
+                cur.digest
+            ));
+        }
+        let (rb, d) = revision_block(id, &cur.kind, &anchor, &change, Some(parent), author);
+        Ok((vec![rb], vec![], d))
+    })
 }
 
-/// Append an event of `kind` about `id`'s current revision, after its current heads.
+/// Append an event of `kind` by `author` about revision `revision` of `id`, after its current
+/// heads. A decision (accept, decline, reject, supersede) must be about the current revision; an
+/// apply event names its operation and is recorded once per operation.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     sessions: &Sessions,
@@ -745,6 +915,8 @@ pub fn record(
     id: &str,
     kind: &str,
     author: &str,
+    established: &str,
+    revision: &str,
     text: Option<&str>,
     operation: Option<&str>,
 ) -> Result<String, String> {
@@ -754,61 +926,165 @@ pub fn record(
     if text.is_some_and(|t| t.len() > MAX_TEXT_BYTES) {
         return Err(format!("the text is over the {MAX_TEXT_BYTES}-byte bound"));
     }
-    let all = proposals(sessions, ws)?;
-    let p = all
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("no proposal `{id}`"))?;
-    let at = now();
-    let revision = p.current().digest.clone();
-    let parents = p.heads();
-    let eid = format!(
-        "{id}.e{}",
-        &digest(format!("{kind}\0{author}\0{at}\0{revision}\0{parents:?}").as_bytes())[..12]
-    );
-    let mut f = json!({ "kind": kind, "author": author, "at": at, "revision": revision, "parents": parents });
-    if let Some(t) = text {
-        f["text"] = json!(t);
-    }
-    if let Some(o) = operation {
-        f["operation"] = json!(o);
-    }
-    let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    links.insert(
-        "revisions".into(),
-        p.revisions.iter().map(|r| r.id.clone()).collect(),
-    );
-    let mut events: Vec<String> = p.events.iter().map(|e| e.id.clone()).collect();
-    events.push(eid.clone());
-    links.insert("events".into(), events);
-    if !p.about.is_empty() {
-        links.insert("about".into(), p.about.clone());
-    }
-    if let Some(r) = &p.realizes {
-        links.insert("realizes".into(), vec![r.clone()]);
-    }
-    if !p.depends.is_empty() {
-        links.insert("depends".into(), p.depends.clone());
-    }
-    let pb = block(
-        id.to_owned(),
-        PROPOSAL,
-        json!({ "author": p.author, "created": p.created }),
-        links,
-    );
-    let e = block(eid.clone(), EVENT, f, BTreeMap::new());
-    upsert(
-        sessions,
-        ws,
-        actor,
-        &format!("{kind} {id}"),
-        vec![pb, e],
-        vec![],
-    )?;
-    Ok(eid)
+    transact(sessions, ws, actor, &format!("{kind} {id}"), |all| {
+        let p = all
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("no proposal `{id}`"))?;
+        if p.revision(revision).is_none() {
+            return Err(format!("`{id}` has no revision {revision}"));
+        }
+        if let Some(op) = operation {
+            if let Some(e) = p.events.iter().find(|e| e.operation.as_deref() == Some(op)) {
+                return Ok((vec![], vec![], e.id.clone()));
+            }
+        }
+        let decision = matches!(kind, "accept" | "decline" | "reject" | "supersede");
+        if decision && p.current().digest != revision {
+            return Err(format!(
+                "`{id}`'s current revision is {}, not {revision}: decide on the one you read",
+                p.current().digest
+            ));
+        }
+        let at = now();
+        let parents = p.heads();
+        let eid = format!(
+            "{id}.e{}",
+            &digest(format!("{kind}/{author}/{revision}/{parents:?}/{}", unique()).as_bytes())
+                [..16]
+        );
+        let mut f = json!({ "kind": kind, "author": author, "established": established, "at": at, "revision": revision, "parents": parents });
+        if let Some(t) = text {
+            f["text"] = json!(t);
+        }
+        if let Some(o) = operation {
+            f["operation"] = json!(o);
+        }
+        let mut links = BTreeMap::new();
+        links.insert("proposal".to_owned(), vec![id.to_owned()]);
+        Ok((vec![block(eid.clone(), EVENT, f, links)], vec![], eid))
+    })
 }
 
-/// A writer's statement that it considered a proposal's revision and what it decided.
+/// A node of the change stream: a revision (after its parent) or an event (after its parents).
+fn nodes(p: &Proposal) -> Vec<(String, Vec<String>, Value)> {
+    let by_digest: BTreeMap<&str, &str> = p
+        .revisions
+        .iter()
+        .map(|r| (r.digest.as_str(), r.id.as_str()))
+        .collect();
+    let mut out: Vec<(String, Vec<String>, Value)> = p
+        .revisions
+        .iter()
+        .map(|r| {
+            (
+                r.id.clone(),
+                r.parent
+                    .as_deref()
+                    .and_then(|d| by_digest.get(d))
+                    .map(|x| vec![(*x).to_owned()])
+                    .unwrap_or_default(),
+                json!({ "proposal": p.id, "revision": r }),
+            )
+        })
+        .collect();
+    out.extend(p.events.iter().map(|e| {
+        // An event follows its parents and the revision it is about.
+        let mut parents = e.parents.clone();
+        if let Some(r) = by_digest.get(e.revision.as_str()) {
+            parents.push((*r).to_owned());
+        }
+        (
+            e.id.clone(),
+            parents,
+            json!({ "proposal": p.id, "event": e }),
+        )
+    }));
+    out
+}
+
+/// What a cursor read returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    /// New revisions and events, each after everything it follows.
+    pub items: Vec<Value>,
+    /// The cursor for the next read: the frontier of what this and earlier reads delivered.
+    pub next: Vec<String>,
+    /// More remain beyond `limit`: read again with `next`.
+    pub truncated: bool,
+    /// A cursor element is unknown (rewritten history or another branch): everything is returned.
+    pub gap: bool,
+}
+
+/// The revisions and events not yet delivered to `cursor`, at most `limit`, parents first.
+pub fn changes(all: &[Proposal], cursor: &[String], limit: usize) -> Changes {
+    let graph: Vec<(String, Vec<String>, Value)> = all.iter().flat_map(nodes).collect();
+    let parents: BTreeMap<&str, &Vec<String>> =
+        graph.iter().map(|(i, p, _)| (i.as_str(), p)).collect();
+    let gap = cursor.iter().any(|c| !parents.contains_key(c.as_str()));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    if !gap {
+        let mut stack: Vec<&str> = cursor.iter().map(String::as_str).collect();
+        while let Some(n) = stack.pop() {
+            if seen.insert(n.to_owned()) {
+                if let Some(ps) = parents.get(n) {
+                    stack.extend(ps.iter().map(String::as_str));
+                }
+            }
+        }
+    }
+    // Parents first: repeatedly take what has every parent delivered.
+    let mut delivered: Vec<&(String, Vec<String>, Value)> = Vec::new();
+    let mut done = seen.clone();
+    let mut left: Vec<&(String, Vec<String>, Value)> =
+        graph.iter().filter(|(i, _, _)| !seen.contains(i)).collect();
+    let total = left.len();
+    let cap = limit.min(MAX_CHANGES);
+    while !left.is_empty() && delivered.len() < cap {
+        let mut progressed = false;
+        let mut rest = Vec::new();
+        for n in left {
+            if delivered.len() < cap
+                && n.1
+                    .iter()
+                    .all(|p| done.contains(p) || !parents.contains_key(p.as_str()))
+            {
+                done.insert(n.0.clone());
+                delivered.push(n);
+                progressed = true;
+            } else {
+                rest.push(n);
+            }
+        }
+        left = rest;
+        if !progressed {
+            break;
+        }
+    }
+    // Undelivered nodes (beyond the limit, or in a cycle of a malformed file) are reported.
+    let truncated = delivered.len() < total;
+    let all_known: BTreeSet<&str> = done.iter().map(String::as_str).collect();
+    let followed: BTreeSet<&str> = all_known
+        .iter()
+        .filter_map(|n| parents.get(n))
+        .flat_map(|ps| ps.iter().map(String::as_str))
+        .collect();
+    let next = all_known
+        .iter()
+        .filter(|n| !followed.contains(*n))
+        .map(|n| (*n).to_owned())
+        .collect();
+    Changes {
+        items: delivered.into_iter().map(|(_, _, v)| v.clone()).collect(),
+        next,
+        truncated,
+        gap,
+    }
+}
+
+/// A writer's statement that it decided on a proposal's revision: `decision` must be recorded as
+/// an event about that revision (accept or decline).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Consideration {
@@ -818,11 +1094,14 @@ pub struct Consideration {
 }
 
 impl Consideration {
-    /// `id@revision:decision`, the CLI's form.
+    /// `id@revision:decision`, the CLI's form; the decision is accept or decline.
     pub fn parse(t: &str) -> Result<Consideration, String> {
-        let bad = || format!("`{t}` is not `proposal@revision:decision`");
+        let bad = || format!("`{t}` is not `proposal@revision:accept|decline`");
         let (p, rest) = t.split_once('@').ok_or_else(bad)?;
         let (r, d) = rest.split_once(':').ok_or_else(bad)?;
+        if !matches!(d, "accept" | "decline") {
+            return Err(bad());
+        }
         Ok(Consideration {
             proposal: p.to_owned(),
             revision: r.to_owned(),
@@ -845,19 +1124,27 @@ pub fn changed_region(old: &[u8], new: &[u8]) -> (usize, usize) {
     (prefix, old.len() - suffix)
 }
 
-/// Admission of a write to `file` (its Work Space path) changing `old` into `new`: every pending
-/// code proposal whose span the write touches (or that cannot be located with certainty) must be
-/// considered at its current revision. `except` is the proposal being applied.
+fn considered(p: &Proposal, rev: &str, c: &[Consideration]) -> bool {
+    c.iter()
+        .any(|c| c.proposal == p.id && c.revision == rev && p.decided(&c.decision, rev))
+}
+
+/// Admission of a write to `file` changing `old` into `new`: every pending code proposal whose
+/// span the write touches (or that cannot be located with certainty) must be considered at its
+/// current revision, with its decision recorded. Returns notes about pending proposals on the
+/// file that no longer locate (orphans), for the write's result. `except` is the proposal being
+/// applied.
 pub fn admit(
     all: &[Proposal],
     file: &str,
     old: &str,
     new: &str,
-    considered: &[Consideration],
+    considered_: &[Consideration],
     except: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let (a, b) = changed_region(old.as_bytes(), new.as_bytes());
     let mut missing = Vec::new();
+    let mut notes = Vec::new();
     for p in all
         .iter()
         .filter(|p| Some(p.id.as_str()) != except && p.state().lifecycle == "pending")
@@ -868,21 +1155,22 @@ pub fn admit(
         }
         let touches = match assess(&r.anchor, old) {
             Assessment::Exact { start, end } | Assessment::Changed { start, end } => {
-                // An empty span (insertion) is touched by a write at or around its position.
                 a <= end.max(start + 1) && start <= b
             }
             Assessment::Ambiguous { .. } | Assessment::Reformatted => true,
-            Assessment::Unavailable => false,
+            Assessment::Unavailable => {
+                notes.push(format!(
+                    "pending proposal {} by {} no longer locates in {file}: reattach or reject it",
+                    p.id, p.author
+                ));
+                false
+            }
         };
-        if touches
-            && !considered
-                .iter()
-                .any(|c| c.proposal == p.id && c.revision == r.digest)
-        {
+        if touches && !considered(p, &r.digest, considered_) {
             missing.push(format!("{}@{} by {}", p.id, r.digest, p.author));
         }
     }
-    admitted(file, missing)
+    admitted(file, missing).map(|()| notes)
 }
 
 /// Admission of an ACF write changing blocks `keys` of `file`.
@@ -890,7 +1178,7 @@ pub fn admit_acf(
     all: &[Proposal],
     file: &str,
     keys: &BTreeSet<String>,
-    considered: &[Consideration],
+    considered_: &[Consideration],
     except: Option<&str>,
 ) -> Result<(), String> {
     let mut missing = Vec::new();
@@ -903,15 +1191,77 @@ pub fn admit_acf(
             continue;
         }
         let touches = r.anchor.keys.is_empty() || r.anchor.keys.iter().any(|k| keys.contains(k));
-        if touches
-            && !considered
-                .iter()
-                .any(|c| c.proposal == p.id && c.revision == r.digest)
-        {
+        if touches && !considered(p, &r.digest, considered_) {
             missing.push(format!("{}@{} by {}", p.id, r.digest, p.author));
         }
     }
     admitted(file, missing)
+}
+
+/// The block keys (and root keys) that differ between two versions of an ACF.
+pub fn changed_keys(before: &ConceptFile, after: &ConceptFile) -> BTreeSet<String> {
+    let old: BTreeMap<&str, &Block> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let new: BTreeMap<&str, &Block> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut keys: BTreeSet<String> = old
+        .keys()
+        .chain(new.keys())
+        .filter(|k| old.get(*k) != new.get(*k))
+        .map(|k| (*k).to_owned())
+        .collect();
+    let (r0, r1): (BTreeSet<&String>, BTreeSet<&String>) =
+        (before.roots.iter().collect(), after.roots.iter().collect());
+    keys.extend(r0.symmetric_difference(&r1).map(|r| (*r).clone()));
+    keys
+}
+
+/// An `acf` proposal's change: blocks to create or replace, keys to remove, roots to add.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcfChange {
+    #[serde(default)]
+    pub upserts: Vec<Block>,
+    #[serde(default)]
+    pub removes: Vec<String>,
+    #[serde(default)]
+    pub roots: Vec<String>,
+}
+
+impl AcfChange {
+    pub fn from_value(v: &Value) -> Result<AcfChange, String> {
+        serde_json::from_value(v.clone()).map_err(|e| format!("an ACF change: {e}"))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.upserts.is_empty() && self.removes.is_empty() && self.roots.is_empty()
+    }
+
+    /// The keys it touches.
+    pub fn keys(&self) -> Vec<String> {
+        let mut k: Vec<String> = self.upserts.iter().map(|b| b.id.clone()).collect();
+        k.extend(self.removes.iter().cloned());
+        k.extend(self.roots.iter().cloned());
+        k.sort();
+        k.dedup();
+        k
+    }
+
+    /// `acf` with the change made: the whole candidate (blocks, removals and roots together).
+    pub fn applied_to(&self, acf: &ConceptFile) -> ConceptFile {
+        let mut c = acf.clone();
+        for b in &self.upserts {
+            match c.blocks.iter_mut().find(|x| x.id == b.id) {
+                Some(x) => *x = b.clone(),
+                None => c.blocks.push(b.clone()),
+            }
+        }
+        for r in &self.roots {
+            if !c.roots.contains(r) {
+                c.roots.push(r.clone());
+            }
+        }
+        c.blocks.retain(|b| !self.removes.contains(&b.id));
+        c.roots.retain(|r| !self.removes.contains(r));
+        c
+    }
 }
 
 fn admitted(file: &str, missing: Vec<String>) -> Result<(), String> {
@@ -919,14 +1269,24 @@ fn admitted(file: &str, missing: Vec<String>) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "influence.unconsidered: {} pending proposal(s) anchor what this write changes in {file}; name each as `considered` (proposal@revision:decision) after deciding on it: {}",
+            "influence.unconsidered: {} pending proposal(s) anchor what this write changes in {file}; decide on each (influence:decide accept or decline on its current revision), then name it as `considered` (proposal@revision:decision): {}",
             missing.len(),
             missing.join(", ")
         ))
     }
 }
 
-/// An Apply operation's durable record (`.patchwork/influence/operations/<id>.json`).
+/// What a prepared Apply expects its target to hold once written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "digest", rename_all = "camelCase")]
+pub enum Expected {
+    /// These exact bytes (a code target).
+    Bytes(String),
+    /// A document with this content (an ACF target, whatever its encoding writes).
+    Acf(String),
+}
+
+/// An Apply operation's durable record (`.patchwork/influence/operations/<proposal>-<rev>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
@@ -935,14 +1295,18 @@ pub struct Operation {
     pub revision: String,
     pub target: PathBuf,
     pub before: String,
-    pub after: String,
-    /// For an ACF target: the digest of the applied document's content (its canonical JSON),
-    /// by which recovery recognizes it whatever the file's encoding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub semantic: Option<String>,
+    pub expect: Expected,
     pub approved_by: String,
-    /// `prepared`, `completed`, `abandoned` or `diverged`.
+    pub established: String,
+    /// `prepared`, `completed`, `abandoned`, `diverged`.
     pub state: String,
+}
+
+/// The digest of an ACF's content, as an [`Expected::Acf`] names it.
+pub fn content_digest(acf: &ConceptFile) -> Result<String, String> {
+    serde_json::to_string(acf)
+        .map(|t| digest(t.as_bytes()))
+        .map_err(|e| e.to_string())
 }
 
 fn operations_dir(ws: &Workspace) -> Result<PathBuf, String> {
@@ -956,13 +1320,17 @@ fn operations_dir(ws: &Workspace) -> Result<PathBuf, String> {
     Ok(base.join(".patchwork/influence/operations"))
 }
 
+fn op_stem(proposal: &str, revision: &str) -> String {
+    format!("{proposal}-{}", &revision[..revision.len().min(16)])
+}
+
 fn write_record(dir: &Path, op: &Operation) -> Result<(), String> {
     use std::io::Write as _;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(format!("{}.json", op.id));
-    let tmp = dir.join(format!(".{}.{}.tmp", op.id, std::process::id()));
+    let path = dir.join(format!("{}.json", op_stem(&op.proposal, &op.revision)));
+    let tmp = dir.join(format!(".{}.{}.tmp", op.id, unique().replace('/', "-")));
     let bytes = serde_json::to_vec_pretty(op).map_err(|e| e.to_string())?;
-    let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut f = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     f.write_all(&bytes)
         .and_then(|()| f.sync_all())
         .map_err(|e| format!("{}: {e}", tmp.display()))?;
@@ -973,40 +1341,85 @@ fn write_record(dir: &Path, op: &Operation) -> Result<(), String> {
     })
 }
 
-/// A durable prepared record for an Apply (written before any target is).
+fn read_record(dir: &Path, proposal: &str, revision: &str) -> Option<Operation> {
+    std::fs::read(dir.join(format!("{}.json", op_stem(proposal, revision))))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// An exclusive hold on Apply of one exact revision (an OS lock: released if its holder dies).
+pub struct Reservation {
+    _lock: File,
+    dir: PathBuf,
+}
+
+/// What reserving found.
+pub enum Reserved {
+    /// Nothing recorded: this caller applies.
+    Fresh(Reservation),
+    /// Already applied: the recorded operation.
+    Done(Operation),
+    /// A prepared operation was interrupted: recover it first.
+    Interrupted(Operation),
+}
+
+/// Reserve Apply of `proposal`'s `revision`: at most one caller applies it, ever.
+pub fn reserve(ws: &Workspace, proposal: &str, revision: &str) -> Result<Reserved, String> {
+    let dir = operations_dir(ws)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lp = dir.join(format!("{}.lock", op_stem(proposal, revision)));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lp)
+        .map_err(|e| format!("{}: {e}", lp.display()))?;
+    if lock.try_lock().is_err() {
+        return Err(format!(
+            "Apply of {proposal}@{revision} is in progress elsewhere: wait for it"
+        ));
+    }
+    match read_record(&dir, proposal, revision) {
+        Some(op) if op.state == "completed" => Ok(Reserved::Done(op)),
+        Some(op) if op.state == "prepared" => Ok(Reserved::Interrupted(op)),
+        _ => Ok(Reserved::Fresh(Reservation { _lock: lock, dir })),
+    }
+}
+
+/// The durable prepared record (under a reservation, before the target is written).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
-    ws: &Workspace,
+    r: &Reservation,
     proposal: &str,
     revision: &str,
     target: &Path,
     before: &str,
-    after: &str,
-    semantic: Option<String>,
+    expect: Expected,
     approved_by: &str,
+    established: &str,
 ) -> Result<Operation, String> {
-    let seed = format!(
-        "{proposal}/{revision}/{}/{}",
-        crate::changes::now_ms(),
-        std::process::id()
-    );
     let op = Operation {
-        id: format!("op-{}", &digest(seed.as_bytes())[..16]),
+        id: format!(
+            "op-{}",
+            &digest(format!("{proposal}/{revision}/{}", unique()).as_bytes())[..16]
+        ),
         proposal: proposal.to_owned(),
         revision: revision.to_owned(),
         target: target.to_path_buf(),
         before: before.to_owned(),
-        after: after.to_owned(),
-        semantic,
+        expect,
         approved_by: approved_by.to_owned(),
+        established: established.to_owned(),
         state: "prepared".into(),
     };
-    write_record(&operations_dir(ws)?, &op)?;
+    write_record(&r.dir, &op)?;
     Ok(op)
 }
 
-/// After the target is written: the apply event, then the completed record. When the event
-/// cannot be recorded the operation stays prepared, for [`recover`]; the reason is returned.
+/// After the target is written: the apply event about the operation's own revision (once), then
+/// the completed record. When the event cannot be recorded the operation stays prepared, for
+/// [`recover`]; the reason is returned.
 pub fn complete(
     sessions: &Sessions,
     ws: &Workspace,
@@ -1020,6 +1433,8 @@ pub fn complete(
         &op.proposal,
         "apply",
         &op.approved_by,
+        &op.established,
+        &op.revision,
         None,
         Some(&op.id),
     ) {
@@ -1038,19 +1453,34 @@ pub fn complete(
 }
 
 /// The file a Work Space path names: `<root id>:<path>` as [`Workspace::acf_identity`] writes it,
-/// or unqualified for the home root.
+/// or unqualified for the home root. Refused when it leaves its root (`..`, an absolute path, or a
+/// canonical path outside the root's).
 pub fn resolve(ws: &Workspace, file: &str) -> Result<PathBuf, String> {
-    match crate::workspace::split_qualified(file) {
-        (Some(q), rest) => ws
+    let (q, rest) = crate::workspace::split_qualified(file);
+    let root = match q {
+        Some(q) => ws
             .root(q)
-            .map(|r| r.path.join(rest))
-            .ok_or_else(|| format!("`{file}` names no root `{q}` of this Work Space")),
-        (None, rest) => ws
+            .ok_or_else(|| format!("`{file}` names no root `{q}` of this Work Space"))?,
+        None => ws
             .primary()
             .next()
-            .map(|r| r.path.join(rest))
-            .ok_or_else(|| "the Work Space has no primary root".to_owned()),
+            .ok_or("the Work Space has no primary root")?,
+    };
+    let rel = Path::new(rest);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(format!("`{file}` leaves its root"));
     }
+    let path = root.path.join(rel);
+    if let (Ok(c), Ok(r)) = (path.canonicalize(), root.path.canonicalize()) {
+        if !c.starts_with(&r) {
+            return Err(format!("`{file}` resolves outside its root (a link?)"));
+        }
+    }
+    Ok(path)
 }
 
 /// What applying did.
@@ -1060,15 +1490,43 @@ pub struct Applied {
     pub operation: String,
     pub target: PathBuf,
     pub before: String,
-    pub after: String,
+    pub expect: Expected,
     pub event: Option<String>,
     /// The apply event could not be recorded: [`recover`] completes it.
     pub pending_record: Option<String>,
+    /// Applied before: this is the recorded outcome.
+    pub already: bool,
 }
 
-/// Apply a `code` proposal's current revision to its file: the person approving it is
-/// `approved_by`; other pending proposals the write touches need `considered`. A durable
-/// prepared record precedes the write; the apply event and a completed record follow it.
+/// The pending proposal `id`, refused unless it can be applied at `revision` now.
+pub fn applicable<'a>(
+    all: &'a [Proposal],
+    id: &str,
+    revision: &str,
+) -> Result<&'a Proposal, String> {
+    let p = all
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("no proposal `{id}`"))?;
+    let st = p.state();
+    if !st.conflicts.is_empty() {
+        return Err(format!("`{id}` has conflicts: {}", st.conflicts.join("; ")));
+    }
+    if st.lifecycle != "pending" {
+        return Err(format!("`{id}` is {}: nothing to apply", st.lifecycle));
+    }
+    if p.current().digest != revision {
+        return Err(format!(
+            "`{id}`'s current revision is {}, not {revision}: review it again",
+            p.current().digest
+        ));
+    }
+    Ok(p)
+}
+
+/// Apply a `code` proposal's revision `revision` to its file, approved by `approved_by` (how
+/// established: `established`). Other pending proposals the write touches need `considered`.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_code(
     sessions: &Sessions,
     ws: &Workspace,
@@ -1076,31 +1534,34 @@ pub fn apply_code(
     id: &str,
     revision: &str,
     approved_by: &str,
-    considered: &[Consideration],
+    established: &str,
+    considered_: &[Consideration],
 ) -> Result<Applied, String> {
-    let all = proposals(sessions, ws)?;
-    let p = all
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("no proposal `{id}`"))?;
-    let st = p.state();
-    if !st.conflicts.is_empty() {
-        return Err(format!(
-            "`{id}` has conflicting decisions: {}",
-            st.conflicts.join("; ")
-        ));
-    }
-    if st.lifecycle != "pending" {
-        return Err(format!("`{id}` is {}: nothing to apply", st.lifecycle));
-    }
-    let r = p.current();
-    if r.digest != revision {
-        return Err(format!(
-            "`{id}`'s current revision is {}, not {revision}: review it again",
-            r.digest
-        ));
-    }
-    match r.kind.as_str() {
+    let res = match reserve(ws, id, revision)? {
+        Reserved::Done(op) => {
+            return Ok(Applied {
+                operation: op.id,
+                target: op.target,
+                before: op.before,
+                expect: op.expect,
+                event: None,
+                pending_record: None,
+                already: true,
+            })
+        }
+        Reserved::Interrupted(op) => {
+            return Err(format!(
+                "Apply {} of `{id}` was interrupted: run influence:recover",
+                op.id
+            ))
+        }
+        Reserved::Fresh(r) => r,
+    };
+    let path = edits_path(ws)?.ok_or("no edits ACF")?;
+    // Lock order: the target's save lock, then the edits ACF (read here, written by `complete`).
+    let first = read_file(&path)?;
+    let r0 = applicable(&first, id, revision)?.current().clone();
+    match r0.kind.as_str() {
         "code" => {}
         "pseudo" => {
             return Err(format!(
@@ -1113,13 +1574,13 @@ pub fn apply_code(
             ))
         }
     }
-    let text = r.change["text"]
-        .as_str()
-        .ok_or_else(|| format!("{}: its change has no `text`", r.id))?;
-    let target = resolve(ws, &r.anchor.file)?;
+    let target = resolve(ws, &r0.anchor.file)?;
     let owner = ws
-        .owner_of(&target.canonicalize().unwrap_or_else(|_| target.clone()))
-        .or_else(|| ws.owner_of(&target))
+        .owner_of(
+            &target
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", target.display()))?,
+        )
         .ok_or_else(|| format!("{} is outside the Work Space", target.display()))?;
     if owner.read_only || owner.role == crate::workspace::Role::Reference {
         return Err(format!(
@@ -1128,46 +1589,50 @@ pub fn apply_code(
             owner.id
         ));
     }
-    // Lock order: the target's save lock, then (inside `record`) the edits ACF's.
-    let _lock = SaveLock::take(&target)?;
+    let lock = SaveLock::take(&target)?;
+    // Re-read under the target's lock: what was checked is what is applied.
+    let all = read_file(&path)?;
+    let p = applicable(&all, id, revision)?;
+    let r = p.current();
     let current =
         std::fs::read_to_string(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-    let (start, end) = match assess(&r.anchor, &current) {
-        a @ (Assessment::Exact { .. } | Assessment::Changed { .. }) => {
-            a.located().unwrap_or_default()
-        }
-        a => {
-            return Err(format!(
-                "`{id}`'s anchor is {}: reattach or rebase it before applying",
-                serde_json::to_value(&a)
-                    .ok()
-                    .and_then(|v| v["state"].as_str().map(str::to_owned))
-                    .unwrap_or_default()
-            ))
-        }
-    };
-    let next = format!("{}{}{}", &current[..start], text, &current[end..]);
-    admit(&all, &r.anchor.file, &current, &next, considered, Some(id))?;
+    if digest(current.as_bytes()) != r.anchor.base {
+        return Err(format!(
+            "{} changed since `{id}` was made: rebase it (a new revision from the current text) before applying",
+            target.display()
+        ));
+    }
+    let text = r.change["text"]
+        .as_str()
+        .ok_or_else(|| format!("{}: its change has no `text`", r.id))?;
+    let next = format!(
+        "{}{}{}",
+        &current[..r.anchor.start],
+        text,
+        &current[r.anchor.end..]
+    );
+    admit(&all, &r.anchor.file, &current, &next, considered_, Some(id))?;
     let op = prepare(
-        ws,
+        &res,
         id,
         revision,
         &target,
         &digest(current.as_bytes()),
-        &digest(next.as_bytes()),
-        None,
+        Expected::Bytes(digest(next.as_bytes())),
         approved_by,
+        established,
     )?;
     crate::files::replace_locked(&target, &next)?;
-    drop(_lock);
     let (event, pending_record) = complete(sessions, ws, actor, &op);
+    drop(lock);
     Ok(Applied {
         operation: op.id,
         target,
         before: op.before,
-        after: op.after,
+        expect: op.expect,
         event,
         pending_record,
+        already: false,
     })
 }
 
@@ -1176,12 +1641,15 @@ pub fn apply_code(
 #[serde(rename_all = "camelCase")]
 pub struct Recovered {
     pub operation: String,
-    /// `committed` (the target has the after bytes: the apply event is recorded now),
-    /// `not-committed` (the before bytes: abandoned) or `diverged` (neither: reported).
+    /// `committed` (the target holds what was expected: the apply event is recorded now),
+    /// `not-committed` (the before bytes: abandoned), `diverged` (neither), `in-progress` (its
+    /// reservation is held), `unresolved` (the target cannot be read or decoded: left prepared).
     pub outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
-/// Finish or classify every prepared Apply operation of `ws`.
+/// Finish or classify every prepared Apply operation of `ws`, honouring live reservations.
 pub fn recover(
     sessions: &Sessions,
     ws: &Workspace,
@@ -1206,67 +1674,86 @@ pub fn recover(
         if op.state != "prepared" {
             continue;
         }
-        let now = std::fs::read(&op.target)
-            .map(|b| digest(&b))
-            .unwrap_or_default();
-        let content = op.semantic.as_ref().and_then(|_| {
-            View::open(&op.target)
-                .ok()
-                .and_then(|v| serde_json::to_string(&v.acf).ok())
-                .map(|t| digest(t.as_bytes()))
-        });
-        let applied_now = now == op.after || (op.semantic.is_some() && content == op.semantic);
-        let outcome = if applied_now {
-            let applied = proposals(sessions, ws)?
-                .iter()
-                .find(|p| p.id == op.proposal)
-                .is_some_and(|p| {
-                    p.events
-                        .iter()
-                        .any(|e| e.operation.as_deref() == Some(op.id.as_str()))
+        let lp = dir.join(format!("{}.lock", op_stem(&op.proposal, &op.revision)));
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lp)
+            .map_err(|e| format!("{}: {e}", lp.display()))?;
+        if lock.try_lock().is_err() {
+            out.push(Recovered {
+                operation: op.id,
+                outcome: "in-progress",
+                reason: None,
+            });
+            continue;
+        }
+        let bytes = match std::fs::read(&op.target) {
+            Ok(b) => b,
+            Err(e) => {
+                out.push(Recovered {
+                    operation: op.id,
+                    outcome: "unresolved",
+                    reason: Some(format!("{}: {e}", op.target.display())),
                 });
-            if !applied {
-                record(
-                    sessions,
-                    ws,
-                    actor.clone(),
-                    &op.proposal,
-                    "apply",
-                    &op.approved_by,
-                    None,
-                    Some(&op.id),
-                )?;
+                continue;
             }
-            write_record(
-                &dir,
-                &Operation {
-                    state: "completed".into(),
-                    ..op.clone()
-                },
-            )?;
-            "committed"
-        } else if now == op.before {
-            write_record(
-                &dir,
-                &Operation {
-                    state: "abandoned".into(),
-                    ..op.clone()
-                },
-            )?;
-            "not-committed"
-        } else {
-            write_record(
-                &dir,
-                &Operation {
-                    state: "diverged".into(),
-                    ..op.clone()
-                },
-            )?;
-            "diverged"
+        };
+        let holds = match &op.expect {
+            Expected::Bytes(d) => Ok(digest(&bytes) == *d),
+            Expected::Acf(d) => pw_core::encoding::read_acf(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|a| content_digest(&a))
+                .map(|c| c == *d),
+        };
+        let outcome = match holds {
+            Err(e) => {
+                out.push(Recovered {
+                    operation: op.id,
+                    outcome: "unresolved",
+                    reason: Some(format!("{}: {e}", op.target.display())),
+                });
+                continue;
+            }
+            Ok(true) => {
+                let (_, err) = complete(sessions, ws, actor.clone(), &op);
+                if let Some(e) = err {
+                    out.push(Recovered {
+                        operation: op.id,
+                        outcome: "unresolved",
+                        reason: Some(e),
+                    });
+                    continue;
+                }
+                "committed"
+            }
+            Ok(false) if digest(&bytes) == op.before => {
+                write_record(
+                    &dir,
+                    &Operation {
+                        state: "abandoned".into(),
+                        ..op.clone()
+                    },
+                )?;
+                "not-committed"
+            }
+            Ok(false) => {
+                write_record(
+                    &dir,
+                    &Operation {
+                        state: "diverged".into(),
+                        ..op.clone()
+                    },
+                )?;
+                "diverged"
+            }
         };
         out.push(Recovered {
             operation: op.id,
             outcome,
+            reason: None,
         });
     }
     Ok(out)
@@ -1298,7 +1785,7 @@ pub fn log_save(ws: &Workspace, entry: &SaveEntry) -> Result<(), String> {
         let _ = std::fs::rename(&path, dir.join("saves.1.jsonl"));
     }
     let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
-    std::fs::OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
@@ -1306,274 +1793,22 @@ pub fn log_save(ws: &Workspace, entry: &SaveEntry) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ws(name: &str) -> (PathBuf, Workspace) {
-        let dir = std::env::temp_dir().join(format!("pw-influence-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let c = crate::workspace::create(&dir, Some("Infl")).unwrap();
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        (dir, c.workspace)
+/// Create an empty edits ACF where the Work Space names one and none is (a person's explicit
+/// recovery from `influence.unavailable`).
+pub fn init(ws: &Workspace) -> Result<PathBuf, String> {
+    let p = ws
+        .edits
+        .clone()
+        .ok_or("the Work Space names no edits ACF (`edits`)")?;
+    if p.exists() {
+        return Err(format!("{} exists: nothing to create", p.display()));
     }
-
-    #[test]
-    fn utc_is_rfc3339_with_z() {
-        assert_eq!(utc(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(utc(1_793_721_600_123), "2026-11-03T16:00:00.123Z");
-        assert_eq!(utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-
-    #[test]
-    fn anchors_follow_moved_code_and_tell_reformats_from_changes() {
-        let text = "fn a() {}\nfn b() {\n    // keep\n    x();\n}\n";
-        let start = text.find("    x();").unwrap();
-        let a = Anchor::code("src/lib.rs", text, start, start + 8).unwrap();
-        assert!(matches!(assess(&a, text), Assessment::Exact { .. }));
-        // Lines added above: found again, moved.
-        let moved = format!("// new\n{text}");
-        assert!(
-            matches!(assess(&a, &moved), Assessment::Changed { start: s, .. } if s == start + 7)
-        );
-        // Reformatted only.
-        let re = text.replace("    x();", "  x(  );");
-        let a2 = Anchor::code(
-            "src/lib.rs",
-            text,
-            text.find("    // keep").unwrap(),
-            start + 8,
-        )
-        .unwrap();
-        let re2 = re.replace("    // keep\n", "  // keep\n");
-        assert_ne!(assess(&a2, &re2), assess(&a2, text));
-        // Gone.
-        assert_eq!(assess(&a, "fn a() {}\n"), Assessment::Unavailable);
-        // A doc-comment edit is anchored too (the span keeps comments).
-        let c = text.find("// keep").unwrap();
-        let ac = Anchor::code("src/lib.rs", text, c, c + 7).unwrap();
-        assert!(!ac.loose.is_empty() && ac.before == "// keep");
-    }
-
-    #[test]
-    fn events_derive_state_and_concurrent_decisions_are_conflicts() {
-        let rev = |d: &str| Revision {
-            id: "p.r1".into(),
-            digest: d.into(),
-            kind: "code".into(),
-            anchor: Anchor::acf("x", b"", vec![]),
-            change: json!({}),
-            author: "user:x".into(),
-            created: String::new(),
-        };
-        let ev = |id: &str, kind: &str, author: &str, parents: &[&str]| Event {
-            id: id.into(),
-            kind: kind.into(),
-            author: author.into(),
-            at: String::new(),
-            revision: "d".into(),
-            parents: parents.iter().map(|p| (*p).to_owned()).collect(),
-            text: None,
-            operation: None,
-        };
-        let mut p = Proposal {
-            id: "p".into(),
-            author: "user:x".into(),
-            created: String::new(),
-            revisions: vec![rev("d")],
-            events: vec![],
-            about: vec![],
-            realizes: None,
-            depends: vec![],
-        };
-        assert_eq!(
-            (p.state().lifecycle, p.state().discussion),
-            ("pending", "unanswered")
-        );
-        p.events.push(ev("e1", "comment", "claude-opus-5-5", &[]));
-        assert_eq!(p.state().discussion, "answered");
-        p.events
-            .push(ev("e2", "accept", "claude-opus-5-5", &["e1"]));
-        p.events.push(ev("e3", "apply", "user:x", &["e2"]));
-        let s = p.state();
-        assert_eq!((s.lifecycle, s.discussion), ("applied", "accepted"));
-        assert!(s.conflicts.is_empty());
-        // Another branch declined it concurrently (after e1 only): a conflict, never "latest wins".
-        p.events
-            .push(ev("e4", "decline", "claude-opus-5-5", &["e1"]));
-        let s = p.state();
-        assert_eq!(s.lifecycle, "applied", "a historical application stands");
-        assert!(!s.conflicts.is_empty(), "{s:?}");
-    }
-
-    #[test]
-    fn propose_comment_apply_and_admission_end_to_end() {
-        let (dir, w) = ws("flow");
-        let file = dir.join("src/lib.rs");
-        std::fs::write(&file, "pub fn run() {\n    old();\n}\n").unwrap();
-        let text = std::fs::read_to_string(&file).unwrap();
-        let s = text.find("old();").unwrap();
-        let sessions = Sessions::new();
-        let fid = w.acf_identity(&file);
-        let anchor = Anchor::code(&fid, &text, s, s + 6).unwrap();
-        let (id, rev) = propose(
-            &sessions,
-            &w,
-            Actor::User,
-            "user:pat",
-            "code",
-            anchor,
-            json!({ "text": "new();" }),
-            vec![],
-            None,
-        )
-        .unwrap();
-        let all = proposals(&sessions, &w).unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].state().lifecycle, "pending");
-        // The real file is untouched by a proposal.
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        // An AI's write over the proposal's span is refused until it names it.
-        let edited = text.replace("old();", "other();");
-        let e = admit(&all, &fid, &text, &edited, &[], None).unwrap_err();
-        assert!(
-            e.contains("influence.unconsidered") && e.contains(&id),
-            "{e}"
-        );
-        let c = Consideration {
-            proposal: id.clone(),
-            revision: rev.clone(),
-            decision: "declined".into(),
-        };
-        assert!(admit(&all, &fid, &text, &edited, std::slice::from_ref(&c), None).is_ok());
-        // A consideration of another revision does not cover this one.
-        let stale = Consideration {
-            revision: "x".into(),
-            ..c.clone()
-        };
-        assert!(admit(&all, &fid, &text, &edited, &[stale], None).is_err());
-        // A write elsewhere in the file needs nothing.
-        let elsewhere = format!("{text}// tail\n");
-        assert!(admit(&all, &fid, &text, &elsewhere, &[], None).is_ok());
-        // The AI comments; the person applies.
-        record(
-            &sessions,
-            &w,
-            Actor::Call("influence:comment".into()),
-            &id,
-            "comment",
-            "claude-opus-5-5",
-            Some("fine"),
-            None,
-        )
-        .unwrap();
-        let applied = apply_code(&sessions, &w, Actor::User, &id, &rev, "user:pat", &[]).unwrap();
-        assert!(applied.event.is_some(), "{applied:?}");
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "pub fn run() {\n    new();\n}\n"
-        );
-        let p = proposals(&sessions, &w).unwrap().remove(0);
-        assert_eq!(
-            (p.state().lifecycle, p.state().discussion),
-            ("applied", "answered")
-        );
-        // Applying twice is refused.
-        assert!(apply_code(&sessions, &w, Actor::User, &id, &rev, "user:pat", &[]).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_interrupted_apply_is_recovered_by_what_the_target_holds() {
-        let (dir, w) = ws("recover");
-        let file = dir.join("src/a.rs");
-        std::fs::write(&file, "a\nb\nc\n").unwrap();
-        let sessions = Sessions::new();
-        let text = std::fs::read_to_string(&file).unwrap();
-        let anchor = Anchor::code(&w.acf_identity(&file), &text, 2, 3).unwrap();
-        let (id, rev) = propose(
-            &sessions,
-            &w,
-            Actor::User,
-            "user:pat",
-            "code",
-            anchor,
-            json!({ "text": "B" }),
-            vec![],
-            None,
-        )
-        .unwrap();
-        // A crash after the target was written and before the event: committed on recovery.
-        let opdir = operations_dir(&w).unwrap();
-        let op = Operation {
-            id: "op-test".into(),
-            proposal: id.clone(),
-            revision: rev,
-            target: file.clone(),
-            before: digest(text.as_bytes()),
-            after: digest(b"a\nB\nc\n"),
-            semantic: None,
-            approved_by: "user:pat".into(),
-            state: "prepared".into(),
-        };
-        write_record(&opdir, &op).unwrap();
-        std::fs::write(&file, "a\nB\nc\n").unwrap();
-        let r = recover(&sessions, &w, Actor::User).unwrap();
-        assert_eq!(r[0].outcome, "committed");
-        assert_eq!(
-            proposals(&sessions, &w).unwrap()[0].state().lifecycle,
-            "applied"
-        );
-        // Run again: nothing is applied twice.
-        assert!(recover(&sessions, &w, Actor::User).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pseudo_code_and_other_authors_revisions_are_refused() {
-        let (dir, w) = ws("refuse");
-        std::fs::write(dir.join("src/p.rs"), "x\n").unwrap();
-        let sessions = Sessions::new();
-        let a = Anchor::code("src/p.rs", "x\n", 0, 1).unwrap();
-        let (id, rev) = propose(
-            &sessions,
-            &w,
-            Actor::User,
-            "user:pat",
-            "pseudo",
-            a.clone(),
-            json!({ "text": "do the thing" }),
-            vec![],
-            None,
-        )
-        .unwrap();
-        assert!(
-            apply_code(&sessions, &w, Actor::User, &id, &rev, "user:pat", &[])
-                .unwrap_err()
-                .contains("pseudo")
-        );
-        assert!(revise(
-            &sessions,
-            &w,
-            Actor::User,
-            &id,
-            "user:sam",
-            a.clone(),
-            json!({ "text": "y" })
-        )
-        .unwrap_err()
-        .contains("proposal of its own"));
-        let r2 = revise(
-            &sessions,
-            &w,
-            Actor::User,
-            &id,
-            "user:pat",
-            a,
-            json!({ "text": "do it better" }),
-        )
-        .unwrap();
-        assert_ne!(r2, rev);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    std::fs::write(&p, crate::workspace::EMPTY_ACF).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(p)
 }
+
+#[cfg(test)]
+mod tests;

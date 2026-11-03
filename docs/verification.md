@@ -42,7 +42,9 @@ Rules:
   (`PatchWorkProofs/Influence.lean`, ADR 0022): `propose_files`, `record_files`,
   `analysis_unchanged`, `apply_guarded`, `apply_writes_only_its_file`, `apply_once`,
   `recover_sound`, `recover_idempotent`, `merge_keeps_left`, `merge_keeps_right`,
-  `write_considers`.
+  `write_considers`, `write_decided`; the Apply protocol: `reserve_exclusive`,
+  `prepare_needs_base`, `complete_once`, `recover_respects_live`, `recover_sound'`,
+  `recover_idempotent'`.
 
 ## Statistical control-flow analysis — `analysis/`
 

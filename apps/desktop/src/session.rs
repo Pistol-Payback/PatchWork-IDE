@@ -326,7 +326,38 @@ pub struct CodeTab {
     pub read_only: bool,
     /// Fingerprint of the content the editor was loaded from or last saved as.
     pub base: u64,
+    /// The text the editor holds as saved: the file, or the file with the person's own pending
+    /// proposals laid over it (ADR 0022). A Save is diffed against this.
+    pub shown: String,
     pub dirty: bool,
+}
+
+/// One of the person's own pending code proposals as a code tab shows it: its span in the file
+/// (`s..e`) and in the text shown (`cs..ce`).
+#[derive(Debug, Clone)]
+struct Overlay {
+    id: String,
+    revision: String,
+    s: usize,
+    e: usize,
+    cs: usize,
+    ce: usize,
+    text: String,
+}
+
+/// `old` with `ov` (ascending, not overlapping) laid over it; fills each one's shown span.
+fn compose(old: &str, ov: &mut [Overlay]) -> String {
+    let mut out = String::with_capacity(old.len());
+    let mut at = 0;
+    for o in ov.iter_mut() {
+        out.push_str(&old[at..o.s]);
+        o.cs = out.len();
+        out.push_str(&o.text);
+        o.ce = out.len();
+        at = o.e;
+    }
+    out.push_str(&old[at..]);
+    out
 }
 
 impl CodeTab {
@@ -3253,8 +3284,6 @@ impl Session {
             Run::Cli(args) => {
                 let mut c = Command::new(&exe);
                 c.args(args);
-                // The job acts for the person at the desktop (ADR 0022).
-                c.env("PW_CALLER", pw_host::influence::caller());
                 c
             }
             Run::Shell(line) if cfg!(windows) => {
@@ -3281,6 +3310,11 @@ impl Session {
                 c
             }
         };
+        // Every job acts for the person at the desktop (ADR 0022), shell lines included: its
+        // caller, and the desktop's token, which establishes it.
+        for (k, v) in pw_host::influence::job_env() {
+            c.env(k, v);
+        }
         // `patchwork` in a shell line is this copy's own CLI.
         if let Some(bin) = exe.parent() {
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -3712,6 +3746,12 @@ impl Session {
         // tab's draft over the real text (their projection; the file is unchanged until applied),
         // and every one is counted in the status line.
         let (own, pending) = self.pending_on(path, &file.text);
+        // A local unsaved draft is over the file itself; the person's proposals are over it
+        // only when shown.
+        let shown = match (&draft, &own) {
+            (None, Some(o)) if !file.read_only => o.clone(),
+            _ => file.text.clone(),
+        };
         let draft = draft.or(own);
         if let Some(d) = draft.filter(|_| !file.read_only) {
             open["draft"] = json!(d);
@@ -3725,6 +3765,7 @@ impl Session {
             rel: file.rel,
             read_only: file.read_only,
             base: file.base,
+            shown,
             dirty: false,
         });
         self.active_code = Some(path.to_path_buf());
@@ -4030,85 +4071,112 @@ impl Session {
         }
     }
 
-    /// The person's own pending code proposals on `path` laid over `text` (none when none
-    /// locate), and how many proposals are pending there in all.
-    fn pending_on(&self, path: &Path, text: &str) -> (Option<String>, usize) {
+    /// The person's own pending code proposals on `path` that locate in `old` (the file),
+    /// ascending and not overlapping (overlapping ones are left to the status line, never
+    /// composed silently), and how many proposals are pending there in all.
+    fn own_overlays(&self, path: &Path, old: &str) -> Result<(Vec<Overlay>, usize), String> {
         use pw_store::influence as inf;
-        let Ok(all) = inf::proposals(pw_host::acf::sessions(), &self.ws) else {
-            return (None, 0);
-        };
+        let all = inf::proposals(&self.ws)?;
         let fid = self.ws.acf_identity(path);
         let me = pw_host::influence::caller();
         let here: Vec<&inf::Proposal> = all
             .iter()
             .filter(|p| p.state().lifecycle == "pending" && p.current().anchor.file == fid)
             .collect();
-        let mut spans: Vec<(usize, usize, String)> = here
+        let mut ov: Vec<Overlay> = here
             .iter()
-            .filter(|p| p.author == me)
+            .filter(|p| p.author == me && p.current().kind == "code")
             .filter_map(|p| {
                 let r = p.current();
-                let (s, e) = inf::assess(&r.anchor, text).located()?;
-                Some((s, e, r.change["text"].as_str()?.to_owned()))
+                let (s, e) = inf::assess(&r.anchor, old).located()?;
+                Some(Overlay {
+                    id: p.id.clone(),
+                    revision: r.digest.clone(),
+                    s,
+                    e,
+                    cs: s,
+                    ce: e,
+                    text: r.change["text"].as_str()?.to_owned(),
+                })
             })
             .collect();
-        spans.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut out = text.to_owned();
-        let mut last = usize::MAX;
-        for (s, e, t) in &spans {
-            // Overlapping ones are left to the status line: never composed silently.
-            if *e <= last {
-                out.replace_range(*s..*e, t);
-                last = *s;
+        ov.sort_by_key(|o| o.s);
+        let mut last = 0;
+        ov.retain(|o| {
+            let keep = o.s >= last;
+            if keep {
+                last = o.e.max(o.s + 1);
             }
-        }
-        ((!spans.is_empty()).then_some(out), here.len())
+            keep
+        });
+        Ok((ov, here.len()))
     }
 
-    /// A code tab's Save as an influence proposal: the changed region against the file on disk,
-    /// a new revision of the person's own pending proposal there, else a new one.
-    fn propose_code_save(&mut self, path: &Path, source: &str) -> Result<String, String> {
+    /// The person's own pending code proposals on `path` laid over `text` (none when none
+    /// locate), and how many proposals are pending there in all.
+    fn pending_on(&self, path: &Path, text: &str) -> (Option<String>, usize) {
+        let Ok((mut ov, n)) = self.own_overlays(path, text) else {
+            return (None, 0);
+        };
+        ((!ov.is_empty()).then(|| compose(text, &mut ov)), n)
+    }
+
+    /// A code tab's Save as an influence proposal, diffed against what the editor was given
+    /// (`shown`). Under the file's save lock (lock order: the file, then the edits ACF), and
+    /// only while the file is the one the tab opened. An edit inside or touching one of the
+    /// person's shown proposals is a new revision of it (or withdraws it, when it returns the
+    /// span to the file's text); an edit elsewhere is a new proposal; one spanning several is
+    /// refused.
+    fn propose_code_save(&mut self, i: usize, path: &Path, source: &str) -> Result<String, String> {
         use pw_store::influence as inf;
+        let _lock = pw_store::mount::SaveLock::take(path)?;
         let old = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if old == source {
+        if pw_store::files::fingerprint(old.as_bytes()) != self.code_tabs[i].base {
+            return Err(format!(
+                "conflict: {} changed on disk since it was opened; reopen it to see the change",
+                path.display()
+            ));
+        }
+        let (mut ov, _) = self.own_overlays(path, &old)?;
+        let shown = self.code_tabs[i].shown.clone();
+        if !ov.is_empty() && compose(&old, &mut ov) != shown {
+            if shown != old {
+                return Err(format!(
+                    "your pending proposals on {} changed since the tab was opened (a revision, a decision or an Apply elsewhere): reopen it",
+                    path.display()
+                ));
+            }
+            // The tab shows the file itself: the proposals sit where they are in it.
+            for o in &mut ov {
+                (o.cs, o.ce) = (o.s, o.e);
+            }
+        }
+        if shown == source {
             return Ok("Nothing changed".into());
         }
-        let (a, b) = inf::changed_region(old.as_bytes(), source.as_bytes());
-        let (mut a, mut b) = (a, b);
-        while !old.is_char_boundary(a) {
+        let (mut a, mut b) = inf::changed_region(shown.as_bytes(), source.as_bytes());
+        while !shown.is_char_boundary(a) {
             a -= 1;
         }
-        while !old.is_char_boundary(b) {
+        while !shown.is_char_boundary(b) {
             b += 1;
         }
-        let tail = old.len() - b;
-        let replacement = &source[a..source.len() - tail];
         let fid = self.ws.acf_identity(path);
-        let anchor = inf::Anchor::code(&fid, &old, a, b)?;
-        let change = json!({ "text": replacement });
         let me = pw_host::influence::caller();
+        let how = pw_host::influence::established();
         let sessions = pw_host::acf::sessions();
-        let mine = inf::proposals(sessions, &self.ws)?.into_iter().find(|p| {
-            p.author == me
-                && p.state().lifecycle == "pending"
-                && p.current().anchor.file == fid
-                && matches!(inf::assess(&p.current().anchor, &old).located(), Some((s, e)) if s <= b && a <= e)
-        });
-        let rel = self.ws.acf_identity(path);
-        Ok(match mine {
-            Some(p) => {
-                inf::revise(
-                    sessions,
-                    &self.ws,
-                    pw_store::changes::Actor::User,
-                    &p.id,
-                    &me,
-                    anchor,
-                    change,
-                )?;
-                format!("Saved as a new revision of influence proposal {} on {rel}: apply it to write the file", p.id)
-            }
-            None => {
+        let replacement = |x: usize, y: usize| &source[x..source.len() - (shown.len() - y)];
+        let hit: Vec<&Overlay> = ov.iter().filter(|o| o.cs <= b && a <= o.ce).collect();
+        let note = match hit.as_slice() {
+            [] => {
+                // Shown positions after a proposal laid over the file are shifted by it.
+                let shift: isize = ov
+                    .iter()
+                    .filter(|o| o.ce < a)
+                    .map(|o| (o.ce - o.cs) as isize - (o.e - o.s) as isize)
+                    .sum();
+                let (sa, sb) = ((a as isize - shift) as usize, (b as isize - shift) as usize);
+                let anchor = inf::Anchor::code(&fid, &old, sa, sb)?;
                 let (id, _) = inf::propose(
                     sessions,
                     &self.ws,
@@ -4116,13 +4184,64 @@ impl Session {
                     &me,
                     "code",
                     anchor,
-                    change,
+                    json!({ "text": replacement(a, b) }),
                     vec![],
                     None,
                 )?;
-                format!("Saved as influence proposal {id} on {rel}: apply it to write the file")
+                format!("Saved as influence proposal {id} on {fid}: apply it to write the file")
             }
-        })
+            [o] => {
+                let (ua, ub) = (a.min(o.cs), b.max(o.ce));
+                let (sa, sb) = (o.s - (o.cs - ua), o.e + (ub - o.ce));
+                let text = replacement(ua, ub);
+                if text == &old[sa..sb] {
+                    inf::record(
+                        sessions,
+                        &self.ws,
+                        pw_store::changes::Actor::User,
+                        &o.id,
+                        "supersede",
+                        &me,
+                        how,
+                        &o.revision,
+                        Some("the person returned the span to the file's text"),
+                        None,
+                    )?;
+                    format!(
+                        "Back to the file's text: influence proposal {} is withdrawn",
+                        o.id
+                    )
+                } else {
+                    let anchor = inf::Anchor::code(&fid, &old, sa, sb)?;
+                    inf::revise(
+                        sessions,
+                        &self.ws,
+                        pw_store::changes::Actor::User,
+                        &o.id,
+                        &me,
+                        &o.revision,
+                        anchor,
+                        json!({ "text": text }),
+                    )?;
+                    format!(
+                        "Saved as a new revision of influence proposal {} on {fid}: apply it to write the file",
+                        o.id
+                    )
+                }
+            }
+            several => {
+                return Err(format!(
+                    "this edit spans several of your pending proposals ({}): edit one at a time",
+                    several
+                        .iter()
+                        .map(|o| o.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            }
+        };
+        self.code_tabs[i].shown = source.to_owned();
+        Ok(note)
     }
 
     /// Save a code tab's text (the shared editor's `getSource()`, line endings preserved).
@@ -4138,11 +4257,13 @@ impl Session {
         };
         // Influence editing (ADR 0022 D1): the person's Save records a proposal the AI reads;
         // the file is written only when the proposal is applied.
+        // A configured edits ACF that is missing is reported by the proposal path, never turned
+        // into a direct write.
         if pw_store::prefs::load().influence_edits
-            && self.ws.edits.as_deref().is_some_and(Path::is_file)
+            && self.ws.edits.is_some()
             && !self.ws.is_edits_acf(path)
         {
-            let r = self.propose_code_save(path, source);
+            let r = self.propose_code_save(i, path, source);
             let mut p = Patch::new();
             match r {
                 Ok(note) => {
@@ -4161,7 +4282,7 @@ impl Session {
             .map(|b| pw_store::influence::digest(&b))
             .unwrap_or_default();
         match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base, &[]) {
-            Ok(base) => {
+            Ok(saved) => {
                 // The save log (ADR 0022 D13): observational, local.
                 let _ = pw_store::influence::log_save(
                     &self.ws,
@@ -4174,11 +4295,27 @@ impl Session {
                         at: pw_store::influence::utc(pw_store::changes::now_ms()),
                     },
                 );
+                // The person's own pending proposals on the file are not touched by a direct
+                // save: say so, for them to withdraw (influence:supersede) or keep.
+                let own = self
+                    .own_overlays(path, source)
+                    .map(|(o, _)| o.len())
+                    .unwrap_or(0);
                 let t = &mut self.code_tabs[i];
-                t.base = base;
+                t.base = saved.fingerprint;
+                t.shown = source.to_owned();
                 t.dirty = false;
                 self.last_error = None;
-                self.notice = Some(format!("Saved {}", t.rel));
+                let mut notice = format!("Saved {}", t.rel);
+                if own > 0 {
+                    notice.push_str(&format!(
+                        "; {own} pending proposal(s) of yours remain on it: withdraw them (influence:supersede) if this save replaces them"
+                    ));
+                }
+                for n in &saved.notes {
+                    notice.push_str(&format!("; {n}"));
+                }
+                self.notice = Some(notice);
                 if self.close_pending.as_deref() == Some(path) {
                     self.close_pending = None;
                 }
@@ -6396,6 +6533,117 @@ mod tests {
         assert!(s.explorer_search("session.rs")["left"].contains("apps/desktop/src/session.rs"));
         let p = s.set_left(LeftPanel::Concepts);
         assert!(p["left"].contains("aws-shop.acf") && !p["left"].contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn a_persons_code_saves_revise_their_own_proposal_and_withdraw_it() {
+        use pw_store::influence as inf;
+        let dir = std::env::temp_dir().join(format!("pw-desktop-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Influence editing is on by default; never the user's own preferences.
+        std::env::set_var("PW_DATA_DIR", dir.join("data"));
+        let created = pw_store::workspace::create(&dir.join("ws"), Some("Drafts")).unwrap();
+        let src = dir.join("ws/src");
+        std::fs::create_dir_all(&src).unwrap();
+        let file = src.join("a.rs");
+        std::fs::write(
+            &file,
+            "a
+b
+c
+d
+e
+",
+        )
+        .unwrap();
+        pw_host::influence::set_caller("user:pat");
+        let mut s = Session::new(created.workspace);
+        let file = s.roots[0].join("src/a.rs");
+        s.open_path(&file);
+        let mine = |s: &Session| -> Vec<inf::Proposal> {
+            inf::proposals(&s.ws)
+                .unwrap()
+                .iter()
+                .filter(|p| p.state().lifecycle == "pending")
+                .cloned()
+                .collect()
+        };
+        // A Save is a proposal: the file is untouched.
+        s.save_file(
+            &file,
+            "a
+B
+c
+d
+e
+",
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "a
+b
+c
+d
+e
+"
+        );
+        let first = mine(&s);
+        assert_eq!(first.len(), 1);
+        // The tab now shows the draft; an edit elsewhere is a proposal of its own and leaves
+        // the first one as it was (never swept into one region).
+        s.save_file(
+            &file,
+            "a
+B
+c
+D
+e
+",
+        );
+        let two = mine(&s);
+        assert_eq!(two.len(), 2, "{:?}", s.last_error);
+        let p1 = two.iter().find(|p| p.id == first[0].id).unwrap();
+        assert_eq!(p1.revisions.len(), 1);
+        let p2 = two.iter().find(|p| p.id != first[0].id).unwrap();
+        assert_eq!(p2.current().change["text"], "D");
+        assert_eq!(p2.current().anchor.before, "d");
+        // An edit of the first draft is its new revision.
+        s.save_file(
+            &file,
+            "a
+BB
+c
+D
+e
+",
+        );
+        let p1 = mine(&s).into_iter().find(|p| p.id == first[0].id).unwrap();
+        assert_eq!(p1.revisions.len(), 2, "{:?}", s.last_error);
+        assert_eq!(p1.current().change["text"], "BB");
+        // Back to the file's text there: withdrawn, the other one kept.
+        s.save_file(
+            &file,
+            "a
+b
+c
+D
+e
+",
+        );
+        let left = mine(&s);
+        assert_eq!(left.len(), 1, "{:?}", s.last_error);
+        assert_eq!(left[0].id, p2.id);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "a
+b
+c
+d
+e
+"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

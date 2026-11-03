@@ -43,6 +43,8 @@ pub const RESERVED: &[&str] = &[
     "influence:comment",
     "influence:decide",
     "influence:reject",
+    "influence:supersede",
+    "influence:init",
     "influence:apply",
     "influence:recover",
 ];
@@ -149,13 +151,117 @@ fn base_of(path: &Path) -> Result<String, String> {
     Ok(format!("{:016x}", pw_store::files::fingerprint(&bytes)))
 }
 
+/// Refused unless the session's file is still the one pulled with fingerprint text `base`.
+/// Against the session's own baseline, after any reopen (P1): a push over a file that changed
+/// since its pull is a conflict even when the session followed the change.
+pub(crate) fn check_base(m: &Mount, path: &Path, base: Option<&str>) -> Result<(), String> {
+    if let Some(base) = base {
+        let now = pw_store::changes::fingerprint_text(m.fingerprint());
+        if base != now {
+            return Err(format!(
+                "conflict: {} changed since it was pulled (base {base}, now {now})",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Admission of a change of blocks `keys` of the ACF at `path` against pending proposals (ADR
+/// 0022 D10), read from disk (never through the session table, which the caller holds). The
+/// edits ACF itself takes none; a configured edits ACF that is missing refuses.
+pub(crate) fn admit_here(
+    ws: &pw_store::workspace::Workspace,
+    path: &Path,
+    keys: &std::collections::BTreeSet<String>,
+    considered: &[pw_store::influence::Consideration],
+    except: Option<&str>,
+) -> Result<(), String> {
+    if ws.is_edits_acf(path) {
+        return Ok(());
+    }
+    let all = pw_store::influence::proposals(ws)?;
+    pw_store::influence::admit_acf(&all, &ws.acf_identity(path), keys, considered, except)
+}
+
+fn invalid(d: Vec<pw_core::registry::Diagnostic>) -> String {
+    format!(
+        "the edit would make the ACF invalid: {}",
+        d.iter()
+            .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    )
+}
+
+/// What one ACF transaction checks besides validity.
+#[derive(Default)]
+pub(crate) struct Guard<'a> {
+    /// The fingerprint text a pull returned.
+    pub base: Option<&'a str>,
+    /// SHA-256 of the bytes the change was made against (an Apply's anchor): checked inside the
+    /// session, so what was checked is what is replaced.
+    pub digest: Option<&'a str>,
+    pub considered: &'a [pw_store::influence::Consideration],
+    /// The proposal being applied (its own anchor needs no consideration).
+    pub except: Option<&'a str>,
+}
+
+/// One transaction on the ACF at `path`: inside its session, the guard is checked, `build` makes
+/// the whole candidate from the current document, it is admitted against pending proposals and
+/// in one step (blocks, removals and roots together), `before_save` runs (an Apply's durable
+/// record), and it is saved. Nothing is half-applied: a failure leaves the file as it was.
+pub(crate) fn transact(
+    ctx: &Context,
+    path: &Path,
+    g: Guard<'_>,
+    actor: Actor,
+    note: Option<&str>,
+    build: impl FnOnce(&ConceptFile) -> Result<ConceptFile, String>,
+    before_save: impl FnOnce(&ConceptFile) -> Result<(), String>,
+) -> Result<Value, String> {
+    let reg = &ctx.plugins.registry;
+    let packs = ctx.plugins.pack_identities();
+    let ws = ctx.workspace;
+    let (mut done, log) = sessions().edit(path, reg, &packs, actor, note, |m: &mut Mount| {
+        check_base(m, path, g.base)?;
+        if let Some(d) = g.digest {
+            let now = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if m.dirty() || pw_store::influence::digest(&now) != d {
+                return Err(format!(
+                    "{} changed since the change was made: rebase it (a new revision) first",
+                    path.display()
+                ));
+            }
+        }
+        let candidate = build(&m.acf)?;
+        let keys = pw_store::influence::changed_keys(&m.acf, &candidate);
+        admit_here(ws, path, &keys, g.considered, g.except)?;
+        m.admit(m.revision, candidate, |acf: &ConceptFile| {
+            acf.validate_mounted(reg, &mounts_for(ws, acf))
+        })
+        .map_err(invalid)?;
+        before_save(&m.acf)?;
+        m.save(ws, reg, &packs)?;
+        Ok(json!({
+            "file": path, "encoding": m.encoding, "revision": m.revision, "blocks": m.acf.blocks.len(),
+        }))
+    })?;
+    if let Some(e) = log {
+        done["changeLog"] = json!(e);
+    }
+    Ok(done)
+}
+
 /// Apply one edit through the file's session, validated against the block model (with the
 /// repositories its links reach), and save; the change is logged beside the file (L1) as made
 /// by `actor`, with `note` (why) when given. With `base`, refused unless the file is still the
 /// one pulled. Returns the revision saved and the file's encoding.
 ///
 /// An edit of blocks a pending influence proposal anchors (ADR 0022 D10) is refused unless
-/// `considered` names that proposal's current revision.
+/// `considered` names that proposal's current revision. A person's edit with influence editing
+/// on splits into what lands directly and a proposal ([`crate::influence::person_edit`]); a
+/// person's direct edit is entered in the save log.
 #[allow(clippy::too_many_arguments)]
 pub fn edit(
     ctx: &Context,
@@ -168,48 +274,30 @@ pub fn edit(
 ) -> Result<Value, String> {
     let path = ctx.path(file);
     finish_move(ctx, &path)?;
-    // A person's edit with influence editing on (ADR 0022 D1, D12): the direct part lands, the
-    // rest becomes a proposal.
-    if crate::influence::takes_influence(ctx, &path) {
+    if crate::influence::takes_influence(ctx, &path)? {
         return crate::influence::person_edit(ctx, file, base, actor, note, e, considered);
     }
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
     let ws = ctx.workspace;
+    let before = crate::influence::logs_saves(ctx, &path)
+        .then(|| std::fs::read(&path).ok())
+        .flatten();
     let (mut done, log) = sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
-        // Against the session's own baseline, after any reopen (P1): a push over a file that
-        // changed since its pull is a conflict even when the session followed the change.
-        if let Some(base) = base {
-            let now = pw_store::changes::fingerprint_text(m.fingerprint());
-            if base != now {
-                return Err(format!(
-                    "conflict: {} changed since it was pulled (base {base}, now {now})",
-                    path.display()
-                ));
-            }
-        }
-        // Admission against pending proposals, read from disk (never through the session table,
-        // which this closure holds); the edits ACF itself takes none.
-        if let Some(edits) = ws.edits.as_deref().filter(|e| e.is_file() && !ws.is_edits_acf(&path)) {
-            let all = pw_store::influence::read(&View::open(edits)?)?;
-            let keys: std::collections::BTreeSet<String> = match &e {
-                Edit::Upsert { blocks, .. } => blocks.iter().map(|b| b.id.clone()).collect(),
-                Edit::Remove { keys } => keys.iter().cloned().collect(),
-            };
-            pw_store::influence::admit_acf(&all, &ws.acf_identity(&path), &keys, considered, None)?;
-        }
+        check_base(m, &path, base)?;
+        let keys: std::collections::BTreeSet<String> = match &e {
+            Edit::Upsert { blocks, roots } => blocks
+                .iter()
+                .map(|b| b.id.clone())
+                .chain(roots.iter().cloned())
+                .collect(),
+            Edit::Remove { keys } => keys.iter().cloned().collect(),
+        };
+        admit_here(ws, &path, &keys, considered, None)?;
         m.apply(m.revision, e, |acf: &ConceptFile| {
             acf.validate_mounted(reg, &mounts_for(ws, acf))
         })
-        .map_err(|d| {
-            format!(
-                "the edit would make the ACF invalid: {}",
-                d.iter()
-                    .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+        .map_err(invalid)?;
         m.save(ws, reg, &packs)?;
         Ok(json!({
             "file": path, "encoding": m.encoding, "revision": m.revision, "blocks": m.acf.blocks.len(),
@@ -217,6 +305,9 @@ pub fn edit(
     })?;
     if let Some(e) = log {
         done["changeLog"] = json!(e);
+    }
+    if let Some(before) = before {
+        crate::influence::log_direct(ctx, &path, &before);
     }
     Ok(done)
 }

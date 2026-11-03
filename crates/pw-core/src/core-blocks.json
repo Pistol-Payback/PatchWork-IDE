@@ -93,14 +93,12 @@
     {
       "id": "influence", "number": 9,
       "title": "Influence proposal",
-      "description": "A person's edit held as a proposal the AI reads and decides on before it is applied (ADR 0022). Its revisions are immutable; its events (comments, decisions, application) append.",
+      "description": "A person's edit held as a proposal the AI reads and decides on before it is applied (ADR 0022). Written once; its revisions and events name it (each its own block), so concurrent additions merge line by line.",
       "fields": [
         { "name": "author", "number": 1, "type": "string", "required": true, "description": "Who proposed it: user:<name>, a model id, or script:<id>." },
         { "name": "created", "number": 2, "type": "string", "required": true, "description": "RFC 3339 in UTC." }
       ],
       "links": [
-        { "label": "revisions", "number": 3, "kind": "child", "targets": ["core.influence-revision"], "role": "forward", "delete": "owned" },
-        { "label": "events", "number": 4, "kind": "child", "targets": ["core.influence-event"], "role": "forward", "delete": "owned" },
         { "label": "about", "number": 5, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Influenced by" },
         { "label": "realizes", "number": 6, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "cardinality": "one", "incoming": "Realized by" },
         { "label": "depends", "number": 7, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "incoming": "Needed by" }
@@ -116,7 +114,11 @@
         { "name": "anchor", "number": 3, "type": "json", "required": true, "description": "Where: the write guard (exact bytes digest), the locator and the fingerprint (ADR 0022)." },
         { "name": "change", "number": 4, "type": "json", "required": true, "description": "The change itself: replacement text with its exact base span, or block upserts and removals." },
         { "name": "author", "number": 5, "type": "string", "required": true },
-        { "name": "created", "number": 6, "type": "string", "required": true, "description": "RFC 3339 in UTC." }
+        { "name": "created", "number": 6, "type": "string", "required": true, "description": "RFC 3339 in UTC." },
+        { "name": "parent", "number": 7, "type": "string", "description": "The digest of the revision it follows (none for the first)." }
+      ],
+      "links": [
+        { "label": "proposal", "number": 8, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "cardinality": "one", "required": true, "incoming": "Revisions" }
       ]
     },
     {
@@ -130,7 +132,11 @@
         { "name": "revision", "number": 4, "type": "string", "required": true, "description": "The digest of the revision it is about." },
         { "name": "parents", "number": 5, "type": "stringList", "description": "The events it follows (its causal parents)." },
         { "name": "text", "number": 6, "type": "string", "description": "A comment or a reason (bounded)." },
-        { "name": "operation", "number": 7, "type": "string", "description": "An apply's operation id." }
+        { "name": "operation", "number": 7, "type": "string", "description": "An apply's operation id." },
+        { "name": "established", "number": 9, "type": "string", "description": "How the author's identity was established: process (set in the host), desktop (the desktop's session secret), delegated, or declared (claimed only)." }
+      ],
+      "links": [
+        { "label": "proposal", "number": 8, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "cardinality": "one", "required": true, "incoming": "Events" }
       ]
     }
   ]

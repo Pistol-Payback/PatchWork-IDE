@@ -185,6 +185,7 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             effects: match d.effects.as_str() {
                 "write" => Effects::Write,
                 "derive" => Effects::Derive,
+                "intent" => Effects::Intent,
                 _ => Effects::Read,
             },
             // Context-menu actions do not cross the plugin ABI yet.

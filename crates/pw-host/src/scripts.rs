@@ -49,7 +49,7 @@ impl pw_script::Functions for HostFunctions<'_> {
                     (p.name.clone(), kind, p.required)
                 })
                 .collect(),
-            write: f.decl.effects == Effects::Write,
+            write: matches!(f.decl.effects, Effects::Write | Effects::Intent),
         })
     }
 
@@ -684,24 +684,12 @@ fn pending_admits(
     before: &ConceptFile,
     after: &ConceptFile,
 ) -> Result<(), String> {
-    let Some(edits) = ws
-        .edits
-        .as_deref()
-        .filter(|e| e.is_file() && !ws.is_edits_acf(path))
-    else {
+    if ws.is_edits_acf(path) {
         return Ok(());
-    };
-    let all = pw_store::influence::read(&pw_store::mount::View::open(edits)?)?;
-    let old: BTreeMap<&str, &pw_core::acf::Block> =
-        before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let new: BTreeMap<&str, &pw_core::acf::Block> =
-        after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let keys: BTreeSet<String> = old
-        .keys()
-        .chain(new.keys())
-        .filter(|k| old.get(*k) != new.get(*k))
-        .map(|k| (*k).to_owned())
-        .collect();
+    }
+    // A configured edits ACF that is missing refuses (influence state unavailable).
+    let all = pw_store::influence::proposals(ws)?;
+    let keys = pw_store::influence::changed_keys(before, after);
     pw_store::influence::admit_acf(&all, &ws.acf_identity(path), &keys, &[], None)
 }
 

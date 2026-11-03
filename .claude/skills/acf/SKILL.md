@@ -30,8 +30,9 @@ and editable form ([vision](../../../docs/vision.md)). People steer you less by 
   `patchwork:units` with filters (`path`, `file`, `lines`, `kind`, `crate`, `to`), following each
   page's `next` cursor. Every page names its generation, coverage and unknowns: an empty answer
   over incomplete coverage is not evidence of absence.
-- All of these are MCP tools too (`patchwork mcp`, read tools by default; `--writes` adds the
-  rest).
+- All of these are MCP tools too (`patchwork mcp`: read tools, plus `influence:propose`,
+  `influence:comment` and `influence:decide`, which write only intent, by default; `--writes` adds
+  the rest).
 
 ## Influence proposals: check before you write
 
@@ -42,22 +43,31 @@ block-type change. It is theirs to apply; your part is to read it, answer it and
 1. **Before touching a file or an ACF block, list what is pending there:**
    `patchwork call influence:list --arg file=<root:path>` (or `lifecycle=pending`), and
    `influence:get --arg id=<id>` for its revisions, events and anchor. `influence:check` shows
-   what applying it would do (for an ACF, the code-mapping problems and the report's `digest`).
-2. **Decide, and record it:** `influence:decide --arg id=… --arg decision=accept|decline --arg
-   text=<why>`, or `influence:comment` to answer or ask. A declined proposal is kept, never
-   dropped. Decide on the proposal's **current revision**; a new revision needs a new decision.
+   what applying it would do (for an ACF, the code-mapping report and its `digest`). To follow
+   new edits, keep the `changes.next` cursor of `influence:list --arg since=` and pass it back.
+2. **Decide, and record it:** `influence:decide --arg id=… --arg revision=<current> --arg
+   decision=accept|decline --arg text=<why>`, or `influence:comment` to answer or ask. A declined
+   proposal is kept, never dropped. Decide on the proposal's **current revision** (the one you
+   read); a new revision needs a new decision.
 3. **Write naming what you considered:** a write over a region a pending proposal anchors is
-   refused (`influence.unconsidered`) unless it names it: `acf:set … --arg
-   considered=<id>@<revision>:<decision>` (code saves through PatchWork take the same list).
-4. **Pseudo-code is an instruction, never applied as is.** Realize it as a code proposal of
+   refused (`influence.unconsidered`) unless it names it with the decision you recorded:
+   `acf:set … --arg considered=<id>@<revision>:accept|decline` (code saves through PatchWork take
+   the same list). A write's result notes pending proposals that no longer locate: reattach or
+   ask about them.
+4. **If the edits ACF is missing** (`influence.unavailable`), stop and tell the person: nothing
+   can be checked, so nothing is written; `influence:init` recreates an empty one only on their
+   say.
+5. **Pseudo-code is an instruction, never applied as is.** Realize it as a code proposal of
    your own: `influence:propose --arg file=… --arg lines=a-b --arg text=<code> --arg
    realizes=<pseudo id>`; the person applies yours.
-5. **Never apply for the person.** `influence:apply` needs a person's approval (their caller
+6. **Never apply for the person.** `influence:apply` needs a person's approval (their caller
    identity); an agent applies only when explicitly delegated (`PW_INFLUENCE_DELEGATE=1`).
 
 If you edit files with your own tools (not through PatchWork), the Work Space's pre-tool hook
 (`patchwork influence-hook`, below) stops a write to a file with undecided proposals and lists
-them: decide on them, then write.
+them: decide on them, then write. It fails closed when the edits ACF cannot be read. It sees
+file-writing tools only, **not shell commands**: never write a file from the shell (`sed -i`,
+redirection, scripts) without checking `influence:list` for it first.
 
 ```json
 { "hooks": { "PreToolUse": [ { "matcher": "Edit|Write|MultiEdit|NotebookEdit",
@@ -68,7 +78,8 @@ them: decide on them, then write.
 
 Declare yourself: `PW_CALLER=<model id>` (for example `claude-opus-5-5`) in the environment of
 every `patchwork` you run, so your comments and decisions are attributed. A person is
-`user:<name>`; never declare yourself a person.
+`user:<name>`; never declare yourself a person. Each event records how its author was
+established: a declared name is `declared`, and a declared person can never Apply.
 
 ## What lands directly
 

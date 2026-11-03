@@ -637,12 +637,16 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
     let Ok(ws) = ws else {
         return ExitCode::SUCCESS;
     };
-    let Some(edits) = ws.edits.clone().filter(|e| e.is_file()) else {
-        return ExitCode::SUCCESS;
-    };
-    let Ok(all) = pw_store::mount::View::open(&edits).and_then(|v| pw_store::influence::read(&v))
-    else {
-        return ExitCode::SUCCESS;
+    // Fails closed: a Work Space with influence state whose edits ACF cannot be read cannot say
+    // what is pending, so the write waits (a Work Space without one has nothing to hold).
+    let all = match pw_store::influence::proposals(&ws) {
+        Ok(all) => all,
+        Err(e) => {
+            eprintln!(
+                "influence state is unavailable, so pending proposals cannot be checked; fix it before writing (`patchwork call influence:init` recreates a missing edits ACF): {e}"
+            );
+            return ExitCode::from(2);
+        }
     };
     let fid = ws.acf_identity(Path::new(file));
     let pending: Vec<String> = all

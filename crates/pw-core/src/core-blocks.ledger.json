@@ -200,16 +200,6 @@
           "kind": "field"
         },
         {
-          "number": 3,
-          "name": "revisions",
-          "kind": "link"
-        },
-        {
-          "number": 4,
-          "name": "events",
-          "kind": "link"
-        },
-        {
           "number": 5,
           "name": "about",
           "kind": "link"
@@ -222,6 +212,18 @@
         {
           "number": 7,
           "name": "depends",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 3,
+          "name": "revisions",
+          "kind": "link"
+        },
+        {
+          "number": 4,
+          "name": "events",
           "kind": "link"
         }
       ]
@@ -259,6 +261,16 @@
           "number": 6,
           "name": "created",
           "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "parent",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "proposal",
+          "kind": "link"
         }
       ]
     },
@@ -299,6 +311,16 @@
         {
           "number": 7,
           "name": "operation",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "proposal",
+          "kind": "link"
+        },
+        {
+          "number": 9,
+          "name": "established",
           "kind": "field"
         }
       ]

@@ -55,6 +55,8 @@ pub fn tools(host: &pw_host::Host, writes: bool) -> Vec<Value> {
         if !seen.insert(f.decl.name.clone()) {
             continue;
         }
+        // Intent (comments, decisions, proposals) is served in read mode: it changes no canonical
+        // file, and answering a person's proposals is what an agent is for.
         if !writes && f.decl.effects == pw_host::Effects::Write {
             continue;
         }

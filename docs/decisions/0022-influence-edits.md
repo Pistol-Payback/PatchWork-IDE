@@ -305,9 +305,12 @@ and report truncation.
 - **The edits ACF** (D5): the definition's `edits`, never `acf` nor in a root's `architecture`;
   created empty with a new Work Space under the definition's lock; PatchWork's own Work Space has
   one.
-- **Proposals** (`pw_store::influence`): immutable revisions keyed by their digest; causal events
-  (comment, accept, decline, apply, reject, supersede) with parents; state derived in lifecycle and
-  discussion, concurrent incompatible events reported as conflicts; anchors (write guard, exact
+- **Proposals** (`pw_store::influence`): a proposal block written once; immutable revisions named
+  by their digest (with their parent, recomputed and checked on read) and causal events (comment,
+  accept, decline, apply, reject, supersede; each about one revision) as blocks of their own that
+  link to it, so merges are line by line; state derived in lifecycle and discussion (about the
+  current revision only), concurrent incompatible events and concurrent revisions reported as
+  conflicts; checks made inside the edits ACF's session; anchors (write guard, exact
   span and context, whitespace-normalised digest with comments kept) assessed as exact, changed,
   reformatted, ambiguous or unavailable; another author's edit is another proposal, the same
   author's a new revision.
@@ -315,46 +318,67 @@ and report truncation.
   save lock, the edits ACF read after it), ACF writes through the host's one edit function
   (`acf:set`, `acf:push`, `acf:remove` take `considered`), script Apply and script Undo (Undo now
   under the save lock and a private temporary file). A write touching a pending proposal's region
-  (or blocks) is refused unless it names its current revision (`proposal@revision:decision`).
-- **The person's Save** (D1, D12): the host's edit function splits a person's ACF edit (caller
-  `user:…`, influence editing on) into the direct part, written, and one `acf` proposal; the
-  desktop's code Save records a code proposal (a new revision of the person's own pending one on
-  that region). The desktop's own feature actions (isolation sessions and their policies) are
+  (or blocks) is refused unless it names its current revision with a recorded decision
+  (`proposal@revision:accept|decline`); a configured edits ACF that is missing refuses
+  (`influence.unavailable`, `influence:init`).
+- **The person's Save** (D1, D12): the host's edit function checks a person's ACF edit's base, then
+  splits it (by effective modes, both the old and the new type) into the direct part, written in
+  one transaction, and one `acf` proposal with its roots (a direct part that landed when the
+  proposal could not be recorded is reported as `partial`); the desktop's code Save, under the
+  file's save lock, diffs against what the tab shows (the file with the person's own pending
+  proposals laid over it): an edit of one of them is its new revision, returning it to the file's
+  text withdraws it (supersede), an edit elsewhere is a new proposal, one spanning several is
+  refused. The desktop's own feature actions (isolation sessions and their policies) are
   not editor saves and stay direct. Opening a file shows the person's own pending proposals as
   the tab's draft and counts every pending one.
-- **Apply** (D4, D11 authority): a person's caller only (an agent with `PW_INFLUENCE_DELEGATE=1`);
-  the reviewed revision must be the current one; code proposals through the target's save lock
-  with the anchor located; ACF proposals refused when the file moved since (rebase first),
-  validated, and with the code-mapping report (`pw_host::influence::mapping_report`: new unowned
-  files, undeclared crossings, unresolved symbols, empty globs, lost bindings, with the facts'
-  generation and unknowns) confirmed by its digest when it warns. A durable prepared record before
-  the write, the apply event and a completed record after; `influence:recover` classifies an
-  interrupted one as committed (by bytes, or by content for an ACF), not committed or diverged.
+- **Apply** (D4, D11 authority): a person established by the desktop, or an agent with
+  `PW_INFLUENCE_DELEGATE=1`; the reviewed revision must be the current one and the target exactly
+  its base (a moved span is rebased as a new revision). One protocol: an OS-locked reservation per
+  exact revision (a retry returns the recorded outcome), a prepared record with a typed
+  expectation, the write (code: under the target's save lock to completion; ACF: one session
+  transaction with the base checked inside it, blocks, removals and roots together), the apply
+  event about that revision once per operation, a completed record. ACF proposals are validated,
+  and the code-mapping report (`pw_host::influence::mapping_report`: over the files either version
+  claims, new unowned files, undeclared crossings, unresolved symbols, empty globs, lost
+  bindings, with the facts' generation, coverage, notes, omitted counts and unknowns) is confirmed
+  by its digest when it warns or has unknowns. `influence:recover` classifies an interrupted one
+  as committed (by bytes, or by content for an ACF), not committed, diverged, in progress (its
+  reservation is live) or unresolved (unreadable or undecodable: left prepared).
   `pack` proposals are recorded but not yet appliable.
-- **Caller identity:** `pw_host::influence::caller()`, declared by the desktop (the person in the
-  preferences, `userName` or the system user) for itself and its jobs (`PW_CALLER`), or by
-  `PW_CALLER`; undeclared is `unknown`, never a person. Preferences gain `influenceEdits` (default
+- **Caller identity:** `pw_host::influence::caller()`, set by the desktop (the person in the
+  preferences, `userName` or the system user) for itself and every job it starts, shell lines
+  included (`PW_CALLER` with the desktop's session token `PW_CALLER_TOKEN`, whose digest is kept in
+  the per-user data folder), or declared by `PW_CALLER`; undeclared is `unknown`, never a person.
+  Each event records how its author was `established` (`desktop`, `delegated`, `declared`,
+  `process`). Preferences gain `influenceEdits` (default
   on) and `userName`.
-- **Functions** (reserved `influence:` namespace): `list` (filters; a causal event cursor of heads,
-  with `gap` for an unknown one), `get`, `check`, `propose`, `comment`, `decide`, `reject`,
-  `apply`, `recover`.
+- **Functions** (reserved `influence:` namespace): `list` (filters; a cursor over revisions and
+  events, parents first, bounded, with `next`, `truncated` and `gap`), `get`, `check`, `propose`,
+  `comment`, `decide` (names its revision), `reject`, `supersede`, `apply`, `recover`, `init`.
+  `propose`, `comment` and `decide` have the `intent` effect: they write only the edits ACF, so
+  `patchwork mcp` serves them in read mode; scripts count them as writes.
 - **The save log** (D13, the reviewers' proposal): `.patchwork/influence/saves.jsonl`, local, for
-  direct code saves and Applies.
+  a person's direct code and ACF saves and Applies.
 - **The hook** (D10 layer 3): `patchwork influence-hook`, a pre-tool hook that stops an agent's
-  write to a file with undecided pending proposals and lists them.
+  write to a file with undecided pending proposals and lists them; it fails closed when the
+  influence state is unavailable. It covers file-writing tools, not shell commands.
 - **The ACF skill** (`.claude/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
   influence workflow for the AI.
 - **Lean** (`Influence.lean`): intent noninterference, guarded application writing only its file
   and never twice, sound and idempotent recovery, conflicts kept by merge, host-mediated
-  consideration.
+  consideration with a recorded decision, and the Apply protocol's phases (exclusive
+  reservations, prepare only over the base, the apply event once, recovery that respects live
+  reservations, sound and idempotent).
 
 **Not built yet** (roadmap): the text-level overlay of other people's pending proposals in the
 editor (the person's own show as the draft; others are counted and listed); N1 notes and T1 tags
 (the attribute is ready for them); detection of outside writes beyond the anchor's assessment
 (D10 layer 2); four-class discovery (D3, proposed); Apply of `pack` proposals; MCP
-notifications; trust of an agent's declared identity; ACF admission reads the edits ACF inside
-the session's edit rather than under a separate lock (a proposal saved in the window between the
-read and the save is not seen by that write).
+notifications; trust of an agent's declared identity (it is recorded as `declared`); the hook
+does not see shell commands; ACF admission reads the edits ACF inside the target's session
+rather than under the edits ACF's lock (a proposal recorded by another process between that read
+and the save is not seen by that write); the core influence types sit in the core pack, as
+format types (owner's call pending, rule 2).
 
 ## Open questions (the owner's)
 

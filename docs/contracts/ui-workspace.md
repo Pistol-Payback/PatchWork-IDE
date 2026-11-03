@@ -266,13 +266,20 @@ a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files 
 ## Influence editing (ADR 0022, built)
 
 With influence editing on (a global preference, default on; Settings, `patchwork:preferences
-influenceEdits`), the person's Save never writes the real file: a code tab's Save records a code
-proposal (a new revision of their own pending one on that region), and an ACF edit made through the
-host's edit function is split into what lands directly (types and links declared `direct`) and one
-ACF proposal. The status line says so, with the proposal's id. Opening a file shows the person's own
-pending proposals as the tab's draft over the real text and counts every pending proposal on it.
-The desktop's own feature actions (isolation sessions, their policies) are not editor saves and
-stay direct. With the preference off, Save writes directly and is recorded in the save log.
+influenceEdits`), the person's Save never writes the real file. A code tab's Save is diffed
+against what the tab shows (the file with the person's own pending proposals laid over it), under
+the file's save lock and only while the file is the one the tab opened: an edit of one of their
+proposals is its new revision, returning it to the file's text withdraws it, an edit elsewhere is
+a new proposal, and an edit spanning several is refused (edit one at a time). An ACF edit made
+through the host's edit function is split into what lands directly (types and links declared
+`direct`) and one ACF proposal. The status line says so, with the proposal's id. Opening a file
+shows the person's own pending proposals as the tab's draft over the real text and counts every
+pending proposal on it. A Work Space whose edits ACF is missing refuses the Save
+(`influence.unavailable`) rather than writing directly. Every job the desktop starts (CLI and
+shell lines) carries the person as its caller with the desktop's token. The desktop's own feature
+actions (isolation sessions, their policies) are not editor saves and stay direct. With the
+preference off, Save writes directly, is recorded in the save log, and says when the person's own
+pending proposals remain on the file.
 
 ## Code tabs (center lane)
 

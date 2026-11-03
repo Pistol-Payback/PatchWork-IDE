@@ -324,25 +324,36 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 
 A person's edit held in the Work Space's edits ACF (`edits` in the definition,
 `architecture/workspace.edits.acf`) as a proposal the AI reads and decides on before it is
-applied. Proposals (`core.influence`) have immutable revisions (`core.influence-revision`, keyed
-by the digest of kind, anchor and change) and appended causal events (`core.influence-event`);
-state is derived (lifecycle `pending`/`applied`/`rejected`/`superseded`, discussion
-`unanswered`/`answered`/`accepted`/`declined`, conflicts). Anchors keep the write guard (the
-file's digest, the exact span and its context) apart from the whitespace-normalised digest that
-only tells a reformat from a change. Apply is an operation recorded under
-`.patchwork/influence/operations/` (prepared, completed, abandoned, diverged); the save log is
-`.patchwork/influence/saves.jsonl`. Bounds: a change 256 KiB, an event's text 4 KiB, the edits ACF
-128 MiB.
+applied. A proposal (`core.influence`) is written once; its revisions
+(`core.influence-revision`, named by the digest of kind, anchor, change and parent, recomputed on
+every read) and its causal events (`core.influence-event`, each about one revision, with how its
+author was `established`) are blocks of their own that link to it, so two branches adding to one
+proposal merge line by line. State is derived (lifecycle `pending`/`applied`/`rejected`/
+`superseded`; discussion `unanswered`/`answered`/`accepted`/`declined` about the **current
+revision only**; conflicts: concurrent incompatible events, concurrent revisions, a digest that
+does not match its content). Anchors keep the write guard (the file's digest, the exact span and
+its context) apart from the whitespace-normalised digest that only tells a reformat from a change.
+Reads go through a parse cache keyed by the edits ACF's digest; writes read and check the state
+inside the edits ACF's session. A cursor (`influence:list` `since`) walks revisions and events as
+one causal stream, parents first, bounded, returning a frontier of what it delivered. Apply is one
+protocol for code and ACF targets: an OS-locked reservation per exact revision, a prepared record
+with a typed expectation (`bytes` for code, `acf` content for an ACF) under
+`.patchwork/influence/operations/`, the write, an apply event about that revision (once per
+operation), a completed record; recovery honours live reservations and leaves an unreadable
+target unresolved. The save log is `.patchwork/influence/saves.jsonl`. Bounds: a change 256 KiB,
+an event's text 4 KiB, the edits ACF 32 MiB and 200 000 blocks, a cursor read 10 000 changes.
 
 | Rule | Statement |
 |---|---|
 | `influence.never-claims` | The edits ACF is never the Work Space ACF nor in a root's `architecture`: it is never a claims file or an analysis input. |
-| `influence.unconsidered` | A canonical write through PatchWork (a code save, an ACF edit, a script Apply or Undo) touching a region or blocks a pending proposal anchors is refused unless it names that proposal's current revision as considered. |
-| `influence.revision-bound` | A consideration, a decision and an Apply are about one exact revision; a new revision needs them again. |
-| `influence.person-applies` | Apply needs a person's caller (or an explicit delegation); an author string attributes, it never approves. |
-| `influence.guarded` | Apply writes only the proposal's target, only where its anchor is located (or, for an ACF, only while the file is the one the proposal was made on), and records a prepared operation first; recovery never records an application the target does not hold. |
+| `influence.unconsidered` | A canonical write through PatchWork (a code save, an ACF edit, a script Apply or Undo) touching a region or blocks a pending proposal anchors, or a span that no longer locates with certainty, is refused unless it names that proposal's current revision with a decision (accept or decline) recorded about it. A proposal that no longer locates at all is a note on the write's result. |
+| `influence.unavailable` | A Work Space whose configured edits ACF is missing or unreadable has unavailable influence state: saves, edits and the hook refuse, never fall through to a direct write; `influence:init` recreates an empty one on a person's choice. |
+| `influence.revision-bound` | A consideration, a decision and an Apply are about one exact revision; a new revision needs them again, and is made only from the current one. |
+| `influence.person-applies` | Apply needs a person established by the desktop (in-process, or a job presenting its token), or an explicit delegation; a declared `PW_CALLER` attributes, it never approves. |
+| `influence.guarded` | Apply writes only the proposal's target, only while the target is exactly the revision's base (a moved span is rebased as a new revision, never relocated), at most once per revision (a retry returns the recorded outcome), and records a prepared operation first; an ACF Apply is one session transaction (blocks, removals and roots together). Recovery never touches a live reservation and never records an application the target does not hold. |
 | `influence.conflicts-kept` | Concurrent incompatible events are reported as conflicts, never resolved by time; a conflicted proposal is not applied. |
-| `influence.mapping-confirmed` | An ACF Apply that would break the code mapping needs a confirmation naming the report's digest (candidate, packs, facts generation, warnings, unknowns). |
+| `influence.mapping-confirmed` | An ACF Apply whose code-mapping report has warnings or unknowns (incomplete facts coverage included) needs a confirmation naming the report's digest (candidate, packs, facts generation, warnings, unknowns, omitted counts). |
+| `influence.lock-order` | A code Save or Apply takes the target's save lock, then the edits ACF; an ACF write admits inside the target's session, then records in the edits ACF. |
 
 ## Rules
 

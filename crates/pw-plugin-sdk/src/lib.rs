@@ -218,6 +218,7 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
             effects: match f.decl.effects {
                 pw_host::Effects::Read => "read".into(),
                 pw_host::Effects::Derive => "derive".into(),
+                pw_host::Effects::Intent => "intent".into(),
                 pw_host::Effects::Write => "write".into(),
             },
             highlights: f.decl.highlights,

@@ -938,6 +938,10 @@ fn main() {
     }
     // The desktop acts for the person (ADR 0022): their saves are influences, theirs to apply.
     pw_host::influence::set_caller(&pw_store::prefs::load().person());
+    // Jobs this desktop starts present its token: their caller is established, not declared.
+    if let Err(e) = pw_host::influence::issue_token() {
+        eprintln!("[influence] no caller token for jobs (they run as declared): {e}");
+    }
     let mut session = Session::new(ws);
     // F1: an opened ACF is drawn at once and its code mapped by the watcher.
     session.map_in_background = true;
