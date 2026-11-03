@@ -3752,6 +3752,10 @@ impl Session {
             (None, Some(o)) if !file.read_only => o.clone(),
             _ => file.text.clone(),
         };
+        // Others' pending proposals, marked over the text shown (a local draft has moved it).
+        if draft.is_none() {
+            open["pending"] = json!(self.others_on(path, &file.text));
+        }
         let draft = draft.or(own);
         if let Some(d) = draft.filter(|_| !file.read_only) {
             open["draft"] = json!(d);
@@ -4112,6 +4116,54 @@ impl Session {
         Ok((ov, here.len()))
     }
 
+    /// Other people's pending code proposals on `path` that locate in `old` (the file), as spans
+    /// of the text a tab shows (`old` with the person's own laid over it) in the editor's UTF-16
+    /// offsets, each with who proposed what: a mark, never part of the text (ADR 0022 Editor). One
+    /// that overlaps the person's own is left to the status line.
+    fn others_on(&self, path: &Path, old: &str) -> Vec<serde_json::Value> {
+        use pw_store::influence as inf;
+        let (Ok(all), Ok((mut ov, _))) = (inf::proposals(&self.ws), self.own_overlays(path, old))
+        else {
+            return Vec::new();
+        };
+        let shown = compose(old, &mut ov);
+        let fid = self.ws.acf_identity(path);
+        let me = pw_host::influence::caller();
+        let mut out = Vec::new();
+        for p in all.iter().filter(|p| {
+            p.author != me && p.state().lifecycle == "pending" && p.current().anchor.file == fid
+        }) {
+            let r = p.current();
+            let Some((s, e)) = inf::assess(&r.anchor, old).located() else {
+                continue;
+            };
+            if r.kind == "acf"
+                || ov
+                    .iter()
+                    .any(|o| o.s < e.max(s + 1) && s < o.e.max(o.s + 1))
+            {
+                continue;
+            }
+            let shift: isize = ov
+                .iter()
+                .filter(|o| o.e <= s)
+                .map(|o| (o.ce - o.cs) as isize - (o.e - o.s) as isize)
+                .sum();
+            let (a, b) = ((s as isize + shift) as usize, (e as isize + shift) as usize);
+            let utf16 = |x: usize| shown[..x].encode_utf16().count();
+            let text: String = r.change["text"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            out.push(json!({
+                "from": utf16(a), "to": utf16(b), "id": p.id, "author": p.author, "text": text,
+            }));
+        }
+        out
+    }
+
     /// The person's own pending code proposals on `path` laid over `text` (none when none
     /// locate), and how many proposals are pending there in all.
     fn pending_on(&self, path: &Path, text: &str) -> (Option<String>, usize) {
@@ -4187,6 +4239,7 @@ impl Session {
                     json!({ "text": replacement(a, b) }),
                     vec![],
                     None,
+                    vec![],
                 )?;
                 format!("Saved as influence proposal {id} on {fid}: apply it to write the file")
             }
@@ -4271,30 +4324,29 @@ impl Session {
                     t.dirty = false;
                     self.last_error = None;
                     self.notice = Some(note);
-                    p.extend(self.patch_center(vec![json!({ "action": "saved", "id": path })]));
+                    let pending = std::fs::read_to_string(path)
+                        .map(|old| self.others_on(path, &old))
+                        .unwrap_or_default();
+                    p.extend(self.patch_center(vec![
+                        json!({ "action": "saved", "id": path }),
+                        json!({ "action": "pending", "id": path, "pending": pending }),
+                    ]));
                 }
                 Err(e) => self.last_error = Some(e),
             }
             p.insert("status", self.status_html());
             return p;
         }
-        let before = std::fs::read(path)
-            .map(|b| pw_store::influence::digest(&b))
-            .unwrap_or_default();
-        match pw_store::files::write_file(&self.ws, path, source, self.code_tabs[i].base, &[]) {
+        let actor = pw_host::influence::caller();
+        match pw_store::files::write_file(
+            &self.ws,
+            path,
+            source,
+            self.code_tabs[i].base,
+            &[],
+            &actor,
+        ) {
             Ok(saved) => {
-                // The save log (ADR 0022 D13): observational, local.
-                let _ = pw_store::influence::log_save(
-                    &self.ws,
-                    &pw_store::influence::SaveEntry {
-                        path: self.ws.acf_identity(path),
-                        before,
-                        after: pw_store::influence::digest(source.as_bytes()),
-                        actor: pw_host::influence::caller(),
-                        channel: "direct".into(),
-                        at: pw_store::influence::utc(pw_store::changes::now_ms()),
-                    },
-                );
                 // The person's own pending proposals on the file are not touched by a direct
                 // save: say so, for them to withdraw (influence:supersede) or keep.
                 let own = self
@@ -4322,7 +4374,10 @@ impl Session {
                 let mut p = self
                     .push_view(ViewSlot::Text, pw_render::Push::Changed { path })
                     .1;
-                let mut editor = vec![json!({ "action": "saved", "id": path })];
+                let mut editor = vec![
+                    json!({ "action": "saved", "id": path }),
+                    json!({ "action": "pending", "id": path, "pending": self.others_on(path, source) }),
+                ];
                 if let Some(tokens) = self.highlight(path, source) {
                     editor.push(json!({ "action": "tokens", "id": path, "tokens": tokens }));
                 }
@@ -6635,6 +6690,28 @@ e
         let left = mine(&s);
         assert_eq!(left.len(), 1, "{:?}", s.last_error);
         assert_eq!(left[0].id, p2.id);
+        // Someone else's proposal after the person's own is marked where the tab shows it, in
+        // the editor's offsets, never laid into the text.
+        let text = std::fs::read_to_string(&file).unwrap();
+        let at = text.find('e').unwrap();
+        let anchor = inf::Anchor::code(&s.ws.acf_identity(&file), &text, at, at + 1).unwrap();
+        inf::propose(
+            pw_host::acf::sessions(),
+            &s.ws,
+            pw_store::changes::Actor::User,
+            "claude-opus-5-5",
+            "code",
+            anchor,
+            json!({ "text": "E" }),
+            vec![],
+            None,
+            vec![],
+        )
+        .unwrap();
+        let marks = s.others_on(&file, &text);
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert_eq!(marks[0]["from"], at);
+        assert_eq!(marks[0]["author"], "claude-opus-5-5");
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "a

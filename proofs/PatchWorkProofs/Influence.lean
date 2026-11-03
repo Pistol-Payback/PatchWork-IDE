@@ -18,6 +18,7 @@ events). Rust mirror: `pw_store::influence`, `pw_host::influence`.
 - *Host-mediated consideration:* an admitted write names every pending proposal on its file at
   its current revision, each with a recorded decision about that revision (`write_considers`,
   `write_decided`).
+- *Dependencies:* a proposal is applied only after what it depends on (`depends_applied`).
 - *The Apply protocol* (`Op`, `Sys`): a reservation per exact revision held with an OS lock, a
   durable prepared record made only over the base, the write, the apply event and the completed
   record; a crash releases the locks and keeps the files and records. Reservations are exclusive
@@ -165,6 +166,14 @@ theorem write_decided (s t : St) (f b : Nat) (c : List (Nat × Nat))
     · exact absurd hf h1
     · exact h1.2
   · exact absurd h (by simp)
+
+/-- A proposal is applied only after everything it depends on is applied. -/
+def dependsMet (applied deps : List Nat) : Bool := deps.all fun d => applied.contains d
+
+theorem depends_applied (applied deps : List Nat) (h : dependsMet applied deps = true) (d : Nat)
+    (hd : d ∈ deps) : d ∈ applied := by
+  simp only [dependsMet, List.all_eq_true, List.contains_iff_mem] at h
+  exact h d hd
 
 /-! ## The Apply protocol -/
 

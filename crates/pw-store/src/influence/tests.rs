@@ -33,6 +33,7 @@ fn code_proposal(
         json!({ "text": new }),
         vec![],
         None,
+        vec![],
     )
     .unwrap();
     (file, id, rev)
@@ -246,11 +247,19 @@ fn a_tampered_revision_is_reported_and_blocks_apply() {
         "{:?}",
         p.state()
     );
-    assert!(
-        apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[])
-            .unwrap_err()
-            .contains("conflicts")
-    );
+    assert!(apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(())
+    )
+    .unwrap_err()
+    .contains("conflicts"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -305,13 +314,32 @@ fn apply_requires_the_exact_base_and_happens_once() {
     let (file, id, rev) = code_proposal(&s, &w, &dir, "lib.rs", text, "old();", "new();");
     // The file moved under the proposal: Apply never relocates, it asks for a rebase.
     std::fs::write(&file, format!("// head\n{text}")).unwrap();
-    assert!(
-        apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[])
-            .unwrap_err()
-            .contains("rebase")
-    );
+    assert!(apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(())
+    )
+    .unwrap_err()
+    .contains("rebase"));
     std::fs::write(&file, text).unwrap();
-    let a = apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[]).unwrap();
+    let a = apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(()),
+    )
+    .unwrap();
     assert!(a.event.is_some() && !a.already, "{a:?}");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
@@ -325,7 +353,18 @@ fn apply_requires_the_exact_base_and_happens_once() {
         (rev.as_str(), Some(a.operation.as_str()))
     );
     // A retry returns the recorded outcome; nothing is written twice.
-    let again = apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[]).unwrap();
+    let again = apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(()),
+    )
+    .unwrap();
     assert!(again.already && again.operation == a.operation);
     assert_eq!(
         one(&w).events.iter().filter(|e| e.kind == "apply").count(),
@@ -342,7 +381,19 @@ fn concurrent_applies_of_one_revision_write_once() {
     let results: Vec<Result<Applied, String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..6)
             .map(|_| {
-                sc.spawn(|| apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[]))
+                sc.spawn(|| {
+                    apply_code(
+                        &s,
+                        &w,
+                        Actor::User,
+                        &id,
+                        &rev,
+                        "user:pat",
+                        "desktop",
+                        &[],
+                        &|_| Ok(()),
+                    )
+                })
             })
             .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -404,11 +455,19 @@ fn recovery_classifies_interrupted_applies_by_what_the_target_holds() {
         Expected::Bytes(digest(b"a\nB\nc\n")),
     );
     // Apply refuses until the interrupted operation is recovered.
-    assert!(
-        apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[])
-            .unwrap_err()
-            .contains("interrupted")
-    );
+    assert!(apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(())
+    )
+    .unwrap_err()
+    .contains("interrupted"));
     // A live reservation is honoured: recovery leaves it alone.
     // (An Apply in another process holds the reservation's OS lock between prepare and complete.)
     let held = OpenOptions::new()
@@ -550,9 +609,11 @@ fn a_missing_edits_acf_is_unavailable_never_empty() {
     std::fs::remove_file(w.edits.as_ref().unwrap()).unwrap();
     assert!(proposals(&w).unwrap_err().contains("influence.unavailable"));
     let base = crate::files::fingerprint(b"a\n");
-    assert!(crate::files::write_file(&w, &file, "b\n", base, &[])
-        .unwrap_err()
-        .contains("influence.unavailable"));
+    assert!(
+        crate::files::write_file(&w, &file, "b\n", base, &[], "test")
+            .unwrap_err()
+            .contains("influence.unavailable")
+    );
     let a = Anchor::code(&w.acf_identity(&file), "a\n", 0, 1).unwrap();
     assert!(propose(
         &s,
@@ -563,7 +624,8 @@ fn a_missing_edits_acf_is_unavailable_never_empty() {
         a,
         json!({ "text": "b" }),
         vec![],
-        None
+        None,
+        vec![]
     )
     .is_err());
     // A person recreates it explicitly.
@@ -589,13 +651,22 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
         json!({ "text": "do the thing" }),
         vec![],
         None,
+        vec![],
     )
     .unwrap();
-    assert!(
-        apply_code(&s, &w, Actor::User, &id, &rev, "user:pat", "desktop", &[])
-            .unwrap_err()
-            .contains("pseudo")
-    );
+    assert!(apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(())
+    )
+    .unwrap_err()
+    .contains("pseudo"));
     assert!(revise(
         &s,
         &w,
@@ -620,5 +691,144 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
     )
     .unwrap();
     assert_ne!(r2, rev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn outside_writes_are_told_from_patchworks_own() {
+    let (dir, w) = ws("outside");
+    let s = Sessions::new();
+    let text = "a\nb\nc\n";
+    let (file, id, _) = code_proposal(&s, &w, &dir, "a.rs", text, "b", "B");
+    let r = one(&w).current().clone();
+    assert!(!outside_write(&w, &r, &file, text.as_bytes()), "unchanged");
+    // A write through PatchWork elsewhere in the file is in the save log.
+    let base = crate::files::fingerprint(text.as_bytes());
+    let mine = "a\nb\nc\nd\n";
+    crate::files::write_file(&w, &file, mine, base, &[], "user:pat").unwrap();
+    assert!(!outside_write(&w, &r, &file, mine.as_bytes()));
+    // Another editor's is not.
+    let theirs = "a\nb\nc\nd\ne\n";
+    std::fs::write(&file, theirs).unwrap();
+    assert!(outside_write(&w, &r, &file, theirs.as_bytes()), "{id}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_proposal_waits_for_what_it_depends_on() {
+    let (dir, w) = ws("depends");
+    let s = Sessions::new();
+    let (_, first, rev) = code_proposal(&s, &w, &dir, "a.rs", "a\nb\n", "b", "B");
+    let file = dir.join("src/p.rs");
+    std::fs::write(&file, "x\n").unwrap();
+    let a = Anchor::code(&w.acf_identity(&file), "x\n", 0, 1).unwrap();
+    let (second, rev2) = propose(
+        &s,
+        &w,
+        Actor::User,
+        "user:pat",
+        "code",
+        a,
+        json!({ "text": "y" }),
+        vec![],
+        None,
+        vec![first.clone()],
+    )
+    .unwrap();
+    let e = apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &second,
+        &rev2,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(()),
+    )
+    .unwrap_err();
+    assert!(e.contains("depends on"), "{e}");
+    apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &first,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(()),
+    )
+    .unwrap();
+    apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &second,
+        &rev2,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "y\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pack_proposal_applies_only_what_its_check_accepts() {
+    let (dir, w) = ws("pack");
+    let s = Sessions::new();
+    let file = dir.join("src/blocks.json");
+    std::fs::write(&file, "{}\n").unwrap();
+    let a = Anchor::code(&w.acf_identity(&file), "{}\n", 0, 2).unwrap();
+    let (id, rev) = propose(
+        &s,
+        &w,
+        Actor::User,
+        "user:pat",
+        "pack",
+        a,
+        json!({ "text": "{ \"namespace\": \"n\" }" }),
+        vec![],
+        None,
+        vec![],
+    )
+    .unwrap();
+    let e = apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|_| Err("invalid".into()),
+    )
+    .unwrap_err();
+    assert_eq!(e, "invalid");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{}\n",
+        "nothing written"
+    );
+    apply_code(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &rev,
+        "user:pat",
+        "desktop",
+        &[],
+        &|t| {
+            assert!(t.contains("namespace"));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(one(&w).state().lifecycle, "applied");
     let _ = std::fs::remove_dir_all(&dir);
 }

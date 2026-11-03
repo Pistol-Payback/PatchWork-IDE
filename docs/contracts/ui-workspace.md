@@ -274,7 +274,8 @@ a new proposal, and an edit spanning several is refused (edit one at a time). An
 through the host's edit function is split into what lands directly (types and links declared
 `direct`) and one ACF proposal. The status line says so, with the proposal's id. Opening a file
 shows the person's own pending proposals as the tab's draft over the real text and counts every
-pending proposal on it. A Work Space whose edits ACF is missing refuses the Save
+pending proposal on it; other people's are marked over the text with who proposed what (a mark,
+never part of the text). A Work Space whose edits ACF is missing refuses the Save
 (`influence.unavailable`) rather than writing directly. Every job the desktop starts (CLI and
 shell lines) carries the person as its caller with the desktop's token. The desktop's own feature
 actions (isolation sessions, their policies) are not editor saves and stay direct. With the

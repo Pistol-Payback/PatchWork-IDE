@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 pub const CORE_NAMESPACE: &str = "core";
 /// Every type without an explicit `extends` extends this.
 pub const ABSTRACT: &str = "core.abstract";
+/// The base of note blocks (Summary, Intent, Reason, a plugin's own kinds).
+pub const NOTE: &str = "core.note";
+/// A label applied by a block's `tags` link.
+pub const TAG: &str = "core.tag";
 
 const CORE_PACK: &str = include_str!("core-blocks.json");
 
@@ -366,6 +370,12 @@ impl Registry {
         self.ancestry(id)
             .iter()
             .any(|t| self.get(t).is_some_and(|rt| rt.decl.conceal_in_simple))
+    }
+
+    /// Whether blocks of type `id` are context on other blocks (notes, tags): shown as rows on
+    /// their block, never as nodes of a graph.
+    pub fn is_context(&self, id: &str) -> bool {
+        self.is_a(id, NOTE) || self.is_a(id, TAG)
     }
 
     /// Whether `id` is a predicate (declared on it or an ancestor): its blocks are facts.
@@ -829,7 +839,7 @@ mod tests {
             {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
             {"id":"tag","number":3,"title":"Tag"},
             {"id":"thing","number":4,"title":"Thing","links":[
-              {"label":"tags","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
+              {"label":"labels","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
               {"label":"parts","number":2,"kind":"child","targets":["n.tag"],"role":"forward","delete":"back"}]}]}"#,
         );
         let (reg, d) = Registry::build([("n".to_owned(), ok)]);
@@ -842,7 +852,7 @@ mod tests {
             EditMode::Influence,
             "frozen: influence"
         );
-        assert_eq!(reg.link_edit_mode("n.thing", "tags"), EditMode::Direct);
+        assert_eq!(reg.link_edit_mode("n.thing", "labels"), EditMode::Direct);
         assert_eq!(reg.link_edit_mode("n.thing", "parts"), EditMode::Influence);
         for bad in [
             r#"{"id":"s","number":1,"title":"S","edit":"direct","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,

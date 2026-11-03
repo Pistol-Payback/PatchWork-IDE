@@ -15,6 +15,16 @@
           "number": 2,
           "name": "references",
           "kind": "link"
+        },
+        {
+          "number": 3,
+          "name": "notes",
+          "kind": "link"
+        },
+        {
+          "number": 4,
+          "name": "tags",
+          "kind": "link"
         }
       ]
     },
@@ -22,11 +32,6 @@
       "number": 2,
       "id": "workspace",
       "members": [
-        {
-          "number": 1,
-          "name": "summary",
-          "kind": "field"
-        },
         {
           "number": 2,
           "name": "roots",
@@ -45,6 +50,13 @@
         {
           "number": 5,
           "name": "tests",
+          "kind": "field"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 1,
+          "name": "summary",
           "kind": "field"
         }
       ]
@@ -69,11 +81,6 @@
           "kind": "field"
         },
         {
-          "number": 4,
-          "name": "summary",
-          "kind": "field"
-        },
-        {
           "number": 5,
           "name": "architecture",
           "kind": "link"
@@ -82,6 +89,13 @@
           "number": 6,
           "name": "entries",
           "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 4,
+          "name": "summary",
+          "kind": "field"
         }
       ]
     },
@@ -111,14 +125,16 @@
       "id": "group",
       "members": [
         {
-          "number": 1,
-          "name": "summary",
-          "kind": "field"
-        },
-        {
           "number": 2,
           "name": "includes",
           "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 1,
+          "name": "summary",
+          "kind": "field"
         }
       ]
     },
@@ -140,7 +156,9 @@
           "number": 3,
           "name": "clones",
           "kind": "field"
-        },
+        }
+      ],
+      "retiredMembers": [
         {
           "number": 4,
           "name": "summary",
@@ -321,6 +339,78 @@
         {
           "number": 9,
           "name": "established",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 12,
+      "id": "note",
+      "members": [
+        {
+          "number": 1,
+          "name": "text",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "author",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "created",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "updated",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "status",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "basis",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 13,
+      "id": "summary",
+      "members": []
+    },
+    {
+      "number": 14,
+      "id": "intent",
+      "members": []
+    },
+    {
+      "number": 15,
+      "id": "reason",
+      "members": []
+    },
+    {
+      "number": 16,
+      "id": "tag",
+      "members": [
+        {
+          "number": 1,
+          "name": "description",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "color",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "root",
           "kind": "field"
         }
       ]

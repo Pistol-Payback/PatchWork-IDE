@@ -12,10 +12,6 @@
           "description": "crate | service | module | package | abstract | ..."
         },
         {
-          "name": "summary", "number": 2,
-          "type": "string"
-        },
-        {
           "name": "paths", "number": 3,
           "type": "stringList", "role": "code",
           "description": "Globs of code that belongs to this System."
@@ -93,11 +89,7 @@
       "title": "Group",
       "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
       "fields": [
-        {
-          "name": "summary", "number": 1,
-          "type": "string"
-        }
-      ],
+        ],
       "links": [
         {
           "label": "includes", "number": 2,
@@ -129,10 +121,6 @@
       "title": "Stitch",
       "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
       "fields": [
-        {
-          "name": "summary", "number": 1,
-          "type": "string"
-        },
         {
           "name": "contracts", "number": 2,
           "type": "stringList", "role": "contracts",

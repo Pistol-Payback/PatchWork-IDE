@@ -747,6 +747,7 @@ const GROUP: &str = "core.group";
 const ROOT: &str = "core.root";
 const REPO: &str = "core.repo";
 const ACF: &str = "core.acf";
+const SUMMARY: &str = "core.summary";
 /// How deep groups may nest inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
 /// The view's Work Space block when there is no Stitches ACF to take the id from.
@@ -825,10 +826,20 @@ impl Workspace {
             links: BTreeMap::new(),
         };
         let text = |v: &str| serde_json::Value::String(v.to_owned());
+        // A description is a `core.summary` note (N1) owned by its block.
+        let describe = |b: &mut Block, description: &str, notes: &mut Vec<Block>| {
+            if description.is_empty() {
+                return;
+            }
+            let id = format!("{}.summary", b.id);
+            let mut n = block(&id, SUMMARY, None);
+            n.fields.insert("text".into(), text(description));
+            b.links.insert("notes".into(), vec![id]);
+            notes.push(n);
+        };
+        let mut notes = Vec::new();
         let mut ws = block(&ws_id, WORKSPACE, Some(&def.name));
-        if !def.description.is_empty() {
-            ws.fields.insert("summary".into(), text(&def.description));
-        }
+        describe(&mut ws, &def.description, &mut notes);
         if let Some(t) = &def.tests {
             ws.fields.insert("tests".into(), text(t));
         }
@@ -842,9 +853,7 @@ impl Workspace {
                 n += 1;
             }
             let mut gb = block(&id, GROUP, Some(&g.name));
-            if !g.description.is_empty() {
-                gb.fields.insert("summary".into(), text(&g.description));
-            }
+            describe(&mut gb, &g.description, &mut notes);
             let mut includes = Vec::new();
             let mut members = Vec::new();
             for r in &g.roots {
@@ -860,9 +869,7 @@ impl Workspace {
                     rb.fields
                         .insert("exclude".into(), serde_json::json!(r.exclude));
                 }
-                if !r.description.is_empty() {
-                    rb.fields.insert("summary".into(), text(&r.description));
-                }
+                describe(&mut rb, &r.description, &mut notes);
                 for (k, v) in [("vcs", &r.vcs), ("remote", &r.remote)] {
                     if let Some(v) = v {
                         rb.fields.insert(k.into(), text(v));
@@ -927,6 +934,7 @@ impl Workspace {
             }
         }
         blocks.insert(0, ws);
+        blocks.extend(notes);
         if let Some(s) = stitches {
             blocks.extend(s.blocks.into_iter().filter(|b| !is_view_type(&b.ty)));
         }
@@ -1212,6 +1220,14 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             .unwrap_or_default()
     };
     let text_field = |b: &Value, name: &str| b["fields"][name].as_str().map(str::to_owned);
+    // A description is its block's `core.summary` note.
+    let summary_of = |b: &Value| {
+        ids(b, "notes")
+            .iter()
+            .filter_map(|n| by_id(n))
+            .find(|n| ty(n) == SUMMARY)
+            .and_then(|n| text_field(n, "text"))
+    };
     let strings = |b: &Value, name: &str| -> Vec<String> {
         b["fields"][name]
             .as_array()
@@ -1257,7 +1273,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
             .collect();
         Ok(RootDecl {
             name: b["name"].as_str().map(str::to_owned),
-            description: text_field(b, "summary").unwrap_or_default(),
+            description: summary_of(b).unwrap_or_default(),
             exclude: strings(b, "exclude"),
             vcs: text_field(b, "vcs"),
             remote: text_field(b, "remote"),
@@ -1278,7 +1294,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
         };
         let mut decl = GroupDecl {
             name: g["name"].as_str().unwrap_or(&gid).to_owned(),
-            description: text_field(g, "summary").unwrap_or_default(),
+            description: summary_of(g).unwrap_or_default(),
             roots: vec![],
             reference_manifest: None,
         };
@@ -1349,7 +1365,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
         Definition {
             workspace_version: WORKSPACE_VERSION,
             name: ws["name"].as_str().unwrap_or("Work Space").to_owned(),
-            description: text_field(ws, "summary").unwrap_or_default(),
+            description: summary_of(ws).unwrap_or_default(),
             groups,
             roots: loose,
             reference_manifest: None,

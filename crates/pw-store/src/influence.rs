@@ -23,6 +23,8 @@
 //! - **Admission:** a canonical write touching what a pending proposal anchors must carry a
 //!   [`Consideration`] naming the proposal's current revision and a decision that is recorded as
 //!   an event. Lock order: the target's save lock, then the edits ACF's.
+//! - **Outside writes** are detected, not prevented: a target that is not a revision's base and
+//!   that neither log records was written outside PatchWork ([`outside_write`]).
 //! - A configured edits ACF that is missing makes influence state **unavailable**: writes and
 //!   saves are refused and reported, never quietly turned into direct writes.
 //!
@@ -818,6 +820,7 @@ pub fn propose(
     change: Value,
     about: Vec<String>,
     realizes: Option<String>,
+    depends: Vec<String>,
 ) -> Result<(String, String), String> {
     if !KINDS.contains(&kind) {
         return Err(format!("`{kind}` is not a proposal kind ({KINDS:?})"));
@@ -841,6 +844,9 @@ pub fn propose(
     }
     if let Some(r) = realizes {
         links.insert("realizes".into(), vec![r]);
+    }
+    if !depends.is_empty() {
+        links.insert("depends".into(), depends);
     }
     let p = block(
         id.clone(),
@@ -1150,7 +1156,7 @@ pub fn admit(
         .filter(|p| Some(p.id.as_str()) != except && p.state().lifecycle == "pending")
     {
         let r = p.current();
-        if r.anchor.file != file || !(r.kind == "code" || r.kind == "pseudo") {
+        if r.anchor.file != file || r.kind == "acf" {
             continue;
         }
         let touches = match assess(&r.anchor, old) {
@@ -1521,11 +1527,56 @@ pub fn applicable<'a>(
             p.current().digest
         ));
     }
+    let waiting: Vec<&str> = p
+        .depends
+        .iter()
+        .filter(|d| {
+            !all.iter()
+                .any(|q| q.id == **d && q.state().lifecycle == "applied")
+        })
+        .map(String::as_str)
+        .collect();
+    if !waiting.is_empty() {
+        return Err(format!(
+            "`{id}` depends on {} being applied first",
+            waiting.join(", ")
+        ));
+    }
     Ok(p)
 }
 
-/// Apply a `code` proposal's revision `revision` to its file, approved by `approved_by` (how
-/// established: `established`). Other pending proposals the write touches need `considered`.
+/// Whether `bytes` (a proposal's target now) got there outside PatchWork (D10 layer 2): not the
+/// revision's base, and neither the save log (code) nor the change log (an ACF) records a write
+/// that left the file this way. Computed, never stored; a reformat by another tool counts.
+pub fn outside_write(ws: &Workspace, r: &Revision, path: &Path, bytes: &[u8]) -> bool {
+    let now = digest(bytes);
+    if now == r.anchor.base {
+        return false;
+    }
+    if r.kind == "acf" {
+        let fp = crate::changes::fingerprint_text(crate::files::fingerprint(bytes));
+        return crate::changes::last_fingerprint(path).as_deref() != Some(fp.as_str());
+    }
+    let Ok(dir) = operations_dir(ws) else {
+        return false;
+    };
+    let Some(dir) = dir.parent() else {
+        return false;
+    };
+    let logged = |name: &str| {
+        std::fs::read_to_string(dir.join(name)).is_ok_and(|t| {
+            t.lines()
+                .filter_map(|l| serde_json::from_str::<SaveEntry>(l).ok())
+                .any(|e| e.path == r.anchor.file && e.after == now)
+        })
+    };
+    !logged("saves.jsonl") && !logged("saves.1.jsonl")
+}
+
+/// Apply a `code` or `pack` proposal's revision `revision` to its file, approved by `approved_by`
+/// (how established: `established`). Other pending proposals the write touches need `considered`.
+/// `check` sees the file's text as it would be, under the target's lock (a block type pack's
+/// validity).
 #[allow(clippy::too_many_arguments)]
 pub fn apply_code(
     sessions: &Sessions,
@@ -1536,6 +1587,7 @@ pub fn apply_code(
     approved_by: &str,
     established: &str,
     considered_: &[Consideration],
+    check: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<Applied, String> {
     let res = match reserve(ws, id, revision)? {
         Reserved::Done(op) => {
@@ -1562,7 +1614,7 @@ pub fn apply_code(
     let first = read_file(&path)?;
     let r0 = applicable(&first, id, revision)?.current().clone();
     match r0.kind.as_str() {
-        "code" => {}
+        "code" | "pack" => {}
         "pseudo" => {
             return Err(format!(
                 "`{id}` is pseudo-code: it is realized by a code proposal, never applied"
@@ -1611,6 +1663,7 @@ pub fn apply_code(
         text,
         &current[r.anchor.end..]
     );
+    check(&next)?;
     admit(&all, &r.anchor.file, &current, &next, considered_, Some(id))?;
     let op = prepare(
         &res,

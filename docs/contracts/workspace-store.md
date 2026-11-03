@@ -337,7 +337,7 @@ Reads go through a parse cache keyed by the edits ACF's digest; writes read and 
 inside the edits ACF's session. A cursor (`influence:list` `since`) walks revisions and events as
 one causal stream, parents first, bounded, returning a frontier of what it delivered. Apply is one
 protocol for code and ACF targets: an OS-locked reservation per exact revision, a prepared record
-with a typed expectation (`bytes` for code, `acf` content for an ACF) under
+with a typed expectation (`bytes` for code and block type packs, `acf` content for an ACF) under
 `.patchwork/influence/operations/`, the write, an apply event about that revision (once per
 operation), a completed record; recovery honours live reservations and leaves an unreadable
 target unresolved. The save log is `.patchwork/influence/saves.jsonl`. Bounds: a change 256 KiB,
@@ -351,6 +351,8 @@ an event's text 4 KiB, the edits ACF 32 MiB and 200 000 blocks, a cursor read 10
 | `influence.revision-bound` | A consideration, a decision and an Apply are about one exact revision; a new revision needs them again, and is made only from the current one. |
 | `influence.person-applies` | Apply needs a person established by the desktop (in-process, or a job presenting its token), or an explicit delegation; a declared `PW_CALLER` attributes, it never approves. |
 | `influence.guarded` | Apply writes only the proposal's target, only while the target is exactly the revision's base (a moved span is rebased as a new revision, never relocated), at most once per revision (a retry returns the recorded outcome), and records a prepared operation first; an ACF Apply is one session transaction (blocks, removals and roots together). Recovery never touches a live reservation and never records an application the target does not hold. |
+| `influence.depends` | A proposal is applied only after every proposal it `depends` on is applied. |
+| `influence.outside-detected` | A target that is not the revision's base and that neither the save log (code) nor the change log (an ACF) records is assessed `diverged`, computed and never stored: outside writes are detected, not prevented. |
 | `influence.conflicts-kept` | Concurrent incompatible events are reported as conflicts, never resolved by time; a conflicted proposal is not applied. |
 | `influence.mapping-confirmed` | An ACF Apply whose code-mapping report has warnings or unknowns (incomplete facts coverage included) needs a confirmation naming the report's digest (candidate, packs, facts generation, warnings, unknowns, omitted counts). |
 | `influence.lock-order` | A code Save or Apply takes the target's save lock, then the edits ACF; an ACF write admits inside the target's session, then records in the edits ACF. |

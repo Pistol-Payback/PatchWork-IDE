@@ -239,11 +239,15 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
-- ADR 0022 (influence edits) is built except: the editor's text overlay of other people's pending
-  proposals (the person's own show as the tab's draft), N1 notes and T1 tags that declare `direct`,
-  detection of outside writes beyond the anchor's assessment, D3's four-class discovery, Apply of
-  `pack` proposals, MCP notifications, and trust of an agent's declared caller identity; ACF
-  admission reads the edits ACF inside the session's edit, not under a lock of its own.
+- ADR 0022 (influence edits) is built except: D3's four-class discovery, MCP notifications, and
+  trust of an agent's declared caller identity; the hook does not see shell commands; ACF
+  admission reads the edits ACF inside the target's session, not under a lock of its own. Its Lean
+  model covers the Apply protocol, admission and dependencies; D12's split, outside-write
+  detection and block type pack checks are tested in Rust, not modelled.
+- N1 and T1 are built for what ADR 0022 needs, not in full: scripts' `this.Notes`, `SetNote`,
+  `this.Tagged`; `basis` and setting `stale`; rekeying notes with their owner; a second note of a
+  kind; deleting a note through `acf:note`; tag `lifecycle` roles (`status: planned` stays);
+  overlays by tag.
 - ADR 0021, from Astra's review: no retained snapshot handle yet (a cursor lives as long as its
   generation is retained); the decoded-segment cache clones facts and is bounded by encoded, not
   decoded, bytes, and supports expand into duplicate rows; refresh, publication and retirement

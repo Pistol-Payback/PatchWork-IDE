@@ -30,6 +30,8 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 | Type | Purpose |
 |---|---|
 | `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
+| `core.note`, `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link (`core.abstract`): `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`. |
+| `core.tag` | A label declared in the ACF (`description`, `color`, `root`), applied by a block's `tags` link (`core.abstract`, a direct reference link). It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
 | `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
 | `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
 | `core.repo` | A repository: extends `core.root` with `vcs` and `remote`. |

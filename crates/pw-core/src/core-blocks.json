@@ -8,7 +8,9 @@
       "openFields": true,
       "links": [
         { "label": "children", "number": 1, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "incoming": "Parent" },
-        { "label": "references", "number": 2, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" }
+        { "label": "references", "number": 2, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" },
+        { "label": "notes", "number": 3, "kind": "note", "targets": ["core.note"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Note on" },
+        { "label": "tags", "number": 4, "kind": "reference", "targets": ["core.tag"], "role": "back", "delete": "back", "edit": "direct", "incoming": "Tagged" }
       ]
     },
     {
@@ -16,7 +18,6 @@
       "title": "Workspace",
       "description": "A Work Space (Nif Kit's): the folder roots and repositories from anywhere on disk worked on as one. It owns its roots and the Stitches between its repositories (their ids qualified by repository, e.g. patchwork/sys.host); its groups only place blocks. A view type (ADR 0018 amendment 1): the Work Space view is built in memory from patchwork.workspace.json; the Stitches ACF that file names has one as its root, linking only stitches.",
       "fields": [
-        { "name": "summary", "number": 1, "type": "string" },
         { "name": "tests", "number": 5, "type": "string", "description": "The test root (ADR 0018 B1/L1): versioned builds in builds/, the launched copy in New/, the trusted backup in Base/. Relative to the Work Space definition, or absolute." }
       ],
       "links": [
@@ -32,8 +33,7 @@
       "fields": [
         { "name": "path", "number": 1, "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
         { "name": "role", "number": 2, "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
-        { "name": "exclude", "number": 3, "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." },
-        { "name": "summary", "number": 4, "type": "string" }
+        { "name": "exclude", "number": 3, "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." }
       ],
       "links": [
         { "label": "architecture", "number": 5, "kind": "child", "targets": ["core.acf"], "role": "forward", "delete": "owned", "incoming": "Architecture of" },
@@ -55,9 +55,6 @@
       "id": "group", "number": 5,
       "title": "Group",
       "description": "Placement only, for any block: where blocks show for people (the Explorer's root groups, the render window). It owns nothing; a block may be in several groups.",
-      "fields": [
-        { "name": "summary", "number": 1, "type": "string" }
-      ],
       "links": [
         { "label": "includes", "number": 2, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back", "incoming": "In groups" }
       ]
@@ -69,8 +66,7 @@
       "fields": [
         { "name": "path", "number": 1, "type": "string", "required": true, "description": "Relative to the root that owns it, or to the Work Space file." },
         { "name": "format", "number": 2, "type": "string", "description": "acf (default) | reference-manifest." },
-        { "name": "clones", "number": 3, "type": "string", "description": "With format reference-manifest: where the clones live, relative to the Work Space file (PW_REFERENCES_DIR overrides)." },
-        { "name": "summary", "number": 4, "type": "string" }
+        { "name": "clones", "number": 3, "type": "string", "description": "With format reference-manifest: where the clones live, relative to the Work Space file (PW_REFERENCES_DIR overrides)." }
       ]
     },
     {
@@ -137,6 +133,34 @@
       ],
       "links": [
         { "label": "proposal", "number": 8, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "cardinality": "one", "required": true, "incoming": "Events" }
+      ]
+    },
+    {
+      "id": "note", "number": 12,
+      "title": "Note",
+      "description": "Short context on a block, the NifSkope way: a block of its own, owned by the block it is on through `notes`. Written at once even with influence editing on. `acf:note` sets `author`, `created` and `updated`; `check` never interprets a note's text.",
+      "edit": "direct",
+      "concealInSimple": true,
+      "fields": [
+        { "name": "text", "number": 1, "type": "string", "required": true, "description": "The note itself (at most 4 KiB)." },
+        { "name": "author", "number": 2, "type": "string", "description": "Who wrote it: a model id, user:<name>, or script:<action id>." },
+        { "name": "created", "number": 3, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
+        { "name": "updated", "number": 4, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
+        { "name": "status", "number": 5, "type": "string", "description": "draft | current | stale | superseded." },
+        { "name": "basis", "number": 6, "type": "string", "description": "The fingerprint of what it described when written." }
+      ]
+    },
+    { "id": "summary", "number": 13, "title": "Summary", "description": "What the block is.", "extends": "core.note" },
+    { "id": "intent", "number": 14, "title": "Intent", "description": "What the user wants from the block.", "extends": "core.note" },
+    { "id": "reason", "number": 15, "title": "Reason", "description": "Why the block exists.", "extends": "core.note" },
+    {
+      "id": "tag", "number": 16,
+      "title": "Tag",
+      "description": "A label declared per repository and applied by a block's `tags` link: context at a glance and fast queries. It describes; it never places or owns.",
+      "fields": [
+        { "name": "description", "number": 1, "type": "string" },
+        { "name": "color", "number": 2, "type": "string" },
+        { "name": "root", "number": 3, "type": "string", "description": "The root it belongs to, in a Work Space ACF holding several repositories." }
       ]
     }
   ]

@@ -193,6 +193,7 @@ pub fn person_edit(
         sessions().edit(&path, reg, &packs, actor_, note, |m: &mut Mount| {
             crate::acf::check_base(m, &path, base)?;
             let before = m.acf.clone();
+            let e = crate::acf::stamp_notes(reg, &before, e)?;
             let s = split(reg, &before, &edited(&before, &e));
             if !s.direct.is_empty() {
                 let direct = s.direct.applied_to(&before);
@@ -235,6 +236,7 @@ pub fn person_edit(
         change.clone(),
         vec![],
         None,
+        vec![],
     ) {
         Ok((id, revision)) => {
             out["proposal"] = json!({ "id": id, "revision": revision, "note": "held as an influence proposal: apply it (influence:apply) to write it" });
@@ -259,6 +261,37 @@ pub struct Split {
     pub influence: AcfChange,
 }
 
+/// Whether link `l`'s change from `o` to `b` only creates or deletes blocks of direct types it
+/// owns: a note's owning link is the note's lifecycle, not structure (D12).
+fn owns_only_direct(
+    reg: &Registry,
+    l: &str,
+    o: &Block,
+    b: &Block,
+    old: &BTreeMap<&str, &Block>,
+    new: &BTreeMap<&str, &Block>,
+) -> bool {
+    if !reg
+        .link(&b.ty, l)
+        .is_some_and(|d| d.delete == pw_core::registry::DeletePolicy::Owned)
+    {
+        return false;
+    }
+    let none = Vec::new();
+    let (was, is) = (
+        o.links.get(l).unwrap_or(&none),
+        b.links.get(l).unwrap_or(&none),
+    );
+    was.iter()
+        .filter(|t| !is.contains(t))
+        .chain(is.iter().filter(|t| !was.contains(t)))
+        .all(|t| {
+            new.get(t.as_str())
+                .or(old.get(t.as_str()))
+                .is_some_and(|x| reg.edit_mode(&x.ty) == EditMode::Direct)
+        })
+}
+
 pub fn split(reg: &Registry, before: &ConceptFile, after: &ConceptFile) -> Split {
     let old: BTreeMap<&str, &Block> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let new: BTreeMap<&str, &Block> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
@@ -275,6 +308,7 @@ pub fn split(reg: &Registry, before: &ConceptFile, after: &ConceptFile) -> Split
                         && o.links.keys().chain(b.links.keys()).all(|l| {
                             o.links.get(l) == b.links.get(l)
                                 || reg.link_edit_mode(&b.ty, l) == EditMode::Direct
+                                || owns_only_direct(reg, l, o, b, &old, &new)
                         }))
             }
             None => direct_type(&b.ty),
@@ -474,14 +508,26 @@ pub fn mapping_report(
 fn state_json(p: &Proposal, ws: &pw_store::workspace::Workspace) -> Value {
     let st = p.state();
     let r = p.current();
-    let assessment = if r.kind == "code" || r.kind == "pseudo" {
-        inf::resolve(ws, &r.anchor.file)
-            .ok()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|t| serde_json::to_value(inf::assess(&r.anchor, &t)).unwrap_or(Value::Null))
-            .unwrap_or(json!({ "state": "unavailable" }))
-    } else {
-        Value::Null
+    // Computed, never stored; `diverged` when something outside PatchWork wrote the target
+    // (D10 layer 2), with where the anchor stands now in `was`.
+    let target = inf::resolve(ws, &r.anchor.file).ok();
+    let bytes = target.as_ref().and_then(|f| std::fs::read(f).ok());
+    let assessment = match (&target, &bytes) {
+        (Some(f), Some(b)) => {
+            let at = if r.kind == "acf" {
+                let same = inf::digest(b) == r.anchor.base;
+                json!({ "state": if same { "exact" } else { "changed" } })
+            } else {
+                serde_json::to_value(inf::assess(&r.anchor, &String::from_utf8_lossy(b)))
+                    .unwrap_or(Value::Null)
+            };
+            if inf::outside_write(ws, r, f, b) {
+                json!({ "state": "diverged", "was": at })
+            } else {
+                at
+            }
+        }
+        _ => json!({ "state": "unavailable" }),
     };
     json!({
         "id": p.id, "author": p.author, "created": p.created, "kind": r.kind, "file": r.anchor.file,
@@ -608,7 +654,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "Make a proposal: a code edit (`file`, the span `start`-`end` in bytes or `lines` `a-b`, the replacement `text`; `kind` pseudo for pseudo-code) or an ACF edit (`blocks`, JSON upserts, `removes`, and `roots` to add). The real file is not touched. The author is this process's caller. `revise` (with `parent`, the revision it was made from) makes a new revision of a pending proposal of yours instead.",
             vec![
                 Param::required("file", ParamType::Path, "The file, relative to the caller's folder."),
-                Param::optional("kind", ParamType::Text, "code (default for other files), pseudo, or acf (default for .acf)."),
+                Param::optional("kind", ParamType::Text, "code (default for other files), pseudo, pack (a plugin's block type pack, as a span and its replacement), or acf (default for .acf)."),
                 Param::optional("start", ParamType::Int, "Code: the span's first byte."),
                 Param::optional("end", ParamType::Int, "Code: the byte after the span."),
                 Param::optional("lines", ParamType::Text, "Code: the span as whole lines `a-b` (1-based, inclusive)."),
@@ -618,6 +664,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("roots", ParamType::List, "ACF: root keys to add."),
                 Param::optional("about", ParamType::List, "Blocks it concerns."),
                 Param::optional("realizes", ParamType::Text, "The pseudo-code proposal this code realizes."),
+                Param::optional("depends", ParamType::List, "Proposals that must be applied first (an ACF using a type a block type pack proposal adds)."),
                 Param::optional("revise", ParamType::Text, "A pending proposal of yours this is a new revision of."),
                 Param::optional("parent", ParamType::Text, "With `revise`: the revision this edit was made from (its current one)."),
             ],
@@ -838,6 +885,7 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
         change,
         list(a, "about"),
         text(a, "realizes").map(str::to_owned),
+        list(a, "depends"),
     )?;
     Ok(json!({ "id": id, "revision": rev }))
 }
@@ -868,6 +916,8 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
         .map(|r| r.kind.clone())
         .ok_or_else(|| format!("`{id}` has no revision {revision}"))?;
     let applied = if kind != "acf" {
+        let target = inf::resolve(ws, &find(&all, id)?.current().anchor.file)?;
+        let is_pack = kind == "pack";
         inf::apply_code(
             sessions(),
             ws,
@@ -877,6 +927,13 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
             &who,
             how,
             &considered,
+            &|next| {
+                if is_pack {
+                    check_pack(ctx, &target, next)
+                } else {
+                    Ok(())
+                }
+            },
         )?
     } else {
         apply_acf(ctx, a, id, revision, &who, how, &considered)?
@@ -897,6 +954,52 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
         }
     }
     serde_json::to_value(applied).map_err(|e| e.to_string())
+}
+
+/// A `pack` proposal's text as it would be, against the block type pack it replaces in a loaded
+/// plugin: it parses, its numbers and ledger hold, and every loaded pack still builds a registry
+/// with it. A running PatchWork reads the new pack when its plugins next load.
+fn check_pack(ctx: &Context, target: &Path, next: &str) -> Result<(), String> {
+    use pw_core::registry::BlockPack;
+    let pack: BlockPack = serde_json::from_str(next).map_err(|e| format!("the pack: {e}"))?;
+    let now = std::fs::read(target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let id = pw_core::encoding::pack_identity("", &now);
+    let mut problems = Vec::new();
+    let (mut found, mut all) = (false, Vec::new());
+    for p in &ctx.plugins.plugins {
+        for (i, old) in p.packs.iter().enumerate() {
+            let same = p.identities[i].sha256 == id.sha256;
+            found |= same;
+            if same {
+                problems.extend(pw_core::ledger::check_numbers(&p.manifest.id, &pack));
+                if let Some(l) = p.ledgers.get(i).and_then(Option::as_ref) {
+                    problems.extend(pw_core::ledger::check(&pack, l));
+                }
+            }
+            all.push((
+                p.manifest.id.clone(),
+                if same { pack.clone() } else { old.clone() },
+            ));
+        }
+    }
+    if !found {
+        return Err(format!(
+            "{} is not a loaded plugin's block type pack",
+            target.display()
+        ));
+    }
+    problems.extend(Registry::build(all).1);
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the block type pack would be invalid: {}",
+        problems
+            .iter()
+            .map(|d| format!("{} {}: {}", d.rule, d.subject, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    ))
 }
 
 /// An `acf` proposal's revision applied as one transaction on the target's session: reserved,
@@ -1009,7 +1112,7 @@ mod tests {
             {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
             {"id":"tag","number":3,"title":"Tag"},
             {"id":"thing","number":4,"title":"Thing","links":[
-              {"label":"tags","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
+              {"label":"labels","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
               {"label":"parts","number":2,"kind":"child","targets":["n.tag"],"role":"forward","delete":"back"}]}]}"#,
         )
         .unwrap();
@@ -1044,7 +1147,7 @@ mod tests {
         // An inherited direct type lands directly; a tag (reference link) too.
         let after = acf(
             vec![
-                b("t", "n.thing", &[("tags", "g")]),
+                b("t", "n.thing", &[("labels", "g")]),
                 b("x", "n.thing", &[]),
                 b("s", "n.sub", &[]),
             ],
@@ -1079,6 +1182,31 @@ mod tests {
             split(&r, &notes, &retyped).influence.keys(),
             vec!["t".to_owned()]
         );
+        // A note's owning link lands directly with the note; another owned child does not.
+        let after = acf(
+            vec![
+                b("t", "n.thing", &[("notes", "m")]),
+                b("x", "n.thing", &[]),
+                b("m", "n.sub", &[]),
+            ],
+            &["t"],
+        );
+        let s = split(&r, &before, &after);
+        assert_eq!(
+            s.direct.keys(),
+            vec!["m".to_owned(), "t".to_owned()],
+            "{s:?}"
+        );
+        assert!(s.influence.is_empty(), "{s:?}");
+        let after = acf(
+            vec![
+                b("t", "n.thing", &[("children", "y")]),
+                b("x", "n.thing", &[]),
+                b("y", "n.thing", &[]),
+            ],
+            &["t"],
+        );
+        assert!(split(&r, &before, &after).direct.is_empty());
         // A new root is an influence, carried in the change.
         let after = acf(
             vec![b("t", "n.thing", &[]), b("x", "n.thing", &[])],

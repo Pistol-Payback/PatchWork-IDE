@@ -18,13 +18,8 @@
           "number": 2,
           "type": "stringList",
           "description": "tests | fuzz | faults | proofs | zap"
-        },
-        {
-          "name": "summary",
-          "number": 3,
-          "type": "string"
         }
-      ],
+        ],
       "links": [
         {
           "label": "selects",

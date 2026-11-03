@@ -374,12 +374,29 @@ and report truncation.
   reservations, prepare only over the base, the apply event once, recovery that respects live
   reservations, sound and idempotent).
 
-**Not built yet** (roadmap): the text-level overlay of other people's pending proposals in the
-editor (the person's own show as the draft; others are counted and listed); N1 notes and T1 tags
-(the attribute is ready for them); detection of outside writes beyond the anchor's assessment
-(D10 layer 2); four-class discovery (D3, proposed); Apply of `pack` proposals; MCP
-notifications; trust of an agent's declared identity (it is recorded as `declared`); the hook
-does not see shell commands; ACF admission reads the edits ACF inside the target's session
+- **Notes and tags** (D12): `core.note` (`core.summary`, `core.intent`, `core.reason`) and
+  `core.tag` in the built-in block type pack, with `notes` (owned; a note's owning link lands
+  directly with it) and `tags` (a direct reference link) on `core.abstract`. `acf:note` and
+  `acf:tag`; `acf:find` and `acf:walk` by `tag`. The host stamps a note's `author`, `created` and
+  `updated`, never the caller. Every `summary` field is retired and its data converted. Notes and
+  tags are rows on their block, never graph nodes.
+- **Others' proposals in the editor:** marked over the text shown, in the editor's own offsets,
+  with who proposed what: a mark, never part of the text.
+- **Outside writes** (D10 layer 2): an assessment of `diverged` when the target is not the
+  revision's base and neither log records a write that left it so (every host code save is in
+  the save log; ACF saves are in the change log).
+- **`pack` proposals:** a span and its replacement in a plugin's block type pack. Apply checks the
+  pack as it would be: it parses, its numbers and ledger hold, and every loaded block type pack
+  still builds a registry with it; a running PatchWork reads it when its plugins next load.
+  `depends`: a proposal waits for what it depends on to be applied.
+
+N1 and T1 are built for what ADR 0022 needs (types, the `direct` lands, stamps, queries) but not
+in full: scripts' `this.Notes`, `SetNote`, `this.Tagged`; `basis` and setting `stale`; rekeying
+notes with their owner; a second note of a kind; deleting a note through `acf:note`; tag `lifecycle`
+roles (`status: planned` stays); overlays by tag.
+
+**Not built yet** (roadmap): four-class discovery (D3, proposed); MCP notifications; trust of an
+agent's declared identity (it is recorded as `declared`); the hook does not see shell commands; ACF admission reads the edits ACF inside the target's session
 rather than under the edits ACF's lock (a proposal recorded by another process between that read
 and the save is not seen by that write).
 

@@ -84,6 +84,15 @@ established: a declared name is `declared`, and a declared person can never Appl
 ## What lands directly
 
 Some edits are context, not structure: block types and reference links declared `"edit":
-"direct"` in their pack (notes such as Summary, Intent and Reason; tags) are written at once
-even in influence mode, with their author and time. Everything else a person does in the UI is a
-proposal for you to read.
+"direct"` in their block type pack are written at once even in influence mode. Notes (Summary,
+Intent, Reason) are `acf:note --arg block=<key> --arg kind=summary --arg text=…`; the host stamps
+their author and times. Tags are `core.tag` blocks applied with `acf:tag --arg block=… --arg
+tag=<key>`, and `acf:find --arg tag=deprecated` finds what carries one. Everything else a person
+does in the UI is a proposal for you to read.
+
+## Reading what happened to a proposal
+
+`influence:list` and `influence:get` give an anchor's assessment. `diverged` means something
+outside PatchWork wrote the file: read it again before answering (`was` says where the anchor
+stands now). A `pack` proposal changes a plugin's block type pack; an ACF proposal using its types
+names it in `depends`, and Apply waits for it.

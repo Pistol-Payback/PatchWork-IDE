@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use pw_core::acf::{Block, ConceptFile};
-use pw_core::registry::Role;
+use pw_core::registry::{Registry, Role};
 use pw_store::changes::Actor;
 use pw_store::mount::{mounts_for, Edit, Encoding, Mount, Sessions, View};
 use serde_json::{json, Value};
@@ -31,6 +31,8 @@ pub const RESERVED: &[&str] = &[
     "acf:pull",
     "acf:push",
     "acf:set",
+    "acf:note",
+    "acf:tag",
     "acf:remove",
     "acf:convert",
     "acf:move",
@@ -194,6 +196,59 @@ fn invalid(d: Vec<pw_core::registry::Diagnostic>) -> String {
     )
 }
 
+/// Bytes of a note's text.
+pub const MAX_NOTE_BYTES: usize = 4096;
+
+/// A note's stamps, set here and never taken from the caller (N1): `author` is the caller,
+/// `updated` now, `created` kept (or now), `status` `current` unless the edit sets it. An
+/// unchanged note is left alone.
+pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<Edit, String> {
+    let Edit::Upsert { mut blocks, roots } = e else {
+        return Ok(e);
+    };
+    let now = pw_store::influence::utc(pw_store::changes::now_ms());
+    for b in blocks
+        .iter_mut()
+        .filter(|b| reg.is_a(&b.ty, pw_core::registry::NOTE))
+    {
+        let old = acf.blocks.iter().find(|x| x.id == b.id);
+        let bytes = b
+            .fields
+            .get("text")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        if bytes > MAX_NOTE_BYTES {
+            return Err(format!(
+                "note `{}`: {bytes} bytes, over the {MAX_NOTE_BYTES}-byte bound",
+                b.id
+            ));
+        }
+        let same = |k: &str, o: &Block| o.fields.get(k) == b.fields.get(k);
+        if old.is_some_and(|o| same("text", o) && same("status", o) && same("basis", o)) {
+            b.fields = old.map(|o| o.fields.clone()).unwrap_or_default();
+            continue;
+        }
+        let created = old
+            .and_then(|o| o.fields.get("created"))
+            .cloned()
+            .unwrap_or_else(|| json!(now));
+        b.fields.insert("created".into(), created);
+        b.fields.insert("updated".into(), json!(now));
+        b.fields
+            .insert("author".into(), json!(crate::influence::caller()));
+        b.fields.entry("status").or_insert_with(|| json!("current"));
+    }
+    Ok(Edit::Upsert { blocks, roots })
+}
+
+/// Whether `b` carries the tag `tag` (a tag block's key or name).
+fn tagged(v: &View, b: &Block, tag: &str) -> bool {
+    b.links.get("tags").is_some_and(|ts| {
+        ts.iter()
+            .any(|t| t == tag || v.get(t).and_then(|x| x.name.as_deref()) == Some(tag))
+    })
+}
+
 /// What one ACF transaction checks besides validity.
 #[derive(Default)]
 pub(crate) struct Guard<'a> {
@@ -285,6 +340,7 @@ pub fn edit(
         .flatten();
     let (mut done, log) = sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
         check_base(m, &path, base)?;
+        let e = stamp_notes(reg, &m.acf, e)?;
         let keys: std::collections::BTreeSet<String> = match &e {
             Edit::Upsert { blocks, roots } => blocks
                 .iter()
@@ -394,7 +450,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "Blocks whose key, name or type contains the query (case-insensitive), in file order; bounded.",
             vec![
                 file_param(),
-                Param::required("query", ParamType::Text, "Text to look for."),
+                Param::optional("query", ParamType::Text, "Text to look for (default: every block)."),
+                Param::optional("tag", ParamType::Text, "Only blocks carrying this tag (its key or name)."),
                 Param::optional("max", ParamType::Int, "Most results (default 50)."),
             ],
             "{ hits: List<{ key, type, name }>, truncated }",
@@ -411,6 +468,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 if [b.id.as_str(), name, b.ty.as_str()]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&q))
+                    && text(a, "tag").is_none_or(|t| tagged(&v, b, t))
                 {
                     if hits.len() == max {
                         truncated = true;
@@ -432,6 +490,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("kinds", ParamType::List, "Link kinds to follow (default: every forward link)."),
                 Param::optional("depth", ParamType::Int, "Deepest level (default 8, at most 64)."),
                 Param::optional("max", ParamType::Int, "Most blocks (default 500)."),
+                Param::optional("tag", ParamType::Text, "Report only blocks carrying this tag (the walk still passes through the others)."),
             ],
             "{ visits: List<{ key, depth, from, label }>, truncated }",
             Effects::Read,
@@ -464,8 +523,11 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     truncated = true;
                     break;
                 }
-                visits.push(json!({ "key": key, "depth": d, "from": from, "label": label }));
-                let Some(b) = v.get(&key) else { continue };
+                let b = v.get(&key);
+                if text(a, "tag").is_none_or(|t| b.is_some_and(|b| tagged(&v, b, t))) {
+                    visits.push(json!({ "key": key, "depth": d, "from": from, "label": label }));
+                }
+                let Some(b) = b else { continue };
                 if d == depth {
                     truncated |= !b.links.is_empty();
                     continue;
@@ -614,6 +676,122 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Edit::Upsert {
                     blocks,
                     roots: list(a, "roots"),
+                },
+                &considered(a)?,
+            )
+        }),
+    )?;
+    r.function(
+        decl(
+            "acf:note",
+            "Write a block's note (N1): its Summary, Intent or Reason, or a plugin's own note kind, as a block of its own owned by the block, keyed `<block>.<kind>`. Its author and times are set here. Lands at once even with influence editing on: notes are context.",
+            vec![
+                file_param(),
+                Param::required("block", ParamType::Text, "The block it is on."),
+                Param::required("kind", ParamType::Text, "summary, intent, reason, or a note type's qualified id."),
+                Param::required("text", ParamType::Text, "The note (at most 4 KiB)."),
+                Param::optional("status", ParamType::Text, "draft, current, stale or superseded."),
+                Param::optional("note", ParamType::Text, "Why: recorded with the change."),
+                considered_param(),
+            ],
+            "{ file, key, revision }",
+            Effects::Write,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let reg = &ctx.plugins.registry;
+            let file = text(a, "file").unwrap_or_default();
+            let owner = text(a, "block").unwrap_or_default();
+            let kind = text(a, "kind").unwrap_or_default();
+            let ty = if kind.contains('.') {
+                kind.to_owned()
+            } else {
+                format!("core.{kind}")
+            };
+            if !reg.is_a(&ty, pw_core::registry::NOTE) {
+                return Err(format!("`{ty}` is not a note type"));
+            }
+            let v = view(ctx, a)?;
+            let mut o = v.get(owner).ok_or_else(|| format!("no block `{owner}`"))?.clone();
+            let short = ty.rsplit('.').next().unwrap_or(&ty);
+            let key = format!("{owner}.{short}");
+            let mut fields = v.get(&key).map(|n| n.fields.clone()).unwrap_or_default();
+            fields.insert("text".into(), json!(text(a, "text").unwrap_or_default()));
+            if let Some(s) = text(a, "status") {
+                fields.insert("status".into(), json!(s));
+            }
+            let n = Block {
+                id: key.clone(),
+                ty,
+                name: None,
+                fields,
+                links: Default::default(),
+            };
+            let notes = o.links.entry("notes".into()).or_default();
+            if !notes.contains(&key) {
+                notes.push(key.clone());
+            }
+            let mut done = edit(
+                ctx,
+                file,
+                None,
+                Actor::Call("acf:note".into()),
+                text(a, "note"),
+                Edit::Upsert {
+                    blocks: vec![n, o],
+                    roots: vec![],
+                },
+                &considered(a)?,
+            )?;
+            done["key"] = json!(key);
+            Ok(done)
+        }),
+    )?;
+    r.function(
+        decl(
+            "acf:tag",
+            "Apply a tag to a block, or take it off (T1): the block's `tags` link to a `core.tag` block. Lands at once even with influence editing on, and is in the change log.",
+            vec![
+                file_param(),
+                Param::required("block", ParamType::Text, "The block."),
+                Param::required("tag", ParamType::Text, "The tag block's key."),
+                Param::optional("remove", ParamType::Bool, "Take it off."),
+                Param::optional("note", ParamType::Text, "Why: recorded with the change."),
+                considered_param(),
+            ],
+            "{ file, revision }",
+            Effects::Write,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let file = text(a, "file").unwrap_or_default();
+            let (key, tag) = (
+                text(a, "block").unwrap_or_default(),
+                text(a, "tag").unwrap_or_default(),
+            );
+            let v = view(ctx, a)?;
+            if !v
+                .get(tag)
+                .is_some_and(|t| ctx.plugins.registry.is_a(&t.ty, pw_core::registry::TAG))
+            {
+                return Err(format!("no tag `{tag}`: declare a `core.tag` block first"));
+            }
+            let mut b = v.get(key).ok_or_else(|| format!("no block `{key}`"))?.clone();
+            let tags = b.links.entry("tags".into()).or_default();
+            tags.retain(|t| t != tag);
+            if !a.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+                tags.push(tag.to_owned());
+            }
+            if tags.is_empty() {
+                b.links.remove("tags");
+            }
+            edit(
+                ctx,
+                file,
+                None,
+                Actor::Call("acf:tag".into()),
+                text(a, "note"),
+                Edit::Upsert {
+                    blocks: vec![b],
+                    roots: vec![],
                 },
                 &considered(a)?,
             )

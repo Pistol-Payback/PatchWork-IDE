@@ -3,8 +3,10 @@
   "roots": ["sys.shop", "region.use1"],
   "blocks": [
     { "id": "sys.shop", "type": "architecture.system", "name": "Shop backend",
-      "fields": { "kind": "service", "summary": "Order intake and fulfilment." },
-      "links": { "subsystems": ["sys.orders", "sys.fulfilment"] } },
+      "fields": { "kind": "service" },
+      "links": { "notes": ["sys.shop.summary"], "subsystems": ["sys.orders", "sys.fulfilment"] } },
+    { "id": "sys.shop.summary", "type": "core.summary",
+      "fields": { "text": "Order intake and fulfilment.", "status": "current" } },
     { "id": "sys.orders", "type": "architecture.system", "name": "Orders",
       "fields": { "kind": "service" },
       "links": { "owner": ["sys.shop"], "members": ["fn.place-order"], "endpoints": ["ep.enqueue-order"], "stitches": ["st.fulfilment-orders"] } },

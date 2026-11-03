@@ -162,13 +162,19 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
     let text = std::fs::read_to_string(&file).unwrap();
     let base = pw_store::files::fingerprint(text.as_bytes());
     let edited = text.replace("charge();", "refund();");
-    let e = pw_store::files::write_file(ws, &file, &edited, base, &[]).unwrap_err();
+    let e = pw_store::files::write_file(ws, &file, &edited, base, &[], "test").unwrap_err();
     assert!(e.contains(&cid), "{e}");
     let c = pw_store::influence::Consideration::parse(&format!("{cid}@{crev}:decline")).unwrap();
     // Named but not yet decided: still refused.
-    assert!(
-        pw_store::files::write_file(ws, &file, &edited, base, std::slice::from_ref(&c)).is_err()
-    );
+    assert!(pw_store::files::write_file(
+        ws,
+        &file,
+        &edited,
+        base,
+        std::slice::from_ref(&c),
+        "test"
+    )
+    .is_err());
     // Decided: the AI declines it with a reason on the revision it read, then writes.
     pw_host::influence::set_caller("claude-opus-5-5");
     let e = call(
@@ -186,7 +192,7 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
         json!({ "id": cid, "revision": crev, "decision": "decline", "text": "charging twice is a bug" }),
     )
     .unwrap();
-    pw_store::files::write_file(ws, &file, &edited, base, &[c]).unwrap();
+    pw_store::files::write_file(ws, &file, &edited, base, &[c], "test").unwrap();
     let got = call(&host, &ctx, "influence:get", json!({ "id": cid })).unwrap();
     assert_eq!(
         got["state"]["discussion"], "declined",

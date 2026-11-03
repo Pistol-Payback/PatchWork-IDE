@@ -40,10 +40,25 @@ const tokenField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+const setPending = StateEffect.define<DecorationSet>();
+/** Other people's pending influence proposals, marked over the text (ADR 0022): shown, never part
+ *  of it. Replaced whole by each `pending` message, mapped through edits in between. */
+const pendingField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setPending)) return e.value;
+    return value.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+type Pending = { from: number; to: number; id: string; author: string; text: string };
+
 /** Messages Rust sends in a patch's `@editor` entry (a JSON array). */
 type Message =
-  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean; draft?: string; tokens?: Token[] }
+  | { action: 'open'; id: string; source: string; language: SourceLanguage; readOnly: boolean; draft?: string; tokens?: Token[]; pending?: Pending[] }
   | { action: 'tokens'; id: string; tokens: Token[] }
+  | { action: 'pending'; id: string; pending: Pending[] }
   | { action: 'show'; id: string }
   | { action: 'hide' }
   | { action: 'close'; id: string }
@@ -111,6 +126,7 @@ function open(m: Extract<Message, { action: 'open' }>): void {
   docs.set(m.id, doc);
   if (source !== m.source) setDirty(m.id, doc, true);
   if (m.tokens && source === m.source) tokens(m.id, m.tokens);
+  if (m.pending) pending(m.id, m.pending);
 }
 
 function show(id: string | null): void {
@@ -152,6 +168,32 @@ function tokens(id: string, spans: Token[]): void {
   view.dispatch({ effects: setTokens.of(b.finish()) });
 }
 
+/** Mark other people's pending proposals. Inline style: the editor is in a shadow root. */
+function pending(id: string, spans: Pending[]): void {
+  const view = viewOf(id);
+  if (!view) return;
+  if (!view.state.field(pendingField, false)) {
+    view.dispatch({ effects: StateEffect.appendConfig.of(pendingField) });
+  }
+  const len = view.state.doc.length;
+  const b = new RangeSetBuilder<Decoration>();
+  let last = 0;
+  for (const p of [...spans].sort((x, y) => x.from - y.from)) {
+    const from = p.from;
+    // An insertion has no span: mark the character after it.
+    const to = Math.min(Math.max(p.to, from + 1), len);
+    if (from < last || to <= from) continue;
+    b.add(from, to, Decoration.mark({
+      attributes: {
+        style: 'text-decoration: underline dotted; text-decoration-color: var(--mie-editor-warning)',
+        title: `Pending proposal ${p.id} by ${p.author}: ${p.text}`,
+      },
+    }));
+    last = to;
+  }
+  view.dispatch({ effects: setPending.of(b.finish()) });
+}
+
 /** Put the cursor on a 1-based line and scroll it to the middle (View Definition). */
 function reveal(id: string, line: number): void {
   const view = viewOf(id);
@@ -170,6 +212,7 @@ export function apply(messages: Message[]): void {
       case 'hide': show(null); break;
       case 'reveal': reveal(m.id, m.line); break;
       case 'tokens': tokens(m.id, m.tokens); break;
+      case 'pending': pending(m.id, m.pending); break;
       case 'close': {
         const doc = docs.get(m.id);
         doc?.editor.destroy();
