@@ -129,17 +129,19 @@ pub fn edit(
     let path = ctx.path(file);
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
-    if let Some(base) = base {
-        let current = base_of(&path)?;
-        if base != current {
-            return Err(format!(
-                "conflict: {} changed since it was pulled (base {base}, now {current})",
-                path.display()
-            ));
-        }
-    }
     let ws = ctx.workspace;
-    sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
+    let (mut done, log) = sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
+        // Against the session's own baseline, after any reopen (P1): a push over a file that
+        // changed since its pull is a conflict even when the session followed the change.
+        if let Some(base) = base {
+            let now = pw_store::changes::fingerprint_text(m.fingerprint());
+            if base != now {
+                return Err(format!(
+                    "conflict: {} changed since it was pulled (base {base}, now {now})",
+                    path.display()
+                ));
+            }
+        }
         m.apply(m.revision, e, |acf: &ConceptFile| {
             acf.validate_mounted(reg, &mounts_for(ws, acf))
         })
@@ -156,7 +158,11 @@ pub fn edit(
         Ok(json!({
             "file": path, "encoding": m.encoding, "revision": m.revision, "blocks": m.acf.blocks.len(),
         }))
-    })
+    })?;
+    if let Some(e) = log {
+        done["changeLog"] = json!(e);
+    }
+    Ok(done)
 }
 
 fn encoding_name(e: Encoding) -> &'static str {

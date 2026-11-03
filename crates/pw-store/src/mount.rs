@@ -651,6 +651,10 @@ impl Mount {
                 ));
             }
         }
+        // Publication (P1): one save of this file at a time across processes, holding the lock
+        // across the baseline check, the write and the rename, so a save never puts its bytes
+        // over a file another save changed after the check.
+        let _lock = SaveLock::take(path)?;
         let current = read_bounded(path)?;
         if fingerprint(&current) != token.baseline {
             return Err(format!(
@@ -661,7 +665,14 @@ impl Mount {
         let name = path
             .file_name()
             .ok_or_else(|| format!("{} has no file name", path.display()))?;
-        let tmp = path.with_file_name(format!(".{}.patchwork-save", name.to_string_lossy()));
+        // A temporary name of this process and this save: no other save can rename it.
+        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(
+            ".{}.{}-{n}.patchwork-save",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
         std::fs::write(&tmp, &token.bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
@@ -703,6 +714,59 @@ impl Mount {
     /// by another process); an unreadable file counts as changed.
     pub fn stale(&self) -> bool {
         read_bounded(&self.path).map_or(true, |b| fingerprint(&b) != self.baseline)
+    }
+}
+
+/// How long a save waits for another process's save of the same file.
+const SAVE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A save's hold on its file across processes (P1): `.<name>.patchwork-lock` beside it, taken
+/// with `create_new` (holding this process's id) and removed when dropped. Never stolen: a lock
+/// still held after [`SAVE_LOCK_WAIT`] fails the save, naming the lock and its age, so a crashed
+/// save is a visible lock to delete, never a silent overwrite.
+struct SaveLock(PathBuf);
+
+impl SaveLock {
+    fn take(path: &Path) -> Result<SaveLock, String> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| format!("{} has no file name", path.display()))?;
+        let lock = path.with_file_name(format!(".{}.patchwork-lock", name.to_string_lossy()));
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(mut f) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Ok(SaveLock(lock));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if started.elapsed() > SAVE_LOCK_WAIT {
+                        let age = std::fs::metadata(&lock)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|t| t.elapsed().ok())
+                            .map_or_else(|| "unknown".to_owned(), |d| format!("{}s", d.as_secs()));
+                        return Err(format!(
+                            "{} is held (age {age}): another save of this file is running, or one stopped without finishing (delete the lock if no PatchWork is running); nothing was written",
+                            lock.display()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(format!("{}: {e}", lock.display())),
+            }
+        }
+    }
+}
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -813,7 +877,9 @@ impl Sessions {
 
     /// [`Sessions::with`] for an edit that is logged (L1): `f` applies and saves; when it saved,
     /// the change is appended to the file's change log ([`crate::changes`]) with `actor` and
-    /// `note`. The edit stands even if the log cannot be written (reported on stderr).
+    /// `note`. The save stands even if the log cannot be written: then the second value says so
+    /// (saved, not logged), for the caller to report; a log entry is never written for a save
+    /// that did not happen.
     pub fn edit<R>(
         &self,
         path: &Path,
@@ -822,7 +888,7 @@ impl Sessions {
         actor: crate::changes::Actor,
         note: Option<&str>,
         f: impl FnOnce(&mut Mount) -> Result<R, String>,
-    ) -> Result<R, String> {
+    ) -> Result<(R, Option<String>), String> {
         self.with(path, reg, packs, |m| {
             let before = m.acf.clone();
             let (revision, saved) = (m.revision, m.saved_revision);
@@ -841,10 +907,13 @@ impl Sessions {
                     note: note.map(str::to_owned),
                 };
                 if let Err(e) = crate::changes::append(path, &entry) {
-                    eprintln!("[changes] {e}");
+                    return Ok((
+                        out,
+                        Some(format!("saved, but its change log was not written: {e}")),
+                    ));
                 }
             }
-            Ok(out)
+            Ok((out, None))
         })
     }
 
@@ -1129,6 +1198,91 @@ mod tests {
             .with(&path, &reg, &packs, |_| Ok(()))
             .unwrap();
         assert_eq!(read(&path, 100).0.len(), 3);
+    }
+
+    #[test]
+    fn two_saves_of_one_file_publish_one_and_refuse_the_other() {
+        // P1: two processes (two mounts of one file) save at once. The lock spans the baseline
+        // check, the write and the rename: one publishes, the other is refused as a conflict,
+        // and the file holds exactly the winner's bytes.
+        let f = fx("race-save");
+        let reg = Registry::with_core();
+        let packs = BTreeMap::new();
+        let path = f.dir.join("doc.acf");
+        let renamed = |name: &str| {
+            let mut m = Mount::open(&path, &reg, &packs).unwrap();
+            let mut b = m.acf.blocks[1].clone();
+            b.name = Some(name.into());
+            m.apply(
+                0,
+                Edit::Upsert {
+                    blocks: vec![b],
+                    roots: vec![],
+                },
+                check(&reg),
+            )
+            .unwrap();
+            m
+        };
+        let mut mounts: Vec<Mount> = (0..6).map(|i| renamed(&format!("B{i}"))).collect();
+        let results: Vec<(String, Result<(), String>)> = std::thread::scope(|s| {
+            let handles: Vec<_> = mounts
+                .iter_mut()
+                .map(|m| {
+                    let (ws, reg, packs) = (&f.ws, &reg, &packs);
+                    s.spawn(move || {
+                        let name = m.acf.blocks[1].name.clone().unwrap();
+                        (name, m.save(ws, reg, packs))
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let won: Vec<&String> = results
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(won.len(), 1, "{results:?}");
+        assert!(results
+            .iter()
+            .filter_map(|(_, r)| r.as_ref().err())
+            .all(|e| e.starts_with("conflict:")));
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            on_disk.contains(&format!(r#""name": "{}""#, won[0])),
+            "{on_disk}"
+        );
+        // Nothing left behind: no temporary files, no lock.
+        let left: Vec<String> = std::fs::read_dir(&f.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("patchwork-save") || n.contains("patchwork-lock"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        // A lock another save holds is never stolen: the save fails, the file is untouched.
+        let lock = f.dir.join(".doc.acf.patchwork-lock");
+        std::fs::write(&lock, "999999").unwrap();
+        let mut late = Mount::open(&path, &reg, &packs).unwrap();
+        let mut b = late.acf.blocks[1].clone();
+        b.name = Some("Late".into());
+        late.apply(
+            0,
+            Edit::Upsert {
+                blocks: vec![b],
+                roots: vec![],
+            },
+            check(&reg),
+        )
+        .unwrap();
+        let e = late.save(&f.ws, &reg, &packs).unwrap_err();
+        assert!(
+            e.contains("is held") && e.contains("nothing was written"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), on_disk);
+        let _ = std::fs::remove_file(&lock);
     }
 
     #[test]

@@ -1991,7 +1991,7 @@ impl Session {
         let ws = &self.ws;
         let mode = self.iso_mode;
         let drafts = &self.draft_policies;
-        let acf = pw_host::acf::sessions().edit(
+        let (acf, unlogged) = pw_host::acf::sessions().edit(
             &path,
             reg,
             &packs,
@@ -2043,15 +2043,18 @@ impl Session {
         // Reload in place: the selection, focus and layout stay.
         self.adopt(acf);
         self.active_session = Some(id.clone());
+        // Saved, but the change log could not record it: said, not hidden.
+        if let Some(e) = unlogged {
+            self.last_error = Some(e);
+        }
         Ok(id)
     }
 
     pub fn save_session_patch(&mut self) -> Patch {
+        // Cleared first: a save that succeeded but could not be logged sets it again.
+        self.last_error = None;
         match self.save_session() {
-            Ok(id) => {
-                self.notice = Some(format!("Saved session {id}"));
-                self.last_error = None;
-            }
+            Ok(id) => self.notice = Some(format!("Saved session {id}")),
             Err(e) => self.last_error = Some(e),
         }
         self.patch_all()

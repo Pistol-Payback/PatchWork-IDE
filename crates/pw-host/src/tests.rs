@@ -600,6 +600,31 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         actors,
         [(&set, None), (&set, None), (&set, Some("D is the store"))]
     );
+    // P1: a push names the base it pulled, and that base is compared inside the session, after
+    // the session followed a change made elsewhere: a stale push is a conflict, not applied over
+    // the newer file.
+    let pull = host
+        .call(
+            "acf:pull",
+            &args(json!({ "file": "doc.acf", "key": "d" })),
+            &ctx,
+        )
+        .unwrap();
+    let base = pull["base"].as_str().unwrap().to_owned();
+    let elsewhere = std::fs::read_to_string(dir.join("doc.acf"))
+        .unwrap()
+        .replace(r#""name": "Store""#, r#""name": "Changed elsewhere""#);
+    std::fs::write(dir.join("doc.acf"), &elsewhere).unwrap();
+    let stale = host.call(
+        "acf:push",
+        &args(json!({ "file": "doc.acf", "base": base, "blocks": r#"{"id":"d","type":"core.abstract","name":"Mine"}"# })),
+        &ctx,
+    );
+    assert!(stale.unwrap_err().starts_with("conflict"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("doc.acf")).unwrap(),
+        elsewhere
+    );
     crate::acf::sessions().close(&dir.join("doc.acf"));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -658,7 +658,7 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     let read_at = m.revision;
     let candidate = run.result.candidate.clone();
     let actor = pw_store::changes::Actor::Script(run.label.clone());
-    crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
+    let (_, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
         s.admit(read_at, candidate, check).map_err(|d| {
             d.iter()
                 .take(5)
@@ -668,6 +668,9 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
         })?;
         s.save(ws, reg, &packs)
     })?;
+    if let Some(e) = log {
+        eprintln!("[script] {}: {e}", m.path.display());
+    }
     Ok(prior)
 }
 
