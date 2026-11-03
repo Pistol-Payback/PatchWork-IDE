@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use pw_index::blocks::Codec;
-use pw_index::generations::{self, ClaimFile, Coverage, Manifest, RootCoverage, Store};
+use pw_index::generations::{self, ClaimFile, Coverage, Discovery, Manifest, RootCoverage, Store};
 use pw_index::query::{self, Budget, Cursor, Filter, Kind};
 use serde_json::{json, Value};
 
@@ -49,38 +49,46 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
     }
 }
 
-/// The catalogue (or why none can be kept), the roots an ACF describes and the claims files it
-/// binds.
-type Roots = (
-    Result<Store, String>,
-    Vec<pw_index::RootFiles>,
-    Vec<ClaimFile>,
-);
-
-/// The catalogue (or why none can be kept), the roots `acf` describes and the claims files
-/// it binds: the ACF and every file its mounts read (decision 5).
-fn roots(ctx: &Context, acf: &Path) -> Result<Roots, String> {
-    let file = ctx.acf(&acf.to_string_lossy())?;
-    let claimed = pw_store::search::claimed_roots(&file, &ctx.plugins.registry);
-    let (_, _, parts) = pw_store::search::code_files_for(
+/// The roots `acf` describes, with their files as discovery finds them now.
+fn discover(ctx: &Context, acf: &Path, file: &pw_core::acf::ConceptFile) -> Discovery {
+    let claimed = pw_store::search::claimed_roots(file, &ctx.plugins.registry);
+    let (_, truncated, parts) = pw_store::search::code_files_for(
         ctx.workspace,
         acf,
         &claimed,
         pw_store::search::MAX_FILES_PER_ROOT,
     );
-    let home = parts
+    Discovery {
+        parts: parts
+            .into_iter()
+            .map(|p| pw_index::RootFiles {
+                prefix: p.prefix,
+                root: p.path,
+                files: p.rels,
+            })
+            .collect(),
+        truncated,
+    }
+}
+
+/// What a read starts from: the catalogue (or why none can be kept), the ACF, what discovery
+/// found, and the claims files the ACF binds (it and every file its mounts read, decision 5).
+struct Scope {
+    store: Result<Store, String>,
+    file: pw_core::acf::ConceptFile,
+    found: Discovery,
+    claims: Vec<ClaimFile>,
+}
+
+fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
+    let file = ctx.acf(&acf.to_string_lossy())?;
+    let found = discover(ctx, acf, &file);
+    let home = found
+        .parts
         .first()
         .ok_or("the Work Space has no primary root for this ACF")?
-        .path
+        .root
         .clone();
-    let parts = parts
-        .into_iter()
-        .map(|p| pw_index::RootFiles {
-            prefix: p.prefix,
-            root: p.path,
-            files: p.rels,
-        })
-        .collect();
     let claims = std::iter::once(acf.to_path_buf())
         .chain(pw_store::mount::mounted_files(ctx.workspace, &file))
         .map(|p| ClaimFile {
@@ -91,11 +99,18 @@ fn roots(ctx: &Context, acf: &Path) -> Result<Roots, String> {
     // Facts are blocks of the predicate types the pack names (ADR 0021).
     let store = Codec::for_rust_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())
         .and_then(|codec| Ok(Store::for_home(&home)?.with_codec(codec)));
-    Ok((store, parts, claims))
+    Ok(Scope {
+        store,
+        file,
+        found,
+        claims,
+    })
 }
 
 /// What a read answers from: a published generation, or (generation 0) facts cut in memory.
 struct Source {
+    /// The catalogue's id (`memory` for facts cut in memory).
+    catalogue: String,
     generation: u64,
     coverage: Coverage,
     facts: pw_index::Facts,
@@ -103,8 +118,12 @@ struct Source {
     notes: Vec<String>,
 }
 
+/// The catalogue id of facts cut in memory.
+const MEMORY: &str = "memory";
+
 /// Facts cut in memory, when no catalogue can be kept.
-fn in_memory(parts: &[pw_index::RootFiles], why: &str) -> Result<Source, String> {
+fn in_memory(found: &Discovery, why: &str) -> Result<Source, String> {
+    let parts = &found.parts;
     let facts = pw_index::workspace_facts(parts)?;
     let coverage = Coverage {
         roots: parts
@@ -117,9 +136,11 @@ fn in_memory(parts: &[pw_index::RootFiles], why: &str) -> Result<Source, String>
             })
             .collect(),
         tiers: Default::default(),
-        complete: facts.problems.is_empty(),
+        complete: facts.problems.is_empty() && !found.truncated,
+        truncated: found.truncated,
     };
     Ok(Source {
+        catalogue: MEMORY.to_owned(),
         generation: 0,
         coverage,
         facts,
@@ -134,13 +155,22 @@ fn in_memory(parts: &[pw_index::RootFiles], why: &str) -> Result<Source, String>
 /// never re-cut), else the current one after opening the catalogue.
 fn source(ctx: &Context, a: &Args, cursor: Option<&Cursor>) -> Result<Source, String> {
     let acf = acf_path(ctx, a)?;
-    let (store, parts, claims) = roots(ctx, &acf)?;
-    let store = match store {
-        Ok(s) if cursor.is_none_or(|c| c.generation != 0) => s,
-        Ok(_) => return in_memory(&parts, "the cursor is from facts cut in memory"),
-        Err(why) => return in_memory(&parts, &why),
+    let sc = scope(ctx, &acf)?;
+    let store = match sc.store {
+        Ok(s) if cursor.is_none_or(|c| c.catalogue != MEMORY) => s,
+        Ok(_) => return in_memory(&sc.found, "the cursor is from facts cut in memory"),
+        Err(why) => return in_memory(&sc.found, &why),
     };
+    if let Some(c) = cursor.filter(|c| c.catalogue != store.id()) {
+        return Err(format!(
+            "the cursor is from catalogue {}, not this one ({}): start the read again without it",
+            c.catalogue,
+            store.id()
+        ));
+    }
+    let catalogue = store.id().to_owned();
     let from = |p: generations::Pinned, facts, notes| Source {
+        catalogue: catalogue.clone(),
         generation: p.generation(),
         coverage: p.manifest.coverage.clone(),
         facts,
@@ -154,9 +184,12 @@ fn source(ctx: &Context, a: &Args, cursor: Option<&Cursor>) -> Result<Source, St
         let f = p.facts()?;
         return Ok(from(p, f, Vec::new()));
     }
-    let o = match generations::open(&store, &parts, &claims) {
+    // Discovery is repeated under the catalogue lock: a file added or removed meanwhile refuses
+    // publication like a changed one.
+    let rediscover = || discover(ctx, &acf, &sc.file);
+    let o = match generations::open(&store, &sc.found, &sc.claims, &rediscover) {
         Ok(o) => o,
-        Err(e) => return in_memory(&parts, &e),
+        Err(e) => return in_memory(&sc.found, &e),
     };
     let mut notes = o.notes;
     notes.push(format!(
@@ -220,13 +253,16 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
             ));
         }
     }
+    // One budget for the whole request: opening, decoding and the scan.
     let budget = Budget {
         bytes: int(a, "bytes").map_or(Budget::default().bytes, |b| b.min(query::MAX_BYTES)),
+        started: Some(std::time::Instant::now()),
         ..Budget::rows(int(a, "limit").unwrap_or(200))
     };
     let src = source(ctx, a, cursor.as_ref())?;
     let page = query::read(
         &src.facts,
+        &src.catalogue,
         src.generation,
         &src.coverage,
         kind,
@@ -277,11 +313,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let counts = json!({ "entities": src.facts.entities.len(), "references": src.facts.references.len(), "units": src.facts.units.len() });
             let Some(m) = &src.manifest else {
                 return Ok(json!({
-                    "generation": 0, "coverage": src.coverage, "counts": counts, "notes": src.notes,
+                    "catalogue": src.catalogue, "generation": 0, "coverage": src.coverage,
+                    "counts": counts, "notes": src.notes,
                 }));
             };
             Ok(json!({
-                "generation": m.generation, "base": m.base, "published": m.published,
+                "catalogue": src.catalogue, "generation": m.generation, "base": m.base, "published": m.published,
                 "pack": m.inputs.pack, "tools": m.inputs.tools, "config": m.inputs.config,
                 "analysis": m.analysis, "resolution": m.resolution,
                 "roots": m.inputs.roots.iter().map(|r| json!({ "prefix": r.prefix, "root": r.root, "files": r.files.len() })).collect::<Vec<_>>(),

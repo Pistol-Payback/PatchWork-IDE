@@ -131,7 +131,7 @@ pub fn handle(
     })
 }
 
-/// Serve until `input` ends.
+/// Serve until `input` ends (or a request line over [`MAX_LINE`] closes it, an error).
 pub fn serve(
     host: &pw_host::Host,
     ctx: &pw_host::Context,
@@ -150,16 +150,18 @@ pub fn serve(
         if n == 0 {
             return Ok(());
         }
-        let answer = if line.len() > MAX_LINE {
-            // The rest of the line is skipped up to its end.
-            let mut rest = Vec::new();
-            let _ = input.read_until(b'\n', &mut rest);
-            Some(error(
+        if line.len() > MAX_LINE {
+            // Its end is never read (that would buffer it): the input is closed with an answer.
+            let e = error(
                 &Value::Null,
                 -32600,
-                "request line over the 4 MiB bound",
-            ))
-        } else if line.trim().is_empty() {
+                "request line over the 4 MiB bound: the input is closed",
+            );
+            writeln!(output, "{e}").map_err(|e| e.to_string())?;
+            output.flush().map_err(|e| e.to_string())?;
+            return Err("a request line over the 4 MiB bound closed the input".into());
+        }
+        let answer = if line.trim().is_empty() {
             None
         } else {
             match serde_json::from_str::<Value>(&line) {

@@ -44,15 +44,19 @@ Step 'fact catalogue: warm open within budget (release)' {
     cargo build -q --release --locked -p patchwork-cli
     if ($LASTEXITCODE -ne 0) { return }
     $exe = Join-Path $target 'release/patchwork.exe'
-    $first = ((& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json).data.result
-    $budget = 1500; $best = [long]::MaxValue; $same = $true
+    # Each answer must be a successful envelope from a published generation (a failed call has
+    # no generation, and two of them would compare equal).
+    $ok = { param($e) $e.status -eq 'ok' -and $null -ne $e.data.result.generation -and [long]$e.data.result.generation -gt 0 }
+    $first = (& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json
+    $budget = 1500; $best = [long]::MaxValue; $same = (& $ok $first)
     for ($i = 0; $i -lt 3; $i++) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $again = ((& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json).data.result
+        $again = (& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json
         $sw.Stop()
         $best = [Math]::Min($best, $sw.ElapsedMilliseconds)
-        if ($again.generation -ne $first.generation) { $same = $false }
+        if (-not (& $ok $again) -or $again.data.result.generation -ne $first.data.result.generation) { $same = $false }
     }
+    $first = $first.data.result
     Write-Host "warm open: $best ms (budget $budget ms), generation $($first.generation)"
     $global:LASTEXITCODE = if ($same -and $best -le $budget) { 0 } else { 1 }
 }

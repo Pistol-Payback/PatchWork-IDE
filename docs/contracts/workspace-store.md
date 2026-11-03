@@ -264,13 +264,23 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
   names the code plugin's `code.segment`, `code.unit`, `code.entity`, `code.reference`,
   `code.limit`), checked by the block model's rules for facts before it is sealed. A fact's block
   key is its **logical key** (a digest of its root, tier, type and key fields), so it is the same
-  in every generation and through compaction; two contributions of one logical fact are one block
+  in every generation; two contributions of one logical fact are one block
   whose `supports` counts them. A segment whose types' installed descriptors differ from the
   recorded ones is an error (re-cut), never partly read. Without the predicate types installed
   nothing is published (the fresh facts still answer, said so).
-- **Tiers and compaction:** `publish_layer` adds a demand-driven tier's facts for one unit over the
-  current generation; `compact` merges each root's layers of one tier into one segment, every key
-  and every answer unchanged (a tier never merges into another: a key is scoped by its tier).
+- **Tiers:** `publish_layer` adds a demand-driven tier's facts for one unit over the current
+  generation, one segment per root, tier and unit, so one unit's layer can be replaced without
+  touching another's. There is no compaction yet: merging a tier's units into one segment would
+  lose the unit ownership a later replacement needs (Astra, 2026-11-03). A syntax re-cut updates
+  the syntax tier alone (`Pinned::tier_facts`), and drops the root's layers, computed on its old
+  bytes.
+- **Bases:** a candidate is assembled over a base generation and refused when a generation with
+  other segments was published since; a generation that only recorded a resolution names its
+  base's segments, so a candidate re-bases over it.
+- **Catalogue id:** `catalogue.id`, written once when the catalogue is created; cursors carry it.
+- **Discovery:** what discovery found, and whether its file bound cut it short, are an input of
+  the generation: a truncated discovery is published but not complete; discovery is repeated
+  under the catalogue lock, so a file added or removed while the pack cut refuses publication.
 - **In memory:** a process keeps the facts of segments it decoded, by digest (a sealed segment
   never changes), up to 512 MiB of segment bytes, then starts over; the desktop and `patchwork mcp`
   answer repeat reads without decoding again. `generations::open` reports its phases' times.
@@ -289,10 +299,11 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 | `facts.publication-point` | A manifest names only files already durable; a crash anywhere leaves the previous complete generation current. |
 | `facts.recovery` | Each publication (and `recover`) first removes temporary files (their writers are gone, since writers hold the lock) and files no valid manifest names, and reports what it removed, what it could not (retried next time) and invalid manifests (kept for inspection, skipped). |
 | `facts.pins` | A pinned generation is never retired; retirement tries each pin without waiting and skips a held one. A file a retained generation names is never removed. |
-| `facts.resolution-current` | A resolution is recorded only against a generation whose resolution projection and segments are the current one's; it is kept through compaction and absent from a generation with other inputs. |
+| `facts.resolution-current` | A resolution is recorded only against a generation whose resolution projection and segments are the current one's; a generation with other inputs or segments starts without it. |
+| `facts.base-current` | A candidate is published only over the current generation's segments (its base, or a base with the same segments); one assembled over older segments is refused, never published over work it did not see. |
 | `facts.claims-retained` | A generation keeps the exact bytes of the claims it bound for as long as it is retained; a read against it uses them. |
-| `facts.cursor-generation` | A page's cursor names its generation, kind and filter; a continuation reads that generation or is refused (retired, or another read), never another generation. |
-| `facts.budget-inside` | Reads stop inside the scan at their row, byte, scanned-record and time budgets, say which stopped them and hand on a cursor to the next record; an empty answer over incomplete coverage is an unknown, not evidence of absence. |
+| `facts.cursor-generation` | A page's cursor names its catalogue, generation, kind and filter; a continuation reads that catalogue's generation or is refused (another catalogue, retired, or another read), never another. |
+| `facts.budget-inside` | Reads stop inside the scan at their row, byte, scanned-record and time budgets, say which stopped them and hand on a cursor to the next record; the time budget runs from the request's start (opening and decoding included); a row larger than the byte budget is not returned (`row-over-budget`, a cursor at it); an empty answer over incomplete coverage (a root not indexed, a pack problem, unreadable inputs, a truncated discovery) is an unknown, not evidence of absence, and the pack's limits and unsupported constructs are listed as unknowns. |
 
 ## Rules
 

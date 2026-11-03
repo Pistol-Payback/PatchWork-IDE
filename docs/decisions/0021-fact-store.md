@@ -252,7 +252,7 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   built at run time from their declarations, read-only unless `--writes`; written in the CLI (no
   new dependency) for the part of the protocol agents use; rmcp stays the candidate for the rest.
 - **Decided in building:** the catalogue lives under the home root (`.patchwork/facts`); segments
-  are one per root and tier (per unit for a layer, merged by compaction into one per tier); a
+  are one per root and tier (per unit for a layer; compaction since withdrawn, see below); a
   fact's logical key leaves the layer's unit out, so merging layers keeps it. References between
   facts name the target's qualified path (a reference's `resolved`), resolved across segments by
   the reader; links between fact blocks across segments are not used yet. Claim-to-fact
@@ -276,6 +276,34 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   not ACFs composed lazily inside a mounted root beyond its `architecture` list; build
   configuration is the host triple and "no features resolved"; tool versions are the pack's
   declared literals. The gate's budget step adds a release build to every gate run.
+
+- **After Astra's review of 6573083 (with Fable's comments):**
+  - **Bases** (`facts.base-current`): a candidate assembled over older segments is refused, so
+    two publishers over one generation never lose each other's layers; a resolution-only
+    generation names the same segments, so publications re-base over it.
+  - **Compaction is withdrawn.** Merging a tier's units into one segment lost the unit ownership a
+    later replacement needs (old facts of a replaced unit stayed visible). Layers stay one
+    segment per root, tier and unit, bounded by the segment limit; compaction returns when facts
+    carry their unit's support. A syntax re-cut updates the syntax tier alone and drops the root's
+    layers, computed on the old bytes.
+  - **Coverage** carries discovery truncation and pack problems; reads list the pack's limits and
+    unsupported constructs among their unknowns.
+  - **Cursors** carry the catalogue's id (written once into the catalogue), so a cursor is never
+    resumed against another catalogue whose generation numbers coincide.
+  - **Inputs:** discovery is repeated under the lock, so a file added during the cut refuses
+    publication. The guarantee stays the weaker one: the bracketing digests detect a change but
+    do not prove which bytes the pack read (a file changed and changed back, A to B to A, while
+    the pack read B, is labelled A). The durable answer is an immutable input snapshot handed to
+    the pack, with the pack protocol change.
+  - **Budgets** run from the request's start; a row larger than the byte budget is an explicit
+    `row-over-budget` outcome; the unresolved count is taken in the scan.
+  - **Durability:** the crash matrix proves recovery from a killed process, not from power loss:
+    the standard library gives no directory sync on Windows, and a directory-sync error is not
+    reported elsewhere.
+  - Not yet built, in the roadmap: a retained snapshot handle with a bounded cursor lifetime, a
+    shared decoded view admitted by its decoded size (today the cache clones facts and counts
+    encoded bytes, and supports expand into duplicate rows), querying separated from
+    maintenance as capabilities, and the Lean model's base and ownership semantics.
 
 ## Open questions
 

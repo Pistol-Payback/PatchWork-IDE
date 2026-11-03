@@ -231,6 +231,13 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
+- ADR 0021, from Astra's review: no retained snapshot handle yet (a cursor lives as long as its
+  generation is retained); the decoded-segment cache clones facts and is bounded by encoded, not
+  decoded, bytes, and supports expand into duplicate rows; refresh, publication and retirement
+  happen inside reads (`derive`) rather than as separate capabilities; compaction is withdrawn
+  until facts carry their unit's support; the Lean model (`Facts.lean`) has no base check or unit
+  ownership; inputs are bracketed by digests, not snapshotted for the pack (A to B to A is
+  missed); the crash matrix covers a killed process, not power loss.
 - ADR 0021 step 4: selective reads of fact segments are not built (measured not needed: a CLI
   process decodes whole segments in about 260 ms for this Work Space, a resident process keeps
   them decoded); they need per-type record checksums to verify a partial read. The MCP adapter

@@ -399,8 +399,12 @@ pub struct Coverage {
     /// Demand-driven tiers and the units each was computed for.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tiers: BTreeMap<String, Vec<String>>,
-    /// Every root indexed and every input readable.
+    /// Every root indexed with no pack problem, every input readable, and discovery not cut
+    /// short by its file bound.
     pub complete: bool,
+    /// Discovery hit its file bound: files beyond it were never listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// One published generation.
@@ -422,8 +426,8 @@ pub struct Manifest {
     pub claims: Vec<ClaimRef>,
     pub coverage: Coverage,
     /// Claim-to-fact resolutions recorded against this generation, one per ACF (decision 3):
-    /// what each claim resolved to, or that it did not. Kept through compaction (the same facts);
-    /// a generation with other inputs starts without them.
+    /// what each claim resolved to, or that it did not. A generation with other inputs or other
+    /// segments starts without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolutions: Vec<ResolutionRef>,
 }
@@ -501,6 +505,9 @@ pub struct Store {
     dir: PathBuf,
     pub limits: Limits,
     codec: Option<Arc<Codec>>,
+    /// This catalogue's incarnation: written once when it is created, carried by cursors, so a
+    /// cursor is never resumed against another catalogue whose generation numbers coincide.
+    id: String,
 }
 
 /// A reader's hold on one generation: while it lives, retirement skips that generation.
@@ -632,11 +639,42 @@ impl Store {
         ] {
             std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        let id_file = dir.join("catalogue.id");
+        let fresh = digest(
+            format!(
+                "{:?}\0{}\0{}",
+                std::time::SystemTime::now(),
+                std::process::id(),
+                dir.display()
+            )
+            .as_bytes(),
+        )[..16]
+            .to_owned();
+        // Created once, never rewritten: the first writer wins and everyone reads its id.
+        if let Ok(mut f) = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&id_file)
+        {
+            let _ = f.write_all(fresh.as_bytes());
+            let _ = f.sync_all();
+        }
+        let id = std::fs::read_to_string(&id_file)
+            .map(|t| t.trim().to_owned())
+            .ok()
+            .filter(|t| !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("{}: not a catalogue id", id_file.display()))?;
         Ok(Store {
             dir: dir.to_path_buf(),
             limits: Limits::default(),
             codec: None,
+            id,
         })
+    }
+
+    /// This catalogue's incarnation id.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The store writing and reading segments with `codec` (the predicate types facts are
@@ -786,22 +824,16 @@ impl Store {
     /// Publish `c` if its inputs are still the current ones. `recheck` reads the inputs again
     /// (under the catalogue lock); a candidate whose analysis or resolution projection differs
     /// from what is on disk now is refused.
+    ///
+    /// A candidate is assembled over its `base` generation: it is refused when a generation with
+    /// other segments was published since (another unit's layer, another root's re-cut would be
+    /// lost by replacing it). A generation that only recorded a resolution names the same
+    /// segments as its base, so the candidate re-bases over it.
     pub fn publish(&self, c: Candidate, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
-        self.publish_with(c, recheck, false)
-    }
-
-    /// [`Store::publish`]; with `keep_resolutions` (compaction: the same facts) the current
-    /// generation's recorded resolutions carry over when its resolution projection is the same.
-    fn publish_with(
-        &self,
-        c: Candidate,
-        recheck: &dyn Fn() -> Inputs,
-        keep_resolutions: bool,
-    ) -> Result<Outcome, String> {
         if c.parts.len() > self.limits.max_segments {
             return Ok(Outcome::Refused {
                 reason: format!(
-                    "{} segments, over the {} bound: compact first",
+                    "{} segments, over the {} bound",
                     c.parts.len(),
                     self.limits.max_segments
                 ),
@@ -880,6 +912,23 @@ impl Store {
                 reason: "a claims file changed during analysis: the resolution is stale".into(),
             });
         }
+        if let Some(n) = &newest {
+            let rebased = match c.base {
+                Some(b) if b == n.generation => true,
+                Some(b) => self.manifest(b).is_ok_and(|m| m.segments == n.segments),
+                None => false,
+            };
+            if !rebased {
+                return Ok(Outcome::Refused {
+                    reason: format!(
+                        "assembled over {}; generation {} has other segments since: assemble it again",
+                        c.base
+                            .map_or_else(|| "no generation".to_owned(), |b| format!("generation {b}")),
+                        n.generation
+                    ),
+                });
+            }
+        }
         let mut segments = Vec::new();
         let mut total = 0u64;
         for (r, bytes) in sealed {
@@ -913,11 +962,6 @@ impl Store {
         }
         crash_point("segments-renamed");
         let generation = self.numbers().last().copied().unwrap_or(0) + 1;
-        let resolutions = newest
-            .as_ref()
-            .filter(|n| keep_resolutions && n.resolution == c.inputs.resolution())
-            .map(|n| n.resolutions.clone())
-            .unwrap_or_default();
         let m = Manifest {
             format: FORMAT.into(),
             version: VERSION,
@@ -930,7 +974,7 @@ impl Store {
             segments,
             claims,
             coverage: c.coverage,
-            resolutions,
+            resolutions: Vec::new(),
         };
         let bytes = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
         write_sealed(
@@ -1063,64 +1107,6 @@ impl Store {
         c.removed = swept.removed;
         c.failed.extend(swept.failed);
         c
-    }
-
-    /// Merge each root's tier layers into one segment and publish the result as a new
-    /// generation with the same inputs; queries answer the same before and after.
-    pub fn compact(&self, recheck: &dyn Fn() -> Inputs) -> Result<Outcome, String> {
-        let pinned = self.pin(None)?;
-        let m = pinned.manifest.clone();
-        // One segment per root and tier: a tier's per-unit layers are merged, never a tier into
-        // another (a fact's logical key is scoped by its tier, and keeps it).
-        let mut groups: Vec<(String, String)> = Vec::new();
-        for s in &m.segments {
-            let g = (s.prefix.clone(), s.tier.clone());
-            if !groups.contains(&g) {
-                groups.push(g);
-            }
-        }
-        if groups.len() == m.segments.len() && m.segments.iter().all(|s| s.unit.is_none()) {
-            return Ok(Outcome::Unchanged {
-                generation: m.generation,
-            });
-        }
-        let mut parts = Vec::new();
-        for (p, t) in &groups {
-            let mut facts: Option<Facts> = None;
-            let mut inputs = String::new();
-            for s in m.segments.iter().filter(|s| &s.prefix == p && &s.tier == t) {
-                let seg = pinned.segment(s)?;
-                inputs = s.inputs.clone();
-                facts = Some(match facts {
-                    Some(f) => f.layer(seg),
-                    None => seg,
-                });
-            }
-            parts.push(Part::New {
-                prefix: p.clone(),
-                tier: t.clone(),
-                unit: None,
-                inputs,
-                facts: facts.unwrap_or_default(),
-            });
-        }
-        let claims = m
-            .claims
-            .iter()
-            .map(|c| pinned.claim_bytes(&c.path))
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(pinned);
-        // The coverage keeps saying which units each deep tier covered.
-        let coverage = m.coverage.clone();
-        let c = Candidate {
-            base: Some(m.generation),
-            inputs: m.inputs.clone(),
-            parts,
-            claims,
-            coverage,
-        };
-        crash_point("compaction-started");
-        self.publish_with(c, recheck, true)
     }
 
     /// Record `acf`'s claim-to-fact resolution (`record`: what each claim resolved to, or that it
@@ -1350,6 +1336,24 @@ impl Pinned {
         Ok(facts)
     }
 
+    /// One root's facts for one tier in this generation (unqualified): its segments of that tier.
+    pub fn tier_facts(&self, prefix: &str, tier: &str) -> Result<Option<Facts>, String> {
+        let mut out: Option<Facts> = None;
+        for s in self
+            .manifest
+            .segments
+            .iter()
+            .filter(|s| s.prefix == prefix && s.tier == tier)
+        {
+            let seg = self.segment(s)?;
+            out = Some(match out {
+                Some(f) => f.layer(seg),
+                None => seg,
+            });
+        }
+        Ok(out)
+    }
+
     /// One root's facts in this generation (unqualified): its syntax segment with every tier
     /// layer over it.
     pub fn root_facts(&self, prefix: &str) -> Result<Option<Facts>, String> {
@@ -1433,6 +1437,14 @@ impl Facts {
     }
 }
 
+/// What discovery found: the roots' files, and whether a file bound cut the list short (then
+/// coverage is incomplete: an absent item may be in a file never listed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub parts: Vec<RootFiles>,
+    pub truncated: bool,
+}
+
 /// What [`open`] returned.
 #[derive(Debug)]
 pub struct Opened {
@@ -1467,8 +1479,16 @@ fn not_indexed(prefix: &str, e: &str) -> Facts {
 /// The Work Space's facts for `parts`, through the catalogue at `store`: the current
 /// generation when its analysis projection matches the inputs on disk (no pack runs), else
 /// each changed root re-cut (only its changed files when the generation has its facts), the
-/// rest reused, and the result published. `claims` are bound and retained.
-pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<Opened, String> {
+/// rest reused, and the result published. `claims` are bound and retained. `rediscover`
+/// lists the roots' files again under the catalogue lock, so a file added or removed while
+/// the pack cut refuses publication like a changed one.
+pub fn open(
+    store: &Store,
+    found: &Discovery,
+    claims: &[ClaimFile],
+    rediscover: &dyn Fn() -> Discovery,
+) -> Result<Opened, String> {
+    let parts = &found.parts[..];
     let started = Instant::now();
     let mut timings = Vec::new();
     let mut lap = |name: &'static str, t: &mut Instant| {
@@ -1477,8 +1497,7 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
     };
     let mut t = started;
     let pack = rust_pack_identity();
-    let read = || read_inputs(&pack, parts, claims, &store.limits);
-    let (inputs, claim_bytes) = read();
+    let (inputs, claim_bytes) = read_inputs(&pack, parts, claims, &store.limits);
     if let Some(c) = inputs
         .claims
         .iter()
@@ -1493,7 +1512,8 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
     let mut reused = Vec::new();
     let mut recut = Vec::new();
     let mut coverage = Coverage {
-        complete: true,
+        complete: !found.truncated,
+        truncated: found.truncated,
         ..Coverage::default()
     };
     let mut joined = Vec::new();
@@ -1529,9 +1549,12 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
                 (f, indexed)
             }
             _ => {
+                // The syntax tier alone is what the syntax cut updates: a deep tier's facts
+                // are never written back as syntax (its layers, computed on the old bytes, are
+                // dropped with the re-cut).
                 let old = current
                     .as_ref()
-                    .and_then(|c| c.root_facts(&p.prefix).ok().flatten())
+                    .and_then(|c| c.tier_facts(&p.prefix, SYNTAX).ok().flatten())
                     .filter(|f| !f.units.is_empty());
                 let cut = match (&old, &current) {
                     (Some(old), Some(c)) => {
@@ -1579,16 +1602,21 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
                 (f, indexed)
             }
         };
-        coverage.complete &= indexed && unreadable == 0;
+        // Complete only when every file was read and indexed with no pack problem: a problem
+        // (an unresolved build unit, a root not indexed) means facts may be missing.
+        let mut problems = Vec::new();
+        if unreadable > 0 {
+            problems.push(format!("{unreadable} file(s) unreadable"));
+        }
+        if !facts.problems.is_empty() {
+            problems.push(format!("{} pack problem(s)", facts.problems.len()));
+        }
+        coverage.complete &= indexed && problems.is_empty();
         coverage.roots.push(RootCoverage {
             prefix: p.prefix.clone(),
             indexed,
             files: p.files.len(),
-            problems: if unreadable > 0 {
-                vec![format!("{unreadable} file(s) unreadable")]
-            } else {
-                Vec::new()
-            },
+            problems,
         });
         joined.push(facts.qualify(&p.prefix));
     }
@@ -1617,7 +1645,8 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
         claims: claim_bytes,
         coverage,
     };
-    let pinned = match store.publish(candidate, &|| read().0)? {
+    let recheck = || read_inputs(&pack, &rediscover().parts, claims, &store.limits).0;
+    let pinned = match store.publish(candidate, &recheck)? {
         Outcome::Published {
             generation,
             cleanup,
@@ -1832,9 +1861,10 @@ mod tests {
         for (i, v) in ["2", "3"].iter().enumerate() {
             *disk.borrow_mut() = inputs(v, "c");
             match s
-                .publish(candidate(&disk.borrow(), v, "c", None), &|| {
-                    disk.borrow().clone()
-                })
+                .publish(
+                    candidate(&disk.borrow(), v, "c", s.current().unwrap()),
+                    &|| disk.borrow().clone(),
+                )
                 .unwrap()
             {
                 Outcome::Published { cleanup, .. } => {
@@ -1870,7 +1900,7 @@ mod tests {
             for v in 4..12 {
                 let i = inputs(&v.to_string(), "c");
                 *disk.lock().unwrap() = i.clone();
-                let _ = s.publish(candidate(&i, "n", "c", None), &|| {
+                let _ = s.publish(candidate(&i, "n", "c", s.current().unwrap()), &|| {
                     disk.lock().unwrap().clone()
                 });
             }
@@ -1950,59 +1980,6 @@ mod tests {
             paths(&s.pin(None).unwrap().facts().unwrap()),
             ["k::other", "k::two"]
         );
-    }
-
-    #[test]
-    fn compaction_keeps_every_answer() {
-        let s = Store::open(&scratch("compact"))
-            .unwrap()
-            .with_codec(crate::blocks::test_codec());
-        let disk = RefCell::new(inputs("1", "c"));
-        let recheck = || disk.borrow().clone();
-        let g1 = published(
-            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
-                .unwrap(),
-        );
-        let g2 = published(
-            s.publish_layer(g1, "", "semantic", "k", facts("deep"), &recheck)
-                .unwrap(),
-        );
-        let g3 = published(
-            s.publish_layer(g2, "", "semantic", "j", facts("deeper"), &recheck)
-                .unwrap(),
-        );
-        let was = s.pin(Some(g3)).unwrap();
-        assert_eq!(was.manifest.segments.len(), 4);
-        let before = was.facts().unwrap();
-        let g4 = published(s.compact(&recheck).unwrap());
-        let p = s.pin(Some(g4)).unwrap();
-        assert_eq!(
-            p.manifest.segments.len(),
-            3,
-            "one segment per root and tier"
-        );
-        assert_eq!(p.manifest.coverage.tiers["semantic"], ["j", "k"]);
-        let after = p.facts().unwrap();
-        assert_eq!(paths(&after), paths(&before));
-        assert_eq!(after.files, before.files);
-        // Every logical key survives: the same fact blocks, keyed the same.
-        let keys = |p: &Pinned| -> BTreeSet<String> {
-            p.manifest
-                .segments
-                .iter()
-                .flat_map(|r| {
-                    let b = std::fs::read(s.dir().join("segments").join(&r.file)).unwrap();
-                    pw_core::encoding::decode(&b, None)
-                        .unwrap()
-                        .acf
-                        .blocks
-                        .into_iter()
-                        .filter(|b| b.ty != "test.segment")
-                        .map(|b| b.id)
-                })
-                .collect()
-        };
-        assert_eq!(keys(&p), keys(&was));
     }
 
     #[test]
@@ -2094,7 +2071,7 @@ mod tests {
             s.record_resolution(g2, "workspace.acf", &record).unwrap(),
             Outcome::Unchanged { .. }
         ));
-        // Compaction keeps it (the same facts).
+        // A layer is other facts: its generation starts without the record.
         let g3 = published(
             s.publish_layer(g2, "", "semantic", "k", facts("deep"), &recheck)
                 .unwrap(),
@@ -2106,19 +2083,11 @@ mod tests {
             .unwrap()
             .is_none());
         let g4 = published(s.record_resolution(g3, "workspace.acf", &record).unwrap());
-        let g5 = published(s.compact(&recheck).unwrap());
-        assert_eq!(
-            s.pin(Some(g5))
-                .unwrap()
-                .resolution("workspace.acf")
-                .unwrap(),
-            Some(record.clone())
-        );
         // New inputs: a new generation starts without it, and a resolution computed against the
         // old one is refused.
         *disk.borrow_mut() = inputs("2", "c");
         let g6 = published(
-            s.publish(candidate(&disk.borrow(), "two", "c", Some(g5)), &recheck)
+            s.publish(candidate(&disk.borrow(), "two", "c", Some(g4)), &recheck)
                 .unwrap(),
         );
         assert!(s
@@ -2133,6 +2102,159 @@ mod tests {
             }
             o => panic!("{o:?}"),
         }
+    }
+
+    #[test]
+    fn concurrent_publishers_over_one_base_never_lose_each_others_work() {
+        // Two jobs start from G: one adds unit A's layer, the other unit B's. The second must not
+        // replace G+A with G+B (its candidate was assembled over G).
+        let s = Store::open(&scratch("bases"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        let disk = RefCell::new(inputs("1", "c"));
+        let recheck = || disk.borrow().clone();
+        let g = published(
+            s.publish(candidate(&disk.borrow(), "one", "c", None), &recheck)
+                .unwrap(),
+        );
+        let over_g = |unit: &str, entity: &str| {
+            let m = s.pin(Some(g)).unwrap().manifest.clone();
+            let mut parts: Vec<Part> = m.segments.iter().cloned().map(Part::Keep).collect();
+            parts.push(Part::New {
+                prefix: String::new(),
+                tier: "semantic".into(),
+                unit: Some(unit.into()),
+                inputs: m.inputs.root_analysis("").unwrap(),
+                facts: facts(entity),
+            });
+            Candidate {
+                base: Some(g),
+                parts,
+                ..candidate(&disk.borrow(), "one", "c", Some(g))
+            }
+        };
+        let (a, b) = (over_g("a", "from-a"), over_g("b", "from-b"));
+        published(s.publish(a, &recheck).unwrap());
+        match s.publish(b, &recheck).unwrap() {
+            Outcome::Refused { reason } => {
+                assert!(reason.contains("assemble it again"), "{reason}")
+            }
+            o => panic!("{o:?}"),
+        }
+        assert!(paths(&s.pin(None).unwrap().facts().unwrap()).contains(&"k::from-a".to_owned()));
+        // A resolution recorded meanwhile names the same segments: a candidate over G re-bases.
+        let ga = s.current().unwrap().unwrap();
+        published(
+            s.record_resolution(ga, "workspace.acf", &serde_json::json!({}))
+                .unwrap(),
+        );
+        let m = s.pin(Some(ga)).unwrap().manifest.clone();
+        let mut parts: Vec<Part> = m.segments.iter().cloned().map(Part::Keep).collect();
+        parts.push(Part::New {
+            prefix: String::new(),
+            tier: "semantic".into(),
+            unit: Some("b".into()),
+            inputs: m.inputs.root_analysis("").unwrap(),
+            facts: facts("from-b"),
+        });
+        let c = Candidate {
+            parts,
+            ..candidate(&disk.borrow(), "one", "c", Some(ga))
+        };
+        published(s.publish(c, &recheck).unwrap());
+        let all = paths(&s.pin(None).unwrap().facts().unwrap());
+        assert!(all.contains(&"k::from-a".to_owned()) && all.contains(&"k::from-b".to_owned()));
+    }
+
+    #[test]
+    fn catalogues_have_their_own_ids() {
+        let a = Store::open(&scratch("id-a")).unwrap();
+        let b = Store::open(&scratch("id-b")).unwrap();
+        assert_ne!(a.id(), b.id());
+        // Reopening keeps it.
+        assert_eq!(Store::open(a.dir()).unwrap().id(), a.id());
+    }
+
+    #[test]
+    fn a_file_added_while_cutting_refuses_publication_and_truncation_is_incomplete() {
+        let (dir, parts) = crate::tests::two_roots("rediscover");
+        let s = Store::open(&dir.join("facts"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        let found = Discovery {
+            parts: parts.clone(),
+            truncated: false,
+        };
+        // Discovery under the lock finds one more file than the cut was given.
+        let mut more = parts.clone();
+        std::fs::write(
+            more[0].root.join("crates/b/src/extra.rs"),
+            "pub fn x() {}\n",
+        )
+        .unwrap();
+        more[0].files.push("crates/b/src/extra.rs".into());
+        let o = open(&s, &found, &[], &|| Discovery {
+            parts: more.clone(),
+            truncated: false,
+        })
+        .unwrap();
+        assert!(o.pinned.is_none());
+        assert!(o.notes.iter().any(|n| n.contains("stale")), "{:?}", o.notes);
+        // Discovery cut short by its file bound: published, but not complete.
+        let short = Discovery {
+            parts: parts.clone(),
+            truncated: true,
+        };
+        let o = open(&s, &short, &[], &|| short.clone()).unwrap();
+        let p = o.pinned.unwrap();
+        assert!(p.manifest.coverage.truncated && !p.manifest.coverage.complete);
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_syntax_refresh_after_a_layer_never_writes_deep_facts_as_syntax() {
+        let (dir, parts) = crate::tests::two_roots("tiers");
+        let s = Store::open(&dir.join("facts"))
+            .unwrap()
+            .with_codec(crate::blocks::test_codec());
+        let found = Discovery {
+            parts: parts.clone(),
+            truncated: false,
+        };
+        let o = open(&s, &found, &[], &|| found.clone()).unwrap();
+        let g = o.pinned.unwrap().generation();
+        let recheck = || read_inputs(&rust_pack_identity(), &parts, &[], &s.limits).0;
+        let deep = Facts {
+            entities: vec![crate::Entity {
+                file: "crates/b/src/lib.rs".into(),
+                path: "b::deep_only".into(),
+                ..facts("deep_only").entities[0].clone()
+            }],
+            ..Facts::default()
+        };
+        published(
+            s.publish_layer(g, "", "semantic", "b", deep, &recheck)
+                .unwrap(),
+        );
+        // A source edit re-cuts the home root's syntax incrementally.
+        std::fs::write(
+            parts[0].root.join("crates/b/src/lib.rs"),
+            "pub fn write(x: u8) -> u8 { x + 2 }\npub fn more() {}\n",
+        )
+        .unwrap();
+        let o = open(&s, &found, &[], &|| found.clone()).unwrap();
+        let p = o.pinned.unwrap();
+        let syntax = p.tier_facts("", SYNTAX).unwrap().unwrap();
+        assert!(syntax.entity("b::more").is_some());
+        assert!(
+            syntax.entity("b::deep_only").is_none(),
+            "a deep fact written as syntax"
+        );
+        // The layer was computed on the old bytes: it is gone with the re-cut.
+        assert!(p.manifest.segments.iter().all(|s| s.tier == SYNTAX));
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2169,8 +2291,8 @@ mod tests {
             .unwrap()
             .with_codec(crate::blocks::test_codec());
         let what = std::env::var("PW_FACTS_CRASH").unwrap_or_default();
-        if what == "compaction-started" {
-            let _ = s.compact(&|| inputs("1", "c"));
+        if what == "resolution-written" {
+            let _ = s.record_resolution(1, "workspace.acf", &serde_json::json!({ "n": 1 }));
         } else {
             // New claims too, so a claims file is written (the same bytes would be kept).
             let i = inputs("2", "c2");
@@ -2199,23 +2321,17 @@ mod tests {
             "segments-renamed",
             "manifest-written",
             "manifest-renamed",
-            "compaction-started",
+            "resolution-written",
         ] {
             let dir = scratch(&format!("crash-{point}"));
             let s = Store::open(&dir)
                 .unwrap()
                 .with_codec(crate::blocks::test_codec());
             let one = inputs("1", "c");
-            let g1 = published(
+            published(
                 s.publish(candidate(&one, "one", "c", None), &|| one.clone())
                     .unwrap(),
             );
-            if point == "compaction-started" {
-                published(
-                    s.publish_layer(g1, "", "semantic", "k", facts("deep"), &|| one.clone())
-                        .unwrap(),
-                );
-            }
             let before = paths(&s.pin(None).unwrap().facts().unwrap());
             let status = std::process::Command::new(&exe)
                 .args([
@@ -2251,8 +2367,11 @@ mod tests {
             assert!(leftovers.is_empty(), "{point}: {leftovers:?}");
             let three = inputs("3", "c");
             published(
-                s.publish(candidate(&three, "three", "c", None), &|| three.clone())
-                    .unwrap(),
+                s.publish(
+                    candidate(&three, "three", "c", s.current().unwrap()),
+                    &|| three.clone(),
+                )
+                .unwrap(),
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -2264,7 +2383,12 @@ mod tests {
         let s = Store::open(&dir.join("facts"))
             .unwrap()
             .with_codec(crate::blocks::test_codec());
-        let first = open(&s, &parts, &[]).unwrap();
+        let found = Discovery {
+            parts: parts.clone(),
+            truncated: false,
+        };
+        let again_found = || found.clone();
+        let first = open(&s, &found, &[], &again_found).unwrap();
         assert_eq!(first.recut.len(), 2);
         let g = first.pinned.as_ref().unwrap().generation();
         assert_eq!(
@@ -2273,7 +2397,7 @@ mod tests {
         );
         drop(first);
         // Unchanged: no root is re-cut, the same generation answers.
-        let again = open(&s, &parts, &[]).unwrap();
+        let again = open(&s, &found, &[], &again_found).unwrap();
         assert!(again.recut.is_empty(), "{:?}", again.recut);
         assert_eq!(again.pinned.as_ref().unwrap().generation(), g);
         drop(again);
@@ -2291,7 +2415,7 @@ mod tests {
             .set_modified(when)
             .unwrap();
         assert_eq!(std::fs::metadata(&f).unwrap().modified().unwrap(), when);
-        let after = open(&s, &parts, &[]).unwrap();
+        let after = open(&s, &found, &[], &again_found).unwrap();
         assert_eq!(after.recut, [("other:".to_owned(), 1)]);
         assert_eq!(after.reused, [String::new()]);
         assert!(after.facts.entity("a::ran").is_some());

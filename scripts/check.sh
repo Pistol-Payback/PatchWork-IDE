@@ -42,14 +42,18 @@ exe="$target/release/patchwork"
 "$exe" call patchwork:facts | python3 -I -c '
 import json, subprocess, sys, time
 exe, budget = sys.argv[1], 1500
-first = json.load(sys.stdin)["data"]["result"]["generation"]
-best, same = None, True
+def generation(env):
+    # A successful envelope from a published generation, else None (two failures never match).
+    g = env.get("data", {}).get("result", {}).get("generation") if env.get("status") == "ok" else None
+    return g if isinstance(g, int) and g > 0 else None
+first = generation(json.load(sys.stdin))
+best, same = None, first is not None
 for _ in range(3):
     t = time.monotonic()
     out = subprocess.run([exe, "call", "patchwork:facts"], capture_output=True, text=True).stdout
     ms = (time.monotonic() - t) * 1000
     best = ms if best is None else min(best, ms)
-    same &= json.loads(out)["data"]["result"]["generation"] == first
+    same &= generation(json.loads(out)) == first
 print(f"warm open: {best:.0f} ms (budget {budget} ms), generation {first}")
 sys.exit(0 if same and best <= budget else 1)
 ' "$exe"

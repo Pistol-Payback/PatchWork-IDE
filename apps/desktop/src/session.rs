@@ -208,8 +208,24 @@ pub fn map_code(
             // catalogue cannot publish, and the fresh facts are not had either (said on stderr).
             match pw_index::blocks::Codec::for_rust_pack(reg, Default::default())
                 .and_then(|c| Ok(pw_index::generations::Store::for_home(&root)?.with_codec(c)))
-                .and_then(|s| Ok((pw_index::generations::open(&s, &roots, &claims)?, s)))
-            {
+                .and_then(|s| {
+                    let found = pw_index::generations::Discovery {
+                        parts: roots.clone(),
+                        truncated,
+                    };
+                    // Discovery again under the catalogue lock (a file added meanwhile refuses).
+                    let rediscover = || {
+                        let (_, truncated, parts) = code_files(ws, acf_path, Some((acf, reg)));
+                        pw_index::generations::Discovery {
+                            parts: root_files(&parts),
+                            truncated,
+                        }
+                    };
+                    Ok((
+                        pw_index::generations::open(&s, &found, &claims, &rediscover)?,
+                        s,
+                    ))
+                }) {
                 Ok((o, store)) => {
                     for n in &o.notes {
                         eprintln!("[facts] {n}");
