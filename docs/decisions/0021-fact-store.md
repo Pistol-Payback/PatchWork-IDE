@@ -266,7 +266,11 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   records no longer retire a cursor's generation; every file the ACF's mounts read is bound as
   claims (decision 5), so editing a mounted ACF changes the resolution projection; the fact reads
   declare `derive` and cut in memory where no catalogue can be kept; two facts sharing a logical
-  key with different content are refused, never merged; the cursor's filter digest is a stable
+  key with different content are refused, never merged (the refusal found real loss the review
+  thought impossible: a grouped re-export, `pub use m::{A, B}`, put several items at one start
+  byte, and a file compiled into two crates resolved one reference two ways; 360 facts of this
+  Work Space had been merged away. An entity's key now includes its `path`, a reference's its
+  `resolved`); the cursor's filter digest is a stable
   encoding; an unreadable claims file refuses the open; the pack's source digest covers the
   workspace lock file. Still as built and stated: decision 5 binds the ACF and its mounts' files,
   not ACFs composed lazily inside a mounted root beyond its `architecture` list; build

@@ -387,7 +387,7 @@ pub(crate) const TEST_PACK: &str = r#"{
       { "name": "targets", "number": 6, "type": "json" },
       { "name": "deps", "number": 7, "type": "json" },
       { "name": "supports", "number": 8, "type": "int" } ] },
-    { "id": "entity", "number": 3, "title": "Entity", "predicate": true, "key": ["file", "startByte", "kind"], "fields": [
+    { "id": "entity", "number": 3, "title": "Entity", "predicate": true, "key": ["file", "startByte", "kind", "path"], "fields": [
       { "name": "file", "number": 1, "type": "string", "required": true },
       { "name": "krate", "number": 2, "type": "string" },
       { "name": "path", "number": 3, "type": "string", "required": true },
@@ -402,7 +402,7 @@ pub(crate) const TEST_PACK: &str = r#"{
       { "name": "public", "number": 12, "type": "bool" },
       { "name": "target", "number": 13, "type": "string" },
       { "name": "supports", "number": 14, "type": "int" } ] },
-    { "id": "reference", "number": 4, "title": "Reference", "predicate": true, "key": ["file", "line", "kind", "text", "from"], "fields": [
+    { "id": "reference", "number": 4, "title": "Reference", "predicate": true, "key": ["file", "line", "kind", "text", "from", "resolved"], "fields": [
       { "name": "file", "number": 1, "type": "string", "required": true },
       { "name": "line", "number": 2, "type": "int", "required": true },
       { "name": "from", "number": 3, "type": "string" },
@@ -477,20 +477,9 @@ mod tests {
             .collect();
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].fields["supports"], 2);
-        // The key depends on the key fields and scope only: another resolution keeps it.
-        let resolved = Facts {
-            references: vec![Reference {
-                resolved: Some("k::g".into()),
-                ..r.clone()
-            }],
-            ..Facts::default()
-        };
-        let again = c.to_blocks(&resolved, &scope()).unwrap();
-        assert_eq!(again.blocks[1].id, refs[0].id);
-        let (back, _) = c.from_blocks(&acf).unwrap();
-        assert_eq!(back.references.len(), 2);
-        // The same key with other content is refused, never one of them dropped.
-        let two = Facts {
+        // The same reference resolved otherwise (one file compiled into two crates) is another
+        // fact: both are kept.
+        let both = Facts {
             references: vec![
                 r.clone(),
                 Reference {
@@ -500,10 +489,67 @@ mod tests {
             ],
             ..Facts::default()
         };
+        let (back, _) = c
+            .from_blocks(&c.to_blocks(&both, &scope()).unwrap())
+            .unwrap();
+        assert_eq!(back.references.len(), 2);
+        let (back, _) = c.from_blocks(&acf).unwrap();
+        assert_eq!(back.references.len(), 2);
+        // The same key with other content is refused, never one of them dropped.
+        let e = Entity {
+            file: "lib.rs".into(),
+            krate: "k".into(),
+            path: "k::f".into(),
+            name: "f".into(),
+            kind: "fn".into(),
+            span: crate::Span {
+                start_line: 1,
+                end_line: 1,
+                start_byte: 0,
+                end_byte: 1,
+            },
+            fingerprint: "a".into(),
+            signature: None,
+            public: true,
+            target: None,
+        };
+        let two = Facts {
+            entities: vec![
+                e.clone(),
+                Entity {
+                    fingerprint: "b".into(),
+                    ..e
+                },
+            ],
+            ..Facts::default()
+        };
         assert!(c
             .to_blocks(&two, &scope())
             .unwrap_err()
             .contains("share a logical key"));
+    }
+
+    #[test]
+    fn a_grouped_reexport_is_one_fact_per_name() {
+        // `pub use http::{A, B};`: two items at one place, told apart by their paths.
+        let (dir, parts) = crate::tests::two_roots("grouped");
+        std::fs::write(
+            parts[0].root.join("crates/b/src/lib.rs"),
+            "mod http { pub struct A; pub struct B; }\npub use http::{A, B};\n",
+        )
+        .unwrap();
+        let facts = crate::rust_facts(&parts[0].root, &parts[0].files).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = test_codec();
+        let (back, _) = c.decode(&c.encode(&facts, &scope()).unwrap()).unwrap();
+        assert_eq!(back.entities, facts.entities);
+        assert!(
+            back.entities
+                .iter()
+                .filter(|e| e.kind == "reexport")
+                .count()
+                >= 2
+        );
     }
 
     #[test]
