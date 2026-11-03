@@ -335,7 +335,9 @@ read handle`. Built: `LoadWorkspace(dir | file) → Workspace` and
 `Search(Workspace, Query) → Results`, called by `sys.cli` and `sys.ui`; and, for code
 tabs at file level until revisions exist, `ReadFile(path) → (text, base)` and
 `WriteFile(path, text, base) → base` (`pw_store::files`): UTF-8 text only, `base` a
-content fingerprint (a stale base is a `conflict`), atomic replace, reference roots refused.
+content fingerprint (a stale base is a `conflict`), atomic replace under the file's P1 save lock
+(two saves on one base: one wins, the other is a conflict) through a per-process temporary name,
+reference roots refused.
 The fact catalogue's Endpoints are `sys.index`'s: `generations::open`, `Store::for_home` and
 `query::read`, called by `sys.ui` and `sys.plugins` (the `patchwork:*` fact reads).
 

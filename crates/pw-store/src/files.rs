@@ -79,8 +79,10 @@ pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
 }
 
 /// Save `text` over a file read with fingerprint `base`. Refused for read-only roots and when
-/// the file on disk no longer has fingerprint `base` (changed elsewhere). Written to a sibling
-/// temporary file and renamed into place. Returns the new fingerprint.
+/// the file on disk no longer has fingerprint `base` (changed elsewhere). Under the file's save
+/// lock (P1's, shared with ACF saves: two saves of one file never both pass the base check),
+/// written to a temporary file private to this process and renamed into place. Returns the new
+/// fingerprint.
 pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<u64, String> {
     let root = owner(ws, path)?;
     if root.read_only || root.role == Role::Reference {
@@ -90,6 +92,7 @@ pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<
             root.id
         ));
     }
+    let _lock = crate::mount::SaveLock::take(path)?;
     let current = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if fingerprint(&current) != base {
         return Err(format!(
@@ -100,7 +103,13 @@ pub fn write_file(ws: &Workspace, path: &Path, text: &str, base: u64) -> Result<
     let name = path
         .file_name()
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
-    let tmp = path.with_file_name(format!(".{}.patchwork-save", name.to_string_lossy()));
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(
+        ".{}.{}-{}.patchwork-save",
+        name.to_string_lossy(),
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -151,7 +160,49 @@ mod tests {
             .unwrap_err()
             .contains("conflict"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed elsewhere");
-        assert!(!dir.join(".a.txt.patchwork-save").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("patchwork-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_on_one_base_publish_one_and_refuse_the_rest() {
+        // The pre-P1 race: each saver passed the base check, then all wrote.
+        let (dir, ws) = scratch("race");
+        let path = dir.join("c.txt");
+        std::fs::write(&path, "base").unwrap();
+        let base = read_file(&ws, &path).unwrap().base;
+        let results: Vec<(String, Result<u64, String>)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..6)
+                .map(|i| {
+                    let (ws, path) = (&ws, &path);
+                    s.spawn(move || {
+                        let text = format!("saver {i}");
+                        let r = write_file(ws, path, &text, base);
+                        (text, r)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let won: Vec<&String> = results
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(won.len(), 1, "{results:?}");
+        assert!(
+            results
+                .iter()
+                .filter_map(|(_, r)| r.as_ref().err())
+                .all(|e| e.starts_with("conflict:")),
+            "{results:?}"
+        );
+        assert_eq!(&std::fs::read_to_string(&path).unwrap(), won[0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
