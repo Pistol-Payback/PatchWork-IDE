@@ -914,6 +914,84 @@ Both found the format primitive clean (`pw-core` depends on nothing and names no
 The review texts (Astra's two briefs, Fable's review and plan) are the owner's records, not
 part of this repository.
 
+### H3, first part: per-ACF binding history and a declared scope (proposed, 2026-11-02; for review)
+
+**The problem (verified, Astra).** Each ACF owns its claims, but every ACF mapped onto one
+root shares one saved binding history, `.patchwork/index/bindings.json` in that root
+(`pw_index::bindings_path`). A binding is the last observed resolution of a claim: for
+`symbol:ep.core.validate`, "`pw_core::acf::ConceptFile::validate` in `crates/pw-core/src/acf.rs`,
+line 51, kind `method`, fingerprint `…`". The next snapshot uses it to tell a rename from a
+deletion: a lost name's candidates are items of equal fingerprint and kind
+(`pw_isolate::code`, `lost` with `probable rename` / `ambiguous` / `no candidate`), and accepting
+one stays explicit. `save_bindings` keeps the previous entries whose names are lost **now** and
+adds the current ones, so a save drops every entry the saving ACF did not produce: checking
+`payments.acf` then `editor.acf` erases what would let the next `payments.acf` check suggest a
+rename. Two ACFs whose blocks share ids can also read each other's observations. The writers are
+`patchwork check` (`code_facts`, `save` on), the desktop (`session::map_code`, on every mapping)
+and Runs (`pw_run::Context::load`).
+
+**What stays where.**
+
+| Information | Kind | Lives in |
+|---|---|---|
+| The claim: `symbol: pw_core::acf::ConceptFile::validate`, `paths: ["crates/pw-core/**"]` | authored | the ACF |
+| An accepted rename (the claim rewritten to the new path) | authored | the ACF, through `acf:set`, logged in the change log (L1) |
+| The last observed resolution of each claim (path, file, line, kind, fingerprint) | observed, per snapshot | the binding history, **per ACF**, outside the ACF |
+
+Not in the ACF, because an observation changes whenever code moves (every `check` would rewrite
+the authored file), is pack-tier-dependent, and mixing it with claims would blur what is asserted
+and what was seen (hard rule 5; §11 "claims in the ACF, facts outside"). `check` already writes
+the history (it never writes the ACF). History is not rebuildable from today's source: after a
+rename the old observation is the only evidence, so a fresh clone has weaker rename help until it
+accumulates history (stated, not hidden).
+
+**Decisions proposed.**
+
+1. **Identity.** An ACF's history is keyed by `Workspace::acf_identity`: `<root id>:<path in that
+   root>` (`patchwork:architecture/workspace.acf`), `/`-separated; a file outside every root by its
+   absolute path. The full path, so two `architecture.acf` files stay distinct. **Moving or
+   renaming an ACF starts a new history** (v1); the change log (L1) records the move, and carrying
+   history across a move is a later, explicit operation.
+2. **Storage.** `.patchwork/index/bindings/<16-hex FNV-1a of the identity>.json` under the root the
+   ACF's home code is in, holding `{ "acf": <identity>, "bindings": { … } }`; a file whose `acf`
+   differs (a hash collision) is treated as absent, never read. Local and git-ignored (as
+   `.patchwork/` is today).
+3. **Migration.** An ACF with no history of its own reads the old shared `bindings.json` once as
+   its starting history (read-only; the old file is never written again and can be deleted
+   later), so no rename memory present today is lost.
+4. **Every reader and writer uses the identity:** `check`, the desktop's mapping (the open
+   document's path; with no path, nothing is saved), Runs, and any later caller; the keys inside
+   (`selector:<system>:<selector>`, `symbol:<endpoint>`) are unchanged.
+5. **Concurrent saves of one history** (two windows checking one ACF): a save takes a lock file
+   (`create_new`), re-reads the history under it, applies "keep lost, add current", writes a
+   sibling temporary file and renames it into place, then removes the lock. A lock older than 30 s
+   is taken as abandoned; one held longer than 5 s fails the save with a message (the snapshot's
+   result stands; only its memory is not written). Retained-lost names from either save survive.
+6. **Tests.** Astra's sequence (check A, check B, rename an item A describes, check A: its
+   candidate survives); the same block id in two ACFs keeping separate observations; two paths with
+   one file name; eight concurrent saves of one history keeping every lost name; the legacy seed
+   read once. A draft implementation exists (set aside until this review): `pw_index`
+   `bindings_path(root, acf)`, `load_bindings(root, acf)`, `save_bindings(root, acf, current, lost)`,
+   `pw_store::workspace::Workspace::acf_identity`.
+
+**The second fix: a declared scope (separate, same phase).** `system.code-owned` requires every
+source file of the mapped roots to be owned by a System, so an ACF of only the plugin system fails
+on sight, whatever else exists. Proposed: an ACF declares its scope (a root-level field read by
+role: the folders or globs it describes, default the whole roots it maps); `system.code-owned` and
+`system.paths-partition` apply inside the scope; files outside it are reported as "not described
+here" (info, never a violation); and **references crossing the scope stay reported** (a call from
+inside to a System this ACF does not describe is an unknown at the boundary, as C0 keeps
+unresolved references, not a silent drop). The gate-checked Work Space ACF declares every primary
+root. Open for review: where the scope is declared (a field on the root System, or a
+`patchwork.view` root type from H3's third item), and whether `check` should require the scope to
+be explicit for a non-Work-Space ACF.
+
+**Questions for the reviewer.** Is the identity right (path, not a stable id stored in the ACF,
+which would survive moves but needs authoring)? Is a lock file the right concurrency guard on
+Windows and Linux, or should saves go through the H1 session table instead? Should the history
+be versioned beside the ACF (paths and fingerprints, no lines) so it travels between machines, or
+stay a local cache? Does the scope rule keep hard rule 5 (unknowns listed) for what crosses it?
+
 ### Owner decision, 2026-11-02: user changes are logged beside the ACF
 
 The owner plans a record of user changes (a System added, an edge edited) that an AI reads to
