@@ -34,6 +34,25 @@ step "example documents"; cargo run -q --locked -p patchwork-cli -- validate exa
 step "isolation plan"; cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index > /dev/null
 step "work space"; cargo run -q --locked -p patchwork-cli -- workspace > /dev/null
 step "render profiles"; cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins examples/plugins
+# The fact catalogue (ADR 0021): a release build reopens the Work Space's facts within the budget
+# (rule 1: performance is a feature), from the same generation (nothing re-cut). Best of three.
+step "fact catalogue: warm open within budget (release)"
+cargo build -q --release --locked -p patchwork-cli
+exe="$target/release/patchwork"
+"$exe" call patchwork:facts | python3 -I -c '
+import json, subprocess, sys, time
+exe, budget = sys.argv[1], 1500
+first = json.load(sys.stdin)["data"]["result"]["generation"]
+best, same = None, True
+for _ in range(3):
+    t = time.monotonic()
+    out = subprocess.run([exe, "call", "patchwork:facts"], capture_output=True, text=True).stdout
+    ms = (time.monotonic() - t) * 1000
+    best = ms if best is None else min(best, ms)
+    same &= json.loads(out)["data"]["result"]["generation"] == first
+print(f"warm open: {best:.0f} ms (budget {budget} ms), generation {first}")
+sys.exit(0 if same and best <= budget else 1)
+' "$exe"
 step "shared editor snapshot"; node vendor/shared-text-editor/scripts/verify-snapshot.mjs
 step "reference index"; python3 -I scripts/check_reference_index.py
 step "lean (lake build)"; (cd proofs && "$LAKE" build)

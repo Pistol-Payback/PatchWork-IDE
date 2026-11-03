@@ -1115,6 +1115,37 @@ impl Store {
     }
 }
 
+/// Segment bytes whose decoded facts one process keeps (decision 8's in-memory indexes).
+pub const MAX_CACHED_BYTES: u64 = 512 << 20;
+
+type Decoded = (u64, std::collections::HashMap<String, (u64, Arc<Facts>)>);
+
+/// Decoded segments by digest, for a resident process (the desktop, `patchwork mcp`): a sealed
+/// segment never changes, so its digest names its facts, verified when first read. Bounded by
+/// [`MAX_CACHED_BYTES`] of segment bytes; over it the cache is emptied, which costs one decode
+/// per segment again.
+fn decoded() -> &'static std::sync::Mutex<Decoded> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Decoded>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn cached(sha: &str) -> Option<Facts> {
+    let c = decoded().lock().ok()?;
+    c.1.get(sha).map(|(_, f)| Facts::clone(f))
+}
+
+fn remember(sha: &str, bytes: u64, facts: &Facts) {
+    let Ok(mut c) = decoded().lock() else { return };
+    if bytes > MAX_CACHED_BYTES {
+        return;
+    }
+    if c.0 + bytes > MAX_CACHED_BYTES {
+        *c = Decoded::default();
+    }
+    c.0 += bytes;
+    c.1.insert(sha.to_owned(), (bytes, Arc::new(facts.clone())));
+}
+
 impl Pinned {
     pub fn generation(&self) -> u64 {
         self.manifest.generation
@@ -1139,6 +1170,9 @@ impl Pinned {
     }
 
     fn segment(&self, s: &SegmentRef) -> Result<Facts, String> {
+        if let Some(f) = cached(&s.sha256) {
+            return Ok(f);
+        }
         let bytes = self.sealed("segments", &s.file, &s.sha256)?;
         let codec = self
             .codec
@@ -1150,6 +1184,7 @@ impl Pinned {
         if scope.prefix != s.prefix || scope.tier != s.tier || scope.unit != s.unit {
             return Err(format!("{}: not the segment the manifest names", s.file));
         }
+        remember(&s.sha256, s.bytes, &facts);
         Ok(facts)
     }
 
@@ -1237,6 +1272,9 @@ pub struct Opened {
     /// Roots re-cut, with the files that changed.
     pub recut: Vec<(String, usize)>,
     pub notes: Vec<String>,
+    /// Milliseconds per phase: `inputs` (reading and digesting them), `facts` (reused segments
+    /// decoded, changed roots re-cut), `publish`.
+    pub timings: Vec<(&'static str, u64)>,
 }
 
 fn not_indexed(prefix: &str, e: &str) -> Facts {
@@ -1258,10 +1296,18 @@ fn not_indexed(prefix: &str, e: &str) -> Facts {
 /// each changed root re-cut (only its changed files when the generation has its facts), the
 /// rest reused, and the result published. `claims` are bound and retained.
 pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<Opened, String> {
+    let started = Instant::now();
+    let mut timings = Vec::new();
+    let mut lap = |name: &'static str, t: &mut Instant| {
+        timings.push((name, t.elapsed().as_millis() as u64));
+        *t = Instant::now();
+    };
+    let mut t = started;
     let pack = rust_pack_identity();
     let read = || read_inputs(&pack, parts, claims, &store.limits);
     let (inputs, claim_bytes) = read();
     let current = store.pin(None).ok();
+    lap("inputs", &mut t);
     let mut notes = Vec::new();
     let mut out_parts = Vec::new();
     let mut reused = Vec::new();
@@ -1367,6 +1413,7 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
         joined.push(facts.qualify(&p.prefix));
     }
     let facts = Facts::combine(joined);
+    lap("facts", &mut t);
     let base = current.as_ref().map(Pinned::generation);
     // Every root reused and the same claims: the current generation answers, no lock taken.
     if let Some(c) = current.filter(|c| {
@@ -1380,6 +1427,7 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
             reused,
             recut,
             notes,
+            timings,
         });
     }
     let candidate = Candidate {
@@ -1410,12 +1458,14 @@ pub fn open(store: &Store, parts: &[RootFiles], claims: &[ClaimFile]) -> Result<
             None
         }
     };
+    lap("publish", &mut t);
     Ok(Opened {
         facts,
         pinned,
         reused,
         recut,
         notes,
+        timings,
     })
 }
 
@@ -1804,9 +1854,10 @@ mod tests {
             .with_codec(crate::blocks::test_codec());
         let disk = RefCell::new(inputs("1", "c"));
         published(
-            s.publish(candidate(&disk.borrow(), "one", "c", None), &|| {
-                disk.borrow().clone()
-            })
+            s.publish(
+                candidate(&disk.borrow(), "corrupted-only-here", "c", None),
+                &|| disk.borrow().clone(),
+            )
             .unwrap(),
         );
         let p = s.pin(None).unwrap();

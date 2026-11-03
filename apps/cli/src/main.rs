@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod mcp;
+
 use clap::{Parser, Subcommand};
 use pw_core::acf::Block;
 use pw_core::acf::ConceptFile;
@@ -312,6 +314,14 @@ enum Command {
         #[arg(long = "args")]
         json: Option<String>,
     },
+    /// Serve the registered functions as Model Context Protocol tools over stdio (ADR 0021):
+    /// JSON-RPC on stdin and stdout (no envelope), logs on stderr, until stdin closes. Read
+    /// functions only unless `--writes`.
+    Mcp {
+        /// Also offer functions that write (`acf:set`, `acf:push`, …).
+        #[arg(long)]
+        writes: bool,
+    },
     /// Serve a localhost-only, read-only HTTP JSON API over these commands (for agents, and as
     /// the target of security and reliability runs). Prints one envelope with the URL, then
     /// serves until stopped; request logs go to stderr. Honours `PW_FAULTS` (fault points).
@@ -591,6 +601,39 @@ fn main() -> ExitCode {
             .collect(),
         Err(_) => cli.plugin_dirs,
     };
+    // The MCP server speaks the protocol on stdout: no envelope (a failure to start is one).
+    if let Command::Mcp { writes } = cli.command {
+        let served = (|| {
+            let host = pw_host::Host::with_plugins(&plugin_dirs);
+            let ws = workspace(&cli.workspace)?;
+            let loaded = host.load_plugins(&plugin_dirs);
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let ctx = pw_host::Context {
+                workspace: &ws,
+                plugins: &loaded,
+                plugin_dirs: &plugin_dirs,
+                cwd: &cwd,
+            };
+            eprintln!(
+                "[mcp] serving {} tool(s) on stdio",
+                mcp::tools(&host, writes).len()
+            );
+            mcp::serve(
+                &host,
+                &ctx,
+                writes,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            )
+        })();
+        return match served {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                emit("error", json!({ "message": message }));
+                ExitCode::from(2)
+            }
+        };
+    }
     match run(cli.command, &plugin_dirs, &cli.workspace) {
         Ok((true, data)) => {
             emit("ok", data);
@@ -1391,6 +1434,8 @@ fn run(
             }
             Ok((true, json!({ "block": id, "children": children })))
         }
+        // Served by `main` before any envelope (the protocol owns stdout).
+        Command::Mcp { .. } => Err("`mcp` is served directly".into()),
         Command::Serve { port, file } => {
             pw_fault::install_from_env()?;
             let state = pw_serve::State::load(workspace(ws_arg)?, plugin_dirs, &file)?;

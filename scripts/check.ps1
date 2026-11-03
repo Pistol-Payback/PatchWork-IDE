@@ -38,6 +38,24 @@ Step 'example documents' { cargo run -q --locked -p patchwork-cli -- validate ex
 Step 'isolation plan' { cargo run -q --locked -p patchwork-cli -- session plan --select sys.workspace,sys.index | Out-Null }
 Step 'work space' { cargo run -q --locked -p patchwork-cli -- workspace | Out-Null }
 Step 'render profiles' { cargo run -q --locked -p patchwork-cli -- render-profiles examples/aws-shop.acf --plugins examples/plugins }
+# The fact catalogue (ADR 0021): a release build reopens the Work Space's facts within the budget
+# (rule 1: performance is a feature), from the same generation (nothing re-cut). Best of three.
+Step 'fact catalogue: warm open within budget (release)' {
+    cargo build -q --release --locked -p patchwork-cli
+    if ($LASTEXITCODE -ne 0) { return }
+    $exe = Join-Path $target 'release/patchwork.exe'
+    $first = ((& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json).data.result
+    $budget = 1500; $best = [long]::MaxValue; $same = $true
+    for ($i = 0; $i -lt 3; $i++) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $again = ((& $exe call patchwork:facts) -join "`n" | ConvertFrom-Json).data.result
+        $sw.Stop()
+        $best = [Math]::Min($best, $sw.ElapsedMilliseconds)
+        if ($again.generation -ne $first.generation) { $same = $false }
+    }
+    Write-Host "warm open: $best ms (budget $budget ms), generation $($first.generation)"
+    $global:LASTEXITCODE = if ($same -and $best -le $budget) { 0 } else { 1 }
+}
 Step 'shared editor snapshot' { node vendor/shared-text-editor/scripts/verify-snapshot.mjs }
 Step 'reference index' { python -I scripts/check_reference_index.py }
 Step 'lean (lake build)' { Push-Location proofs; & $lake build; $code = $LASTEXITCODE; Pop-Location; $global:LASTEXITCODE = $code }

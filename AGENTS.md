@@ -46,7 +46,8 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
    their unknowns; stale evidence is marked stale.
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.
-7. **CLI output** is one JSON envelope on stdout; logs on stderr.
+7. **CLI output** is one JSON envelope on stdout; logs on stderr (`patchwork mcp` speaks the
+   MCP protocol on stdout instead).
 8. Safe Rust (one exception: the native plugin boundary — `pw_host::native` and
    `pw-plugin-sdk`'s export glue, ADR 0017 — and nothing else);
    UTF-8 + LF; Windows and Linux are both first-class; `cargo` with `--locked` in CI.

@@ -94,19 +94,27 @@ fn pinned(
     }];
     let o = generations::open(&store, &parts, &claims)?;
     let mut notes = o.notes;
-    let p = match o.pinned {
-        Some(p) => p,
+    notes.push(format!(
+        "opened in {}",
+        o.timings
+            .iter()
+            .map(|(k, ms)| format!("{k} {ms} ms"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    match o.pinned {
+        Some(p) => Ok((p, o.facts, notes)),
         // Unpublished (inputs moved while cutting): the current generation still answers,
         // and the answer says it is not the newest inputs.
         None => {
             notes.push(
                 "these facts are the last published generation, not the inputs on disk now".into(),
             );
-            store.pin(None)?
+            let p = store.pin(None)?;
+            let f = p.facts()?;
+            Ok((p, f, notes))
         }
-    };
-    let f = p.facts()?;
-    Ok((p, f, notes))
+    }
 }
 
 fn int(a: &Args, name: &str) -> Option<usize> {

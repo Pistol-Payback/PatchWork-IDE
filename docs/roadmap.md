@@ -231,6 +231,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
   file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
   matrix).
+- ADR 0021 step 4: selective reads of fact segments are not built (measured not needed: a CLI
+  process decodes whole segments in about 260 ms for this Work Space, a resident process keeps
+  them decoded); they need per-type record checksums to verify a partial read. The MCP adapter
+  serves `initialize`, `tools/list`, `tools/call` and `ping` over stdio only (no resources,
+  progress or HTTP transport).
 - ADR 0021 step 3 leaves claim-to-fact resolution where H3 put it: the binding history beside each
   ACF (its projection is the catalogue's `resolution`), not yet a record inside each generation.
   Render plugins do not filter predicate blocks themselves: claims files cannot hold them

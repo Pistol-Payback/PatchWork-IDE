@@ -1,7 +1,7 @@
 # ADR 0021 — The fact store: facts as blocks in sealed generations, queried without SQL
 
-- **Status:** accepted (owner, 2026-11-02). Built: steps 1 to 3 of the order of work (see
-  *Implementation*).
+- **Status:** accepted (owner, 2026-11-02). Built: steps 1 to 4 of the order of work and the MCP
+  adapter (see *Implementation*); selective reads are measured as not needed yet.
 - **Date:** 2026-11-02
 - **Amends:** the Workspace Store contract (`docs/contracts/workspace-store.md`), which plans one
   SQLite database per Work Space; ADR 0007 where it assumes that store; the patchscript-acf-runtime
@@ -235,6 +235,19 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   one; segments are ACFs of the code plugin's five predicate types in the binary encoding, named by
   the pack's `predicates` declaration (never by core code); logical keys from root, tier, type and
   key fields; `supports` for repeated contributions; compaction keeps every key (tested).
+- **Step 4, measured** (release build, Windows, this Work Space: two roots, 351 files, 3,975
+  entities, 55,781 references, 4.5 MB of segments): a cold cut and publication 3.6 s; a warm open
+  by one CLI process about 400 ms (80 ms process start and plugin load, 11 ms reading and
+  digesting the inputs, about 260 ms decoding the segments); a resident `patchwork mcp` answers
+  entity, reference and unit reads in 48 to 68 ms after its first call (315 ms), inside the proposed
+  warm-lookup target of 100 ms. No target is missed, so **no engine** (decision 8), and
+  **selective reads stay planned**: a CLI process decodes whole segments, a resident one keeps them
+  decoded. When selective reads are built, integrity per read needs per-type record checksums (an
+  extension section): a whole-file digest cannot verify a partial read. The gate carries a
+  release-build budget of 1500 ms for the warm open.
+- **Decision 1** (`patchwork mcp`, CLI contract): the registered functions as MCP tools over stdio,
+  built at run time from their declarations, read-only unless `--writes`; written in the CLI (no
+  new dependency) for the part of the protocol agents use; rmcp stays the candidate for the rest.
 - **Decided in building:** the catalogue lives under the home root (`.patchwork/facts`); segments
   are one per root and tier (per unit for a layer, merged by compaction into one per tier); a
   fact's logical key leaves the layer's unit out, so merging layers keeps it. References between

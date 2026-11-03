@@ -258,6 +258,11 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 - **Tiers and compaction:** `publish_layer` adds a demand-driven tier's facts for one unit over the
   current generation; `compact` merges each root's layers of one tier into one segment, every key
   and every answer unchanged (a tier never merges into another: a key is scoped by its tier).
+- **In memory:** a process keeps the facts of segments it decoded, by digest (a sealed segment
+  never changes), up to 512 MiB of segment bytes, then starts over; the desktop and `patchwork mcp`
+  answer repeat reads without decoding again. `generations::open` reports its phases' times.
+- **Budget:** the gate's release build reopens the Work Space's facts within 1500 ms, from the same
+  generation (`scripts/check.ps1`, `check.sh`); a re-cut misses it, so it also catches a lost reuse.
 - **Bounds:** generations kept (the 3 newest besides pinned ones), segments per generation (4096),
   bytes per file (256 MiB) and per generation (2 GiB), bytes of one input file read for its digest
   (64 MiB; a larger one is recorded unreadable and the coverage incomplete).
