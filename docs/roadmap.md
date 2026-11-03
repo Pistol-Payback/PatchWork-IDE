@@ -141,6 +141,12 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
+- [Influence edits](decisions/0022-influence-edits.md) (ADR 0022, proposed, for Astra's and
+  Fable's review): with influence editing on (a global preference), Save in the UI records a
+  pending edit the AI reads, comments on and queries; Apply writes it to the real documents,
+  warning about code-mapping breaks for ACF edits; pending edits are blocks in each repository's
+  edits ACF, travel in version control, and never feed builds or the fact catalogue.
+
 - [Binary ACF](design/acf-binary-encoding.md) (agreed direction, reviewed by Astra; ADR 0019 in
   E0): ACF moves from JSON to a NIF-style binary encoding, as Nif Kit did: block types as a `u64`
   (plugin index, permanent type number) in a type table with effective descriptors, plugin and
