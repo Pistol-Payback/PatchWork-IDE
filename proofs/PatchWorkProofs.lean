@@ -2,3 +2,4 @@ import PatchWorkProofs.SystemGraph
 import PatchWorkProofs.Isolation
 import PatchWorkProofs.Lift
 import PatchWorkProofs.Mount
+import PatchWorkProofs.Facts

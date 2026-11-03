@@ -1,6 +1,7 @@
 # ADR 0021 — The fact store: facts as blocks in sealed generations, queried without SQL
 
-- **Status:** proposed (draft for the owner's review, 2026-11-02).
+- **Status:** accepted (owner, 2026-11-02). Built: steps 1 and 2 of the order of work (see
+  *Implementation*).
 - **Date:** 2026-11-02
 - **Amends:** the Workspace Store contract (`docs/contracts/workspace-store.md`), which plans one
   SQLite database per Work Space; ADR 0007 where it assumes that store; the patchscript-acf-runtime
@@ -209,13 +210,28 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
   too, and a pack's predicate change follows the same allocation rules as its block types.
 - One freshness mechanism with projections: H3's history and N1's note `basis` take their inputs
   from the catalogue, each through its own projection.
-- F1's facts cache is replaced by the generation manifest. Until then it is known to trust
-  length and modified time (a change that keeps both is missed); recorded in the roadmap's known
-  gaps.
+- F1's facts cache is replaced by the generation manifest (done: it trusted length and modified
+  time, so a change that kept both was missed; the catalogue decides by content digests).
 - **Fact generations are local derived data and are not committed to version control.** A clone, a
   fresh checkout or CI re-analyses. Generation identity and retained historical views still exist
   locally (pins, continuations, the resolution history); only claims (ACFs), their change logs and
   baselines travel in version control.
+
+## Implementation
+
+- **Step 1** (`pw_index::generations`, Workspace Store contract *Fact generations*): the input
+  catalogue with its projections (`root_analysis`, `analysis`, `resolution`), sealed
+  content-addressed segments per root and tier, numbered manifests as the publication point,
+  OS-lock pins and the catalogue lock, stale-candidate refusal under the lock (by re-reading the
+  inputs), recovery on every publication, retained claims bytes, demand-driven layers and
+  compaction. Every acceptance case of step 1 is a test in the gate. The Rust pack reports its
+  source digest and tools. F1's cache is gone. Lean: `Facts.lean`.
+- **Step 2** (`pw_index::query`, `pw_host::facts`): `patchwork:facts`, `patchwork:entities`,
+  `patchwork:references`, `patchwork:units`, over a pinned generation, with cursors bound to the
+  generation and the filter, and budgets checked inside the scan.
+- **Decided in building:** the catalogue lives under the home root (`.patchwork/facts`); segments
+  are one per root and tier (per unit for a layer); a deep tier merges into the syntax segment on
+  compaction (the coverage keeps naming the units it covered).
 
 ## Open questions
 

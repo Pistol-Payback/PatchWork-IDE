@@ -37,7 +37,8 @@ Rules:
   `island_mono_fuel`, `child_in_island`, `island_mono_sel`. (`PatchWorkProofs/Lift.lean`):
   `lift_visible`, `lift_in_island`, `liftStitch_hidden`, `liftStitch_drawn`.
   (`PatchWorkProofs/Mount.lean`, ADR 0018): `rename_wellFormed`, `union_wellFormed`,
-  `Stitch.wellFormed_mono`.
+  `Stitch.wellFormed_mono`. (`PatchWorkProofs/Facts.lean`, ADR 0021): `publish_refuses_stale`,
+  `publish_sound`, `crash_sound`, `retire_sound`, `retire_keeps_pinned`, `retire_keeps_named`.
 
 ## Statistical control-flow analysis — `analysis/`
 

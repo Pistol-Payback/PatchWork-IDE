@@ -13,8 +13,9 @@ Normative for `sys.workspace` (`crates/pw-store`). Work Space definitions and se
   Modfolio's Source system later), and provenance uses `(sha256, byteLength)`, never the BLAKE3
   key ([ADR 0018](../decisions/0018-clone-merge-build-launch.md)).
 - **Workspace** — a Nif Kit Work Space: a named set of folder roots from anywhere on disk,
-  worked on as one (see *Work Space definition*). One SQLite database (`.patchwork/workspace.pwdb`, WAL mode) per workspace;
-  paths are stored as `(root, relative path)`.
+  worked on as one (see *Work Space definition*). Its derived code facts live in the Work
+  Space's fact catalogue (*Fact generations*, ADR 0021), never in SQL; how the revisioned source
+  store is kept is not decided. Paths are stored as `(root, relative path)`.
 
 ## Work Space definition (built)
 
@@ -217,6 +218,51 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
 | `session.unknown-key` | A removal names existing blocks. |
 | `workspace.optimistic-concurrency` (applies) | A save is refused when the file changed on disk since it was mounted. |
 
+## Fact generations (ADR 0021, built: `pw_index::generations`, `pw_index::query`)
+
+The Work Space's one catalogue of derived code facts, under its home root's `.patchwork/facts/`
+(git-ignored: local derived data, never committed). Lean model:
+`proofs/PatchWorkProofs/Facts.lean`.
+
+- **Inputs:** the SHA-256 of every file's bytes as read (never length and time), the pack's name,
+  version and source digest, the tools it runs, the build configuration, and each claims file's
+  digest. **Projections:** a root's syntax segment depends on `root_analysis` (that root's files
+  with the pack, tools and configuration), the facts on `analysis` (never on claims), claim
+  resolution on `resolution` (the analysis plus the claims). A claim-only edit publishes a
+  generation naming the same segments.
+- **Layout:** `gen-<n>.json` manifests (numbered, immutable); `segments/<sha256>.json` (one root's
+  facts for one tier, sealed and content-addressed, so an unchanged root's segment is shared by
+  generations); `claims/<sha256>.bin` (the exact bytes of every claims file a generation binds);
+  `pins/<n>.pin`; `catalogue.lock`.
+- **Publication point:** a manifest written to a private temporary file, flushed and renamed into
+  place after every file it names is durable (flushed, renamed, the directory flushed where the
+  platform allows). The newest manifest that parses and whose files exist with their recorded
+  lengths is current; a reader checks each file's digest as it reads it.
+- **Locks:** the catalogue lock is an operating-system file lock, so a dead holder releases it:
+  exclusive to publish, compact or retire, shared to pin; acquisition waits at most 10 s, then
+  reports the lock held. Order: the catalogue lock, then a generation's pin, never the reverse.
+- **Opening** (`generations::open`): the inputs are read; a root whose `root_analysis` matches the
+  current generation's segment is reused without running the pack; another is re-cut (only its
+  changed files when the generation holds its facts and the pack, tools and configuration are the
+  same) and the result is published. The desktop and the `patchwork:*` fact reads open this way;
+  `patchwork check` cuts fresh.
+- **Tiers and compaction:** `publish_layer` adds a demand-driven tier's facts for one unit over the
+  current generation; `compact` merges each root's layers into one segment, every answer unchanged.
+- **Bounds:** generations kept (the 3 newest besides pinned ones), segments per generation (4096),
+  bytes per file (256 MiB) and per generation (2 GiB), bytes of one input file read for its digest
+  (64 MiB; a larger one is recorded unreadable and the coverage incomplete).
+
+| Rule | Statement |
+|---|---|
+| `facts.content-inputs` | Whether an input changed is decided by its bytes' digest; length and time never establish that it is unchanged. |
+| `facts.stale-refused` | Under the catalogue lock the inputs are read again; a candidate whose analysis or resolution projection is not the current one (an older analysis finishing later, a claims file edited meanwhile, a tier computed against a generation whose analysis is no longer current) is refused, and the caller's facts are reported unpublished. |
+| `facts.publication-point` | A manifest names only files already durable; a crash anywhere leaves the previous complete generation current. |
+| `facts.recovery` | Each publication (and `recover`) first removes temporary files (their writers are gone, since writers hold the lock) and files no valid manifest names, and reports what it removed, what it could not (retried next time) and invalid manifests (kept for inspection, skipped). |
+| `facts.pins` | A pinned generation is never retired; retirement tries each pin without waiting and skips a held one. A file a retained generation names is never removed. |
+| `facts.claims-retained` | A generation keeps the exact bytes of the claims it bound for as long as it is retained; a read against it uses them. |
+| `facts.cursor-generation` | A page's cursor names its generation, kind and filter; a continuation reads that generation or is refused (retired, or another read), never another generation. |
+| `facts.budget-inside` | Reads stop inside the scan at their row, byte, scanned-record and time budgets, say which stopped them and hand on a cursor to the next record; an empty answer over incomplete coverage is an unknown, not evidence of absence. |
+
 ## Rules
 
 | Rule | Statement |
@@ -240,6 +286,8 @@ read handle`. Built: `LoadWorkspace(dir | file) → Workspace` and
 tabs at file level until revisions exist, `ReadFile(path) → (text, base)` and
 `WriteFile(path, text, base) → base` (`pw_store::files`): UTF-8 text only, `base` a
 content fingerprint (a stale base is a `conflict`), atomic replace, reference roots refused.
+The fact catalogue's Endpoints are `sys.index`'s: `generations::open`, `Store::for_home` and
+`query::read`, called by `sys.ui` and `sys.plugins` (the `patchwork:*` fact reads).
 
 ## Open questions
 

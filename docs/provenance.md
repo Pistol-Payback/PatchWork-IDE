@@ -76,7 +76,7 @@ not reproduce the source.
 | Judge by resolved relationships and explicit unknowns | C0 (code-system honesty): unresolved, dangling and unverifiable references counted and reported, never dropped |
 | Bounded, read-only queries with explicit incompleteness | hard rule 6; coverage and `truncated` on every walk, find and pull |
 | Contract-aware edges between systems | Stitches and Endpoints (declared crossings, checked against calls); Threads for run-time connections (design §15) |
-| Incremental analysis | `workspace_facts_update`, the desktop watcher, F1's facts cache |
+| Incremental analysis | `workspace_facts_update`, the desktop watcher, the fact catalogue's generations (ADR 0021) |
 | Revisions and snapshots for concurrent agents | the Workspace Store's revisions (ADR 0007), H1's session table, P1's publication rules, H3's history generations |
 | Source canonical, semantics derived | the ACF holds claims and the code is the source of truth for facts (design §11); bindings and facts are derived, never written into the ACF |
 | The reference projects | `references/manifest.json` (Atlas, Glean, Joern, Fraunhofer CPG, SCIP, rust-analyzer and others), read through the `reference-library` skill |

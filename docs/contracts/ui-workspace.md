@@ -126,9 +126,11 @@ background (the watcher thread, off the session lock) and adopted when ready, on
 document is still open. Until then the activity line says "Mapping code", and everything that
 depends on the mapping says it is pending: an Endpoint's row reads "Mapping code…", a Stitch's or
 Endpoint's Calls tab says so; nothing shows a default such as "not located" or "no calls found"
-(rule 5). The pack's facts are cached under the home root's `.patchwork/index/facts/`, keyed by
-each file's length and modified time; a reopen re-cuts only files changed since, and the cache is
-rewritten under a lock that is never stolen. `patchwork check` indexes fresh and never reads it.
+(rule 5). The pack's facts come from the Work Space's fact catalogue (ADR 0021,
+[workspace-store](workspace-store.md#fact-generations-adr-0021-built-pw_indexgenerations-pw_indexquery)):
+a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files changed are re-cut
+(decided by content digests, never length and time), and the result is published as a generation.
+`patchwork check` indexes fresh.
 
 ## Hot reload
 

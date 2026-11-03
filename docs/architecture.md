@@ -25,7 +25,7 @@ the ACF wins and this page is wrong.
 | System | Crate / path | Owns | Never does |
 |---|---|---|---|
 | `sys.core` | `crates/pw-core` | Block type registry, ACF files and their rules, `core.*` types, System/Stitch checker | I/O; hard-coding concept types |
-| `sys.workspace` | `crates/pw-store` *(planned)* | Work Space roots, file bytes, revisions, transactions, snapshots (SQLite WAL) | Parse code |
+| `sys.workspace` | `crates/pw-store` *(planned)* | Work Space roots, file bytes, revisions, transactions, snapshots | Parse code |
 | `sys.index` | `crates/pw-index` *(planned)* | Symbols, call sites, CFG, data flow per revision; tree-sitter + SCIP import | Mutate source |
 | `sys.impact` | `crates/pw-impact` *(planned)*, `analysis/` | Potential/observed reach, impact reports, test selection | Claim proofs |
 | `sys.script` | `crates/pw-script` *(planned)* | PatchScript parser, compiler, bounded VM | Run host code |
@@ -54,7 +54,8 @@ the ACF wins and this page is wrong.
 ## Session data flow
 
 1. `patchwork build` imports the Work Space's folder roots (any number, from anywhere on
-   disk) into `.patchwork/workspace.pwdb` and runs the cheap repository-wide index.
+   disk) into the workspace store and runs the cheap repository-wide index into the fact
+   catalogue (ADR 0021).
 2. During a session the workspace store is authoritative. Opening a file = `Stitch_ReadFile`; saving =
    `Stitch_WriteFile`, a transaction producing revision *n+1*.
 3. Each revision invalidates derived facts for the touched files; the indexer recomputes
@@ -67,5 +68,6 @@ the ACF wins and this page is wrong.
 
 See [`docs/decisions/`](decisions/). Summary: Rust 1.94 workspace; Tauri 2 desktop shell with
 Rust-generated HTML swapped by a thin TS layer; wgpu render window; Nif Kit's shared text editor (CodeMirror) for code;
-plugin-defined block types; SQLite WAL for the workspace store and fact tables; tree-sitter for fast syntax, SCIP for compiler-grade symbols; Lean 4 for
+plugin-defined block types; sealed fact generations queried through registered functions,
+never SQL (ADR 0021); tree-sitter for fast syntax, SCIP for compiler-grade symbols; Lean 4 for
 proofs; Bend for parallel graph analytics.

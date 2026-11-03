@@ -19,7 +19,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 ## Phase 1 — Workspace store (`pw-store`)
 
 - Port Nif Kit Work Spaces: named sets of folder roots from anywhere on disk.
-- SQLite WAL store, BLAKE3 blobs, revisions, optimistic concurrency.
+- Revisioned source store (storage not decided; ADR 0021 withdrew SQLite as the fact store),
+  BLAKE3 blobs, revisions, optimistic concurrency.
 - `patchwork build / read / write / sync / publish`.
 - Lean `Store.lean`: `write_atomic`, conflict rule. Concurrency fuzz test.
 
@@ -225,9 +226,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   IDE's code system, which reads fields by role (C6). A plugin
   that exceeds a frame budget is not yet reported (only a refused update is).
 
-- F1's facts cache (`pw_index::cached_workspace_facts`) decides a file is unchanged by its length
-  and modified time; a change that keeps both is missed until the generation manifest of ADR 0021
-  (proposed) keys inputs by content.
+- The fact catalogue (ADR 0021) names the cargo it runs (the one on PATH) without its version
+  and resolves no features (`cargo metadata --no-deps`): a cargo upgrade does not re-cut. Its Lean
+  model (`Facts.lean`) covers publication, crashes and retirement over sets of files, not the
+  file-system's ordering or the lock protocol itself (tested in Rust, with a child-process crash
+  matrix).
 - One Work Space ACF (W1, ADR 0018 amendment 2) has no Lean model of its own: root-qualified
   paths and joined facts are checked by Rust tests and `patchwork check`. Isolated builds (E1)
   and `impact --diff` cover only the home root; incremental re-cuts re-cut each changed root on
