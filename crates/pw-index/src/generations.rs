@@ -1323,6 +1323,19 @@ impl Store {
 /// Segment bytes whose decoded facts one process keeps (decision 8's in-memory indexes).
 pub const MAX_CACHED_BYTES: u64 = 512 << 20;
 
+/// This process's limit, at most [`MAX_CACHED_BYTES`].
+static CACHE_LIMIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(MAX_CACHED_BYTES);
+
+/// Lower this process's decoded-segment cache: every AI session runs its own server beside the
+/// desktop, so its share of the machine is the bound that matters.
+pub fn limit_cache(bytes: u64) {
+    CACHE_LIMIT.store(
+        bytes.min(MAX_CACHED_BYTES),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 type Decoded = (u64, std::collections::HashMap<String, (u64, Arc<Facts>)>);
 
 /// Decoded segments by digest, for a resident process (the desktop, `patchwork mcp`): a sealed
@@ -1341,10 +1354,11 @@ fn cached(sha: &str) -> Option<Facts> {
 
 fn remember(sha: &str, bytes: u64, facts: &Facts) {
     let Ok(mut c) = decoded().lock() else { return };
-    if bytes > MAX_CACHED_BYTES {
+    let limit = CACHE_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    if bytes > limit {
         return;
     }
-    if c.0 + bytes > MAX_CACHED_BYTES {
+    if c.0 + bytes > limit {
         *c = Decoded::default();
     }
     c.0 += bytes;

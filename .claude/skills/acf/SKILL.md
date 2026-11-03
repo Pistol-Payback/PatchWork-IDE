@@ -52,8 +52,8 @@ and editable form ([vision](../../../docs/vision.md)). People steer you less by 
   page's `next` cursor. Every page names its generation, coverage and unknowns: an empty answer
   over incomplete coverage is not evidence of absence.
 - All of these are MCP tools too (`patchwork mcp`: read tools, plus `influence:propose`,
-  `influence:comment` and `influence:decide`, which write only intent, by default; `--writes` adds
-  the rest).
+  `influence:comment` and `influence:decide`, which write only intent, by default;
+  `--capabilities` adds `edit` and `execute`).
 
 ## Influence proposals: check before you write
 
@@ -82,7 +82,7 @@ block-type change. It is theirs to apply; your part is to read it, answer it and
    your own: `influence:propose --arg file=… --arg lines=a-b --arg text=<code> --arg
    realizes=<pseudo id>`; the person applies yours.
 6. **Never apply for the person.** `influence:apply` needs a person's approval (their caller
-   identity); an agent applies only when explicitly delegated (`PW_INFLUENCE_DELEGATE=1`).
+   identity); an agent applies only with a live grant a person issued (`influence:delegate`, `PW_DELEGATION_TOKEN`).
 
 If you edit files with your own tools (not through PatchWork), the Work Space's pre-tool hook
 (`patchwork influence-hook`, below) stops a write to a file with undecided proposals and lists
@@ -97,10 +97,11 @@ redirection, scripts) without checking `influence:list` for it first.
 
 ## Who you are
 
-Declare yourself: `PW_CALLER=<model id>` (for example `claude-opus-5-5`) in the environment of
-every `patchwork` you run, so your comments and decisions are attributed. A person is
-`user:<name>`; never declare yourself a person. Each event records how its author was
-established: a declared name is `declared`, and a declared person can never Apply.
+`PW_CALLER` is your stable agent identity (the client files set it): it owns your proposals across
+restarts and windows, and your comments and decisions are attributed to it. `PW_SESSION` and
+`PW_MODEL` say which window and model, as metadata. A person is `user:<name>`; never declare
+yourself a person, and `patchwork mcp` refuses to. Each event records how its author was established:
+a declared name is `declared`, and only a person's live grant lets an agent Apply.
 
 ## What lands directly
 

@@ -48,6 +48,8 @@ pub struct Query {
     /// Only these root ids (empty: all).
     pub roots: Vec<String>,
     pub max_hits: usize,
+    /// Only files whose root-relative path contains this.
+    pub path: Option<String>,
 }
 
 impl Query {
@@ -59,6 +61,7 @@ impl Query {
             role: None,
             roots: vec![],
             max_hits: DEFAULT_MAX_HITS,
+            path: None,
         }
     }
 }
@@ -178,6 +181,9 @@ fn search_root(
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
+            if q.path.as_ref().is_some_and(|f| !rel.contains(f.as_str())) {
+                continue;
+            }
             let push = |h: Hit| {
                 if budget.fetch_add(1, Ordering::Relaxed) < q.max_hits {
                     out.lock().unwrap().push(h);

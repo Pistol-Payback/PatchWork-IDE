@@ -1,5 +1,9 @@
 use super::*;
 
+fn who(name: &str) -> Author {
+    Author::new(name, "desktop")
+}
+
 fn ws(name: &str) -> (PathBuf, Workspace) {
     let dir = std::env::temp_dir().join(format!("pw-influence-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -27,7 +31,7 @@ fn code_proposal(
         s,
         w,
         Actor::User,
-        "user:pat",
+        &who("user:pat"),
         "code",
         anchor,
         json!({ "text": new }),
@@ -46,8 +50,7 @@ fn decide(s: &Sessions, w: &Workspace, id: &str, kind: &str, rev: &str) -> Resul
         Actor::Call("influence:decide".into()),
         id,
         kind,
-        "claude-opus-5-5",
-        "declared",
+        &Author::new("claude-opus-5-5", "declared"),
         rev,
         Some("why"),
         None,
@@ -121,6 +124,8 @@ fn concurrent_decisions_and_concurrent_revisions_are_conflicts() {
         change: json!({}),
         author: "user:x".into(),
         created: String::new(),
+        session: None,
+        model: None,
     };
     let ev = |id: &str, kind: &str, parents: &[&str]| Event {
         id: id.into(),
@@ -128,6 +133,9 @@ fn concurrent_decisions_and_concurrent_revisions_are_conflicts() {
         author: "claude-opus-5-5".into(),
         established: "declared".into(),
         at: String::new(),
+        session: None,
+        model: None,
+        granted_by: None,
         revision: "d1".into(),
         parents: parents.iter().map(|p| (*p).to_owned()).collect(),
         text: None,
@@ -194,7 +202,7 @@ fn a_decision_covers_only_the_revision_it_names() {
         &w,
         Actor::User,
         &id,
-        "user:pat",
+        &who("user:pat"),
         &r1,
         a.clone(),
         json!({ "text": "BB" }),
@@ -213,7 +221,7 @@ fn a_decision_covers_only_the_revision_it_names() {
         &w,
         Actor::User,
         &id,
-        "user:pat",
+        &who("user:pat"),
         &r1,
         a,
         json!({ "text": "x" })
@@ -253,8 +261,7 @@ fn a_tampered_revision_is_reported_and_blocks_apply() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(())
     )
@@ -320,8 +327,7 @@ fn apply_requires_the_exact_base_and_happens_once() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(())
     )
@@ -334,8 +340,7 @@ fn apply_requires_the_exact_base_and_happens_once() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(()),
     )
@@ -359,8 +364,7 @@ fn apply_requires_the_exact_base_and_happens_once() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(()),
     )
@@ -388,8 +392,7 @@ fn concurrent_applies_of_one_revision_write_once() {
                         Actor::User,
                         &id,
                         &rev,
-                        "user:pat",
-                        "desktop",
+                        &who("user:pat"),
                         &[],
                         &|_| Ok(()),
                     )
@@ -433,8 +436,7 @@ fn interrupted(
         target: target.to_path_buf(),
         before: digest(before),
         expect,
-        approved_by: "user:pat".into(),
-        established: "desktop".into(),
+        approved: who("user:pat"),
         state: "prepared".into(),
     };
     write_record(&operations_dir(w).unwrap(), &op).unwrap();
@@ -461,8 +463,7 @@ fn recovery_classifies_interrupted_applies_by_what_the_target_holds() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(())
     )
@@ -619,7 +620,7 @@ fn a_missing_edits_acf_is_unavailable_never_empty() {
         &s,
         &w,
         Actor::User,
-        "user:pat",
+        &who("user:pat"),
         "code",
         a,
         json!({ "text": "b" }),
@@ -645,7 +646,7 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
         &s,
         &w,
         Actor::User,
-        "user:pat",
+        &who("user:pat"),
         "pseudo",
         a.clone(),
         json!({ "text": "do the thing" }),
@@ -660,8 +661,7 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(())
     )
@@ -672,7 +672,7 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
         &w,
         Actor::User,
         &id,
-        "user:sam",
+        &who("user:sam"),
         &rev,
         a.clone(),
         json!({ "text": "y" })
@@ -684,7 +684,7 @@ fn pseudo_code_and_other_authors_revisions_are_refused() {
         &w,
         Actor::User,
         &id,
-        "user:pat",
+        &who("user:pat"),
         &rev,
         a,
         json!({ "text": "better" }),
@@ -726,7 +726,7 @@ fn a_proposal_waits_for_what_it_depends_on() {
         &s,
         &w,
         Actor::User,
-        "user:pat",
+        &who("user:pat"),
         "code",
         a,
         json!({ "text": "y" }),
@@ -741,8 +741,7 @@ fn a_proposal_waits_for_what_it_depends_on() {
         Actor::User,
         &second,
         &rev2,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(()),
     )
@@ -754,8 +753,7 @@ fn a_proposal_waits_for_what_it_depends_on() {
         Actor::User,
         &first,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(()),
     )
@@ -766,8 +764,7 @@ fn a_proposal_waits_for_what_it_depends_on() {
         Actor::User,
         &second,
         &rev2,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Ok(()),
     )
@@ -787,7 +784,7 @@ fn a_pack_proposal_applies_only_what_its_check_accepts() {
         &s,
         &w,
         Actor::User,
-        "user:pat",
+        &who("user:pat"),
         "pack",
         a,
         json!({ "text": "{ \"namespace\": \"n\" }" }),
@@ -802,8 +799,7 @@ fn a_pack_proposal_applies_only_what_its_check_accepts() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|_| Err("invalid".into()),
     )
@@ -820,8 +816,7 @@ fn a_pack_proposal_applies_only_what_its_check_accepts() {
         Actor::User,
         &id,
         &rev,
-        "user:pat",
-        "desktop",
+        &who("user:pat"),
         &[],
         &|t| {
             assert!(t.contains("namespace"));
@@ -830,5 +825,101 @@ fn a_pack_proposal_applies_only_what_its_check_accepts() {
     )
     .unwrap();
     assert_eq!(one(&w).state().lifecycle, "applied");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agent_owns_across_windows_and_restarts_and_is_bounded() {
+    let (dir, w) = ws("agent");
+    let s = Sessions::new();
+    let file = dir.join("src/a.rs");
+    std::fs::write(&file, "a\nb\n").unwrap();
+    let a = Anchor::code(&w.acf_identity(&file), "a\nb\n", 2, 3).unwrap();
+    let window = |session: &str| Author {
+        session: Some(session.into()),
+        model: Some("claude-opus-5-5".into()),
+        ..Author::new("reviewer", "declared")
+    };
+    let (id, r1) = propose(
+        &s,
+        &w,
+        Actor::User,
+        &window("one"),
+        "code",
+        a.clone(),
+        json!({ "text": "B" }),
+        vec![],
+        None,
+        vec![],
+    )
+    .unwrap();
+    // Another window of the same agent revises it; another agent can't.
+    let r2 = revise(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &window("two"),
+        &r1,
+        a.clone(),
+        json!({ "text": "BB" }),
+    )
+    .unwrap();
+    assert!(revise(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &Author::new("other", "declared"),
+        &r2,
+        a.clone(),
+        json!({ "text": "x" })
+    )
+    .unwrap_err()
+    .contains("proposal of its own"));
+    // The windows are told apart on what they wrote.
+    let p = one(&w);
+    let sessions: Vec<_> = p
+        .revisions
+        .iter()
+        .map(|r| r.session.clone().unwrap())
+        .collect();
+    assert_eq!(sessions, ["one", "two"]);
+    assert_eq!(p.revisions[0].model.as_deref(), Some("claude-opus-5-5"));
+    // Metadata isn't identity: the digest doesn't move with the window.
+    assert_eq!(
+        revision_digest("code", &a, &json!({ "text": "B" }), None),
+        r1
+    );
+    // A loop is stopped and told why; a person isn't bounded.
+    let mut last = Ok((String::new(), String::new()));
+    for _ in 0..MAX_AGENT_PER_MINUTE {
+        last = propose(
+            &s,
+            &w,
+            Actor::User,
+            &window("three"),
+            "code",
+            a.clone(),
+            json!({ "text": "C" }),
+            vec![],
+            None,
+            vec![],
+        );
+    }
+    assert!(last.unwrap_err().contains("influence.agent-bound"));
+    assert!(propose(
+        &s,
+        &w,
+        Actor::User,
+        &who("user:pat"),
+        "code",
+        a,
+        json!({ "text": "D" }),
+        vec![],
+        None,
+        vec![]
+    )
+    .is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }

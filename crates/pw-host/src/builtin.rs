@@ -37,6 +37,64 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
     }
 }
 
+/// A function that runs something or changes this PatchWork: a `write` needing `execute`.
+fn execute(name: &str, description: &str, params: Vec<Param>, returns: &str) -> FunctionDecl {
+    FunctionDecl {
+        effects: Effects::Execute,
+        ..decl(name, description, params, returns)
+    }
+}
+
+/// Each block claiming code in the Work Space's ACF, with its globs (claims' `#item` part dropped:
+/// a search hit is a file).
+fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
+    let reg = &ctx.plugins.registry;
+    let Some(acf) = ctx
+        .workspace
+        .acf
+        .as_ref()
+        .and_then(|a| pw_store::mount::View::open(a).ok())
+    else {
+        return Vec::new();
+    };
+    acf.acf
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let globs: Vec<String> = reg
+                .role_strings(b, pw_core::registry::FieldRole::Code)
+                .iter()
+                .map(|g| g.split('#').next().unwrap_or(g).to_owned())
+                .collect();
+            (!globs.is_empty()).then(|| (b.id.clone(), globs))
+        })
+        .collect()
+}
+
+/// The blocks claiming `at`, the most specific glob winning; several on a tie. Globs only, never
+/// the pack: per-hit membership would be the slow open again, so this says who claims a file, not
+/// who owns each item in it.
+fn owners_of(claims: &[(String, Vec<String>)], at: &str) -> Vec<String> {
+    let mut best = 0;
+    let mut out = Vec::new();
+    for (id, globs) in claims {
+        let score = globs
+            .iter()
+            .filter(|g| pw_isolate::code::glob_match(g, at))
+            .map(String::len)
+            .max()
+            .unwrap_or(0);
+        if score > best {
+            best = score;
+            out.clear();
+        }
+        if score == best && score > 0 {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
 fn file_param() -> Param {
     Param::required(
         "file",
@@ -166,17 +224,42 @@ impl Plugin for Patchwork {
                 "Search file paths and contents across the Work Space (bounded; says when cut).",
                 vec![
                     Param::required("query", ParamType::Text, "Words to find."),
+                    Param::optional("root", ParamType::List, "Only these root ids."),
+                    Param::optional("path", ParamType::Text, "Only files whose path contains this."),
                     Param::optional("max", ParamType::Int, "Most hits (default 200)."),
                 ],
-                "{ hits: List<{ root, path, line?, text? }>, truncated, … }",
+                "{ hits: List<{ root, path, line?, text?, owner?, owners? }>, truncated, … }: `owner` is the System claiming the file by its globs (no code analysis); `owners` when several claim it equally",
             ),
             Box::new(|ctx: &Context, a: &Args| {
                 let mut q = pw_store::search::Query::new(text(a, "query").unwrap_or_default());
                 if let Some(m) = a.get("max").and_then(Value::as_i64) {
                     q.max_hits = m.clamp(1, 5000) as usize;
                 }
-                serde_json::to_value(pw_store::search::search(ctx.workspace, &q))
-                    .map_err(|e| e.to_string())
+                q.roots = crate::list(a, "root");
+                q.path = text(a, "path").map(str::to_owned);
+                let r = pw_store::search::search(ctx.workspace, &q);
+                let claims = claims(ctx);
+                let home = ctx.workspace.primary().next().map(|r| r.id.clone());
+                let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+                if let Some(hits) = v["hits"].as_array_mut() {
+                    for h in hits {
+                        let (root, path) = (
+                            h["root"].as_str().unwrap_or_default().to_owned(),
+                            h["path"].as_str().unwrap_or_default().to_owned(),
+                        );
+                        let at = if Some(&root) == home.as_ref() {
+                            path
+                        } else {
+                            format!("{root}:{path}")
+                        };
+                        match owners_of(&claims, &at).as_slice() {
+                            [] => {}
+                            [one] => h["owner"] = json!(one),
+                            many => h["owners"] = json!(many),
+                        }
+                    }
+                }
+                Ok(v)
             }),
         )?;
         r.function(
@@ -207,7 +290,7 @@ impl Plugin for Patchwork {
             selection: selection.map(str::to_owned),
         };
         r.function(
-            write(
+            execute(
                 "patchwork:rebuild",
                 "Rebuild repositories of the Work Space by their `build` recipes into a new versioned build under its output root, install it as New (keeping what the recipes' `keep` names, then running their `install` steps) and, with `launch`, start it. A failed build leaves New unchanged; a running New is never replaced.",
                 vec![
@@ -226,7 +309,7 @@ impl Plugin for Patchwork {
             }),
         )?;
         r.function(
-            write(
+            execute(
                 "patchwork:launch",
                 "Start the installed build (New): each repository whose recipe says how (`run`).",
                 vec![Param::optional(
@@ -242,7 +325,7 @@ impl Plugin for Patchwork {
             }),
         )?;
         r.function(
-            write(
+            execute(
                 "patchwork:preferences",
                 "This PatchWork's preferences (its data folder, `pw_store::prefs`; the desktop's Settings tab), changed when arguments are given and checked before saving: the Work Space it opens, the plugin folders it loads instead of discovering them (an empty list: discovery), the load order, default views, and the General settings.",
                 vec![
@@ -561,5 +644,39 @@ mod settings_tests {
         assert!(super::preferences(&args(serde_json::json!({ "density": "huge" }))).is_err());
         assert!(super::preferences(&args(serde_json::json!({ "defaultViews": ["acf"] }))).is_err());
         assert!(super::preferences(&args(serde_json::json!({ "autosaveMinutes": -1 }))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_names_who_claims_it_the_most_specific_glob_winning() {
+        let claims = vec![
+            ("sys.ui".to_owned(), vec!["apps/desktop/**".to_owned()]),
+            (
+                "sys.ui.graph".to_owned(),
+                vec!["apps/desktop/src/render.rs".to_owned()],
+            ),
+            ("sys.a".to_owned(), vec!["shared/**".to_owned()]),
+            ("sys.b".to_owned(), vec!["shared/**".to_owned()]),
+            ("sys.acf".to_owned(), vec!["plugins:acf/**".to_owned()]),
+        ];
+        assert_eq!(owners_of(&claims, "apps/desktop/src/main.rs"), ["sys.ui"]);
+        assert_eq!(
+            owners_of(&claims, "apps/desktop/src/render.rs"),
+            ["sys.ui.graph"]
+        );
+        assert_eq!(
+            owners_of(&claims, "shared/x.rs"),
+            ["sys.a", "sys.b"],
+            "a tie is reported"
+        );
+        assert_eq!(
+            owners_of(&claims, "plugins:acf/native/src/lib.rs"),
+            ["sys.acf"]
+        );
+        assert!(owners_of(&claims, "docs/vision.md").is_empty());
     }
 }

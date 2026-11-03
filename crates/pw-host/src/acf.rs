@@ -47,6 +47,8 @@ pub const RESERVED: &[&str] = &[
     "influence:reject",
     "influence:supersede",
     "influence:init",
+    "influence:delegate",
+    "influence:revoke",
     "influence:apply",
     "influence:recover",
 ];

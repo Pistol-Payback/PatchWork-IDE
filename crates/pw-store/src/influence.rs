@@ -64,6 +64,10 @@ pub const CONTEXT_LINES: usize = 3;
 pub const MAX_CANDIDATES: usize = 64;
 /// Bytes of the save log before it rotates.
 pub const MAX_SAVE_LOG_BYTES: u64 = 4 << 20;
+/// Pending proposals one agent may hold.
+pub const MAX_AGENT_PENDING: usize = 200;
+/// Proposals one agent may make in a minute.
+pub const MAX_AGENT_PER_MINUTE: usize = 30;
 /// Changes one cursor read returns at most.
 pub const MAX_CHANGES: usize = 10_000;
 
@@ -115,6 +119,53 @@ fn unique() -> String {
 /// Whitespace collapsed to single spaces, everything else (comments included) kept.
 fn loose(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Who did something: the stable identity that owns it (a person, or an agent across restarts and
+/// windows), how that was established, and metadata that never decides ownership.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Author {
+    pub name: String,
+    /// `desktop`, `delegated`, `declared` or `process`.
+    pub established: String,
+    /// The window it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The person whose delegation it acted under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_by: Option<String>,
+}
+
+impl Author {
+    pub fn new(name: &str, established: &str) -> Author {
+        Author {
+            name: name.to_owned(),
+            established: established.to_owned(),
+            session: None,
+            model: None,
+            granted_by: None,
+        }
+    }
+
+    fn is_person(&self) -> bool {
+        self.name.starts_with("user:")
+    }
+
+    /// Its metadata, onto a block's fields.
+    fn stamp(&self, f: &mut Value) {
+        for (k, v) in [
+            ("session", &self.session),
+            ("model", &self.model),
+            ("grantedBy", &self.granted_by),
+        ] {
+            if let Some(v) = v {
+                f[k] = json!(v);
+            }
+        }
+    }
 }
 
 /// Where a proposal applies (ADR 0022 D8).
@@ -304,6 +355,10 @@ pub struct Revision {
     pub change: Value,
     pub author: String,
     pub created: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// One immutable event.
@@ -322,6 +377,12 @@ pub struct Event {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_by: Option<String>,
 }
 
 /// One proposal as read from the edits ACF.
@@ -520,6 +581,10 @@ fn str_field(b: &Block, k: &str) -> String {
         .to_owned()
 }
 
+fn opt_field(b: &Block, k: &str) -> Option<String> {
+    b.fields.get(k).and_then(Value::as_str).map(str::to_owned)
+}
+
 fn revision_digest(kind: &str, anchor: &Anchor, change: &Value, parent: Option<&str>) -> String {
     digest(
         json!({ "kind": kind, "anchor": anchor, "change": change, "parent": parent })
@@ -595,6 +660,8 @@ pub fn read(acf: &ConceptFile) -> Result<Vec<Proposal>, String> {
                 change,
                 author: str_field(b, "author"),
                 created: str_field(b, "created"),
+                session: opt_field(b, "session"),
+                model: opt_field(b, "model"),
             });
         } else if b.ty == EVENT {
             p.events.push(Event {
@@ -624,11 +691,10 @@ pub fn read(acf: &ConceptFile) -> Result<Vec<Proposal>, String> {
                     .get("text")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                operation: b
-                    .fields
-                    .get("operation")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                operation: opt_field(b, "operation"),
+                session: opt_field(b, "session"),
+                model: opt_field(b, "model"),
+                granted_by: opt_field(b, "grantedBy"),
             });
         }
     }
@@ -793,10 +859,11 @@ fn revision_block(
     anchor: &Anchor,
     change: &Value,
     parent: Option<&str>,
-    author: &str,
+    who: &Author,
 ) -> (Block, String) {
     let d = revision_digest(kind, anchor, change, parent);
-    let mut f = json!({ "digest": d, "kind": kind, "anchor": anchor, "change": change, "author": author, "created": now() });
+    let mut f = json!({ "digest": d, "kind": kind, "anchor": anchor, "change": change, "author": who.name, "created": now() });
+    who.stamp(&mut f);
     if let Some(p) = parent {
         f["parent"] = json!(p);
     }
@@ -808,13 +875,43 @@ fn revision_block(
     )
 }
 
+/// Refused when an agent is proposing past its bound (rule 6): a loop would otherwise run until
+/// the edits ACF's byte bound stopped everyone. A person isn't bounded here.
+fn agent_bound(all: &[Proposal], who: &Author) -> Result<(), String> {
+    if who.is_person() {
+        return Ok(());
+    }
+    let pending = all
+        .iter()
+        .filter(|p| p.author == who.name && p.state().lifecycle == "pending")
+        .count();
+    if pending >= MAX_AGENT_PENDING {
+        return Err(format!(
+            "influence.agent-bound: {} has {pending} pending proposals, its limit: wait for decisions, or supersede some",
+            who.name
+        ));
+    }
+    let since = utc(crate::changes::now_ms().saturating_sub(60_000));
+    let recent = all
+        .iter()
+        .filter(|p| p.author == who.name && p.created >= since)
+        .count();
+    if recent >= MAX_AGENT_PER_MINUTE {
+        return Err(format!(
+            "influence.agent-bound: {} made {recent} proposals in the last minute, its limit",
+            who.name
+        ));
+    }
+    Ok(())
+}
+
 /// A new proposal by `author`: its first revision. Returns its id and the revision's digest.
 #[allow(clippy::too_many_arguments)]
 pub fn propose(
     sessions: &Sessions,
     ws: &Workspace,
     actor: Actor,
-    author: &str,
+    who: &Author,
     kind: &str,
     anchor: Anchor,
     change: Value,
@@ -830,14 +927,14 @@ pub fn propose(
             "the change is over the {MAX_CHANGE_BYTES}-byte bound"
         ));
     }
-    if author.trim().is_empty() {
+    if who.name.trim().is_empty() {
         return Err("a proposal needs its author".into());
     }
     let id = format!(
         "inf.{}",
-        &digest(format!("{author}/{}/{}", unique(), anchor.base).as_bytes())[..16]
+        &digest(format!("{}/{}/{}", who.name, unique(), anchor.base).as_bytes())[..16]
     );
-    let (rb, rev) = revision_block(&id, kind, &anchor, &change, None, author);
+    let (rb, rev) = revision_block(&id, kind, &anchor, &change, None, who);
     let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if !about.is_empty() {
         links.insert("about".into(), about);
@@ -851,11 +948,12 @@ pub fn propose(
     let p = block(
         id.clone(),
         PROPOSAL,
-        json!({ "author": author, "created": now() }),
+        json!({ "author": who.name, "created": now() }),
         links,
     );
     let pid = id.clone();
-    transact(sessions, ws, actor, &format!("propose {id}"), move |_| {
+    transact(sessions, ws, actor, &format!("propose {id}"), move |all| {
+        agent_bound(all, who)?;
         Ok((vec![p, rb], vec![pid.clone()], ()))
     })?;
     Ok((id, rev))
@@ -870,7 +968,7 @@ pub fn revise(
     ws: &Workspace,
     actor: Actor,
     id: &str,
-    author: &str,
+    who: &Author,
     parent: &str,
     anchor: Anchor,
     change: Value,
@@ -885,10 +983,10 @@ pub fn revise(
             .iter()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("no proposal `{id}`"))?;
-        if p.author != author {
+        if p.author != who.name {
             return Err(format!(
-                "`{id}` is {}'s: {author}'s edit of the same region is a proposal of its own",
-                p.author
+                "`{id}` is {}'s: {}'s edit of the same region is a proposal of its own",
+                p.author, who.name
             ));
         }
         let st = p.state();
@@ -905,7 +1003,7 @@ pub fn revise(
                 cur.digest
             ));
         }
-        let (rb, d) = revision_block(id, &cur.kind, &anchor, &change, Some(parent), author);
+        let (rb, d) = revision_block(id, &cur.kind, &anchor, &change, Some(parent), who);
         Ok((vec![rb], vec![], d))
     })
 }
@@ -920,8 +1018,7 @@ pub fn record(
     actor: Actor,
     id: &str,
     kind: &str,
-    author: &str,
-    established: &str,
+    who: &Author,
     revision: &str,
     text: Option<&str>,
     operation: Option<&str>,
@@ -956,10 +1053,11 @@ pub fn record(
         let parents = p.heads();
         let eid = format!(
             "{id}.e{}",
-            &digest(format!("{kind}/{author}/{revision}/{parents:?}/{}", unique()).as_bytes())
+            &digest(format!("{kind}/{}/{revision}/{parents:?}/{}", who.name, unique()).as_bytes())
                 [..16]
         );
-        let mut f = json!({ "kind": kind, "author": author, "established": established, "at": at, "revision": revision, "parents": parents });
+        let mut f = json!({ "kind": kind, "author": who.name, "established": who.established, "at": at, "revision": revision, "parents": parents });
+        who.stamp(&mut f);
         if let Some(t) = text {
             f["text"] = json!(t);
         }
@@ -1302,8 +1400,7 @@ pub struct Operation {
     pub target: PathBuf,
     pub before: String,
     pub expect: Expected,
-    pub approved_by: String,
-    pub established: String,
+    pub approved: Author,
     /// `prepared`, `completed`, `abandoned`, `diverged`.
     pub state: String,
 }
@@ -1402,8 +1499,7 @@ pub fn prepare(
     target: &Path,
     before: &str,
     expect: Expected,
-    approved_by: &str,
-    established: &str,
+    approved: &Author,
 ) -> Result<Operation, String> {
     let op = Operation {
         id: format!(
@@ -1415,8 +1511,7 @@ pub fn prepare(
         target: target.to_path_buf(),
         before: before.to_owned(),
         expect,
-        approved_by: approved_by.to_owned(),
-        established: established.to_owned(),
+        approved: approved.clone(),
         state: "prepared".into(),
     };
     write_record(&r.dir, &op)?;
@@ -1438,8 +1533,7 @@ pub fn complete(
         actor,
         &op.proposal,
         "apply",
-        &op.approved_by,
-        &op.established,
+        &op.approved,
         &op.revision,
         None,
         Some(&op.id),
@@ -1573,8 +1667,8 @@ pub fn outside_write(ws: &Workspace, r: &Revision, path: &Path, bytes: &[u8]) ->
     !logged("saves.jsonl") && !logged("saves.1.jsonl")
 }
 
-/// Apply a `code` or `pack` proposal's revision `revision` to its file, approved by `approved_by`
-/// (how established: `established`). Other pending proposals the write touches need `considered`.
+/// Apply a `code` or `pack` proposal's revision `revision` to its file, approved by `approved`.
+/// Other pending proposals the write touches need `considered`.
 /// `check` sees the file's text as it would be, under the target's lock (a block type pack's
 /// validity).
 #[allow(clippy::too_many_arguments)]
@@ -1584,8 +1678,7 @@ pub fn apply_code(
     actor: Actor,
     id: &str,
     revision: &str,
-    approved_by: &str,
-    established: &str,
+    approved: &Author,
     considered_: &[Consideration],
     check: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<Applied, String> {
@@ -1672,8 +1765,7 @@ pub fn apply_code(
         &target,
         &digest(current.as_bytes()),
         Expected::Bytes(digest(next.as_bytes())),
-        approved_by,
-        established,
+        approved,
     )?;
     crate::files::replace_locked(&target, &next)?;
     let (event, pending_record) = complete(sessions, ws, actor, &op);

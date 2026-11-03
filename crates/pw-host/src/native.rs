@@ -186,7 +186,9 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
                 "write" => Effects::Write,
                 "derive" => Effects::Derive,
                 "intent" => Effects::Intent,
-                _ => Effects::Read,
+                "read" => Effects::Read,
+                // An effect this host doesn't know is treated as the strongest, never as a read.
+                _ => Effects::Execute,
             },
             // Context-menu actions do not cross the plugin ABI yet.
             actions: vec![],

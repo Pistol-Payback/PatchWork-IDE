@@ -451,7 +451,7 @@ impl Workspace {
         let mut roots: Vec<Root> = Vec::new();
         for g in &groups {
             for r in &g.roots {
-                let path = resolve(base, &r.path);
+                let path = root_override(&r.id).unwrap_or_else(|| resolve(base, &r.path));
                 roots.push(Root {
                     id: r.id.clone(),
                     name: r.name.clone().unwrap_or_else(|| r.id.clone()),
@@ -748,6 +748,17 @@ const ROOT: &str = "core.root";
 const REPO: &str = "core.repo";
 const ACF: &str = "core.acf";
 const SUMMARY: &str = "core.summary";
+
+/// Where `PW_ROOTS` (`id=path;id=path`, set by `--root-path`) puts root `id`, overriding the
+/// definition: a worktree has no sibling of its repository, so a relative root would dangle.
+fn root_override(id: &str) -> Option<PathBuf> {
+    std::env::var("PW_ROOTS")
+        .ok()?
+        .split(';')
+        .filter_map(|e| e.split_once('='))
+        .find(|(k, _)| *k == id)
+        .map(|(_, v)| PathBuf::from(v))
+}
 /// How deep groups may nest inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
 /// The view's Work Space block when there is no Stitches ACF to take the id from.

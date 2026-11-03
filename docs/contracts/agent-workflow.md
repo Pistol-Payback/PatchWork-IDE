@@ -35,6 +35,25 @@ stalling the client's `initialize`.
 | Pre-tool hook | `PreToolUse` | `PreToolUse` (`Bash`, `apply_patch`, MCP tools); a guardrail, not a boundary |
 | Tested | Protocol driven directly; `claude mcp` sees the project server, pending approval; no fresh session yet | Not yet: Codex is not installed here |
 
+**Capabilities.** MCP carries no client-side grant, so a capability is a server-side profile named
+in the client's configuration: `patchwork mcp --capabilities navigation,intent` is the default;
+`edit` adds canonical documents, `execute` adds builds, launches and settings. **The boundary is the
+MCP surface plus the hook, not the agent:** an agent with a shell can still run `patchwork call`.
+
+**Health.** A degraded Work Space still serves, so an agent can read the problems and help repair
+them; `initialize`'s instructions lead with what it lacks. A worktree has no sibling repository:
+`--root-path <id>=<path>` or `PW_ROOTS` puts a root back.
+
+**Identity.** `PW_CALLER` is the stable agent identity, and owns what it proposes across restarts and
+windows. `PW_SESSION` and `PW_MODEL` tell windows apart, as metadata. Never declare a person.
+
+**Hooks** stop a write to a file with undecided proposals and refuse direct edits of ACF files. They
+need the built binary: a missing binary is a hook error, which clients don't treat as a refusal.
+
+**Resident cost.** One server peaks near 150 MB on PatchWork itself, with a cold start of about 3
+seconds, 2 of them the first facts open (2026-11-03); its decoded-segment cache is capped at 128 MiB.
+Each session runs its own, so budget that per open session.
+
 Neither client documents how a relative `command` resolves: `PW_BIN` is the override for Claude
 Code, and an absolute path in user configuration for Codex.
 

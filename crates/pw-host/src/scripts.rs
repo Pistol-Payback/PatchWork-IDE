@@ -17,7 +17,7 @@ use pw_store::mount::{Edit, Mount};
 use pw_store::workspace::Workspace;
 use serde_json::{Map, Value};
 
-use crate::{Context, Effects, Host, ParamType};
+use crate::{Context, Host, ParamType};
 
 /// The registry's functions as a script sees them: signatures for compiling, and calls through
 /// [`Host::call`] when a context is given (runs); without one (validation) a call is refused.
@@ -49,7 +49,7 @@ impl pw_script::Functions for HostFunctions<'_> {
                     (p.name.clone(), kind, p.required)
                 })
                 .collect(),
-            write: matches!(f.decl.effects, Effects::Write | Effects::Intent),
+            write: f.decl.effects.capability() != crate::Capability::Navigation,
         })
     }
 

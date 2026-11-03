@@ -83,6 +83,16 @@ fn the_hook_holds_from_a_subfolder_and_fails_closed() {
         0,
         "a shell command"
     );
+    // An ACF is never edited directly.
+    let acf = dir.join("architecture/workspace.acf");
+    assert_eq!(hook(&dir, &acf), 2);
+    assert_eq!(
+        hook_with(
+            &dir,
+            json!({ "command": patch("architecture/workspace.acf") })
+        ),
+        2
+    );
     // An edits ACF that has gone missing, and a broken definition, say nothing about what is
     // pending: both stop the write.
     let edits = dir.join("architecture/workspace.edits.acf");

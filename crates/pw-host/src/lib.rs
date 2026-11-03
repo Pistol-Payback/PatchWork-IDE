@@ -104,13 +104,127 @@ pub enum Effects {
     Read,
     /// Reads, and may write local derived data only (the fact catalogue under `.patchwork`):
     /// never sources, claims or settings. Read-only callers (scripts' reads, `patchwork mcp`
-    /// without `--writes`) may call it; it is declared so they can tell.
+    /// in its default profile) may call it; it is declared so they can tell.
     Derive,
     /// Writes intent only (ADR 0022): proposals, comments and decisions in the edits ACF, never
     /// a canonical file, so no analysis changes. `patchwork mcp` serves it in read mode, so an
     /// agent can answer and decide; scripts count it as a write.
     Intent,
     Write,
+    /// Runs something, or changes this PatchWork itself: builds, launches, preferences. Never
+    /// offered to a server that wasn't granted `execute`.
+    Execute,
+}
+
+/// What this process can and can't do for its Work Space: a degraded Work Space still answers,
+/// so an agent can read the problems and help repair them, and every answer can say what it
+/// lacks. `problems` are the definition's and the plugins'; `limits` say what follows from them.
+pub fn health(
+    ws: &pw_store::workspace::Workspace,
+    loaded: &pw_plugins::Loaded,
+) -> serde_json::Value {
+    let mut limits = Vec::new();
+    let missing: Vec<&str> = ws
+        .roots
+        .iter()
+        .filter(|r| !r.exists && r.role == pw_store::workspace::Role::Primary)
+        .map(|r| r.id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        limits.push(format!(
+            "primary roots missing ({}): their code and plugins are not here. In a worktree, name them with --root-path <id>=<path> or PW_ROOTS",
+            missing.join(", ")
+        ));
+    }
+    let acf = ws.acf.as_ref().filter(|a| a.is_file());
+    if ws.acf.is_some() && acf.is_none() {
+        limits.push(
+            "the Work Space's dedicated ACF is missing: no Systems to answer from".to_owned(),
+        );
+    }
+    // A block type no pack defines: its blocks are frozen, and what reads them can't.
+    if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a)) {
+        let unknown: std::collections::BTreeSet<&str> = view
+            .acf
+            .blocks
+            .iter()
+            .map(|b| b.ty.as_str())
+            .filter(|t| loaded.registry.get(t).is_none())
+            .collect();
+        if !unknown.is_empty() {
+            limits.push(format!(
+                "block types with no loaded block type pack ({}): functions over them are unavailable",
+                unknown.into_iter().take(8).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    if let Some(e) = ws.edits.as_ref().filter(|e| !e.is_file()) {
+        limits.push(format!(
+            "the edits ACF {} is missing: influence state is unavailable, so writes are refused",
+            e.display()
+        ));
+    }
+    let problems: Vec<String> = ws
+        .problems
+        .iter()
+        .cloned()
+        .chain(
+            loaded
+                .diagnostics
+                .iter()
+                .map(|d| format!("{} {}: {}", d.rule, d.subject, d.message)),
+        )
+        .take(32)
+        .collect();
+    serde_json::json!({ "degraded": !limits.is_empty(), "limits": limits, "problems": problems })
+}
+
+/// What a client of `patchwork mcp` may do: a server-side profile named in the client's
+/// configuration, because MCP carries no client-side grant. It bounds the MCP surface only: an
+/// agent with a shell can still run `patchwork call` (agent-workflow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Capability {
+    /// Reads, and local derived data.
+    Navigation,
+    /// Proposals, comments and decisions: never a canonical file.
+    Intent,
+    /// Canonical documents.
+    Edit,
+    /// Builds, launches, settings.
+    Execute,
+}
+
+impl Capability {
+    pub fn parse(s: &str) -> Option<Capability> {
+        Some(match s {
+            "navigation" => Capability::Navigation,
+            "intent" => Capability::Intent,
+            "edit" => Capability::Edit,
+            "execute" => Capability::Execute,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::Navigation => "navigation",
+            Capability::Intent => "intent",
+            Capability::Edit => "edit",
+            Capability::Execute => "execute",
+        }
+    }
+}
+
+impl Effects {
+    /// The capability a function with these effects needs.
+    pub fn capability(self) -> Capability {
+        match self {
+            Effects::Read | Effects::Derive => Capability::Navigation,
+            Effects::Intent => Capability::Intent,
+            Effects::Write => Capability::Edit,
+            Effects::Execute => Capability::Execute,
+        }
+    }
 }
 
 /// A function as declared (NVSE `CommandInfo`): `name` is `<plugin>:<function>`; several

@@ -52,14 +52,7 @@ fn tokens_file() -> std::path::PathBuf {
 /// was started by the desktop (`established: desktop`); one that only declares `PW_CALLER` is
 /// `declared`.
 pub fn issue_token() -> Result<(), String> {
-    use std::hash::{BuildHasher, Hasher};
-    let mut secret = String::new();
-    for i in 0..4u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i ^ pw_store::changes::now_ms());
-        h.write_u32(std::process::id());
-        secret.push_str(&format!("{:016x}", h.finish()));
-    }
+    let secret = secret();
     let path = tokens_file();
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -88,10 +81,84 @@ pub fn job_env() -> Vec<(&'static str, String)> {
     v
 }
 
+/// One delegation: a person's grant letting an agent Apply. Issued by `influence:delegate`, its
+/// secret shown once and kept only as a digest, in the per-user data folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Grant {
+    id: String,
+    digest: String,
+    agent: String,
+    by: String,
+    expires_ms: u64,
+}
+
+/// Delegations kept at most.
+const MAX_GRANTS: usize = 64;
+
+fn grants_file() -> std::path::PathBuf {
+    pw_store::prefs::data_dir().join("delegations.json")
+}
+
+fn grants() -> Vec<Grant> {
+    std::fs::read(grants_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_grants(g: &[Grant]) -> Result<(), String> {
+    let path = grants_file();
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let bytes = serde_json::to_vec_pretty(g).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The live grant this process presents (`PW_DELEGATION_TOKEN`) for its own caller. An agent can
+/// set the variable, but not forge a secret only the person was shown.
+fn grant() -> Option<Grant> {
+    let d = inf::digest(std::env::var("PW_DELEGATION_TOKEN").ok()?.as_bytes());
+    let me = caller();
+    let now = pw_store::changes::now_ms();
+    grants()
+        .into_iter()
+        .find(|g| g.digest == d && g.agent == me && g.expires_ms > now)
+}
+
+/// A random secret, from the OS through the standard library's seeded hashers.
+fn secret() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..4u64)
+        .map(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(i ^ pw_store::changes::now_ms());
+            h.write_u32(std::process::id());
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// Who this process acts as, with how that was established and the metadata recorded with it:
+/// `PW_SESSION` tells windows apart, `PW_MODEL` names the model. Ownership is the name alone.
+pub fn author() -> inf::Author {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    inf::Author {
+        session: env("PW_SESSION"),
+        model: env("PW_MODEL"),
+        granted_by: grant().map(|g| g.by),
+        ..inf::Author::new(&caller(), established())
+    }
+}
+
 /// How [`caller`] was established: `desktop` (set by the desktop, or a job presenting its
-/// token), `delegated` (an agent run with `PW_INFLUENCE_DELEGATE=1`), `declared` (only
-/// `PW_CALLER`), or `process` (nothing declared).
+/// token), `delegated` (an agent holding a person's live grant), `declared` (only `PW_CALLER`),
+/// or `process` (nothing declared).
 pub fn established() -> &'static str {
+    if grant().is_some() {
+        return "delegated";
+    }
     if CALLER.read().ok().is_some_and(|c| c.is_some()) {
         return "desktop";
     }
@@ -100,9 +167,6 @@ pub fn established() -> &'static str {
         if std::fs::read_to_string(tokens_file()).is_ok_and(|f| f.lines().any(|l| l == d)) {
             return "desktop";
         }
-    }
-    if std::env::var("PW_INFLUENCE_DELEGATE").as_deref() == Ok("1") {
-        return "delegated";
     }
     if std::env::var("PW_CALLER").is_ok_and(|c| !c.trim().is_empty()) {
         "declared"
@@ -230,7 +294,7 @@ pub fn person_edit(
         sessions(),
         ws,
         Actor::User,
-        &caller(),
+        &author(),
         "acf",
         anchor,
         change.clone(),
@@ -721,7 +785,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     return Err(format!("{kind} is the person's: {} is not a person", caller()));
                 }
                 let fname = format!("influence:{kind}");
-                let event = inf::record(sessions(), ctx.workspace, actor(&fname), id, &kind, &caller(), established(), &revision, text(a, "text"), None)?;
+                let event = inf::record(sessions(), ctx.workspace, actor(&fname), id, &kind, &author(), &revision, text(a, "text"), None)?;
                 let all = inf::proposals(ctx.workspace)?;
                 Ok(json!({ "event": event, "state": state_json(find(&all, id)?, ctx.workspace) }))
             }),
@@ -730,7 +794,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "influence:apply",
-            "Apply a proposal's revision to the real document as one durable operation (reserved, prepared, written, recorded; a retry returns the recorded outcome). `revision` must be the current one, as reviewed, and the file must still be its base. For an ACF proposal whose mapping report has warnings or unknowns, `confirm` names the report's digest. Other pending proposals the write touches need `considered`. Needs a person at the desktop, or an agent run with PW_INFLUENCE_DELEGATE=1.",
+            "Apply a proposal's revision to the real document as one durable operation (reserved, prepared, written, recorded; a retry returns the recorded outcome). `revision` must be the current one, as reviewed, and the file must still be its base. For an ACF proposal whose mapping report has warnings or unknowns, `confirm` names the report's digest. Other pending proposals the write touches need `considered`. Needs a person at the desktop, or an agent holding a live grant from influence:delegate.",
             vec![
                 Param::required("id", ParamType::Text, "The proposal."),
                 Param::required("revision", ParamType::Text, "Its current revision's digest, as reviewed."),
@@ -753,6 +817,73 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
         Box::new(|ctx: &Context, _a: &Args| {
             let r = inf::recover(sessions(), ctx.workspace, actor("influence:recover"))?;
             Ok(json!({ "recovered": r }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:delegate",
+            "A person lets an agent Apply proposals on their behalf for a limited time. Only a person at the desktop can grant it. Returns a secret, shown once: the agent runs with PW_DELEGATION_TOKEN set to it, and every Apply records the grant. `influence:revoke` ends it.",
+            vec![
+                Param::required("agent", ParamType::Text, "The agent's identity (its PW_CALLER)."),
+                Param::optional("hours", ParamType::Int, "How long it lasts (default 8, at most 168)."),
+            ],
+            "{ id, secret, agent, expires }",
+            Effects::Execute,
+        ),
+        Box::new(|_ctx: &Context, a: &Args| {
+            let who = author();
+            if !is_person(&who.name) || who.established != "desktop" {
+                return Err(format!(
+                    "only a person at the desktop can delegate: {} is {}",
+                    who.name, who.established
+                ));
+            }
+            let agent = text(a, "agent").unwrap_or_default();
+            if is_person(agent) {
+                return Err("delegation is to an agent, never to a person".into());
+            }
+            let hours = a.get("hours").and_then(Value::as_u64).unwrap_or(8).clamp(1, 168);
+            let token = secret();
+            let expires_ms = pw_store::changes::now_ms() + hours * 3_600_000;
+            let mut all = grants();
+            let id = format!("grant-{}", &inf::digest(token.as_bytes())[..12]);
+            all.push(Grant {
+                id: id.clone(),
+                digest: inf::digest(token.as_bytes()),
+                agent: agent.to_owned(),
+                by: who.name,
+                expires_ms,
+            });
+            let from = all.len().saturating_sub(MAX_GRANTS);
+            save_grants(&all[from..])?;
+            Ok(json!({ "id": id, "secret": token, "agent": agent, "expires": inf::utc(expires_ms) }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:revoke",
+            "End a delegation at once. Lists the live ones without `id`.",
+            vec![Param::optional("id", ParamType::Text, "The grant to end.")],
+            "{ grants: List<{ id, agent, by, expires }> }",
+            Effects::Execute,
+        ),
+        Box::new(|_ctx: &Context, a: &Args| {
+            let who = author();
+            if !is_person(&who.name) || who.established != "desktop" {
+                return Err(format!(
+                    "only a person at the desktop can revoke: {} is {}",
+                    who.name, who.established
+                ));
+            }
+            let now = pw_store::changes::now_ms();
+            let mut all = grants();
+            all.retain(|g| g.expires_ms > now && text(a, "id") != Some(g.id.as_str()));
+            save_grants(&all)?;
+            let live: Vec<Value> = all
+                .iter()
+                .map(|g| json!({ "id": g.id, "agent": g.agent, "by": g.by, "expires": inf::utc(g.expires_ms) }))
+                .collect();
+            Ok(json!({ "grants": live }))
         }),
     )?;
     r.function(
@@ -810,7 +941,7 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
             "code".into()
         }
     });
-    let author = caller();
+    let who = author();
     let (anchor, change) = if kind == "acf" {
         let upserts: Vec<Block> = match text(a, "blocks") {
             None => Vec::new(),
@@ -868,7 +999,7 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
             ws,
             actor("influence:propose"),
             prev,
-            &author,
+            &who,
             parent,
             anchor,
             change,
@@ -879,7 +1010,7 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
         sessions(),
         ws,
         actor("influence:propose"),
-        &author,
+        &who,
         &kind,
         anchor,
         change,
@@ -899,12 +1030,12 @@ fn acf_candidate(target: &Path, change: &Value) -> Result<(ConceptFile, ConceptF
 
 fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
     let ws = ctx.workspace;
-    let who = caller();
-    let how = established();
-    let person = is_person(&who) && how == "desktop";
-    if !person && how != "delegated" {
+    let who = author();
+    let person = is_person(&who.name) && who.established == "desktop";
+    if !person && who.established != "delegated" {
         return Err(format!(
-            "Apply needs a person's approval (D11 authority): {who} is {how}, not a person at the desktop; a delegated agent runs with PW_INFLUENCE_DELEGATE=1"
+            "Apply needs a person's approval (D11 authority): {} is {}, not a person at the desktop; an agent needs a live grant from influence:delegate (PW_DELEGATION_TOKEN)",
+            who.name, who.established
         ));
     }
     let id = text(a, "id").unwrap_or_default();
@@ -925,7 +1056,6 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
             id,
             revision,
             &who,
-            how,
             &considered,
             &|next| {
                 if is_pack {
@@ -936,7 +1066,7 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
             },
         )?
     } else {
-        apply_acf(ctx, a, id, revision, &who, how, &considered)?
+        apply_acf(ctx, a, id, revision, &who, &considered)?
     };
     if !applied.already {
         if let Err(e) = inf::log_save(
@@ -945,7 +1075,7 @@ fn apply(ctx: &Context, a: &Args) -> Result<Value, String> {
                 path: ws.acf_identity(&applied.target),
                 before: applied.before.clone(),
                 after: inf::digest(&std::fs::read(&applied.target).unwrap_or_default()),
-                actor: who,
+                actor: who.name,
                 channel: "apply".into(),
                 at: inf::utc(pw_store::changes::now_ms()),
             },
@@ -1011,8 +1141,7 @@ fn apply_acf(
     a: &Args,
     id: &str,
     revision: &str,
-    who: &str,
-    how: &str,
+    who: &inf::Author,
     considered: &[Consideration],
 ) -> Result<inf::Applied, String> {
     let ws = ctx.workspace;
@@ -1082,7 +1211,6 @@ fn apply_acf(
                 &r.anchor.base,
                 inf::Expected::Acf(inf::content_digest(acf)?),
                 who,
-                how,
             )?);
             Ok(())
         },

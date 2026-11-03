@@ -224,7 +224,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 **Influence edits (ADR 0022).**
 - D3's four-class discovery of inputs (proposed).
 - MCP notifications of new proposals.
-- Trust of an agent's declared caller identity: recorded as `declared`, never verified.
+- An agent's identity is declared: it attributes, and only a person's grant lets it Apply.
 - The hook does not see shell commands; the ACF skill states the rule.
 - ACF admission reads the edits ACF inside the target's session, not under the edits ACF's lock: a
   proposal another process records between that read and the save is not seen by that write.

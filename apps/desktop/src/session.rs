@@ -4214,8 +4214,7 @@ impl Session {
             b += 1;
         }
         let fid = self.ws.acf_identity(path);
-        let me = pw_host::influence::caller();
-        let how = pw_host::influence::established();
+        let who = pw_host::influence::author();
         let sessions = pw_host::acf::sessions();
         let replacement = |x: usize, y: usize| &source[x..source.len() - (shown.len() - y)];
         let hit: Vec<&Overlay> = ov.iter().filter(|o| o.cs <= b && a <= o.ce).collect();
@@ -4233,7 +4232,7 @@ impl Session {
                     sessions,
                     &self.ws,
                     pw_store::changes::Actor::User,
-                    &me,
+                    &who,
                     "code",
                     anchor,
                     json!({ "text": replacement(a, b) }),
@@ -4254,8 +4253,7 @@ impl Session {
                         pw_store::changes::Actor::User,
                         &o.id,
                         "supersede",
-                        &me,
-                        how,
+                        &who,
                         &o.revision,
                         Some("the person returned the span to the file's text"),
                         None,
@@ -4271,7 +4269,7 @@ impl Session {
                         &self.ws,
                         pw_store::changes::Actor::User,
                         &o.id,
-                        &me,
+                        &who,
                         &o.revision,
                         anchor,
                         json!({ "text": text }),
@@ -6699,7 +6697,7 @@ e
             pw_host::acf::sessions(),
             &s.ws,
             pw_store::changes::Actor::User,
-            "claude-opus-5-5",
+            &inf::Author::new("claude-opus-5-5", "declared"),
             "code",
             anchor,
             json!({ "text": "E" }),

@@ -37,6 +37,10 @@ struct Cli {
     /// current folder; without a definition it is one primary root).
     #[arg(long, global = true)]
     workspace: Option<PathBuf>,
+    /// Put a root somewhere else for this run, `id=path`: for a worktree, whose sibling
+    /// repositories aren't beside it. Repeatable; the same as `PW_ROOTS`.
+    #[arg(long = "root-path", global = true)]
+    root_paths: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -322,11 +326,12 @@ enum Command {
     InfluenceHook,
     /// Serve the registered functions as Model Context Protocol tools over stdio (ADR 0021):
     /// JSON-RPC on stdin and stdout (no envelope), logs on stderr, until stdin closes. Read
-    /// functions only unless `--writes`.
+    /// and intent functions unless `--capabilities` adds more.
     Mcp {
-        /// Also offer functions that write (`acf:set`, `acf:push`, …).
-        #[arg(long)]
-        writes: bool,
+        /// What this server's client may do, comma-separated: `navigation`, `intent` (the default
+        /// profile), `edit` (canonical documents), `execute` (builds, launches, settings).
+        #[arg(long, value_delimiter = ',')]
+        capabilities: Vec<String>,
     },
     /// Serve a localhost-only, read-only HTTP JSON API over these commands (for agents, and as
     /// the target of security and reliability runs). Prints one envelope with the URL, then
@@ -680,6 +685,19 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // An ACF is written through PatchWork: a direct edit skips validation, the change log and
+    // admission, and lands as an outside change.
+    if ws.definition.is_some() {
+        if let Some(f) = files
+            .iter()
+            .find(|f| f.to_ascii_lowercase().ends_with(".acf"))
+        {
+            eprintln!(
+                "{f} is an ACF: write it with `patchwork acf set` or the acf__set tool, which validate it and log the change. Editing it directly skips both."
+            );
+            return ExitCode::from(2);
+        }
+    }
     let cwd = event["cwd"].as_str().map(PathBuf::from).unwrap_or_default();
     let fids: Vec<String> = files
         .iter()
@@ -719,6 +737,9 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if !cli.root_paths.is_empty() {
+        std::env::set_var("PW_ROOTS", cli.root_paths.join(";"));
+    }
     // Plugins come from the Work Space (ADR 0007), then any extra `--plugins` folders.
     let plugin_dirs = match workspace(&cli.workspace) {
         Ok(ws) => ws
@@ -733,8 +754,29 @@ fn main() -> ExitCode {
         return influence_hook(&cli.workspace);
     }
     // The MCP server speaks the protocol on stdout: no envelope (a failure to start is one).
-    if let Command::Mcp { writes } = cli.command {
+    if let Command::Mcp { capabilities } = cli.command {
         let served = (|| {
+            // An agent's server never speaks as a person: a declared `user:` caller is a claim.
+            let who = pw_host::influence::author();
+            if pw_host::influence::is_person(&who.name) && who.established != "desktop" {
+                return Err(format!(
+                    "`patchwork mcp` refuses the declared person `{}`: give it an agent identity in PW_CALLER",
+                    who.name
+                ));
+            }
+            // One server per AI session: its share of the machine, not the desktop's.
+            pw_index::generations::limit_cache(mcp::MAX_CACHED_BYTES);
+            let caps: Vec<pw_host::Capability> = if capabilities.is_empty() {
+                mcp::DEFAULT_CAPABILITIES.to_vec()
+            } else {
+                capabilities
+                    .iter()
+                    .map(|c| {
+                        pw_host::Capability::parse(c)
+                            .ok_or_else(|| format!("`{c}` is not a capability"))
+                    })
+                    .collect::<Result<_, _>>()?
+            };
             let host = pw_host::Host::with_plugins(&plugin_dirs);
             let ws = workspace(&cli.workspace)?;
             let loaded = host.load_plugins(&plugin_dirs);
@@ -747,12 +789,12 @@ fn main() -> ExitCode {
             };
             eprintln!(
                 "[mcp] serving {} tool(s) on stdio",
-                mcp::tools(&host, writes).len()
+                mcp::tools(&host, &caps).len()
             );
             mcp::serve(
                 &host,
                 &ctx,
-                writes,
+                &caps,
                 std::io::stdin().lock(),
                 std::io::stdout().lock(),
             )

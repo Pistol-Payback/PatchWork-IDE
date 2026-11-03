@@ -2,8 +2,9 @@
 //! 0021 decision 1). One JSON-RPC 2.0 message per line on stdin, one answer per line on stdout;
 //! logs on stderr. Tools are built at run time from the registry's declarations, the newest
 //! version of each function, named `<plugin>__<function>` (MCP tool names take no `:`). Read and
-//! derive functions (those writing only local derived data, such as the fact catalogue) are
-//! offered; write functions only when the server was started with `--writes`.
+//! derive functions (those writing only local derived data, such as the fact catalogue) and
+//! intent functions (proposals, comments, decisions) are offered by default; canonical writes and
+//! execution only when the client's configuration names `edit` or `execute` in `--capabilities`.
 //!
 //! The protocol surface is the part agents use: `initialize`, `tools/list`, `tools/call` and
 //! `ping`; notifications are accepted and not answered. rmcp stays the candidate if more of the
@@ -12,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read, Write};
 
+use pw_host::Capability;
 use serde_json::{json, Value};
 
 /// The protocol revisions this server implements, newest first. `initialize` echoes the client's
@@ -24,6 +26,20 @@ pub const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const INSTRUCTIONS: &str = "PatchWork is this Work Space's code database: query it before reading across files. Orient: acf__info and acf__find on architecture/workspace.acf show the Systems. Locate: patchwork__search, patchwork__entities, patchwork__references. Understand: acf__get and acf__links follow how Systems connect. Before editing a file or block, run influence__list for it: a person's pending edits are proposals you must read and decide on. Empty results over incomplete coverage are not evidence of absence.
 
 Code facts: patchwork__facts, then patchwork__entities / patchwork__references / patchwork__units with filters, following `next` cursors; every page names its generation, coverage and unknowns. The `acf` skill has the full workflow.";
+
+/// [`INSTRUCTIONS`], with what this server can't do first: a degraded Work Space still serves, and
+/// its limits must reach the model before its answers do.
+fn instructions(ctx: &pw_host::Context) -> String {
+    let h = pw_host::health(ctx.workspace, ctx.plugins);
+    let limits: Vec<&str> = h["limits"]
+        .as_array()
+        .map(|l| l.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if limits.is_empty() {
+        return INSTRUCTIONS.to_owned();
+    }
+    format!("DEGRADED: {}\n\n{INSTRUCTIONS}", limits.join(" "))
+}
 
 /// The revision to answer a client asking for `asked`.
 fn negotiate(asked: Option<&str>) -> &'static str {
@@ -63,17 +79,22 @@ fn schema(params: &[pw_host::Param]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-/// The tools: each registered function's newest version, read functions only unless `writes`.
-pub fn tools(host: &pw_host::Host, writes: bool) -> Vec<Value> {
+/// Decoded segments one server keeps. One server peaks near 150 MB on PatchWork itself
+/// (2026-11-03), and every AI session runs its own beside the desktop.
+pub const MAX_CACHED_BYTES: u64 = 128 << 20;
+
+/// The profile a server without `--capabilities` runs with.
+pub const DEFAULT_CAPABILITIES: &[Capability] = &[Capability::Navigation, Capability::Intent];
+
+/// The tools: each registered function's newest version the profile allows.
+pub fn tools(host: &pw_host::Host, caps: &[Capability]) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for f in host.functions() {
         if !seen.insert(f.decl.name.clone()) {
             continue;
         }
-        // Intent (comments, decisions, proposals) is served in read mode: it changes no canonical
-        // file, and answering a person's proposals is what an agent is for.
-        if !writes && f.decl.effects == pw_host::Effects::Write {
+        if !caps.contains(&f.decl.effects.capability()) {
             continue;
         }
         out.push(json!({
@@ -102,7 +123,7 @@ pub fn handle(
     msg: &Value,
     host: &pw_host::Host,
     ctx: &pw_host::Context,
-    writes: bool,
+    caps: &[Capability],
 ) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg["method"].as_str().unwrap_or("");
@@ -114,21 +135,31 @@ pub fn handle(
                 "protocolVersion": negotiate(params["protocolVersion"].as_str()),
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "patchwork", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(ctx),
             }),
         ),
         "ping" => reply(&id, json!({})),
-        "tools/list" => reply(&id, json!({ "tools": tools(host, writes) })),
+        "tools/list" => reply(&id, json!({ "tools": tools(host, caps) })),
         "tools/call" => {
             let tool = params["name"].as_str().unwrap_or("");
             let name = function_name(tool);
-            let allowed = tools(host, writes)
+            let allowed = tools(host, caps)
                 .iter()
                 .any(|t| t["name"].as_str() == Some(tool));
             let args = params["arguments"].as_object().cloned().unwrap_or_default();
             let (text, is_error) = if !allowed {
+                let needs = host
+                    .functions()
+                    .iter()
+                    .find(|f| f.decl.name == name)
+                    .map(|f| f.decl.effects.capability().name());
                 (
-                    format!("no tool `{tool}` (a write function needs `patchwork mcp --writes`)"),
+                    match needs {
+                        Some(c) => format!(
+                            "`{tool}` needs the `{c}` capability, which this server wasn't given: `patchwork mcp --capabilities`"
+                        ),
+                        None => format!("no tool `{tool}`"),
+                    },
                     true,
                 )
             } else {
@@ -153,7 +184,7 @@ pub fn handle(
 pub fn serve(
     host: &pw_host::Host,
     ctx: &pw_host::Context,
-    writes: bool,
+    caps: &[Capability],
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> Result<(), String> {
@@ -183,7 +214,7 @@ pub fn serve(
             None
         } else {
             match serde_json::from_str::<Value>(&line) {
-                Ok(msg) => handle(&msg, host, ctx, writes),
+                Ok(msg) => handle(&msg, host, ctx, caps),
                 Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
             }
         };
@@ -197,6 +228,37 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_offers_only_what_it_names() {
+        let host = pw_host::Host::with_plugins(&[]);
+        let names = |caps: &[Capability]| -> Vec<String> {
+            tools(&host, caps)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let default = names(DEFAULT_CAPABILITIES);
+        assert!(
+            default.contains(&"influence__comment".to_owned()),
+            "intent is in by default"
+        );
+        assert!(!default.contains(&"acf__set".to_owned()));
+        assert!(!default.contains(&"patchwork__rebuild".to_owned()));
+        let edit = names(&[Capability::Navigation, Capability::Edit]);
+        assert!(edit.contains(&"acf__set".to_owned()));
+        assert!(
+            !edit.contains(&"influence__comment".to_owned()),
+            "only what it names"
+        );
+        assert!(
+            !edit.contains(&"patchwork__preferences".to_owned()),
+            "edit isn't execute"
+        );
+        let run = names(&[Capability::Execute]);
+        assert!(run.contains(&"patchwork__rebuild".to_owned()));
+        assert!(!run.contains(&"acf__set".to_owned()));
+    }
 
     #[test]
     fn a_version_this_server_does_not_implement_is_answered_with_its_own() {
@@ -237,7 +299,14 @@ mod tests {
         .collect::<String>()
             + "not json\n";
         let mut out = Vec::new();
-        serve(&host, &ctx, false, input.as_bytes(), &mut out).unwrap();
+        serve(
+            &host,
+            &ctx,
+            DEFAULT_CAPABILITIES,
+            input.as_bytes(),
+            &mut out,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let answers: Vec<Value> = String::from_utf8(out)
             .unwrap()
@@ -259,7 +328,7 @@ mod tests {
         assert!(names.contains(&"acf__info"));
         assert!(
             !names.contains(&"acf__set"),
-            "write functions need --writes"
+            "a write needs the `edit` capability"
         );
         assert_eq!(answers[2]["result"]["isError"], false, "{}", answers[2]);
         let info: Value =

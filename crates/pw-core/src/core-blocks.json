@@ -105,6 +105,8 @@
       "title": "Influence revision",
       "description": "One immutable revision of a proposal: what it changes, where, and against which bytes.",
       "fields": [
+        { "name": "session", "number": 9, "type": "string", "description": "The window it came from: tells concurrent windows of one agent apart. Metadata, never ownership." },
+        { "name": "model", "number": 10, "type": "string", "description": "The model it ran on." },
         { "name": "digest", "number": 1, "type": "string", "required": true, "description": "SHA-256 of kind, anchor and change: the revision's identity." },
         { "name": "kind", "number": 2, "type": "string", "required": true, "description": "code, pseudo, acf or pack." },
         { "name": "anchor", "number": 3, "type": "json", "required": true, "description": "Where: the write guard (exact bytes digest), the locator and the fingerprint (ADR 0022)." },
@@ -122,6 +124,9 @@
       "title": "Influence event",
       "description": "An immutable event about one revision of a proposal: a comment, a decision, an application, a rejection. Merged by union; concurrent incompatible events are a conflict.",
       "fields": [
+        { "name": "session", "number": 10, "type": "string", "description": "The window it came from: tells concurrent windows of one agent apart. Metadata, never ownership." },
+        { "name": "model", "number": 11, "type": "string", "description": "The model it ran on." },
+        { "name": "grantedBy", "number": 12, "type": "string", "description": "The person whose delegation it acted under." },
         { "name": "kind", "number": 1, "type": "string", "required": true, "description": "comment, accept, decline, apply, reject or supersede." },
         { "name": "author", "number": 2, "type": "string", "required": true },
         { "name": "at", "number": 3, "type": "string", "required": true, "description": "RFC 3339 in UTC: for display, never for ordering." },

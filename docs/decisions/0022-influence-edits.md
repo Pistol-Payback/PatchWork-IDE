@@ -335,8 +335,8 @@ and report truncation.
   refused. The desktop's own feature actions (isolation sessions and their policies) are
   not editor saves and stay direct. Opening a file shows the person's own pending proposals as
   the tab's draft and counts every pending one.
-- **Apply** (D4, D11 authority): a person established by the desktop, or an agent with
-  `PW_INFLUENCE_DELEGATE=1`; the reviewed revision must be the current one and the target exactly
+- **Apply** (D4, D11 authority): a person established by the desktop, or an agent presenting a
+  person's live grant (`influence:delegate`, `PW_DELEGATION_TOKEN`); the reviewed revision must be the current one and the target exactly
   its base (a moved span is rebased as a new revision). One protocol: an OS-locked reservation per
   exact revision (a retry returns the recorded outcome), a prepared record with a typed
   expectation, the write (code: under the target's save lock to completion; ACF: one session
@@ -354,7 +354,9 @@ and report truncation.
   included (`PW_CALLER` with the desktop's session token `PW_CALLER_TOKEN`, whose digest is kept in
   the per-user data folder), or declared by `PW_CALLER`; undeclared is `unknown`, never a person.
   Each event records how its author was `established` (`desktop`, `delegated`, `declared`,
-  `process`). Preferences gain `influenceEdits` (default
+  `process`), and revisions and events carry `session` and `model` as metadata. Ownership is the
+  stable identity alone, so an agent revises its own proposal after a restart or from another
+  window; `patchwork mcp` refuses a declared `user:` caller. Preferences gain `influenceEdits` (default
   on) and `userName`.
 - **Functions** (reserved `influence:` namespace): `list` (filters; a cursor over revisions and
   events, parents first, bounded, with `next`, `truncated` and `gap`), `get`, `check`, `propose`,
@@ -365,7 +367,9 @@ and report truncation.
   a person's direct code and ACF saves and Applies.
 - **The hook** (D10 layer 3): `patchwork influence-hook`, a pre-tool hook that stops an agent's
   write to a file with undecided pending proposals and lists them; it fails closed when the
-  influence state is unavailable. It covers file-writing tools, not shell commands.
+  influence state is unavailable, and refuses direct edits of ACF files, pointing at `acf:set`.
+  Claude Code and Codex both run it (`.claude/settings.json`, `.codex/hooks.json`); Codex's edits
+  arrive as `apply_patch`. It covers file-writing tools, not shell commands.
 - **The ACF skill** (`.claude/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
   influence workflow for the AI.
 - **Lean** (`Influence.lean`): intent noninterference, guarded application writing only its file

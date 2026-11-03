@@ -93,6 +93,27 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
     )
     .unwrap_err();
     assert!(e.contains("person's approval"), "{e}");
+    // Setting a token of its own changes nothing: only a grant a person issued counts.
+    std::env::set_var("PW_DELEGATION_TOKEN", "made-up");
+    let e = call(
+        &host,
+        &ctx,
+        "influence:apply",
+        json!({ "id": id, "revision": revision }),
+    )
+    .unwrap_err();
+    assert!(e.contains("person's approval"), "{e}");
+    std::env::remove_var("PW_DELEGATION_TOKEN");
+    assert!(
+        call(
+            &host,
+            &ctx,
+            "influence:delegate",
+            json!({ "agent": "claude-opus-5-5" })
+        )
+        .is_err(),
+        "an agent can't grant itself"
+    );
     // Its own direct write over the pending blocks is refused until it names the proposal.
     let e = call(
         &host,
@@ -199,6 +220,36 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
         "kept, never dropped"
     );
 
+    // A person's grant lets that agent, and only that agent, Apply; revoking ends it.
+    pw_host::influence::set_caller("user:pat");
+    let g = call(
+        &host,
+        &ctx,
+        "influence:delegate",
+        json!({ "agent": "claude-opus-5-5" }),
+    )
+    .unwrap();
+    std::env::set_var("PW_DELEGATION_TOKEN", g["secret"].as_str().unwrap());
+    pw_host::influence::set_caller("other-agent");
+    assert_ne!(
+        pw_host::influence::established(),
+        "delegated",
+        "another agent"
+    );
+    pw_host::influence::set_caller("claude-opus-5-5");
+    assert_eq!(pw_host::influence::established(), "delegated");
+    assert_eq!(
+        pw_host::influence::author().granted_by.as_deref(),
+        Some("user:pat")
+    );
+    std::env::remove_var("PW_DELEGATION_TOKEN");
+    pw_host::influence::set_caller("user:pat");
+    call(&host, &ctx, "influence:revoke", json!({ "id": g["id"] })).unwrap();
+    std::env::set_var("PW_DELEGATION_TOKEN", g["secret"].as_str().unwrap());
+    pw_host::influence::set_caller("claude-opus-5-5");
+    assert_ne!(pw_host::influence::established(), "delegated", "revoked");
+    std::env::remove_var("PW_DELEGATION_TOKEN");
+
     // An ACF Apply interrupted after its document was written is committed on recovery.
     pw_host::influence::set_caller("user:pat");
     let other = json!({ "id": "grp.ship", "type": "core.group", "name": "Shipping" });
@@ -232,8 +283,7 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
         &target,
         &inf::digest(&bytes),
         inf::Expected::Acf(inf::content_digest(&candidate).unwrap()),
-        "user:pat",
-        "desktop",
+        &inf::Author::new("user:pat", "desktop"),
     )
     .unwrap();
     // (The process dies here, after the document was written and before the event.)
