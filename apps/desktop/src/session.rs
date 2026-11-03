@@ -5630,9 +5630,10 @@ mod tests {
             );
         }
         assert!(p["script-form"].contains("No script chosen"));
-        // With the plugins repository's `patchwork-core` scripts: a script with an HTML form configures.
-        if s.ensure_scripts_has("patchwork-core:replace-name-prefix") {
-            let p = s.script_select("patchwork-core:replace-name-prefix");
+        // With the plugins repository's `patchwork-default-scripts`: a script with an HTML form
+        // configures.
+        if s.ensure_scripts_has("patchwork-default-scripts:replace-name-prefix") {
+            let p = s.script_select("patchwork-default-scripts:replace-name-prefix");
             assert!(
                 p["script-form"].contains("Replace name prefix"),
                 "{}",
@@ -5642,7 +5643,7 @@ mod tests {
                 p["script-form"].contains("data-pw-input"),
                 "the form is bound"
             );
-            assert!(p["@editor"].contains("script:patchwork-core:replace-name-prefix"));
+            assert!(p["@editor"].contains("script:patchwork-default-scripts:replace-name-prefix"));
         }
         // Leaving gives the editor back to the code tabs.
         let p = s.set_tab(MainTab::Workspace);

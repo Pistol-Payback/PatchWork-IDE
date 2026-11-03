@@ -57,7 +57,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Nif Script's parser, compiler and VM ported to `.pws` (`crates/pw-script`) with registry-driven
   types (`this.Is`, `Incoming`), read-only registered-function calls, Configure handlers and HTML
   forms; ✅ plugin `scripts` components validated and run (the Scripts tab, `patchwork:script_run`);
-  the first pack, `patchwork-core`, in the plugins repository. Next: Cancel during desktop runs
+  the first scripts plugin, `patchwork-default-scripts`, in the plugins repository. Next: Cancel
+  during desktop runs
   (a run thread), the Block Details Scripts subtab, events with script handlers, `MoveTo` /
   `Source` / `Patch` / `impact()` once code blocks exist (Phase 3).
 - Proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):

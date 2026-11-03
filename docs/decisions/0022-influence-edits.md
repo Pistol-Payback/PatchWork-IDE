@@ -158,7 +158,8 @@ never changed silently.
 
 ### Proposals, revisions and events (D6, revised)
 
-Types of a default plugin (rule 2), provisionally `patchwork-influence`:
+Types of the built-in block type pack (`core.influence`, `core.influence-revision`,
+`core.influence-event`; owner, 2026-11-03, see *Implementation*):
 - **`influence.proposal`**: one proposal, with immutable **revisions** (each a content digest of
   its `kind` — `code`, `pseudo`, `acf`, `pack` — its anchor and its change). A revision's change is
   a text diff with the exact base bytes (`code`, `pseudo`), block upserts and removals (`acf`) or a
@@ -301,7 +302,10 @@ and report truncation.
   links (`Registry::edit_mode`, `link_edit_mode`; a frozen type is an influence); pack rules
   `type.edit-direct` (no code-role field, not a predicate) and `link.edit-direct` (only a reference
   link without a crossing role); core types `core.influence`, `core.influence-revision`,
-  `core.influence-event` (numbers 9–11).
+  `core.influence-event` (numbers 9–11). They stay in the built-in block type pack, as format
+  types (owner, 2026-11-03): the edits ACF must be readable with no plugin loaded, and the IDE's
+  foundation and plugin system are still being built (rule 2's exception for the format's own
+  types; revisit with H2, which moves the Work Space view types).
 - **The edits ACF** (D5): the definition's `edits`, never `acf` nor in a root's `architecture`;
   created empty with a new Work Space under the definition's lock; PatchWork's own Work Space has
   one.
@@ -377,23 +381,24 @@ editor (the person's own show as the draft; others are counted and listed); N1 n
 notifications; trust of an agent's declared identity (it is recorded as `declared`); the hook
 does not see shell commands; ACF admission reads the edits ACF inside the target's session
 rather than under the edits ACF's lock (a proposal recorded by another process between that read
-and the save is not seen by that write); the core influence types sit in the built-in block type pack, as
-format types (owner's call pending, rule 2).
+and the save is not seen by that write).
+
+## Owner's rulings (2026-11-03)
+
+Confirmed as built:
+
+1. **Overlapping pending proposals.** Independent proposals shown together; an explicit combined
+   revision or batch plan allowed; never merged silently; only a continuation of the same draft
+   coalesces.
+2. **D10's reach.** Every host-mediated canonical write, whatever the actor; a person may
+   acknowledge or override a proposal, but target conflicts and invalid candidates still refuse;
+   hooks assist cooperating agents and cannot police arbitrary programs. Outside writes are
+   detected, not prevented.
+3. **The save log (D13).** Kept as above: local and observational.
+4. **Defaults.** Created at first setup; later distinguished and reported, never silently
+   recreated or rewritten.
 
 ## Open questions (the owner's)
 
-Built as the reviewers proposed until the owner rules: 1 (independent proposals; overlapping ones
-are never composed), 2 (every host-mediated write, whatever the actor; outside writes are
-assessed, not prevented), 3 (the save log), 4 (defaults created at first setup).
-
-1. **Overlapping pending proposals.** Proposed: independent proposals shown together; an explicit
-   combined revision or batch plan allowed; never merged silently; only a continuation of the same
-   draft coalesces.
-2. **D10's reach.** Proposed: every host-mediated canonical write, whatever the actor; a person
-   may acknowledge or override a proposal, but target conflicts and invalid candidates still
-   refuse; hooks assist cooperating agents and cannot police arbitrary programs.
-3. **The save log (D13).** Proposed as above.
-4. **Defaults on open.** Proposed: created at first setup; later distinguished and reported, never
-   silently recreated or rewritten.
-5. **Caller identity for agents:** how the host trusts a declared model id. Now load-bearing for
+1. **Caller identity for agents:** how the host trusts a declared model id. Now load-bearing for
    D10 and D12.
