@@ -1804,7 +1804,7 @@ mod tests {
                 krate: "k".into(),
                 path: format!("k::{entity}"),
                 name: entity.into(),
-                template: "rust.fn".into(),
+                template: "stub.fn".into(),
                 base: "code.callable".into(),
                 // Its own place in the file: another item is another logical fact.
                 span: crate::Span {
@@ -2269,12 +2269,8 @@ mod tests {
         };
         // Discovery under the lock finds one more file than the cut was given.
         let mut more = parts.clone();
-        std::fs::write(
-            more[0].root.join("crates/b/src/extra.rs"),
-            "pub fn x() {}\n",
-        )
-        .unwrap();
-        more[0].files.push("crates/b/src/extra.rs".into());
+        std::fs::write(more[0].root.join("crates/b/src/extra.stub"), "fn x\n").unwrap();
+        more[0].files.push("crates/b/src/extra.stub".into());
         let o = open(&s, &found, &[], &|| Discovery {
             parts: more.clone(),
             truncated: false,
@@ -2309,7 +2305,7 @@ mod tests {
         let recheck = || read_inputs(&active_pack_identity(), &parts, &[], &s.limits).0;
         let deep = Facts {
             entities: vec![crate::Entity {
-                file: "crates/b/src/lib.rs".into(),
+                file: "crates/b/src/lib.stub".into(),
                 path: "b::deep_only".into(),
                 ..facts("deep_only").entities[0].clone()
             }],
@@ -2321,8 +2317,8 @@ mod tests {
         );
         // A source edit re-cuts the home root's syntax incrementally.
         std::fs::write(
-            parts[0].root.join("crates/b/src/lib.rs"),
-            "pub fn write(x: u8) -> u8 { x + 2 }\npub fn more() {}\n",
+            parts[0].root.join("crates/b/src/lib.stub"),
+            "fn write body=x+2\nfn more\n",
         )
         .unwrap();
         let o = open(&s, &found, &[], &|| found.clone()).unwrap();
@@ -2486,7 +2482,7 @@ mod tests {
         assert!(first.pinned.as_ref().unwrap().manifest.inputs.roots[0]
             .files
             .iter()
-            .all(|f| f.path.ends_with(".rs") || f.path.ends_with("Cargo.toml")));
+            .all(|f| f.path.ends_with(".stub") || f.path.ends_with("stub.unit")));
         drop(first);
         std::fs::write(
             parts[0].root.join("architecture/workspace.acf"),
@@ -2526,10 +2522,10 @@ mod tests {
         assert_eq!(again.pinned.as_ref().unwrap().generation(), g);
         drop(again);
         // An edit that keeps the file's length and modified time (F1's cache missed this).
-        let f = parts[1].root.join("crates/a/src/lib.rs");
+        let f = parts[1].root.join("crates/a/src/lib.stub");
         let old = std::fs::read(&f).unwrap();
         let when = std::fs::metadata(&f).unwrap().modified().unwrap();
-        let new = b"pub fn ran() { b::write(1); }\n";
+        let new = b"fn ran call:b::write\n";
         assert_eq!(old.len(), new.len());
         std::fs::write(&f, new).unwrap();
         File::options()

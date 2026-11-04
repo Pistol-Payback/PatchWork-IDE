@@ -462,8 +462,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            11,
-            "eleven Systems call the Workspace Store's Endpoints (the two plugins with code and Isolation among them), each through its own Stitch"
+            12,
+            "twelve Systems call the Workspace Store's Endpoints (the two plugins with code, the Rust pack's qualification and Isolation among them), each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),

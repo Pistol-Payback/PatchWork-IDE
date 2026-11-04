@@ -1,0 +1,12 @@
+{
+  "manifestVersion": 1,
+  "id": "pack-stub",
+  "title": "Fixture: a language pack for PatchWork's own tests",
+  "version": "0.1.0",
+  "description": "Test data only. Speaks the pack protocol and answers with the facts its fixtures spell out, so a test of what the host does with facts says so, and names no language. Features: a block type pack (the `stub.*` templates over the code plugin's shapes) and the language pack program.",
+  "context": ["README.md"],
+  "components": [
+    { "kind": "blocks", "id": "templates", "title": "Stub items", "source": "blocks.json" },
+    { "kind": "languagePack", "id": "pack", "title": "Stub pack", "program": "bin/pw-pack-stub", "languages": ["stub"] }
+  ]
+}

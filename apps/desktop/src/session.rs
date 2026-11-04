@@ -5695,10 +5695,32 @@ mod tests {
         v
     }
 
+    /// The Rust pack, built from the sibling PatchWork-Plugins repository: these tests read
+    /// PatchWork's own code. A sibling that can't be reached fails them (ADR 0025).
+    fn rust_pack() -> &'static Path {
+        static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        PROGRAM.get_or_init(|| {
+            let manifest =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../PatchWork-Plugins/Cargo.toml");
+            assert!(manifest.is_file(), "{}", manifest.display());
+            let exe = std::env::current_exe().unwrap();
+            let debug = exe.parent().and_then(Path::parent).unwrap();
+            let built = std::process::Command::new(env!("CARGO"))
+                .args(["build", "-q", "--locked", "--offline", "-p", "pw-pack-rust"])
+                .arg("--manifest-path")
+                .arg(&manifest)
+                .env("CARGO_TARGET_DIR", debug.parent().unwrap())
+                .status()
+                .unwrap();
+            assert!(built.success(), "the Rust pack builds");
+            debug.join(format!("pw-pack-rust{}", std::env::consts::EXE_SUFFIX))
+        })
+    }
+
     /// PatchWork's own Work Space and its plugins' data, with stand-ins for their render
-    /// plugins and no consent step (no plugin code runs).
+    /// plugins and no consent step (the Rust pack is the only plugin code that runs).
     fn session() -> Session {
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        std::env::set_var(pw_index::pack::PACK_ENV, rust_pack());
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
@@ -6203,11 +6225,11 @@ mod tests {
         assert_eq!(plan.islands.len(), 1);
         assert_eq!(
             plan.islands[0].internal.len(),
-            1,
-            "Snapshot Stitch stays live inside the island"
+            2,
+            "the Snapshot Stitch and the Rust pack's qualification stay live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("21 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
             "{}",
             p["info"]
         );

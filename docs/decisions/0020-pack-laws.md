@@ -112,7 +112,7 @@ checker the pack chooses, plus qualification against the real toolchain.
   with the repository's toolchain and skills. Gate 2 needs an independent oracle, which is the
   semantic tier (rust-analyzer / SCIP), so it is scheduled with that tier; gate 3 at crate
   granularity is close to what `patchwork island` does today; item granularity stays unsupported
-  (`packs/rust/QUALIFICATION.md`). Until then the Rust pack is a mapping pack with advisory clones.
+  (`PatchWork-Plugins/patchwork-rust/QUALIFICATION.md`). Until then the Rust pack is a mapping pack with advisory clones.
 - **One capability vocabulary.** The protocol's capabilities map onto the operations:
 
   | Operation (patchscript-acf-runtime §11) | Protocol capabilities (language-packs §3, §8) | Law functions |

@@ -15,6 +15,6 @@ serde_json.workspace = true
 schemars.workspace = true
 
 [dev-dependencies]
-pw-pack-rust.workspace = true
+pw-pack-stub.workspace = true
 pw-plugins.workspace = true
 pw-store.workspace = true

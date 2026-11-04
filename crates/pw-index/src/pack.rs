@@ -105,7 +105,7 @@ pub fn active() -> Result<Arc<Pack>, String> {
         return Ok(p.clone());
     }
     #[cfg(test)]
-    in_process(pw_pack_rust::rpc::handle);
+    in_process(pw_pack_stub::handle);
     INSTALLED
         .read()
         .unwrap_or_else(|e| e.into_inner())

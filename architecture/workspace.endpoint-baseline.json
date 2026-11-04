@@ -500,20 +500,6 @@
     },
     {
       "consumer": "sys.run",
-      "caller": "pw_run::island::qualification::island",
-      "provider": "sys.index",
-      "target": "pw_index::pack::in_process",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
-      "caller": "pw_run::island::qualification::island",
-      "provider": "sys.workspace",
-      "target": "pw_store::workspace::Workspace::implicit",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
       "caller": "pw_run::island::run",
       "provider": "sys.isolate",
       "target": "pw_isolate::item_key",
@@ -1238,13 +1224,6 @@
       "caller": "patchwork_desktop::session::tests::right_click_menus_offer_what_the_target_can_do",
       "provider": "sys.isolate",
       "target": "pw_isolate::item_key",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::tests::session",
-      "provider": "sys.index",
-      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {
