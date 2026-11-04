@@ -15,7 +15,9 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | What Systems exist, and how they are placed | `acf:find`, `patchwork-architecture:systems` |
 | What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
 | What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
-| Where a symbol or text is | `patchwork:entities`, `patchwork:references`, `patchwork:search` (primary roots unless `role` or `root` widens it) |
+| A symbol, when you only know its name | `patchwork:entities` with `name`, then pass a row's `path` onward |
+| What refers to a symbol | `patchwork:references` with `to`: `rows` are resolved, `possible` are only name matches |
+| Where text is | `patchwork:search` (primary roots unless `role` or `root` widens it) |
 | Where am I, what can I do here | `patchwork:context` |
 | Everything about a System, file or symbol | `patchwork-architecture:context` |
 | What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |
@@ -24,8 +26,15 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | Whether a repeat task already exists as a script | `patchwork:scripts`, then `patchwork:script_preview` |
 | Whether a System can be isolated, and how far | `island:plan`, then `island:run` and `island:status` |
 
-Empty results over incomplete coverage are not evidence of absence: every fact page names its
-coverage and unknowns.
+Start from the System, not the text. Find the symbol, read its owner and the Stitches around it,
+and only then search. Each answer gives you the identity the next query takes, so you shouldn't need
+a line number from grep to reach the database.
+
+Read `answer` before the rows: `found`, `ambiguous` (several things have that name), `incomplete`
+(something it couldn't see may belong in the answer) or `empty`. `resolution` says which reference
+kinds were resolved at all. Empty results over incomplete coverage are not evidence of absence: every
+fact page names its coverage and unknowns. A failure has a stable `code`, and `recovery` and `allowed`
+say what to do instead.
 
 Work in this order ([agent-workflow](../../../docs/contracts/agent-workflow.md)): **orient, locate,
 understand, plan, execute, verify, hand off.**

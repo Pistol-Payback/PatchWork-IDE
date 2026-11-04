@@ -81,8 +81,16 @@ Five causes were fixed on 2026-11-03: search now defaults to primary roots and s
 a file path as `path`, and `to` reports how many references it couldn't resolve, listing those that
 spell the target as `possible`. **These results predate those fixes and nothing has been re-measured.**
 
-Still open, recorded as to-dos: `impact` is empty for method symbols, because two-thirds of references
-are unresolved; and Stage 4's output schemas and stable error codes weren't done.
+A second fix followed: `entities` takes a bare `name`, rows carry root and owner, `references` reports
+`resolution` by kind, and failures carry a stable code. These are unmeasured too.
+
+"Two-thirds of references are unresolved" was the wrong reading of this data. It mixes kinds, and it
+isn't caller recall. At this snapshot the Rust pack leaves every method reference unresolved (29,179 of
+29,179, by design, `packs/rust/src/cut.rs`), against 6,346 of 14,473 calls and 5,690 of 6,352 macros.
+Crossing analysis reads resolved references only, so `check` can't see a crossing made by a method call.
+
+Still open, recorded as to-dos: method resolution, method crossings, `impact` on method symbols, and
+output schemas on the remaining functions.
 
 **Not run:** both clients (Codex isn't installed, and Claude Code's CLI login had expired), MCP as the
 transport, and the harder cases: stale binaries, branch switches, missing roots, overlapping Groups,
