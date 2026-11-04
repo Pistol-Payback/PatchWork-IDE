@@ -716,6 +716,8 @@ fn a_moved_acf_takes_everything_kept_about_it() {
     // One edit, so the file has a change log.
     m1_call(&dir, &ws, "acf:set", json!({ "file": "arch/doc.acf", "blocks": r#"{"id":"d","type":"core.abstract","name":"D2"}"# }))
         .unwrap();
+    // And a receipt, so the durable outcomes move with it too.
+    pw_store::siblings::append_receipt(&from, &json!({ "kind": "closed" })).unwrap();
     let old_history = pw_store::siblings::binding_history(&dir, &ws.acf_identity(&from));
     let out = m1_call(
         &dir,
