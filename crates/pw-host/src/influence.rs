@@ -646,6 +646,7 @@ fn decl(
         effects,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 

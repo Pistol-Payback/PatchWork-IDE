@@ -125,6 +125,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             effects: Effects::Read,
             actions: vec![],
             highlights: vec![],
+            output: None,
         },
         Box::new(|ctx: &Context, _a: &Args| {
             let before = inputs(ctx);

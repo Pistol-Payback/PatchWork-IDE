@@ -97,6 +97,7 @@ fn decl(
         effects,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 
@@ -766,11 +767,27 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             vec![Param::optional("file", ParamType::Path, "The ACF (default: the Work Space's).")],
             "{ tags: List<{ key, name, description, root, lifecycle, blocks }> }",
             Effects::Read,
-        ),
+        )
+        .with_output(json!({
+            "type": "object",
+            "required": ["tags"],
+            "properties": { "tags": { "type": "array", "items": {
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                    "key": { "type": "string" },
+                    "blocks": { "type": "integer" },
+                },
+            }}},
+        })),
         Box::new(|ctx: &Context, a: &Args| {
             let v = match text(a, "file") {
                 Some(f) => current(&ctx.path(f))?,
-                None => current(ctx.workspace.acf.as_deref().ok_or("this Work Space names no ACF: pass `file`")?)?,
+                None => current(ctx.workspace.acf.as_deref().ok_or_else(|| {
+                    crate::Failure::new("workspace.no-acf", "this Work Space names no ACF")
+                        .recovery("pass `file`")
+                        .text()
+                })?)?,
             };
             let reg = &ctx.plugins.registry;
             let field = |b: &Block, k: &str| b.fields.get(k).cloned().unwrap_or(Value::Null);

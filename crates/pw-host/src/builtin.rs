@@ -34,6 +34,7 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         effects: Effects::Read,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 
@@ -231,7 +232,31 @@ impl Plugin for Patchwork {
                     Param::optional("max", ParamType::Int, "Most hits (default 200)."),
                 ],
                 "{ hits: List<{ root, path, line?, text?, owner?, owners? }>, truncated, … }: `owner` is the System claiming the file by its globs (no code analysis); `owners` when several claim it equally",
-            ),
+            )
+            .with_output(json!({
+                "type": "object",
+                "required": ["hits", "truncated", "answer", "scope"],
+                "properties": {
+                    "hits": { "type": "array", "items": {
+                        "type": "object",
+                        "required": ["root", "path"],
+                        "properties": {
+                            "root": { "type": "string" },
+                            "path": { "type": "string" },
+                            "line": { "type": "integer" },
+                            "text": { "type": "string" },
+                            "owner": { "type": "string" },
+                            "owners": { "type": "array", "items": { "type": "string" } },
+                        },
+                    }},
+                    "truncated": { "type": "boolean" },
+                    "timedOut": { "type": "boolean" },
+                    "answer": { "enum": ["found", "incomplete", "empty"] },
+                    "scope": { "type": "string" },
+                    "rootsSearched": { "type": "array", "items": { "type": "string" } },
+                    "rootsMissing": { "type": "array", "items": { "type": "string" } },
+                },
+            })),
             Box::new(|ctx: &Context, a: &Args| {
                 let mut q = pw_store::search::Query::new(text(a, "query").unwrap_or_default());
                 if let Some(m) = a.get("max").and_then(Value::as_i64) {
@@ -249,6 +274,11 @@ impl Plugin for Patchwork {
                 let claims = claims(ctx);
                 let home = ctx.workspace.primary().next().map(|r| r.id.clone());
                 let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+                v["answer"] = json!(match (r.hits.is_empty(), r.truncated) {
+                    (false, false) => "found",
+                    (true, false) => "empty",
+                    (_, true) => "incomplete",
+                });
                 v["scope"] = json!(match q.role {
                     Some(Role::Primary) => "primary roots: pass role=reference, role=all or `root` for the rest",
                     Some(Role::Reference) => "reference roots",

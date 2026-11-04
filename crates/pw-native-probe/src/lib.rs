@@ -34,6 +34,7 @@ impl Plugin for Probe {
                 effects: Effects::Read,
                 actions: vec![],
                 highlights: vec![],
+                output: None,
             },
             Box::new(|ctx, a| Ok(json!({ "word": text(a, "word"), "cwd": ctx.cwd }))),
         )?;

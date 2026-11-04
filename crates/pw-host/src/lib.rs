@@ -253,6 +253,9 @@ pub struct FunctionDecl {
     pub params: Vec<Param>,
     /// What it returns, in words (`List<Diagnostic>`).
     pub returns: String,
+    /// The same as a JSON Schema, when it's declared: an object, open to more properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
     pub effects: Effects,
     /// Right-click actions it offers on blocks (ADR 0018: Rebuild on a repository). Any render
     /// plugin's context menu lists the actions that apply to the clicked block.
@@ -267,7 +270,57 @@ pub struct FunctionDecl {
     pub highlights: Vec<String>,
 }
 
+/// Why a call failed, for a client to act on: `code` is stable, `message` is for reading, and
+/// `recovery` says what to do instead. A handler raises one with [`Failure::text`]; any other
+/// error is `function.failed`. The codes are listed in `docs/contracts/cli.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Failure {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
+    /// The values or arguments it would have accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
+}
+
+impl Failure {
+    pub fn new(code: &str, message: impl Into<String>) -> Failure {
+        Failure {
+            code: code.to_owned(),
+            message: message.into(),
+            recovery: None,
+            allowed: vec![],
+        }
+    }
+
+    pub fn recovery(mut self, how: impl Into<String>) -> Failure {
+        self.recovery = Some(how.into());
+        self
+    }
+
+    pub fn allowed(mut self, values: Vec<String>) -> Failure {
+        self.allowed = values;
+        self
+    }
+
+    /// As a handler's error text. This crosses the plugin ABI, whose errors are strings.
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| self.message.clone())
+    }
+
+    /// Back from an error's text.
+    pub fn read(text: &str) -> Failure {
+        serde_json::from_str::<Failure>(text)
+            .unwrap_or_else(|_| Failure::new("function.failed", text))
+    }
+}
+
 impl FunctionDecl {
+    pub fn with_output(mut self, schema: Value) -> Self {
+        self.output = Some(schema);
+        self
+    }
     pub fn with_actions(mut self, actions: Vec<Action>) -> Self {
         self.actions = actions;
         self
@@ -780,27 +833,51 @@ impl Host {
     /// against its declaration: unknown and missing arguments are refused, text is converted to
     /// the declared types.
     pub fn call(&self, name: &str, args: &Args, ctx: &Context) -> Result<Value, String> {
-        let (base, version) = split_version(name)?;
+        self.attempt(name, args, ctx).map_err(|f| f.message)
+    }
+
+    /// [`Host::call`], with the failure a client can act on.
+    pub fn attempt(&self, name: &str, args: &Args, ctx: &Context) -> Result<Value, Failure> {
+        let invalid = |e: String| Failure::new("argument.invalid", e);
+        let (base, version) = split_version(name).map_err(invalid)?;
         let versions = self
             .functions
             .get(base)
-            .ok_or_else(|| self.why_missing(base))?;
+            .ok_or_else(|| self.unknown_function(base))?;
         let f = match version {
             Some(v) => versions
                 .iter()
                 .find(|f| f.decl.version == v)
-                .ok_or_else(|| format!("`{base}` has no version {v}"))?,
-            None => versions.last().ok_or("no versions")?,
+                .ok_or_else(|| {
+                    Failure::new("function.version", format!("`{base}` has no version {v}"))
+                        .allowed(
+                            versions
+                                .iter()
+                                .map(|f| f.decl.version.to_string())
+                                .collect(),
+                        )
+                })?,
+            None => versions.last().ok_or_else(|| self.unknown_function(base))?,
         };
+        let names = || f.decl.params.iter().map(|p| p.name.clone()).collect();
         let mut checked = Args::new();
         for (k, v) in args {
-            let p = f
-                .decl
-                .params
-                .iter()
-                .find(|p| p.name == *k)
-                .ok_or_else(|| format!("`{base}` takes no argument `{k}`"))?;
-            checked.insert(k.clone(), coerce(k, p.ty, v)?);
+            let p = f.decl.params.iter().find(|p| p.name == *k).ok_or_else(|| {
+                Failure::new(
+                    "argument.unknown",
+                    format!("`{base}` takes no argument `{k}`"),
+                )
+                .allowed(names())
+            })?;
+            let value = coerce(k, p.ty, v).map_err(invalid)?;
+            if !p.values.is_empty()
+                && !value
+                    .as_str()
+                    .is_some_and(|s| p.values.iter().any(|x| x == s))
+            {
+                return Err(invalid(format!("`{k}` can't be {value}")).allowed(p.values.clone()));
+            }
+            checked.insert(k.clone(), value);
         }
         if let Some(p) = f
             .decl
@@ -808,9 +885,36 @@ impl Host {
             .iter()
             .find(|p| p.required && !checked.contains_key(&p.name))
         {
-            return Err(format!("`{base}` needs `{}` ({:?})", p.name, p.ty));
+            return Err(Failure::new(
+                "argument.missing",
+                format!("`{base}` needs `{}` ({:?})", p.name, p.ty),
+            )
+            .recovery(p.description.clone())
+            .allowed(names()));
         }
-        (f.handler)(ctx, &checked)
+        (f.handler)(ctx, &checked).map_err(|e| Failure::read(&e))
+    }
+
+    /// Why `base` isn't callable, with the nearest names when it's a guess.
+    fn unknown_function(&self, base: &str) -> Failure {
+        let why = self.why_missing(base);
+        if !why.ends_with("(see `patchwork functions`)") {
+            return Failure::new("plugin.unavailable", why);
+        }
+        let word = base.rsplit(':').next().unwrap_or(base);
+        let near: Vec<String> = self
+            .functions
+            .keys()
+            .filter(|n| {
+                let tail = n.rsplit(':').next().unwrap_or(n);
+                tail.contains(word) || word.contains(tail)
+            })
+            .take(8)
+            .cloned()
+            .collect();
+        Failure::new("function.unknown", why)
+            .recovery("`patchwork functions` lists every function")
+            .allowed(near)
     }
 
     pub fn render_plugins(&self) -> Vec<RenderPluginInfo> {

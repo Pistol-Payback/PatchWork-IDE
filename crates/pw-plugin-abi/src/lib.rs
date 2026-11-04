@@ -149,6 +149,9 @@ pub struct FunctionDecl {
     /// File patterns whose text it highlights (the text viewer API).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub highlights: Vec<String>,
+    /// What it returns, as a JSON Schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -183,6 +183,7 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             description: d.description,
             params,
             returns: d.returns,
+            output: d.output.clone(),
             effects: match d.effects.as_str() {
                 "write" => Effects::Write,
                 "derive" => Effects::Derive,

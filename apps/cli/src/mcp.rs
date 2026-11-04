@@ -100,7 +100,7 @@ pub fn tools(host: &pw_host::Host, caps: &[Capability]) -> Vec<Value> {
         if !caps.contains(&f.decl.effects.capability()) {
             continue;
         }
-        out.push(json!({
+        let mut tool = json!({
             "name": tool_name(&f.decl.name),
             "title": f.decl.name,
             "description": format!("{} Returns {}.", f.decl.description, f.decl.returns),
@@ -108,7 +108,11 @@ pub fn tools(host: &pw_host::Host, caps: &[Capability]) -> Vec<Value> {
             // A derive function writes local derived data only: not read-only, but it changes
             // nothing anyone authored.
             "annotations": { "readOnlyHint": f.decl.effects == pw_host::Effects::Read },
-        }));
+        });
+        if let Some(o) = &f.decl.output {
+            tool["outputSchema"] = o.clone();
+        }
+        out.push(tool);
     }
     out
 }
@@ -150,6 +154,11 @@ pub fn handle(
                 .iter()
                 .any(|t| t["name"].as_str() == Some(tool));
             let args = params["arguments"].as_object().cloned().unwrap_or_default();
+            let declared = host
+                .functions()
+                .iter()
+                .any(|f| f.decl.name == name && f.decl.output.is_some());
+            let mut structured = None;
             let (text, is_error) = if !allowed {
                 let needs = host
                     .functions()
@@ -158,33 +167,47 @@ pub fn handle(
                     .map(|f| f.decl.effects.capability().name());
                 (
                     match needs {
-                        Some(c) => format!(
-                            "`{tool}` needs the `{c}` capability, which this server wasn't given: `patchwork mcp --capabilities`"
+                        Some(c) => pw_host::Failure::new(
+                            "capability.missing",
+                            format!(
+                            "`{tool}` needs the `{c}` capability, which this server wasn't given"
                         ),
-                        None => format!("no tool `{tool}`"),
+                        )
+                        .recovery("start the server with `patchwork mcp --capabilities`")
+                        .text(),
+                        None => {
+                            pw_host::Failure::new("function.unknown", format!("no tool `{tool}`"))
+                                .text()
+                        }
                     },
                     true,
                 )
             } else {
                 let t = std::time::Instant::now();
-                let r = match host.call(&name, &args, ctx) {
+                let r = match host.attempt(&name, &args, ctx) {
                     Ok(mut v) => {
                         // Only the server knows its own profile.
                         if name == "patchwork:context" {
                             v["capabilities"] =
                                 json!(caps.iter().map(|c| c.name()).collect::<Vec<_>>());
                         }
-                        (v.to_string(), false)
+                        let text = v.to_string();
+                        if declared {
+                            structured = Some(v);
+                        }
+                        (text, false)
                     }
-                    Err(e) => (e, true),
+                    Err(f) => (f.text(), true),
                 };
                 eprintln!("[mcp] {name}: {} ms", t.elapsed().as_millis());
                 r
             };
-            reply(
-                &id,
-                json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }),
-            )
+            let mut result =
+                json!({ "content": [{ "type": "text", "text": text }], "isError": is_error });
+            if let Some(v) = structured {
+                result["structuredContent"] = v;
+            }
+            reply(&id, result)
         }
         _ => error(&id, -32601, &format!("method `{method}` is not served")),
     })
@@ -346,6 +369,16 @@ mod tests {
                 .unwrap();
         assert_eq!(info["blocks"], 1);
         assert_eq!(answers[3]["result"]["isError"], true);
+        let failure: Value =
+            serde_json::from_str(answers[3]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(failure["code"], "capability.missing");
+        let tools = answers[1]["result"]["tools"].as_array().unwrap();
+        let search = tools
+            .iter()
+            .find(|t| t["name"] == "patchwork__search")
+            .unwrap();
+        assert_eq!(search["outputSchema"]["type"], "object");
         assert_eq!(answers[4]["error"]["code"], -32601);
         assert_eq!(answers[5]["error"]["code"], -32700);
     }

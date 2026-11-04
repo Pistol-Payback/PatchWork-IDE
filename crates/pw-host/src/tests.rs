@@ -38,6 +38,7 @@ impl Plugin for Toy {
             effects: Effects::Read,
             actions: vec![],
             highlights: vec![],
+            output: None,
         };
         r.function(
             echo(1),
@@ -216,6 +217,7 @@ impl Plugin for Cut {
                 effects: Effects::Read,
                 actions: vec![],
                 highlights: vec![],
+                output: None,
             },
             Box::new(|_, _| Ok(json!({ "items": [], "truncated": true }))),
         )
@@ -497,6 +499,7 @@ impl Plugin for OldAcf {
             effects: Effects::Read,
             actions: vec![],
             highlights: vec![],
+            output: None,
         };
         r.function(d("acf:get"), Box::new(|_, _| Ok(json!("old"))))?;
         r.function(d("acf:highlight"), Box::new(|_, _| Ok(json!("mine"))))

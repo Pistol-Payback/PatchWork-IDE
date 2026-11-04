@@ -24,6 +24,7 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         effects: Effects::Read,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 

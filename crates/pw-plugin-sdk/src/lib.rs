@@ -223,6 +223,7 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
                 pw_host::Effects::Write => "write".into(),
             },
             highlights: f.decl.highlights,
+            output: f.decl.output,
         };
         let Ok(json) = serde_json::to_vec(&d) else {
             return abi::ERR;

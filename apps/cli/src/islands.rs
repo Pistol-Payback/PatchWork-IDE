@@ -36,6 +36,7 @@ fn decl(
         effects,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 
@@ -165,7 +166,12 @@ fn run(ctx: &Context, a: &Args) -> Result<Value, String> {
 fn status(ctx: &Context, a: &Args) -> Result<Value, String> {
     let id = text(a, "id").unwrap_or_default();
     if id.is_empty() || id.contains(['/', '\\', '.']) {
-        return Err(format!("`{id}` is not an island run"));
+        return Err(pw_host::Failure::new(
+            "argument.invalid",
+            format!("`{id}` is not an island run"),
+        )
+        .recovery("pass the `id` island:run returned")
+        .text());
     }
     let path = runs_dir(ctx)?.join(format!("{id}.json"));
     let bytes = std::fs::read(&path).map_err(|e| format!("no run `{id}`: {e}"))?;
@@ -213,7 +219,20 @@ impl Plugin for IslandPlugin {
                 vec![Param::required("system", ParamType::Text, "The System.")],
                 "{ system, supported, reason, crates, boundary, enforcement, staysReal, scope, supportedSystems, policies }",
                 Effects::Read,
-            ),
+            )
+            .with_output(json!({
+                "type": "object",
+                "required": ["system", "supported", "enforcement", "staysReal"],
+                "properties": {
+                    "system": { "type": "string" },
+                    "supported": { "type": "boolean" },
+                    "reason": { "type": ["string", "null"] },
+                    "crates": { "type": "array", "items": { "type": "string" } },
+                    "enforcement": { "type": "string" },
+                    "staysReal": { "type": "array", "items": { "type": "string" } },
+                    "supportedSystems": { "type": "array", "items": { "type": "string" } },
+                },
+            })),
             Box::new(plan),
         )?;
         r.function(
@@ -241,7 +260,17 @@ impl Plugin for IslandPlugin {
                 )],
                 "{ id, status, result?, enforcement?, staysReal?, read? }",
                 Effects::Read,
-            ),
+            )
+            .with_output(json!({
+                "type": "object",
+                "required": ["id", "status"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "status": { "type": "string" },
+                    "enforcement": { "type": "string" },
+                    "staysReal": { "type": "array", "items": { "type": "string" } },
+                },
+            })),
             Box::new(status),
         )
     }

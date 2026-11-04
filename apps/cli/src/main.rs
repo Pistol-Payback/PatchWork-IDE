@@ -827,7 +827,7 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Err(message) => {
-            emit("error", json!({ "message": message }));
+            emit("error", json!(pw_host::Failure::read(&message)));
             ExitCode::from(2)
         }
     }
@@ -1254,7 +1254,7 @@ fn run(
                 plugin_dirs,
                 cwd: &cwd,
             };
-            let result = host.call(&name, &a, &ctx)?;
+            let result = host.attempt(&name, &a, &ctx).map_err(|f| f.text())?;
             Ok((true, json!({ "function": name, "result": result })))
         }
         Command::Check {

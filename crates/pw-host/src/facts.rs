@@ -16,7 +16,8 @@ use pw_index::generations::{self, ClaimFile, Coverage, Discovery, Manifest, Root
 use pw_index::query::{self, Budget, Cursor, Filter, Kind};
 use serde_json::{json, Value};
 
-use crate::{text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
+use crate::builtin::owners_of;
+use crate::{text, Args, Context, Effects, Failure, FunctionDecl, Param, ParamType, Registrar};
 
 fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> FunctionDecl {
     FunctionDecl {
@@ -28,6 +29,7 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         effects: Effects::Derive,
         actions: vec![],
         highlights: vec![],
+        output: None,
     }
 }
 
@@ -247,12 +249,16 @@ fn filter(a: &Args) -> Result<Filter, String> {
         }
     };
     if let Some(p) = text(a, "path").filter(|p| p.contains(['/', '\\'])) {
-        return Err(format!(
-            "`path` is a qualified path (`pw_core::acf`), not `{p}`: for a folder pass `file` ending in `/`"
-        ));
+        return Err(Failure::new(
+            "argument.invalid",
+            format!("`path` is a qualified path, not `{p}`"),
+        )
+        .recovery("for a folder pass `file` ending in `/`; for a symbol pass `name`")
+        .text());
     }
     Ok(Filter {
         path: text(a, "path").map(str::to_owned),
+        name: text(a, "name").map(str::to_owned),
         file: text(a, "file").map(str::to_owned),
         lines,
         kind: text(a, "kind").map(str::to_owned),
@@ -266,10 +272,15 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
     let cursor = text(a, "cursor").map(Cursor::parse).transpose()?;
     if let Some(c) = &cursor {
         if c.kind != kind.name() || c.filter != f.digest() {
-            return Err(format!(
-                "the cursor belongs to another read ({} with filter {}); pass the same filters",
-                c.kind, c.filter
-            ));
+            return Err(Failure::new(
+                "cursor.mismatch",
+                format!(
+                    "the cursor belongs to another read ({} with filter {})",
+                    c.kind, c.filter
+                ),
+            )
+            .recovery("pass the same filters as the read that gave it")
+            .text());
         }
     }
     // One budget for the whole request: opening, decoding and the scan.
@@ -291,7 +302,113 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
     );
     let mut v = query::page_json(&page);
     v["notes"] = json!(src.notes);
+    let hints = hints(kind, &f, &page);
+    if !hints.is_empty() {
+        v["hints"] = json!(hints);
+    }
+    if kind != Kind::Units {
+        let claims = crate::builtin::claims(ctx);
+        let home = ctx.workspace.primary().next().map(|r| r.id.as_str());
+        for list in ["rows", "possible"] {
+            if let Some(rows) = v[list].as_array_mut() {
+                rows.iter_mut().for_each(|r| place(r, &claims, home));
+            }
+        }
+    }
     Ok(v)
+}
+
+/// A row's root and owning System, by claim globs: a file with no answer has neither.
+fn place(row: &mut Value, claims: &[(String, Vec<String>)], home: Option<&str>) {
+    let file = row["file"].as_str().unwrap_or_default().to_owned();
+    row["root"] = json!(match file.split_once(':') {
+        Some((root, _)) => Some(root),
+        None => home,
+    });
+    match owners_of(claims, &file).as_slice() {
+        [] => {}
+        [one] => row["owner"] = json!(one),
+        many => row["owners"] = json!(many),
+    }
+}
+
+/// What to try next, when a read gave nothing or found what another one starts from.
+fn hints(kind: Kind, f: &Filter, page: &query::Page) -> Vec<String> {
+    let bare = |p: &Option<String>| {
+        p.as_deref()
+            .filter(|p| !p.contains("::"))
+            .map(str::to_owned)
+    };
+    let mut out = Vec::new();
+    if page.rows.is_empty() {
+        if let Some(p) = bare(&f.path) {
+            out.push(format!(
+                "`path` is a qualified prefix, as in `pw_core::acf`: patchwork:entities with `name={p}` finds it by name"
+            ));
+        }
+        if let Some(t) = bare(&f.to) {
+            out.push(format!(
+                "`to` is a qualified path: patchwork:entities with `name={t}` gives it"
+            ));
+        }
+    }
+    if kind == Kind::Entities && f.name.is_some() && !page.rows.is_empty() {
+        out.push(
+            "pass a row's `path` as `to` on patchwork:references for what refers to it".to_owned(),
+        );
+    }
+    out
+}
+
+/// The entities a bare or partly qualified name could be, each with its root and owner.
+pub fn named(ctx: &Context, name: &str) -> Result<Vec<Value>, String> {
+    let mut a = Args::new();
+    a.insert("name".into(), json!(name));
+    a.insert("limit".into(), json!(query::MAX_POSSIBLE));
+    let page = read(ctx, &a, Kind::Entities)?;
+    Ok(page["rows"].as_array().cloned().unwrap_or_default())
+}
+
+/// A page, as a schema: what every fact read shares.
+fn page_schema(rows: Value) -> Value {
+    json!({
+        "type": "object",
+        "required": ["generation", "kind", "rows", "consumed", "coverage", "unknowns", "answer"],
+        "properties": {
+            "generation": { "type": "integer" },
+            "kind": { "type": "string" },
+            "rows": { "type": "array", "items": rows },
+            "next": { "type": "string", "description": "The cursor for the next page." },
+            "truncated": { "type": "string", "description": "Which bound stopped the read." },
+            "consumed": { "type": "object" },
+            "coverage": { "type": "object" },
+            "unknowns": { "type": "array", "items": { "type": "string" } },
+            "notes": { "type": "array", "items": { "type": "string" } },
+            "hints": { "type": "array", "items": { "type": "string" } },
+            "answer": { "enum": ["found", "ambiguous", "incomplete", "empty"] },
+            "possible": { "type": "array", "items": { "type": "object" } },
+            "possibleTotal": { "type": "integer" },
+            "resolution": { "type": "object", "additionalProperties": { "type": "object" } },
+        },
+    })
+}
+
+/// A row that sits in a file: where, and whose.
+fn located(extra: Value) -> Value {
+    let mut s = json!({
+        "type": "object",
+        "required": ["file"],
+        "properties": {
+            "file": { "type": "string" },
+            "root": { "type": ["string", "null"] },
+            "owner": { "type": "string", "description": "The System claiming the file." },
+            "owners": { "type": "array", "items": { "type": "string" }, "description": "Several claim it equally." },
+        },
+    });
+    if let (Some(p), Some(e)) = (s["properties"].as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    s
 }
 
 fn read_params(extra: &[(&str, &str)]) -> Vec<Param> {
@@ -317,7 +434,7 @@ fn read_params(extra: &[(&str, &str)]) -> Vec<Param> {
     p
 }
 
-const PAGE: &str = "{ generation, kind, rows, next?, truncated?, consumed: { rows, bytes, scanned, ms }, coverage, unknowns, notes }";
+const PAGE: &str = "{ generation, kind, answer, hints?, possible?, possibleTotal?, resolution?, rows, next?, truncated?, consumed: { rows, bytes, scanned, ms }, coverage, unknowns, notes }";
 
 pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
@@ -329,7 +446,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
         ),
         Box::new(|ctx: &Context, a: &Args| {
             let src = source(ctx, a, None)?;
-            let counts = json!({ "entities": src.facts.entities.len(), "references": src.facts.references.len(), "units": src.facts.units.len() });
+            let counts = json!({ "entities": src.facts.entities.len(), "references": src.facts.references.len(), "referencesByKind": query::resolution(&src.facts), "units": src.facts.units.len() });
             let Some(m) = &src.manifest else {
                 return Ok(json!({
                     "catalogue": src.catalogue, "generation": 0, "coverage": src.coverage,
@@ -355,6 +472,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "patchwork:entities",
             "Code items (functions, types, modules…) of one fact generation, filtered and paged within a budget.",
             read_params(&[
+                ("name", "A bare name (`planned`) or the end of a path (`Registry::planned`): start here when you don't know the full path."),
                 ("path", "Qualified path prefix (`pw_core::acf`)."),
                 ("file", "Exact file, or a folder ending in `/` (qualified: `plugins:…` for another root)."),
                 ("lines", "Line range in `file`, `start-end`: items overlapping it."),
@@ -362,7 +480,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ("crate", "Crate name."),
             ]),
             PAGE,
-        ),
+        )
+        .with_output(page_schema(located(json!({
+            "path": { "type": "string", "description": "The identity: pass it as `to` or `path`." },
+            "name": { "type": "string" },
+            "kind": { "type": "string" },
+        })))),
         Box::new(|ctx: &Context, a: &Args| read(ctx, a, Kind::Entities)),
     )?;
     r.function(
@@ -377,7 +500,14 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ("to", "Resolved target's qualified path prefix."),
             ]),
             PAGE,
-        ),
+        )
+        .with_output(page_schema(located(json!({
+            "line": { "type": "integer" },
+            "from": { "type": "string", "description": "The calling item." },
+            "kind": { "type": "string" },
+            "text": { "type": "string" },
+            "resolved": { "type": "string" },
+        })))),
         Box::new(|ctx: &Context, a: &Args| read(ctx, a, Kind::References)),
     )?;
     r.function(

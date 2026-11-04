@@ -56,7 +56,81 @@ fn a_search_reads_the_primary_roots_unless_asked_and_tags_need_no_file() {
     let v = call(&["acf:tags"]);
     assert!(v["data"]["result"]["tags"].is_array(), "{v}");
     let v = call(&["patchwork:references", "--arg", "path=crates/pw-isolate"]);
+    assert_eq!(v["data"]["code"], "argument.invalid", "{v}");
     assert!(v.to_string().contains("ending in `/`"), "{v}");
+}
+
+#[test]
+fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
+    let v = call(&[
+        "patchwork:entities",
+        "--arg",
+        "name=planned",
+        "--arg",
+        "kind=method",
+    ]);
+    let v = if v["data"]["result"]["rows"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty())
+    {
+        v
+    } else {
+        call(&["patchwork:entities", "--arg", "name=planned"])
+    };
+    let r = &v["data"]["result"];
+    let row = r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == "pw_core::registry::Registry::planned")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(row["owner"], "sys.core", "{row}");
+    assert_eq!(row["root"], "patchwork", "{row}");
+    assert!(r["hints"].to_string().contains("`to`"), "{r}");
+
+    let path = format!("to={}", row["path"].as_str().unwrap());
+    let v = call(&["patchwork:references", "--arg", &path]);
+    let r = &v["data"]["result"];
+    assert_eq!(r["answer"], "incomplete", "{r}");
+    assert!(r["possibleTotal"].as_u64().unwrap() >= 9, "{r}");
+    assert_eq!(r["possible"][0]["root"], "patchwork", "{r}");
+    assert_eq!(r["resolution"]["method"]["resolved"], 0, "{r}");
+    assert!(r["unknowns"].to_string().contains("kind method"), "{r}");
+}
+
+#[test]
+fn a_failure_says_what_to_do_next() {
+    let v = call(&["patchwork:entities", "--arg", "nam=planned"]);
+    assert_eq!(v["status"], "error");
+    assert_eq!(v["data"]["code"], "argument.unknown", "{v}");
+    assert!(v["data"]["allowed"].to_string().contains("name"), "{v}");
+
+    let v = call(&["patchwork:reference"]);
+    assert_eq!(v["data"]["code"], "function.unknown", "{v}");
+    assert!(
+        v["data"]["allowed"]
+            .to_string()
+            .contains("patchwork:references"),
+        "{v}"
+    );
+
+    let v = call(&["patchwork:search"]);
+    assert_eq!(v["data"]["code"], "argument.missing", "{v}");
+
+    let v = call(&["patchwork:search", "--arg", "query=x", "--arg", "role=nope"]);
+    assert_eq!(v["data"]["code"], "argument.invalid", "{v}");
+    assert!(
+        v["data"]["allowed"].to_string().contains("reference"),
+        "{v}"
+    );
+
+    let v = call(&["patchwork:entities", "--arg", "path=planned"]);
+    assert!(
+        v["data"]["result"]["hints"]
+            .to_string()
+            .contains("name=planned"),
+        "{v}"
+    );
 }
 
 #[test]

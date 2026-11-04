@@ -5471,6 +5471,7 @@ mod tests {
                     effects: pw_host::Effects::Read,
                     actions: vec![],
                     highlights: vec![],
+                    output: None,
                 }
                 .with_highlights(&["*.acf"]),
                 Box::new(|_, a| {
