@@ -450,6 +450,34 @@
       "kind": "call"
     },
     {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::acknowledge",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::inbox",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::publish",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::read",
+      "kind": "call"
+    },
+    {
       "consumer": "sys.run",
       "caller": "pw_run::Context::load",
       "provider": "sys.core",

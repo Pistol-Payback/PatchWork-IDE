@@ -263,6 +263,14 @@ a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files 
   panel opens, every folder above the file expands, and the row is selected and scrolled into
   view.
 
+## Being shown something (built)
+
+An agent points a person at something with `patchwork:show`: a ticket addressed to the running window, the same inbox a
+moved tab uses (`pw_store::transfer`). The window opens the ACF, goes to the level, selects the blocks, says why in the
+status bar, comes forward and acknowledges. A window republishes its record every second, so a killed window's stale
+record stops counting after 5 seconds. With several windows on a Work Space, the one most recently heard takes it. It
+changes what a person sees and writes no canonical file, so it's `intent`, and agents can use it without an edit grant.
+
 ## The Ready button (ADR 0023 decision 9, built)
 
 A person's edits are how they talk to the AI, and only they know when a batch is finished. The header's **Ready** shows

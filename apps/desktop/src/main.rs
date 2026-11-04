@@ -1109,7 +1109,7 @@ fn main() {
                 let s = session.clone();
                 let rail = rail.clone();
                 std::thread::spawn(move || {
-                    let mut published: Option<transfer::WindowRecord> = None;
+                    let mut published: Option<(transfer::WindowRecord, std::time::Instant)> = None;
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
                         let (acf, moved, arrived, runs, jobs, ready, root) = {
@@ -1155,10 +1155,12 @@ fn main() {
                                 (h * scale).round() as i32,
                             ],
                         };
-                        if published.as_ref() != Some(&record)
-                            && transfer::publish(&root, &record).is_ok()
-                        {
-                            published = Some(record);
+                        // Republished as a heartbeat: `patchwork:show` tells a live window by it.
+                        let due = published.as_ref().is_none_or(|(r, at)| {
+                            *r != record || at.elapsed() >= transfer::HEARTBEAT
+                        });
+                        if due && transfer::publish(&root, &record).is_ok() {
+                            published = Some((record, std::time::Instant::now()));
                         }
                     }
                 });

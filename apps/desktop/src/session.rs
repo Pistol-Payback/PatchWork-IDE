@@ -3824,6 +3824,7 @@ impl Session {
                     selection: d.selection.clone(),
                     draft: None,
                     to,
+                    note: None,
                 }
             }
             Some(p) => {
@@ -3840,6 +3841,7 @@ impl Session {
                     selection: vec![],
                     draft: draft.filter(|_| tab.dirty),
                     to,
+                    note: None,
                 }
             }
         };
@@ -3957,7 +3959,13 @@ impl Session {
             self.open_code_with(&t.path, t.draft.clone())
         };
         match crate::transfer::acknowledge(ticket) {
-            Ok(()) => self.notice = Some("Moved here from another window".into()),
+            Ok(()) => {
+                self.notice = Some(
+                    t.note
+                        .clone()
+                        .unwrap_or_else(|| "Moved here from another window".into()),
+                )
+            }
             Err(e) => self.last_error = Some(format!("could not acknowledge the move: {e}")),
         }
         p.insert("status", self.status_html());
@@ -6658,6 +6666,32 @@ mod tests {
         assert!(s.explorer_search("session.rs")["left"].contains("apps/desktop/src/session.rs"));
         let p = s.set_left(LeftPanel::Concepts);
         assert!(p["left"].contains("aws-shop.acf") && !p["left"].contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn a_ticket_for_a_file_already_open_goes_to_that_level_and_says_why() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/workspace.acf");
+        s.open(&path).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-show-{}", std::process::id()));
+        let t = crate::transfer::Ticket {
+            id: crate::transfer::new_id(),
+            kind: "acf".into(),
+            path: path.clone(),
+            focus: Some("sys.index".into()),
+            selection: vec!["sys.index.rust".into()],
+            to: Some(1),
+            note: Some("claude: look here".into()),
+            ..Default::default()
+        };
+        let ticket = crate::transfer::write(&dir, &t).unwrap();
+        s.adopt_transfer(&ticket);
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(d.focus.as_deref(), Some("sys.index"));
+        assert_eq!(d.selection, ["sys.index.rust"]);
+        assert_eq!(s.notice.as_deref(), Some("claude: look here"));
+        assert!(crate::transfer::ack_path(&ticket).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

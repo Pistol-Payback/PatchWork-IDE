@@ -384,6 +384,25 @@ impl Plugin for Patchwork {
             }),
         )?;
         r.function(
+            FunctionDecl {
+                effects: Effects::Intent,
+                ..decl(
+                    "patchwork:show",
+                    "Point the person at something: open an ACF in their running PatchWork window, go to a block's level, select blocks and mark them, and bring the window forward. Writes no canonical file. Fails with `window.none` when no window is open on this Work Space, and says whether the window took it.",
+                    vec![
+                        Param::required("file", ParamType::Path, "The ACF, relative to the caller's folder."),
+                        Param::optional("focus", ParamType::Text, "The block to enter: its level is shown. Default: the first selected block's owner."),
+                        Param::optional("select", ParamType::List, "Blocks to select."),
+                        Param::optional("marks", ParamType::Text, "JSON array of `{ id, badge?, tone?, halo? }`, as `acf:mark` takes."),
+                        Param::optional("layer", ParamType::Text, "The overlay layer the marks go in, replacing it (default `agent`)."),
+                        Param::optional("note", ParamType::Text, "What to say in the status bar: why you're showing it."),
+                    ],
+                    "{ window, focus, marks }",
+                )
+            },
+            Box::new(|ctx: &Context, a: &Args| show(ctx, a)),
+        )?;
+        r.function(
             decl(
                 "patchwork:block_types",
                 "Every registered block type: id, title, the plugin that declared it, its parent.",
@@ -963,6 +982,105 @@ mod search_tests {
         );
         assert!(owners_of(&claims, "docs/vision.md").is_empty());
     }
+}
+
+/// How long `patchwork:show` waits for a window's acknowledgement.
+const SHOW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `patchwork:show`: point the person's running window at something, and say whether it took it.
+fn show(ctx: &Context, a: &Args) -> Result<Value, String> {
+    use pw_store::transfer;
+    let invalid = |m: String| crate::Failure::new("argument.invalid", m).text();
+    let name = text(a, "file").unwrap_or_default();
+    let acf = ctx.acf(name)?;
+    let path = ctx.cwd.join(name);
+    let select: Vec<String> = a
+        .get("select")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let marks: Vec<pw_render::canvas::Mark> = match text(a, "marks") {
+        Some(m) => serde_json::from_str(m).map_err(|e| invalid(format!("`marks`: {e}")))?,
+        None => vec![],
+    };
+    let known = |id: &str| acf.blocks.iter().any(|b| b.id == id);
+    let named = text(a, "focus")
+        .into_iter()
+        .chain(select.iter().map(String::as_str))
+        .chain(marks.iter().map(|m| m.id.as_str()));
+    if let Some(id) = named.into_iter().find(|id| !known(id)) {
+        return Err(invalid(format!("`{name}` has no block `{id}`")));
+    }
+    // A selected block shows at its owner's level, unless a level is named.
+    let owners = pw_core::acf::owners(&ctx.plugins.registry, &acf);
+    let focus = text(a, "focus").map(str::to_owned).or_else(|| {
+        select
+            .first()
+            .and_then(|s| owners.get(s.as_str()))
+            .map(|o| (*o).to_owned())
+    });
+    // Marks first: they're on the file, and a person who opens it later sees them.
+    let marked = marks.len();
+    if marked > 0 {
+        pw_render::canvas::write_layer(&path, text(a, "layer").unwrap_or("agent"), marks)?;
+    }
+    let root = ctx
+        .workspace
+        .primary()
+        .next()
+        .ok_or("the Work Space has no primary root")?
+        .path
+        .clone();
+    let Some(window) = transfer::live(&root).into_iter().next() else {
+        return Err(crate::Failure::new(
+            "window.none",
+            format!(
+                "no PatchWork window is open on this Work Space; {marked} mark(s) were written"
+            ),
+        )
+        .recovery("open the Work Space in PatchWork, then call this again")
+        .text());
+    };
+    let who = crate::influence::caller();
+    let ticket = transfer::write(
+        &root,
+        &transfer::Ticket {
+            id: transfer::new_id(),
+            kind: "acf".into(),
+            path,
+            focus: focus.clone(),
+            selection: select,
+            draft: None,
+            to: Some(window.pid),
+            note: Some(match text(a, "note") {
+                Some(n) => format!("{who}: {n}"),
+                None => format!("Shown by {who}"),
+            }),
+        },
+    )?;
+    let started = std::time::Instant::now();
+    while !transfer::ack_path(&ticket).exists() && started.elapsed() < SHOW_WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let shown = transfer::ack_path(&ticket).exists();
+    transfer::discard(&ticket);
+    if !shown {
+        return Err(crate::Failure::new(
+            "window.no-answer",
+            format!(
+                "window {} didn't take it within {} seconds",
+                window.pid,
+                SHOW_WAIT.as_secs()
+            ),
+        )
+        .recovery("the window may be busy: call this again")
+        .text());
+    }
+    Ok(json!({ "window": window.pid, "focus": focus, "marks": marked }))
 }
 
 /// What a block's template says, as CLI, MCP and scripts read it: `null` with no template, its
