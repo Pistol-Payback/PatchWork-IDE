@@ -1,0 +1,61 @@
+# ADR 0025: PatchScript is the test harness
+
+- **Status:** accepted direction (owner, 2026-11-04). Not built: until each step lands,
+  [evidence](../contracts/evidence.md#runs-adr-0008) describes what runs today.
+- **Refines:** ADR 0005 (isolated verification), ADR 0008 (Runs), ADR 0017 (the master registry), ADR 0018
+  (Work Spaces).
+- **Design:** [cross-repo-testing](../design/cross-repo-testing.md).
+
+## Context
+
+Code facts span the Work Space: a System claims `plugins:…` code, and a call from one repository into another
+resolves. Execution doesn't. A Run has one root, its suites are a closed enum compiled into `pw-run`, the
+gates are shell scripts in each repository, and PatchScript can't start anything. A new tool such as ZAP
+means core code, and testing PatchWork with its plugins means two scripts agreeing by hand.
+
+The pieces that should do this already exist. A Work Space says which repositories belong together. Plugins
+register functions. The registry exposes every function to both PatchScript and the CLI.
+
+## Decision
+
+1. **A testing capability is a registered function.** ZAP, fuzzing, a language's tests and Lean proofs are
+   functions their plugins register, such as `zap:scan` and `rust:test`. The core names none of them.
+
+2. **One function, two ways to reach it.** The registry exposes it to scripts and the CLI alike, so nothing is
+   written twice. `patchwork call zap:scan` is a single use. **PatchScript is the repeat harness:** anything run
+   more than once, across roots, in a matrix or as a gate is a script.
+
+3. **Language plugins are no different.** A language pack's methods register as functions too (`rust:cut`,
+   `rust:build`, `rust:test`), forwarded to its process over the pack protocol. The IDE calls them as it calls
+   any plugin's. So the Rust pack can live in PatchWork-Plugins, and `pw-run` loses its cargo knowledge.
+
+4. **A Work Space is the unit of a run.** A run spans the roots its selection reaches, under one snapshot of all
+   of them. The Work Space resolves those roots for the build as well as for reading, so sibling paths stop being
+   a layout rule.
+
+5. **Scripts gain execution through declared consent, not authority.** A `Scope Run` action declares
+   `execute: true`, and the user grants it. It then calls admitted `execute` functions; it still has no
+   process, file or network authority of its own. Preview runs nothing.
+
+6. **`pw-run` keeps orchestration.** Selection, snapshots, sandboxing, attribution to Systems, statistics and
+   stored evidence stay there. Evidence stays honest however a function was reached.
+
+7. **The gates become a script.** Each repository's `check` shrinks to building a CLI and running one.
+
+## Consequences
+
+- `Suite` and its per-tool modules go. Rule 10 allows the direct change.
+- ZAP moving out with no core change is the proof that this works.
+- A plugin needs a stable contract for suite functions: what it receives and what it returns.
+- `execute` in a script is a new way to run code. It stays narrower than the CLI: an action declares it, the user
+  grants it by the script's exact bytes, and it's never available in preview.
+- The gate depends on PatchScript working, so the bootstrap step stays outside it: building the CLI that runs
+  the script.
+- The `tool` component (ADR 0005) stops being a second path into runs. It may stay as a data-only way to
+  declare a function.
+
+## Not decided here
+
+- Whether an action's `execute` grant is by exact bytes per script, as the design proposes, or per plugin.
+- Whether `Block` and `File` scopes may ever execute. The design allows only `Run`.
+- Whether a Work Space may pin the commit of each root for a reproducible run, or only record it.

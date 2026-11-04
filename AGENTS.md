@@ -21,6 +21,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Console, process logs and their access from the CLI (planned) | [console](docs/contracts/console.md) | `patchwork-cli` |
 | Render window, render profiles / plugins for ACF files | [renderer](docs/contracts/renderer.md) | `block-mapping` |
 | Runs: tests (repeated), structured fuzzing, ZAP, fault injection; findings on Systems | [evidence](docs/contracts/evidence.md#runs-adr-0008), ADR 0008 | `blast-radius` |
+| Testing across repositories and plugins: PatchScript as the harness, suites as registered functions (design stage) | ADR 0025, [cross-repo-testing](docs/design/cross-repo-testing.md) | `blast-radius` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
 | Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `packs/rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
