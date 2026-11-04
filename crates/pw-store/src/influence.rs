@@ -1543,7 +1543,20 @@ pub fn complete(
                 state: "completed".into(),
                 ..op.clone()
             };
-            match operations_dir(ws).and_then(|d| write_record(&d, &done)) {
+            // The durable outcome, beside the edits ACF. The event stands either way.
+            let receipt = ws.edits.as_deref().map(|edits| {
+                crate::siblings::append_receipt(
+                    edits,
+                    &json!({
+                        "kind": "apply", "at": now(), "proposal": op.proposal,
+                        "revision": op.revision, "operation": op.id, "target": op.target,
+                        "before": op.before, "expect": op.expect, "approved": op.approved,
+                        "event": e,
+                    }),
+                )
+            });
+            let written = operations_dir(ws).and_then(|d| write_record(&d, &done));
+            match written.and(receipt.unwrap_or(Ok(()))) {
                 Ok(()) => (Some(e), None),
                 Err(w) => (Some(e), Some(w)),
             }

@@ -496,10 +496,49 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// Whether `b` is planned (its lifecycle field says `planned`): its code and symbol are not
-    /// expected to exist yet.
-    pub fn planned(&self, b: &Block) -> bool {
-        self.role_str(b, FieldRole::Lifecycle) == Some("planned")
+    /// The blocks that aren't built yet: those carrying a tag whose lifecycle role is `planned`,
+    /// whatever the tag is called (never by name). Their code and symbols aren't expected.
+    pub fn planned(&self, acf: &crate::acf::ConceptFile) -> std::collections::HashSet<String> {
+        let tags: std::collections::HashSet<&str> = acf
+            .blocks
+            .iter()
+            .filter(|b| self.role_str(b, FieldRole::Lifecycle) == Some("planned"))
+            .map(|b| b.id.as_str())
+            .collect();
+        if tags.is_empty() {
+            return Default::default();
+        }
+        acf.blocks
+            .iter()
+            .filter(|b| {
+                b.links
+                    .get("tags")
+                    .is_some_and(|t| t.iter().any(|t| tags.contains(t.as_str())))
+            })
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
+    /// The tags carrying a lifecycle role, each with how many blocks carry it: what `check`
+    /// reports, because a tag with this role silences findings on every block it marks.
+    pub fn lifecycle_tags(&self, acf: &crate::acf::ConceptFile) -> Vec<(String, String, usize)> {
+        acf.blocks
+            .iter()
+            .filter_map(|t| {
+                let role = self.role_str(t, FieldRole::Lifecycle)?;
+                let n = acf
+                    .blocks
+                    .iter()
+                    .filter(|b| b.links.get("tags").is_some_and(|l| l.contains(&t.id)))
+                    .count();
+                Some((t.id.clone(), role.to_owned(), n))
+            })
+            .collect()
+    }
+
+    /// Whether a tag block carries a role: then applying it changes checks, so it isn't context.
+    pub fn role_bearing(&self, b: &Block) -> bool {
+        self.is_a(&b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
     }
 
     /// Fields declared on `id` and its ancestors.
@@ -1024,8 +1063,34 @@ mod tests {
         .unwrap();
         assert_eq!(reg.role_strings(&b, FieldRole::Code), ["a/**"]);
         assert_eq!(reg.role_str(&b, FieldRole::Symbol), Some("a::run"));
-        assert!(reg.planned(&b));
         assert!(reg.has_role(FieldRole::Code) && !reg.has_role(FieldRole::Packages));
+    }
+
+    #[test]
+    fn planned_is_the_tags_role_never_its_name() {
+        let reg = Registry::with_core();
+        let acf: crate::acf::ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "blocks": [
+                { "id": "tag.wip", "type": "core.tag", "name": "someday", "fields": { "lifecycle": "planned" } },
+                { "id": "tag.named", "type": "core.tag", "name": "planned" },
+                { "id": "a", "type": "core.group", "links": { "tags": ["tag.wip"] } },
+                { "id": "b", "type": "core.group", "links": { "tags": ["tag.named"] } },
+                { "id": "c", "type": "core.group" }
+            ]
+        }))
+        .unwrap();
+        let planned = reg.planned(&acf);
+        assert!(planned.contains("a"), "any name, with the role");
+        assert!(!planned.contains("b"), "the name alone means nothing");
+        assert!(!planned.contains("c"));
+        assert_eq!(
+            reg.lifecycle_tags(&acf),
+            [("tag.wip".to_owned(), "planned".to_owned(), 1)],
+            "what it suppresses is reported"
+        );
+        assert!(reg.role_bearing(&acf.blocks[0]));
+        assert!(!reg.role_bearing(&acf.blocks[1]));
     }
 
     #[test]

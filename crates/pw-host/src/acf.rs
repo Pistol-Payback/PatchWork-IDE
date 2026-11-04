@@ -32,6 +32,7 @@ pub const RESERVED: &[&str] = &[
     "acf:push",
     "acf:set",
     "acf:note",
+    "acf:tags",
     "acf:tag",
     "acf:remove",
     "acf:convert",
@@ -225,9 +226,16 @@ pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<
                 b.id
             ));
         }
-        let same = |k: &str, o: &Block| o.fields.get(k) == b.fields.get(k);
-        if old.is_some_and(|o| same("text", o) && same("status", o) && same("basis", o)) {
-            b.fields = old.map(|o| o.fields.clone()).unwrap_or_default();
+        // Everything but the host's own stamps: a new `class` or `doc` is a change too.
+        let payload = |x: &Block| {
+            let mut f = x.fields.clone();
+            for k in ["author", "created", "updated"] {
+                f.remove(k);
+            }
+            f
+        };
+        if let Some(o) = old.filter(|o| payload(o) == payload(b)) {
+            b.fields = o.fields.clone();
             continue;
         }
         let created = old
@@ -241,6 +249,59 @@ pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<
         b.fields.entry("status").or_insert_with(|| json!("current"));
     }
     Ok(Edit::Upsert { blocks, roots })
+}
+
+/// The tag blocks a name or key could mean, when it's a name more than one root declares: tags
+/// are per root, so `legacy` here and `legacy` there are different tags.
+fn ambiguous_tag(v: &View, reg: &Registry, tag: &str) -> Vec<String> {
+    if v.get(tag).is_some() {
+        return Vec::new();
+    }
+    let same: Vec<String> = v
+        .acf
+        .blocks
+        .iter()
+        .filter(|b| reg.is_a(&b.ty, pw_core::registry::TAG) && b.name.as_deref() == Some(tag))
+        .map(|b| b.id.clone())
+        .collect();
+    if same.len() > 1 {
+        same
+    } else {
+        Vec::new()
+    }
+}
+
+/// `block.notes-bound`: refused when `acf` would have too many notes of one kind on a block.
+pub(crate) fn notes_bound(acf: &ConceptFile) -> Vec<pw_core::registry::Diagnostic> {
+    let by_id: BTreeMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut out = Vec::new();
+    for b in &acf.blocks {
+        let Some(notes) = b.links.get("notes") else {
+            continue;
+        };
+        if notes.len() <= pw_core::acf::MAX_NOTES_PER_KIND {
+            continue;
+        }
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for n in notes {
+            if let Some(x) = by_id.get(n.as_str()) {
+                *kinds.entry(x.ty.as_str()).or_default() += 1;
+            }
+        }
+        for (k, n) in kinds {
+            if n > pw_core::acf::MAX_NOTES_PER_KIND {
+                out.push(pw_core::registry::Diagnostic {
+                    rule: "block.notes-bound",
+                    subject: b.id.clone(),
+                    message: format!(
+                        "{n} `{k}` notes, over the {} on one block: close some",
+                        pw_core::acf::MAX_NOTES_PER_KIND
+                    ),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Whether `b` carries the tag `tag` (a tag block's key or name).
@@ -295,7 +356,9 @@ pub(crate) fn transact(
         let keys = pw_store::influence::changed_keys(&m.acf, &candidate);
         admit_here(ws, path, &keys, g.considered, g.except)?;
         m.admit(m.revision, candidate, |acf: &ConceptFile| {
-            acf.validate_mounted(reg, &mounts_for(ws, acf))
+            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
+            d.extend(notes_bound(acf));
+            d
         })
         .map_err(invalid)?;
         before_save(&m.acf)?;
@@ -353,7 +416,9 @@ pub fn edit(
         };
         admit_here(ws, &path, &keys, considered, None)?;
         m.apply(m.revision, e, |acf: &ConceptFile| {
-            acf.validate_mounted(reg, &mounts_for(ws, acf))
+            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
+            d.extend(notes_bound(acf));
+            d
         })
         .map_err(invalid)?;
         m.save(ws, reg, &packs)?;
@@ -479,7 +544,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     hits.push(json!({ "key": b.id, "type": b.ty, "name": b.name }));
                 }
             }
-            Ok(json!({ "hits": hits, "truncated": truncated }))
+            let reg = &ctx.plugins.registry;
+            let ambiguous = text(a, "tag").map(|t| ambiguous_tag(&v, reg, t)).unwrap_or_default();
+            let mut out = json!({ "hits": hits, "truncated": truncated });
+            if !ambiguous.is_empty() {
+                out["ambiguous"] = json!(ambiguous);
+            }
+            Ok(out)
         }),
     )?;
     r.function(
@@ -547,7 +618,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     }
                 }
             }
-            Ok(json!({ "visits": visits, "truncated": truncated }))
+            let ambiguous = text(a, "tag").map(|t| ambiguous_tag(&v, reg, t)).unwrap_or_default();
+            let mut out = json!({ "visits": visits, "truncated": truncated });
+            if !ambiguous.is_empty() {
+                out["ambiguous"] = json!(ambiguous);
+            }
+            Ok(out)
         }),
     )?;
     r.function(
@@ -685,13 +761,52 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     )?;
     r.function(
         decl(
+            "acf:tags",
+            "The tags this ACF registers: a repository defines its own, so read these first and query by key. Each with its description, root, lifecycle role if any, and how many blocks carry it. A tag with a role changes checks on those blocks.",
+            vec![file_param()],
+            "{ tags: List<{ key, name, description, root, lifecycle, blocks }> }",
+            Effects::Read,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let v = view(ctx, a)?;
+            let reg = &ctx.plugins.registry;
+            let field = |b: &Block, k: &str| b.fields.get(k).cloned().unwrap_or(Value::Null);
+            let tags: Vec<Value> = v
+                .acf
+                .blocks
+                .iter()
+                .filter(|t| reg.is_a(&t.ty, pw_core::registry::TAG))
+                .take(MAX_RESULTS)
+                .map(|t| {
+                    let n = v
+                        .acf
+                        .blocks
+                        .iter()
+                        .filter(|b| b.links.get("tags").is_some_and(|l| l.contains(&t.id)))
+                        .count();
+                    json!({
+                        "key": t.id, "name": t.name, "description": field(t, "description"),
+                        "root": field(t, "root"), "lifecycle": field(t, "lifecycle"), "blocks": n,
+                    })
+                })
+                .collect();
+            Ok(json!({ "tags": tags }))
+        }),
+    )?;
+    r.function(
+        decl(
             "acf:note",
             "Write a block's note (N1): its Summary, Intent or Reason, or a plugin's own note kind, as a block of its own owned by the block, keyed `<block>.<kind>`. Its author and times are set here. Lands at once even with influence editing on: notes are context.",
             vec![
                 file_param(),
                 Param::required("block", ParamType::Text, "The block it is on."),
                 Param::required("kind", ParamType::Text, "summary, intent, reason, or a note type's qualified id."),
-                Param::required("text", ParamType::Text, "The note (at most 4 KiB)."),
+                Param::optional("text", ParamType::Text, "The note (at most 4 KiB)."),
+                Param::optional("slug", ParamType::Text, "Names one of several notes of a kind: its key is `<block>.<kind>.<slug>`."),
+                Param::optional("fields", ParamType::Text, "JSON object of the note type's other fields."),
+                Param::optional("remove", ParamType::Bool, "Delete the note and its owning link, in one step. Needs `resolution`."),
+                Param::optional("resolution", ParamType::Text, "Why it's closed: fixed, duplicate, not-required or withdrawn. Recorded as a receipt with `evidence`."),
+                Param::optional("evidence", ParamType::List, "What supports the resolution (commits, tests, assessments)."),
                 Param::optional("status", ParamType::Text, "draft, current, stale or superseded."),
                 Param::optional("note", ParamType::Text, "Why: recorded with the change."),
                 considered_param(),
@@ -715,9 +830,78 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let v = view(ctx, a)?;
             let mut o = v.get(owner).ok_or_else(|| format!("no block `{owner}`"))?.clone();
             let short = ty.rsplit('.').next().unwrap_or(&ty);
-            let key = format!("{owner}.{short}");
+            let key = match text(a, "slug") {
+                Some(s) => format!("{owner}.{short}.{s}"),
+                None => format!("{owner}.{short}"),
+            };
+            if a.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+                let resolution = match text(a, "resolution") {
+                    Some(r @ ("fixed" | "duplicate" | "not-required" | "withdrawn")) => r,
+                    _ => {
+                        return Err(
+                            "closing a note needs `resolution`: fixed, duplicate, not-required or withdrawn"
+                                .into(),
+                        )
+                    }
+                };
+                let path = ctx.path(file);
+                let k = key.clone();
+                let closing = v.get(&key).cloned();
+                let mut done = transact(
+                    ctx,
+                    &path,
+                    Guard {
+                        considered: &considered(a)?,
+                        ..Guard::default()
+                    },
+                    Actor::Call("acf:note".into()),
+                    text(a, "note"),
+                    move |acf| {
+                        let mut c = acf.clone();
+                        if !c.blocks.iter().any(|b| b.id == k) {
+                            return Err(format!("no note `{k}`"));
+                        }
+                        c.blocks.retain(|b| b.id != k);
+                        for b in &mut c.blocks {
+                            if let Some(n) = b.links.get_mut("notes") {
+                                n.retain(|x| *x != k);
+                                if n.is_empty() {
+                                    b.links.remove("notes");
+                                }
+                            }
+                        }
+                        Ok(c)
+                    },
+                    |_| Ok(()),
+                )?;
+                done["removed"] = json!(key);
+                // A receipt: the change log truncates, and can't tell `fixed` from `withdrawn`.
+                let receipt = json!({
+                    "kind": "closed", "at": pw_store::influence::utc(pw_store::changes::now_ms()),
+                    "key": key, "resolution": resolution, "actor": crate::influence::author(),
+                    "evidence": list(a, "evidence"), "note": closing,
+                    "base": base_of(&path).ok(),
+                });
+                if let Err(e) = pw_store::siblings::append_receipt(&path, &receipt) {
+                    done["receiptNotWritten"] = json!(e);
+                }
+                return Ok(done);
+            }
             let mut fields = v.get(&key).map(|n| n.fields.clone()).unwrap_or_default();
-            fields.insert("text".into(), json!(text(a, "text").unwrap_or_default()));
+            match text(a, "text") {
+                Some(t) => {
+                    fields.insert("text".into(), json!(t));
+                }
+                None if !fields.contains_key("text") && ty.starts_with("core.") => {
+                    return Err(format!("`{ty}` needs its `text`"));
+                }
+                None => {}
+            }
+            if let Some(t) = text(a, "fields") {
+                let extra: serde_json::Map<String, Value> =
+                    serde_json::from_str(t).map_err(|e| format!("fields: {e}"))?;
+                fields.extend(extra);
+            }
             if let Some(s) = text(a, "status") {
                 fields.insert("status".into(), json!(s));
             }

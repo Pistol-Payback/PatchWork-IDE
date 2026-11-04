@@ -3,3 +3,5 @@
 tests/fixtures/acf/*.acf binary
 # Change logs beside ACFs are append-only (L1): keep both sides of a merge.
 *.changes.jsonl merge=union
+# Receipts are append-only too: durable outcomes, one line each.
+*.receipts.jsonl merge=union

@@ -136,12 +136,8 @@ pub fn run(
     let island = plan.islands.first().ok_or("no island for this System")?;
     let mut facades: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut skipped = Vec::new();
-    let planned = |id: &str| {
-        ctx.acf
-            .blocks
-            .iter()
-            .any(|b| b.id == id && ctx.registry.planned(b))
-    };
+    let planned_blocks = ctx.registry.planned(&ctx.acf);
+    let planned = |id: &str| planned_blocks.contains(id);
     for c in &island.outbound {
         // A Stitch to a System inside the session's island stays real.
         if inside.contains(&c.provider) || planned(&c.block) {

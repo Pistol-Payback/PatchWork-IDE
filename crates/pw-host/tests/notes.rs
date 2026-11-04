@@ -152,5 +152,86 @@ fn notes_and_tags_land_at_once_and_structure_is_held() {
     .unwrap();
     assert!(r["proposal"]["id"].is_string(), "{r}");
     assert_eq!(read("grp.pay").unwrap().name.as_deref(), Some("Payments"));
+    // A tag with a role isn't context: it changes checks, so a person's use of it is held, and
+    // only the agent's own write lands.
+    pw_host::influence::set_caller("claude-opus-5-5");
+    let role = json!({ "id": "tag.wip", "type": "core.tag", "name": "someday",
+        "fields": { "lifecycle": "planned" } });
+    call(
+        &host,
+        &ctx,
+        "acf:set",
+        json!({ "file": acf, "blocks": role.to_string(), "roots": ["tag.wip"] }),
+    )
+    .unwrap();
+    pw_host::influence::set_caller("user:pat");
+    let r = call(
+        &host,
+        &ctx,
+        "acf:tag",
+        json!({ "file": acf, "block": "grp.pay", "tag": "tag.wip" }),
+    )
+    .unwrap();
+    assert!(r["proposal"]["id"].is_string(), "held: {r}");
+    assert!(!read("grp.pay").unwrap().links.contains_key("tags"));
+    let tags = call(&host, &ctx, "acf:tags", json!({ "file": acf })).unwrap();
+    let wip = tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["key"] == "tag.wip")
+        .unwrap();
+    assert_eq!(wip["lifecycle"], "planned");
+    assert_eq!(wip["blocks"], 0);
+
+    // Several notes of a kind, by slug; an update of any field lands, and closing leaves a
+    // receipt that says why.
+    pw_host::influence::set_caller("claude-opus-5-5");
+    for slug in ["one", "two"] {
+        call(
+            &host,
+            &ctx,
+            "acf:note",
+            json!({ "file": acf, "block": "tag.legacy", "kind": "reason", "slug": slug, "text": "t" }),
+        )
+        .unwrap();
+    }
+    assert!(read("tag.legacy.reason.one").is_some() && read("tag.legacy.reason.two").is_some());
+    call(
+        &host,
+        &ctx,
+        "acf:note",
+        json!({ "file": acf, "block": "tag.legacy", "kind": "reason", "slug": "one", "fields": "{\"basis\":\"b1\"}" }),
+    )
+    .unwrap();
+    assert_eq!(read("tag.legacy.reason.one").unwrap().fields["basis"], "b1");
+    let e = call(
+        &host,
+        &ctx,
+        "acf:note",
+        json!({ "file": acf, "block": "tag.legacy", "kind": "reason", "slug": "one", "remove": true }),
+    )
+    .unwrap_err();
+    assert!(e.contains("resolution"), "{e}");
+    call(
+        &host,
+        &ctx,
+        "acf:note",
+        json!({ "file": acf, "block": "tag.legacy", "kind": "reason", "slug": "one", "remove": true,
+                "resolution": "fixed", "evidence": ["commit abc"] }),
+    )
+    .unwrap();
+    assert!(read("tag.legacy.reason.one").is_none());
+    assert_eq!(
+        read("tag.legacy").unwrap().links["notes"].len(),
+        1,
+        "its owning link went too"
+    );
+    let receipts =
+        std::fs::read_to_string(ws_dir.join("architecture/workspace.receipts.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(receipts.lines().last().unwrap()).unwrap();
+    assert_eq!(last["resolution"], "fixed");
+    assert_eq!(last["evidence"][0], "commit abc");
+    assert_eq!(last["actor"]["name"], "claude-opus-5-5");
     let _ = std::fs::remove_dir_all(&dir);
 }

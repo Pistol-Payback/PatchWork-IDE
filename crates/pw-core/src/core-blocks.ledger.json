@@ -437,6 +437,11 @@
           "number": 3,
           "name": "root",
           "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "lifecycle",
+          "kind": "field"
         }
       ]
     }

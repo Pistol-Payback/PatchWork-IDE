@@ -16,6 +16,9 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
 | What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
 | Where a symbol or text is | `patchwork:entities`, `patchwork:references`, `patchwork:search` |
+| Where am I, what can I do here | `patchwork:context` |
+| Everything about a System, file or symbol | `patchwork-architecture:context` |
+| What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |
 | What a person has pending on a file or block | `influence:list`, `influence:get` |
 | What a change would break | `patchwork impact` |
 | Whether a repeat task already exists as a script | `patchwork:scripts` |
@@ -29,6 +32,23 @@ understand, plan, execute, verify, hand off.**
 PatchWork is an AI-first IDE: a semantic code database you query, with ACF files as its visual
 and editable form ([vision](../../../docs/vision.md)). People steer you less by chat than by
 **editing what they look at**; those edits reach you as **influence proposals**.
+
+## Specs, to-dos and tags
+
+Docs are the source of truth. The ACF says where each System stands against them.
+
+- **Tags are this repository's own.** Never assume one: read `acf:tags`, then query by key (a name can
+  mean two tags in two roots). A tag with a `lifecycle` role changes checks, so a person's use of it
+  is held as a proposal.
+- **`patchwork-architecture:status` keeps separate answers.** `document` says a section still reads
+  as reviewed. `locator` says evidence still resolves. `conformance` is a cited assessment. None
+  implies another: `unchanged` doesn't mean the code meets it.
+- **When a change closes a to-do, close it in the same change:** `acf:note --arg block=<sys> --arg
+  kind=architecture.todo --arg slug=<slug> --arg remove=true --arg resolution=fixed --arg
+  evidence=<commit>`. That leaves a receipt; the block goes.
+- **When you leave a gap, add one.** A `draft` is unverified, with `next` saying what would verify it;
+  `current` is confirmed.
+- **Hand off through these,** with assessments and the save log, and nothing else: no free-text file.
 
 ## ACF files
 

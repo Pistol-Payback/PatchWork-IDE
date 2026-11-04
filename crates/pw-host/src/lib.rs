@@ -22,6 +22,7 @@ pub mod admission;
 pub mod builtin;
 pub mod console;
 pub mod context;
+pub mod docs;
 pub mod facts;
 pub mod influence;
 pub mod make;

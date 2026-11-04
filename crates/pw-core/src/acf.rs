@@ -20,6 +20,9 @@ pub const PREDICATE_AUTHORED: &str = "block.predicate-authored";
 
 pub const ACF_SCHEMA_VERSION: u32 = 1;
 
+/// Notes of one kind on one block (`block.notes-bound`).
+pub const MAX_NOTES_PER_KIND: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConceptFile {

@@ -849,3 +849,11 @@ fn a_copied_acf_starts_its_own_history_from_the_original() {
     assert!(pw_store::siblings::binding_history(&dir, &ws.acf_identity(&from)).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A built-in function refused at registration takes every function after it with it, silently
+/// (`influence:supersede` and `acf:tags` each did): the built-ins load clean, or the gate says so.
+#[test]
+fn the_builtin_plugins_register_every_function() {
+    let host = Host::builtin();
+    assert!(host.diagnostics.is_empty(), "{:?}", host.diagnostics);
+}

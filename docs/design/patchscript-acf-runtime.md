@@ -1402,7 +1402,7 @@ repository, for context at a glance and fast queries: `legacy`, `planned`, `depr
   (`author` is the caller's declared identity; the host never trusts a client-supplied time);
   scripts get `this.Notes("intent")`, `this.Note("summary")` and a `SetNote(kind, text)` that does
   the same. Ids are derived from the owner (`sys.orders.summary`, `.intent`, `.reason`; a second
-  note of a kind gets a suffix) and are rekeyed by `acf:move` / `acf:rekey` with their owner.
+  note of a kind gets `<owner>.<kind>.<slug>`) and are rekeyed by `acf:move` / `acf:rekey` with their owner.
 - **Conversion (greenfield, in N1's change).** Every pack's own `summary` field (the architecture
   and testing packs', and the four core view types' in `core-blocks.json`) is retired in its
   ledger; the data becomes `core.summary` notes; the Work Space view generator emits notes.

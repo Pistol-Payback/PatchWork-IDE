@@ -216,6 +216,14 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - [Concepts ↔ files in the Explorer](design/concept-file-linking.md): selecting a concept filters or
   highlights the files it covers (and the reverse). Needs the workspace store and indexer first.
 
+## What's left, by System
+
+The specs say what is required; the Work Space ACF says where each System stands against them. Don't
+keep a list here: ask it. `acf:tags` gives this repository's tags, and
+`patchwork-architecture:status` (filter by `tag`, `class` or `system`) gives open to-dos, with
+document freshness, evidence and conformance reported separately. To-dos start from the six-area audit
+of 2026-11-03; `draft` ones are unverified and say what would verify them.
+
 ## Deferred design gaps
 
 Deliberately not being worked on now (owner, 2026-11-03): the IDE and its plugin architecture come
@@ -236,8 +244,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 - Scripts' `this.Notes`, `this.Note`, `SetNote`, `this.Tagged`, `HasTag`.
 - `basis`, and setting a note `stale` when its basis no longer matches (needs I1).
 - Rekeying notes with their owner (`acf:rekey`, with D1).
-- A second note of a kind, and deleting a note through `acf:note`.
-- Tag `lifecycle` roles: `status: planned` stays until then.
+- Tag `deprecated` and `legacy` roles, which §14b gives meaning in `check`: only `planned` has one.
 - Overlay layers by tag.
 
 ## Known gaps

@@ -31,7 +31,8 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 |---|---|
 | `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
 | `core.note`, `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link (`core.abstract`): `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`. |
-| `core.tag` | A label declared in the ACF (`description`, `color`, `root`), applied by a block's `tags` link (`core.abstract`, a direct reference link). It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
+| `core.tag` | A label a repository declares in its ACF (`description`, `color`, `root`, `lifecycle`), applied by a block's `tags` link (`core.abstract`, a direct reference link). PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
+| Tag roles | `lifecycle: planned` on a tag means blocks carrying it aren't built yet, so their code isn't expected, **whatever the tag is called**: the role decides, never the name. `check` lists each role-bearing tag and how many blocks it suppresses. Because such a tag changes checks and islands, applying it, or changing a shared tag's role, is an influence, not a direct edit. `deprecated` and `legacy` roles are specified in §14b and stay deferred. |
 | `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
 | `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
 | `core.repo` | A repository: extends `core.root` with `vcs` and `remote`. |
@@ -128,6 +129,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 | `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
+| `block.notes-bound` | At most 256 notes of one kind on a block, on every write path. |
 | `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
 | `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
 

@@ -48,6 +48,9 @@ change log records the save.
   links), so a direct field on another type would have nowhere to record its editor; and a subtype
   cannot redeclare an inherited field, so a per-field override could never be flipped below its
   declaring type. Per-field granularity waits until the format carries per-field metadata.
+- **A tag with a role isn't context (2026-11-03).** A tag whose `lifecycle` role changes checks and
+  islands is applied as an influence, and a change of its role too, so the split reads the target
+  tag's role: a data question, not only a registry one. Descriptive tags stay direct.
 - **A direct type's owning link is written directly too:** creating or deleting a note writes its
   owner's owned `notes` link, which is the note's lifecycle, not structure.
 - **Direct reference links (owner):** a pack may declare `"edit": "direct"` on a **reference** link

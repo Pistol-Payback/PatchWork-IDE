@@ -20,13 +20,8 @@
           "name": "packages", "number": 4,
           "type": "stringList", "role": "packages",
           "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
-        },
-        {
-          "name": "status", "number": 5,
-          "type": "string", "role": "lifecycle",
-          "description": "built (default) | planned. A planned System's code does not exist yet; its paths are not checked."
         }
-      ],
+        ],
       "links": [
         {
           "label": "subsystems", "number": 6,
@@ -125,13 +120,8 @@
           "name": "contracts", "number": 2,
           "type": "stringList", "role": "contracts",
           "description": "Ids of architecture contracts on this Stitch."
-        },
-        {
-          "name": "status", "number": 3,
-          "type": "string", "role": "lifecycle",
-          "description": "built (default) | planned. A planned Stitch's Endpoints are not expected to exist yet."
         }
-      ],
+        ],
       "links": [
         {
           "label": "systems", "number": 4,
@@ -177,13 +167,8 @@
           "name": "contracts", "number": 3,
           "type": "stringList", "role": "contracts",
           "description": "Ids of architecture contracts on this Endpoint."
-        },
-        {
-          "name": "status", "number": 4,
-          "type": "string", "role": "lifecycle",
-          "description": "built (default) | planned. A planned Endpoint's symbol is not expected to exist yet."
         }
-      ],
+        ],
       "links": [
         {
           "label": "implementation", "number": 5,

@@ -26,9 +26,43 @@ pub fn baseline(acf: &Path) -> PathBuf {
     acf.with_file_name(format!("{}.endpoint-baseline.json", stem(acf)))
 }
 
+/// `a.acf` → `a.receipts.jsonl` beside it: durable outcomes, one line each. The change log
+/// truncates values and rotates, and can fail after a save, so a receipt is how the next window
+/// tells `fixed` from `withdrawn`.
+pub fn receipts(acf: &Path) -> PathBuf {
+    acf.with_file_name(format!("{}.receipts.jsonl", stem(acf)))
+}
+
+/// Bytes of one ACF's receipts: past this an outcome isn't recorded, and the caller reports that.
+pub const MAX_RECEIPTS_BYTES: u64 = 16 << 20;
+
+/// Append `entry` to `acf`'s receipts. One sibling for every outcome, closures and Applies alike,
+/// and `merge=union`, so two branches keep both sides.
+pub fn append_receipt(acf: &Path, entry: &serde_json::Value) -> Result<(), String> {
+    use std::io::Write as _;
+    let path = receipts(acf);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_RECEIPTS_BYTES) {
+        return Err(format!(
+            "{}: over its {MAX_RECEIPTS_BYTES}-byte bound, so this outcome wasn't recorded",
+            path.display()
+        ));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| writeln!(f, "{entry}"))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The siblings kept beside an ACF, in the order a move carries them.
-pub fn beside(acf: &Path) -> [PathBuf; 3] {
-    [change_log(acf), rotated_change_log(acf), baseline(acf)]
+pub fn beside(acf: &Path) -> [PathBuf; 4] {
+    [
+        change_log(acf),
+        rotated_change_log(acf),
+        baseline(acf),
+        receipts(acf),
+    ]
 }
 
 /// One ACF's binding history under `root` (the root its home code is in), by its `identity`

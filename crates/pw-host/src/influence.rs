@@ -264,7 +264,9 @@ pub fn person_edit(
                 let keys = inf::changed_keys(&before, &direct);
                 crate::acf::admit_here(ws, &path, &keys, considered, None)?;
                 m.admit(m.revision, direct, |acf: &ConceptFile| {
-                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf))
+                    let mut d = acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
+                    d.extend(crate::acf::notes_bound(acf));
+                    d
                 })
                 .map_err(|d| {
                     d.iter()
@@ -325,6 +327,32 @@ pub struct Split {
     pub influence: AcfChange,
 }
 
+/// Whether link `l`'s change from `o` to `b` adds or removes a target carrying a role: a tag whose
+/// lifecycle changes checks and islands isn't context, whatever its link declares (D12). This is
+/// why the split reads data and not only the registry.
+fn changes_a_role(
+    reg: &Registry,
+    l: &str,
+    o: &Block,
+    b: &Block,
+    old: &BTreeMap<&str, &Block>,
+    new: &BTreeMap<&str, &Block>,
+) -> bool {
+    let none = Vec::new();
+    let (was, is) = (
+        o.links.get(l).unwrap_or(&none),
+        b.links.get(l).unwrap_or(&none),
+    );
+    was.iter()
+        .filter(|t| !is.contains(t))
+        .chain(is.iter().filter(|t| !was.contains(t)))
+        .any(|t| {
+            new.get(t.as_str())
+                .or(old.get(t.as_str()))
+                .is_some_and(|x| reg.role_bearing(x))
+        })
+}
+
 /// Whether link `l`'s change from `o` to `b` only creates or deletes blocks of direct types it
 /// owns: a note's owning link is the note's lifecycle, not structure (D12).
 fn owns_only_direct(
@@ -371,7 +399,8 @@ pub fn split(reg: &Registry, before: &ConceptFile, after: &ConceptFile) -> Split
                         && o.fields == b.fields
                         && o.links.keys().chain(b.links.keys()).all(|l| {
                             o.links.get(l) == b.links.get(l)
-                                || reg.link_edit_mode(&b.ty, l) == EditMode::Direct
+                                || (reg.link_edit_mode(&b.ty, l) == EditMode::Direct
+                                    && !changes_a_role(reg, l, o, b, &old, &new))
                                 || owns_only_direct(reg, l, o, b, &old, &new)
                         }))
             }

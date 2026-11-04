@@ -735,6 +735,14 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Each tag with a lifecycle role, and how many blocks it suppresses checks on.
+fn reg_lifecycle(acf: &pw_core::acf::ConceptFile, reg: &pw_core::registry::Registry) -> Vec<Value> {
+    reg.lifecycle_tags(acf)
+        .into_iter()
+        .map(|(tag, role, blocks)| json!({ "tag": tag, "role": role, "blocks": blocks }))
+        .collect()
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if !cli.root_paths.is_empty() {
@@ -1409,7 +1417,9 @@ fn run(
             } else {
                 json!("none: no block type of this ACF declares a `code` role, so no code is mapped to it")
             };
-            let data = json!({ "blocks": types, "contracts": known.len(), "code": code,
+            // A tag with a lifecycle role silences findings on what it marks: always say so.
+            let lifecycle_tags: Vec<Value> = reg_lifecycle(&file, &loaded.registry);
+            let data = json!({ "blocks": types, "contracts": known.len(), "code": code, "lifecycleTags": lifecycle_tags,
                                "codeMapping": code_mapping,
                                "workspace": ws_check.summary,
                                "violations": violations });

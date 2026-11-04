@@ -4,7 +4,7 @@
 //!
 //! Generic over concept types: a block owns code through a `paths` field (globs relative to a
 //! primary root), a crossing block names its implementation in `symbol` and may be marked
-//! `status: "planned"`. Containment and endpoints come from the registry, as in [`crate::plan`].
+//! a tag whose `lifecycle` is `planned`. Containment and endpoints come from the registry, as in [`crate::plan`].
 //!
 //! Rust specifics (Cargo manifests, `fn`/`struct` definitions) are a syntax-tier stand-in until
 //! the Rust language pack (ADR 0006) supplies `cut` facts; results say `analysis: "syntax"`.
@@ -46,7 +46,7 @@ pub enum SymbolStatus {
         file: String,
         line: usize,
     },
-    /// Marked `status: "planned"`: not expected to exist yet.
+    /// Marked a tag whose `lifecycle` is `planned`: not expected to exist yet.
     Planned,
     /// Defined only outside the provider's code.
     Elsewhere {
@@ -399,7 +399,7 @@ pub struct Membership {
     pub overlaps: Vec<(String, Vec<String>)>,
     /// Globs matching no file at all: (block, glob). Planned Systems are not checked.
     pub empty_globs: Vec<(String, String)>,
-    /// Systems marked `status: "planned"`: their code does not exist yet.
+    /// Systems marked a tag whose `lifecycle` is `planned`: their code does not exist yet.
     pub planned_systems: Vec<String>,
     pub crates: Vec<Crate>,
     pub crossings: Vec<CodeCrossing>,
@@ -775,10 +775,11 @@ pub fn membership(
         }
     }
     // Unclaimed: crossing ends with no code claim of their own.
+    let planned_blocks = reg.planned(acf);
     m.unclaimed = acf
         .blocks
         .iter()
-        .filter(|b| reg.is_crossing_side(&b.ty) && !reg.planned(b))
+        .filter(|b| reg.is_crossing_side(&b.ty) && !planned_blocks.contains(&b.id))
         .filter(|b| !m.external_systems.contains(&b.id))
         .filter(|b| {
             !globs.iter().any(|(x, gs)| *x == b.id && !gs.is_empty())
@@ -788,7 +789,7 @@ pub fn membership(
         .collect();
 
     // A planned System's globs name code that does not exist yet: not reported as empty.
-    let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
+    let planned = |id: &str| planned_blocks.contains(id);
     for (block, gs) in &globs {
         if planned(block) {
             m.planned_systems.push((*block).to_owned());
@@ -979,7 +980,7 @@ pub fn membership(
         let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
-        let status = if reg.planned(b) {
+        let status = if planned_blocks.contains(&b.id) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
             external_symbol(acf, reg, provider, symbol)
@@ -1193,7 +1194,7 @@ fn items(
             continue;
         };
         let key = format!("symbol:{block}");
-        let status = if reg.planned(b) {
+        let status = if reg.planned(acf).contains(&b.id) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
             external_symbol(acf, reg, provider, symbol)
@@ -1444,7 +1445,8 @@ fn items(
     // merely imported) by a function the Stitch's other side owns. A method seen only by name
     // (the syntax tier does not resolve receivers) is `unverified`: an unknown, not a use.
     const SITES: usize = 3;
-    let planned = |id: &str| acf.blocks.iter().any(|b| b.id == id && reg.planned(b));
+    let planned_blocks = reg.planned(acf);
+    let planned = |id: &str| planned_blocks.contains(id);
     let mut uses = Vec::new();
     for (e, stitch, _, consumer) in channels {
         let Some(s) = m

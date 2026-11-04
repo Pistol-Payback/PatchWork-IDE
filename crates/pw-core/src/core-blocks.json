@@ -147,7 +147,7 @@
       "edit": "direct",
       "concealInSimple": true,
       "fields": [
-        { "name": "text", "number": 1, "type": "string", "required": true, "description": "The note itself (at most 4 KiB)." },
+        { "name": "text", "number": 1, "type": "string", "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out." },
         { "name": "author", "number": 2, "type": "string", "description": "Who wrote it: a model id, user:<name>, or script:<action id>." },
         { "name": "created", "number": 3, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
         { "name": "updated", "number": 4, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
@@ -165,7 +165,8 @@
       "fields": [
         { "name": "description", "number": 1, "type": "string" },
         { "name": "color", "number": 2, "type": "string" },
-        { "name": "root", "number": 3, "type": "string", "description": "The root it belongs to, in a Work Space ACF holding several repositories." }
+        { "name": "root", "number": 3, "type": "string", "description": "The root it belongs to, in a Work Space ACF holding several repositories." },
+        { "name": "lifecycle", "number": 4, "type": "string", "role": "lifecycle", "description": "What this tag means to the IDE, whatever it is called. `planned`: blocks carrying it aren't built yet, so their code isn't expected. Changing it changes checks on every block carrying the tag, so it is an influence, never a direct edit." }
       ]
     }
   ]

@@ -885,7 +885,7 @@ impl Session {
                         .iter()
                         .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
                         .map(|e| {
-                            let planned = reg.planned(e);
+                            let planned = reg.planned(acf).contains(&e.id);
                             let (sites, truncated) =
                                 match reg.role_str(e, pw_core::registry::FieldRole::Symbol) {
                                     Some(sym) if !planned => self.call_sites(acf, sym, c),
@@ -915,7 +915,7 @@ impl Session {
                 .filter(|(_, _, _, via)| via.iter().any(|e| e == id))
                 .map(|(s, p, c, _)| (s, p, c))
                 .collect();
-            let planned = reg.planned(b);
+            let planned = reg.planned(acf).contains(&b.id);
             let callers: Vec<(String, Vec<pw_isolate::code::Reference>, bool)> = used
                 .iter()
                 .filter(|_| !planned)
