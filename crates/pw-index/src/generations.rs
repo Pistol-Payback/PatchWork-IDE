@@ -265,7 +265,7 @@ fn digest_files(root: &Path, files: &[String], max: u64) -> Vec<FileInput> {
     })
 }
 
-/// A claims file to bind: its Work Space path (`plugins:core.acf`) and where it is on disk.
+/// A claims file to bind: its Work Space path (`acf:core.acf`) and where it is on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimFile {
     pub path: String,

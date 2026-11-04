@@ -1,6 +1,6 @@
 # Contract: Systems and Stitches
 
-Normative. Types: `patchwork-architecture/blocks.json` in the PatchWork-Plugins repository. Lean model:
+Normative. Types: `blocks.json` in the `patchwork-architecture` repository. Lean model:
 `proofs/PatchWorkProofs/SystemGraph.lean`. PatchWork's own System tree:
 `architecture/workspace.acf`, checked by `patchwork check`.
 
@@ -88,7 +88,7 @@ tag's `lifecycle` role says `planned`). Block type packs declare the roles
 ([block model](block-model.md)); below, `paths`, `symbol`, `packages` and `status` name the
 architecture pack's fields with those roles.
 
-In a Work Space ACF (ADR 0018 amendment 2) `paths` may be **root-qualified**: `plugins:acf/**`
+In a Work Space ACF (ADR 0018 amendment 2) `paths` may be **root-qualified**: `acf:**`
 claims files of the primary root `plugins`, a bare glob claims the file's own root, and the files
 and facts it is checked against carry the same qualifier, so every rule below holds across
 repositories.

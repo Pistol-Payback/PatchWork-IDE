@@ -254,9 +254,12 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- One repository per plugin (ADR 0027): the Work Space's gate is still `scripts/plugins-gate`, not a script over
+  registered functions (ADR 0025), and a pair checkout means a worktree per root, with no tool to make one. Moving
+  `J:\PatchWork` under `J:\PatchWork-Root` happens with the merge, as one step.
 - Templates (ADR 0024): the `template.*` and `ledger.template-kept` rules, `block.template-base` and the
   unresolved classification are Rust checks only (no Lean model of the registry, like the ledger). The pack's
-  total classification is tested against the grammar and an independent walk (`PatchWork-Plugins/patchwork-rust/native/src/primitives.rs`),
+  total classification is tested against the grammar and an independent walk (`patchwork-rust/native/src/primitives.rs`),
   not proved: ADR 0020's Law is still proposed. `pw_isolate::code`'s no-pack fallback still reads `Cargo.toml`
   and finds Rust definitions by keyword, and `cargo:` names an external package there: language knowledge left
   in a core crate.
@@ -326,7 +329,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 - Rust pack (ADR 0009): syntax tier only — method calls, glob imports, trait dispatch and macro
   output unresolved; no feature unification; E1 cannot substitute methods or isolate binaries;
   split/merge lineage not detected; no Lean model of item ownership. See
-  `PatchWork-Plugins/patchwork-rust/QUALIFICATION.md`.
+  `patchwork-rust/QUALIFICATION.md`.
 
 - Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
   results are attributed per crate, not per Stitch; ZAP scans only `serve`. Session runs

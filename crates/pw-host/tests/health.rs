@@ -11,7 +11,7 @@ fn health_names_what_is_missing_and_a_root_override_repairs_it() {
     std::env::set_var("PW_DATA_DIR", dir.join("data"));
     let ws_dir = dir.join("shop");
     pw_store::workspace::create(&ws_dir, Some("Shop")).unwrap();
-    // A second primary root beside the repository, as PatchWork-Plugins is: a worktree lacks it.
+    // A second primary root beside the repository, as a plugin's repository is: a worktree lacks it.
     let def = ws_dir.join("patchwork.workspace.json");
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&def).unwrap()).unwrap();
     v["groups"][0]["roots"]

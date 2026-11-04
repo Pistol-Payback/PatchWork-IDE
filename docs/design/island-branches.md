@@ -31,7 +31,7 @@ plugin's `closure` (ADR 0020), and it's the **least** closure, with named relati
 
 Inbound callers stay out: they're what landing checks (below).
 
-**The closure crosses repositories.** A System in PatchWork-Plugins depends on PatchWork crates, so its island holds parts of
+**The closure crosses repositories.** A System in a plugin's repository depends on PatchWork crates, so its island holds parts of
 both, laid out as the Work Space defines them, exactly as a run's capture is. An island operates at the Work Space level: it
 can write to any of them, and it lands across all of them as one change (ADR 0026 decision 7).
 

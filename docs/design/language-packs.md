@@ -84,7 +84,7 @@ macros, generated code, unindexed files) — the `impact.unknowns-surfaced` and
 
 | Language | `syntax` | `symbols` | `flow` | `build-island` |
 |---|---|---|---|---|
-| **Rust** (first, dogfooded; `patchwork-rust` in PatchWork-Plugins) | tree-sitter-rust | `rust-analyzer scip` | **Charon** (rustc MIR → ULLBC/LLBC) | cargo: stub crates via `[patch]`, feature gates; `#[pw_stitch]` for E2 |
+| **Rust** (first, dogfooded; `patchwork-rust`, its own repository) | tree-sitter-rust | `rust-analyzer scip` | **Charon** (rustc MIR → ULLBC/LLBC) | cargo: stub crates via `[patch]`, feature gates; `#[pw_stitch]` for E2 |
 | TypeScript/JS | tree-sitter | `scip-typescript` | tree-sitter intra-procedural CFG (Atlas-style) | tsconfig `paths` / import-map aliasing to stubs |
 | C/C++ | tree-sitter | `scip-clang` (`compile_commands.json`) | Clang CFG | link-time `--wrap` / weak-symbol stubs |
 | Python | tree-sitter | `scip-python` | tree-sitter CFG | `sys.modules` stub injection |

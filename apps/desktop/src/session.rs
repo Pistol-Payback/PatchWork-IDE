@@ -5727,13 +5727,13 @@ mod tests {
         v
     }
 
-    /// The Rust pack, built from the sibling PatchWork-Plugins repository: these tests read
+    /// The Rust pack, built from the sibling patchwork-rust repository: these tests read
     /// PatchWork's own code. A sibling that can't be reached fails them (ADR 0025).
     fn rust_pack() -> &'static Path {
         static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         PROGRAM.get_or_init(|| {
             let manifest =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../PatchWork-Plugins/Cargo.toml");
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../patchwork-rust/Cargo.toml");
             assert!(manifest.is_file(), "{}", manifest.display());
             let exe = std::env::current_exe().unwrap();
             let debug = exe.parent().and_then(Path::parent).unwrap();
@@ -5969,20 +5969,17 @@ mod tests {
         // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
         // shows a level's `enter` targets.) A group shows its repository.
         s.set_focus(Some("grp.plugins".into()));
-        assert!(shown_ids(&s).contains(&"plugins".to_owned()));
+        assert!(shown_ids(&s).contains(&"acf".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
+        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
-        assert!(m.contains(&esc(r#""repos":["plugins"]"#)), "{m}");
-        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "plugins".into()];
-        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
-        assert!(
-            m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
-            "{m}"
-        );
+        assert!(m.contains(&esc(r#""repos":["acf"]"#)), "{m}");
+        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf".into()];
+        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
+        assert!(m.contains(&esc(r#""repos":["patchwork","acf"]"#)), "{m}");
         // Settings opens another Work Space and shows its groups and repositories read-only;
         // its Plugins section chooses the plugin folders, the load order and default views.
         s.tab = MainTab::Settings;

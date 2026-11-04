@@ -1,5 +1,6 @@
 # ADR 0018 — Work Space as ACF; clone, merge, build and launch on JJ semantics with exact-byte identity
 
+- **Amended by:** ADR 0027 (one repository per plugin, one root each in the Plugins group).
 - **Status:** accepted (direction); built in phases — [design](../design/clone-merge-build.md).
 - **Date:** 2026-11-01
 - **Amends:** ADR 0007 / 0016 (the Work Space definition becomes an ACF), the workspace-store
@@ -131,7 +132,7 @@ calls that matter. The config names **one authored Work Space ACF** (`acf`:
 `architecture/workspace.acf`) that holds every System, Group, Stitch and Endpoint of every
 primary root; roots no longer list their own `architecture`, and there is no separate Stitches
 ACF (`stitches`). A System claims files in another primary root with a **root-qualified path**
-(`plugins:acf/**`; a bare path is the Work Space ACF's own root; a root id is never a language
+(`acf:**`; a bare path is the Work Space ACF's own root; a root id is never a language
 pack's selector prefix such as `rust`). Any ACF maps the roots its claims name; the Work Space ACF
 maps every primary root. The language pack indexes every
 primary root in one pass, so a call from one repository into another is an ordinary crossing,

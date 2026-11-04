@@ -3,14 +3,14 @@
   "findings": [
     {
       "consumer": "sys.acf",
-      "caller": "plugins:acf/native/src/lib.rs",
+      "caller": "acf:native/src/lib.rs",
       "provider": "sys.plugins",
       "target": "pw_plugin_sdk::export_plugin",
       "kind": "macro"
     },
     {
       "consumer": "sys.architecture",
-      "caller": "plugins:patchwork-architecture/native/src/lib.rs",
+      "caller": "patchwork-architecture:native/src/lib.rs",
       "provider": "sys.plugins",
       "target": "pw_plugin_sdk::export_plugin",
       "kind": "macro"

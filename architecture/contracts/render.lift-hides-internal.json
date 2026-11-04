@@ -5,7 +5,7 @@
     "sys.render",
     "ep.render.update"
   ],
-  "statement": "At any level of a graph view, a Stitch whose owner and caller lift to the same visible node is internal to that node's island, so hiding it hides no boundary crossing; every drawn edge joins visible nodes. (Since phase C2 the projection is the acf plugin's graph engine, PatchWork-Plugins acf/native/src/graph/scene.rs, behind the canvas protocol whose updates carry what it draws.)",
+  "statement": "At any level of a graph view, a Stitch whose owner and caller lift to the same visible node is internal to that node's island, so hiding it hides no boundary crossing; every drawn edge joins visible nodes. (Since phase C2 the projection is the acf plugin's graph engine, native/src/graph/scene.rs in its repository, behind the canvas protocol whose updates carry what it draws.)",
   "verification": [
     {
       "kind": "proof",
@@ -19,7 +19,7 @@
     },
     {
       "kind": "test",
-      "ref": "PatchWork-Plugins: acf/native/src/graph/scene.rs#top_level_hides_internal_stitches",
+      "ref": "acf: native/src/graph/scene.rs#top_level_hides_internal_stitches",
       "status": "passing"
     },
     {

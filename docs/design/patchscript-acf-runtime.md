@@ -1137,7 +1137,7 @@ the schema into the System's islands; without the acceptance, the user sees
 `pack.interaction-unaccepted` naming both plugins.
 
 **The default plugins' whitelists**, from the cross-namespace targets the packs declare today
-(checked in `PatchWork-Plugins/*/blocks.json`): `code` links to `architecture.stitch`; `flow` links
+(checked in each plugin's `blocks.json`): `code` links to `architecture.stitch`; `flow` links
 to `code.call-site` and `code.function`; `testing` links to `architecture.endpoint`, `.group`,
 `.stitch` and `.system`; `evidence` and `distributed` reach no other namespace. Under the one rule:
 `architecture` accepts `code.*` and `testing.*`; `code` accepts `flow.*`. That is the whole list on

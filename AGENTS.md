@@ -16,7 +16,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Clone / merge Systems, version control, multi-root builds, launch, Modfolio as remote | [clone-merge-build](docs/design/clone-merge-build.md), ADR 0018 | `reference-library`, `blast-radius` |
 | Island branches: a System and its closure, a whitelist, landing (design stage) | ADR 0026, [island-branches](docs/design/island-branches.md) | `reference-library`, `blast-radius` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
-| PatchScript, plugins, the master registry | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, [master-registry](docs/design/master-registry.md), [patchscript-acf-runtime](docs/design/patchscript-acf-runtime.md) (proposed) | — |
+| PatchScript, plugins, the master registry; one repository per plugin | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, ADR 0027, [master-registry](docs/design/master-registry.md), [patchscript-acf-runtime](docs/design/patchscript-acf-runtime.md) (proposed) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
 | Human UI edits as influences: Save records, Apply writes; check pending proposals before writing | ADR 0022, [workspace-store](docs/contracts/workspace-store.md#influence-proposals-adr-0022-built-pw_storeinfluence) | `acf` |
 | Console, process logs and their access from the CLI (planned) | [console](docs/contracts/console.md) | `patchwork-cli` |
@@ -24,7 +24,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Runs: tests (repeated), structured fuzzing, ZAP, fault injection; findings on Systems | [evidence](docs/contracts/evidence.md#runs-adr-0008), ADR 0008 | `blast-radius` |
 | Testing across repositories and plugins: PatchScript as the harness, suites as registered functions (design stage) | ADR 0025, [cross-repo-testing](docs/design/cross-repo-testing.md) | `blast-radius` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
-| Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `PatchWork-Plugins/patchwork-rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
+| Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `patchwork-rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
 | Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | Derived code structure: templates, Rust primitives, derived Endpoints, authored intent | ADR 0024, [derived-code-structure](docs/design/derived-code-structure.md) | `block-mapping` |
@@ -44,8 +44,8 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
-   `architecture/workspace.acf` (the one Work Space ACF: both repositories, other roots' files as
-   `plugins:…`) — with `patchwork acf set` / `acf remove`, which keep it one
+   `architecture/workspace.acf` (the one Work Space ACF: every repository, other roots' files
+   qualified by root id, `acf:…`) — with `patchwork acf set` / `acf remove`, which keep it one
    block per line (until the binary ACF cutover, ADR 0019) and refuse invalid edits;
    `patchwork check` must pass. Block types, fields and links carry permanent `number`s;
    publish a pack's allocations with `patchwork plugins ledger <plugin> --publish`.
@@ -66,4 +66,5 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 
 ## Gate
 
-`scripts/check.ps1` (Windows) / `scripts/check.sh` — must pass before finishing.
+`scripts/check.ps1` (Windows) / `scripts/check.sh` — must pass before finishing. A plugin's own
+gate is `check.ps1` / `check.sh` in its repository; `scripts/plugins-gate.ps1` / `.sh` runs them all.

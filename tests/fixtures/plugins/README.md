@@ -1,7 +1,7 @@
 # Fixture plugins
 
 Test data for PatchWork's own tests. PatchWork never links or reads its default plugins in a test
-of generic behaviour: those plugins live in the PatchWork-Plugins repository and test themselves
+of generic behaviour: those plugins live in their own repositories and test themselves
 there, against PatchWork, like any third-party plugin. Tests that exercise PatchWork's own Work
 Space (its `architecture/workspace.acf`, its examples) use the plugins that Work Space has, as the
 app does.

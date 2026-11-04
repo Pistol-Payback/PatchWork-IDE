@@ -2,7 +2,7 @@
 
 Normative for `crates/pw-render` (the IDE's canvas and the renderer conversation),
 `crates/pw-plugins/src/render.rs` (profiles) and, for the graph views' scenes, the `acf` plugin's
-graph engine (PatchWork-Plugins, `acf/native/src/graph`, since phase C2 of
+graph engine (the `acf` repository, `native/src/graph`, since phase C2 of
 [ide-canvas-and-acf-plugin](../design/ide-canvas-and-acf-plugin.md)). Ported from
 Nif Kit's renderer (`docs/contracts/renderer.md`, `docs/specs/renderer-plugins.md`,
 `packages/render/src/core/pluginHost.ts` in Nif Kit). The one change: the render window's input
@@ -14,13 +14,13 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Nif Kit | PatchWork |
 |---|---|
 | Render window is passed a NIF | Render window is passed an ACF |
-| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in their plugins' own crates (the PatchWork-Plugins repository, ADR 0017), loaded as libraries with the user's consent and registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in their plugins' own crates (each in its own repository, ADR 0027), loaded as libraries with the user's consent and registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
 | `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
 | Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile (later plugins first), else `acf:block-graph` |
-| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf:block-graph` (the `acf` plugin in the PatchWork-Plugins repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf:block-graph` (the `acf` plugin in its own repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
 | Core owns picking and selection; shading modules do not | The IDE's canvas owns the camera and picking (hit-test on the retained display list, by the id each item stands for) and the core owns selection; renderers own what is drawn |
 
 ## Render profiles
@@ -109,7 +109,7 @@ zoom or redraw. Rules:
 - **Place and commands:** the IDE pushes `Place { focus, expanded }` (Back, a saved session, a
   breadcrumb, Enter, Explode) and `Command { name, id }` (`reveal`, `collapse`, `relayout`); the
   renderer answers with what it now shows.
-- **Frame cost** (measured: `acf/native/tests/frame_cost.rs` in PatchWork-Plugins, release,
+- **Frame cost** (measured: `native/tests/frame_cost.rs` in `acf`, release,
   on PatchWork's `architecture/workspace.acf`): a frame that is not live calls no renderer and
   costs only the realization of the retained list — 3.9 µs at PatchWork's level (8 nodes, 37
   groups, 416 primitives), 5.7 µs inside Desktop & Agents (14 nodes, 742 primitives), 38–41 µs
@@ -272,7 +272,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block but context (notes, tags) a node with its name and what it's shown as, forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both are the `acf` plugin's (`acf/native` in the PatchWork-Plugins repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
+Both are the `acf` plugin's (`native` in its repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
 realization, wgpu drawing in `gpu`, the overlay-mode surface, ADR 0004/0015) in PatchWork; scene
 projection, layouts, the simulation and drawing in the `acf` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

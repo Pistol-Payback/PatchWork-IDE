@@ -34,8 +34,8 @@ second touches the registry.
 | **Registers** | Nothing | A development function (§6) |
 | **Needs from the Work Space** | Where B's build is (§2), and consent for B's library (§6) | The same, for every root |
 
-A test of the first kind starts in A, loads B and sees the results, as PatchWork-Plugins' tests do with its plugin
-libraries today. It stays a plain test, and it's reported on A's System and on the Stitch to B when one applies.
+A test of the first kind starts in A, loads B and sees the results, as `patchwork-architecture`'s tests do with the `acf` library
+and the Rust pack today. It stays a plain test, and it's reported on A's System and on the Stitch to B when one applies.
 
 **What's under test comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space: the
 Work Space ACF maps every primary root, and `Workspace::view` builds a view of the roots themselves. So a selection is
@@ -50,7 +50,7 @@ A script reads the same ACF whichever repository started it.
 | Tests | One root: a crate's `plugins:…` folder is joined onto `Options.root`, which isn't a path | [tests.rs](../../crates/pw-run/src/tests.rs), `manifest` |
 | Suites | A closed enum of five, with their tools' code in `pw-run` | `pw_run::Suite` |
 | Snapshot | One root, computed after the suites ran, reading an unreadable file as empty | `pw_run::snapshot` |
-| Build layout | Plugins reach PatchWork by the path `../PatchWork/crates/…`, which `--root-path` can't move | `PatchWork-Plugins/Cargo.toml` |
+| Build layout | Plugins reach PatchWork by the path `../PatchWork/crates/…`, which `--root-path` can't move | Each plugin's `Cargo.toml` |
 | Scripts | ✅ Call `read` and `derive` functions, and `execute` ones when an action declares it and the user allowed its bytes; workers and `run:*` wait for `pw-run` | [patchscript](../contracts/patchscript.md#registered-functions) |
 | Language packs | Fixed methods, one pack per process, reached through `pw_index::pack` | [language-packs](language-packs.md) |
 | Long runs | `island:run` and `island:status`, registered from the CLI because `pw-run` is there | `apps/cli/src/islands.rs` |
@@ -63,7 +63,7 @@ A script reads the same ACF whichever repository started it.
 
 `Options.root` goes. A run takes the Work Space and a selection, and each unit of work carries its root.
 
-- **A unit** is what a suite function runs: a qualified location (`plugins:acf/native`), resolved to its root by
+- **A unit** is what a suite function runs: a qualified location (`acf:native`), resolved to its root by
   the Work Space, never joined onto one.
 - **The snapshot** is the capture of §2: one digest over every root the run reaches, with each root's commit and
   dirty state. Evidence is stale when any input differs, as it is today per file. Nothing is pinned: a gate script
@@ -77,7 +77,7 @@ A run doesn't execute the checkouts. It copies each root it reaches into the run
 This answers two questions with one mechanism: which checkout is under test, and whether the bytes recorded are the
 bytes that ran.
 
-- **Layout comes from the Work Space definition, not the disk.** A root the definition places at `../PatchWork-Plugins`
+- **Layout comes from the Work Space definition, not the disk.** A root the definition places at `../acf`
   is captured at that relative place, whatever its real folder is called. So `../PatchWork/crates/…` resolves to the
   selected PatchWork from any clone, branch or worktree, with no manifest changed and no overlay. (Cargo's `[patch]`
   can't do this: it doesn't rewrite explicit path dependencies.)
@@ -179,7 +179,7 @@ an admitted pack, as `<plugin>:<method>`, forwarded over the protocol:
 A host call names the language or the root and is routed, replacing the one pack per process. `sys.index` still
 speaks the protocol for facts, through the same dispatch.
 
-The Rust pack is in PatchWork-Plugins by this point, so these register like any plugin's functions.
+The Rust pack is a plugin of its own by this point, so these register like any plugin's functions.
 
 ## 5. Scripts that execute
 
@@ -326,7 +326,8 @@ build, not only on the development one.
 
 ## 7. The gate
 
-There's one gate, the same from any repository. It covers the whole Work Space:
+Each plugin tests itself in its own repository, and PatchWork's gate never runs a plugin's own tests (ADR 0027). The
+Work Space's gate is a script over them all, the same from any repository, and it covers the whole Work Space:
 
 | It | So that |
 |---|---|
@@ -340,7 +341,7 @@ This replaces the rule that PatchWork "neither compiles nor tests" its default p
 **PatchWork's production code never links a plugin.** A test may run one, by loading it as a user's PatchWork would.
 PatchWork's own tests of generic behaviour keep a stub pack, so they say what they're testing.
 
-**Bootstrap.** Each repository's `check.ps1` and `check.sh` shrink to:
+**Bootstrap.** The Work Space gate's entry point shrinks to:
 
 1. Build the CLI, with the toolchain's own steps. Nothing else: it's the only thing built outside a run.
 2. Run the Work Space's gate script in a fresh execution base, and return its outcome (§5).
@@ -585,12 +586,13 @@ Each step leaves the system working. Two known false greens come first, because 
 returning success on a failed script, and the snapshot computed after the suites ran and reading an unreadable file as
 empty.
 
-1. ✅ **The Rust pack moves to PatchWork-Plugins** as `patchwork-rust`. Its tests of Rust on real code go with it, into
+1. ✅ **The Rust pack moves out of PatchWork** as `patchwork-rust`. Its tests of Rust on real code go with it, into
    `native/qualification`, and PatchWork's generic tests take a stub pack (`tests/fixtures/pack-stub`).
-2. **One gate.** PatchWork's gate builds the default plugins and runs their tests, still in its shell scripts, so
-   their code is covered from here on. The API test plugin starts here (§8).
+2. ✅ **Plugin by plugin** (ADR 0027). Each plugin gates itself, and `scripts/plugins-gate` runs them all, then loads
+   them together, still in shell scripts. PatchWork's gate never runs a plugin's own tests.
+   The API test plugin starts here (§8), not yet built.
 3. **Runs span roots and execute a capture** (§1, §2), with the existing `tests` suite. This proves `patchwork session
-   run` on a System in PatchWork-Plugins, and ends the snapshot taken after the fact.
+   run` on a System in a plugin, and ends the snapshot taken after the fact.
 4. **The suite contract and workers** (§3), with `tests` moved onto them inside `pw-run`, and `run:*` registered in
    the host instead of the CLI.
 5. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`.
