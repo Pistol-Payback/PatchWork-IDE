@@ -52,7 +52,7 @@ PatchWork (ADR 0016), mounted as a primary root under the Work Space's **Plugins
 `acf` plugin holds the graph renderers (`block-graph@1`, `knowledge-graph@1`), the generic render
 profile `acf:block-graph` and the Work Space profile `acf:workspace` (groups, repositories, ACF
 references and the Stitches between repositories, ADR 0018); other plugins' profiles name its
-renderers ([design](../design/ide-canvas-and-acf-plugin.md), phase C1). They are **real plugins**: PatchWork neither compiles nor tests them. That repository
+renderers ([design](../design/ide-canvas-and-acf-plugin.md), phase C1). They are **real plugins**: PatchWork neither compiles nor tests them. (ADR 0025 replaces this: the gate will cover the whole Work Space, and only production code stays apart from plugins.) That repository
 builds against the PatchWork checkout next to it and has its own gate (`check.ps1` /
 `check.sh`: fmt, clippy, its tests against PatchWork's master registry, the release build, and
 PatchWork's CLI loading the built libraries from a gate-only store). PatchWork's tests of

@@ -117,8 +117,7 @@ an admitted pack, as `<plugin>:<method>`, forwarded over the protocol:
 A host call names the language or the root and is routed, replacing the one pack per process. `sys.index` still
 speaks the protocol for facts, through the same dispatch.
 
-Once this is in, the Rust pack can move to PatchWork-Plugins. PatchWork's gate then runs with the plugins of its
-Work Space like any other test, which is what this design asks of everything else.
+The Rust pack is in PatchWork-Plugins by this point, so these register like any plugin's functions.
 
 ## 5. Scripts that execute
 
@@ -173,30 +172,66 @@ component or function.
 
 ## 7. The gate
 
+There's one gate, the same from any repository. It covers the whole Work Space:
+
+| It | So that |
+|---|---|
+| Builds every root's plugins, with their libraries and programs | A change that stops a plugin compiling fails where it's made |
+| Loads the real builds into an execution base | Loading, admission and the ABI are exercised, not stood in for |
+| Runs every root's tests, with the plugins loaded | A behaviour change a plugin depended on fails |
+| Runs the API test plugin (§8) | A broken surface fails by name |
+| Checks the Work Space's ACF with the pack's facts | Architecture is checked against all the code |
+
+This replaces the rule that PatchWork "neither compiles nor tests" its default plugins. The line that stays:
+**PatchWork's production code never links a plugin.** A test may run one, by loading it as a user's PatchWork would.
+PatchWork's own tests of generic behaviour keep a stub pack, so they say what they're testing.
+
 Each repository's `check.ps1` and `check.sh` shrink to:
 
 1. Build the CLI, with the toolchain's own steps.
 2. Run `patchwork call patchwork:script_run` on the Work Space's gate script, in a fresh execution base.
 
-The script lives once, in `patchwork-default-scripts`, or in the Work Space, and works from whichever repository it
-starts. Lean, Bend, the warm-open budget and the reference index become functions or script steps. If the script
-can't run, step 1 has already said why, so a broken harness can't pass a gate by running nothing: the script must
-report the run complete, with every root covered, for the gate to pass.
+The script lives once, in the Work Space, and works from whichever repository it starts. Lean, Bend, the warm-open
+budget and the reference index become functions or script steps. If the script can't run, step 1 has already said
+why, so a broken harness can't pass a gate by running nothing: the script must report the run complete, with every
+root covered, for the gate to pass. A root it can't reach fails the gate.
+
+## 8. The API test plugin
+
+The default plugins use the API for their own purposes, so a surface none of them touches isn't tested by them. A
+test plugin uses each one on purpose, and says which broke:
+
+| Surface | What it does |
+|---|---|
+| Registered functions | Registers one of each effect, with every parameter type, and is called from the CLI and from a script |
+| Block type packs | Types, templates, roles, ledgers and a pack each rule rejects |
+| Native ABI | Host API version, the C ABI's payloads and its bounds |
+| Render plugins | A render plugin and canvas updates at their limits |
+| Language pack protocol | A stub pack answering each method, malformed answers, and one that hangs past its time limit |
+| Suite functions | A suite that passes, fails, reports `unknown` and is cancelled |
+| Admission | Undecided, denied, changed bytes |
+
+It grows out of `crates/pw-native-probe`, which proves a native plugin loads end to end. It lives in PatchWork, with the
+API it tests. It's development material (§6), so it never ships. A third-party plugin can run the same checks
+against its own build of PatchWork.
 
 ## Order
 
 Each step leaves the system working.
 
-1. **Runs span roots** (§1, §2), with the existing `tests` suite. This proves `patchwork session run` on a System in
+1. **The Rust pack moves to PatchWork-Plugins** as `patchwork-rust`. Its tests of Rust on real code go with it, and
+   PatchWork's generic tests take a stub pack.
+2. **One gate.** PatchWork's gate builds the default plugins and runs their tests, still in its shell scripts, so
+   their code is covered from here on. The API test plugin starts here (§8).
+3. **Runs span roots** (§1, §2), with the existing `tests` suite. This proves `patchwork session run` on a System in
    PatchWork-Plugins.
-2. **The suite contract** (§3), with `tests` moved onto it inside `pw-run`, and `run:*` registered in the host
+4. **The suite contract** (§3), with `tests` moved onto it inside `pw-run`, and `run:*` registered in the host
    instead of the CLI.
-3. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`, and the Rust pack moves to
-   PatchWork-Plugins.
-4. **Scripts execute** (§5), with execution bases and the development audience (§6). No test script ships before
+5. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`.
+6. **Scripts execute** (§5), with execution bases and the development audience (§6). No test script ships before
    this step's checks exist.
-5. **The gate is a script** (§7).
-6. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
+7. **The gate is a script** (§7).
+8. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
 
 ## Contracts these change
 
@@ -204,4 +239,4 @@ Each step leaves the system working.
 [cli](../contracts/cli.md), [workspace-store](../contracts/workspace-store.md) and
 [language-packs](language-packs.md), each in the step that builds it. Rules to add then: `run.root-covered` (a
 selection's roots are all covered, or a stated limit), `script.execute-declared`, `script.execute-allowed` and
-`make.development-excluded`.
+`make.development-excluded`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).

@@ -3,7 +3,8 @@
 - **Status:** accepted direction (owner, 2026-11-04). Not built: until each step lands,
   [evidence](../contracts/evidence.md#runs-adr-0008) describes what runs today.
 - **Refines:** ADR 0005 (isolated verification), ADR 0008 (Runs), ADR 0017 (the master registry), ADR 0018
-  (Work Spaces).
+  (Work Spaces). **Replaces** the rule that PatchWork "neither compiles nor tests" its default plugins (ADR 0016,
+  [plugins](../contracts/plugins.md#default-plugins-the-patchwork-plugins-repository)).
 - **Design:** [cross-repo-testing](../design/cross-repo-testing.md).
 
 ## Context
@@ -12,6 +13,10 @@ Code facts span the Work Space: a System claims `plugins:…` code, and a call f
 resolves. Execution doesn't. A Run has one root, its suites are a closed enum compiled into `pw-run`, the
 gates are shell scripts in each repository, and PatchScript can't start anything. A new tool such as ZAP
 means core code, and testing PatchWork with its plugins means two scripts agreeing by hand.
+
+PatchWork's gate doesn't run plugin code at all: it loads the default plugins' data and stops there. So the plugins,
+the API's main users, aren't what a change to the API is checked against. While the Rust pack became a plugin,
+PatchWork's gate passed and PatchWork-Plugins' gate then failed three times on the same work.
 
 The pieces that should do this already exist. A Work Space says which repositories belong together. Plugins
 register functions. The registry exposes every function to both PatchScript and the CLI.
@@ -27,7 +32,8 @@ register functions. The registry exposes every function to both PatchScript and 
 
 3. **Language plugins are no different.** A language pack's methods register as functions too (`rust:cut`,
    `rust:build`, `rust:test`), forwarded to its process over the pack protocol. The IDE calls them as it calls
-   any plugin's. So the Rust pack can live in PatchWork-Plugins, and `pw-run` loses its cargo knowledge.
+   any plugin's, and `pw-run` loses its cargo knowledge. The Rust pack lives in PatchWork-Plugins, a plugin like the
+   others: nothing about it needs to be in PatchWork.
 
 4. **A Work Space is the unit of a run, and a run's home is where it starts.** A run spans the roots its selection
    reaches, under one snapshot of all of them. No repository is special: the "main" repository is whichever one the
@@ -41,7 +47,10 @@ register functions. The registry exposes every function to both PatchScript and 
 6. **`pw-run` keeps orchestration.** Selection, snapshots, sandboxing, attribution to Systems, statistics and
    stored evidence stay there. Evidence stays honest however a function was reached.
 
-7. **The gates become a script.** Each repository's `check` shrinks to building a CLI and running one.
+7. **The gate covers the whole Work Space.** There's one gate, and it's the same from any repository: it builds the
+   default plugins, loads their real libraries and programs, and runs their tests with PatchWork's own. A change
+   that breaks a plugin fails where the change is made. It becomes a script; `check` shrinks to building a CLI and
+   running it. **PatchWork's production code still never links a plugin.** Its tests and gate run them.
 
 8. **A selection comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space, so
    what a script tests is a selection of blocks in one: a whole Work Space, or isolated Systems from any repository.
@@ -51,7 +60,10 @@ register functions. The registry exposes every function to both PatchScript and 
    library and read the result: nothing registers. Registering is only for what a script drives across
    repositories.
 
-10. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
+10. **A test plugin holds the API to its contract.** It uses every surface a plugin can reach on purpose, so a broken
+    API fails by name, not as a side effect in a default plugin.
+
+11. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
     they're marked as development, left out of what's installed, and not loaded outside a test run.
 
 ## Consequences
@@ -63,6 +75,7 @@ register functions. The registry exposes every function to both PatchScript and 
   grants it by the script's exact bytes, and it's never available in preview.
 - Registered test functions are a new thing a plugin can carry by mistake, so shipping one has to fail a build,
   not rely on care.
+- A gate needs the Work Space's roots. A root it can't reach fails the gate; it's never a smaller pass.
 - The gate depends on PatchScript working, so the bootstrap step stays outside it: building the CLI that runs
   the script.
 - The `tool` component (ADR 0005) stops being a second path into runs. It may stay as a data-only way to
