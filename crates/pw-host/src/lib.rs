@@ -21,6 +21,7 @@ pub mod acf;
 pub mod admission;
 pub mod builtin;
 pub mod console;
+pub mod context;
 pub mod facts;
 pub mod influence;
 pub mod make;

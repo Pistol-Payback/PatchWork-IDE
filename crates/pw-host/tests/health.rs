@@ -41,6 +41,37 @@ fn health_names_what_is_missing_and_a_root_override_repairs_it() {
     assert_eq!(h["degraded"], false, "{h}");
     std::env::remove_var("PW_ROOTS");
 
+    // Orient is cached by what it describes, and a change is seen.
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &[],
+        cwd: &ws_dir,
+    };
+    let args = serde_json::Map::new();
+    let first = host.call("patchwork:context", &args, &ctx).unwrap();
+    assert_eq!(first["workspace"], "Shop");
+    assert_eq!(first["changed"], false);
+    assert_eq!(first["cached"], false);
+    assert!(first["roots"].as_array().unwrap().len() >= 2, "{first}");
+    let again = host.call("patchwork:context", &args, &ctx).unwrap();
+    assert_eq!(again["cached"], true);
+    let acf = ws_dir.join("architecture/workspace.acf");
+    let bytes = std::fs::read(&acf).unwrap();
+    std::fs::write(
+        &acf,
+        [
+            bytes.as_slice(),
+            b"
+",
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let after = host.call("patchwork:context", &args, &ctx).unwrap();
+    assert_eq!(after["cached"], false, "the ACF moved");
+    assert_ne!(after["inputs"]["acf"], first["inputs"]["acf"]);
+
     // A missing edits ACF is named, not hidden.
     std::fs::remove_file(ws_dir.join("architecture/workspace.edits.acf")).unwrap();
     let ws = Workspace::discover(&ws_dir);

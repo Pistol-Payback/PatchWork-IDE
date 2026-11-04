@@ -47,7 +47,7 @@ fn execute(name: &str, description: &str, params: Vec<Param>, returns: &str) -> 
 
 /// Each block claiming code in the Work Space's ACF, with its globs (claims' `#item` part dropped:
 /// a search hit is a file).
-fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
+pub fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
     let reg = &ctx.plugins.registry;
     let Some(acf) = ctx
         .workspace
@@ -74,7 +74,7 @@ fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
 /// The blocks claiming `at`, the most specific glob winning; several on a tie. Globs only, never
 /// the pack: per-hit membership would be the slow open again, so this says who claims a file, not
 /// who owns each item in it.
-fn owners_of(claims: &[(String, Vec<String>)], at: &str) -> Vec<String> {
+pub fn owners_of(claims: &[(String, Vec<String>)], at: &str) -> Vec<String> {
     let mut best = 0;
     let mut out = Vec::new();
     for (id, globs) in claims {
@@ -120,6 +120,7 @@ impl Plugin for Patchwork {
         crate::facts::register(r)?;
         // Influence proposals: a person's edits held for the AI (ADR 0022).
         crate::influence::register(r)?;
+        crate::context::register(r)?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",

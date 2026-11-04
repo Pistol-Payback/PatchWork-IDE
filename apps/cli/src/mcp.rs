@@ -165,7 +165,14 @@ pub fn handle(
             } else {
                 let t = std::time::Instant::now();
                 let r = match host.call(&name, &args, ctx) {
-                    Ok(v) => (v.to_string(), false),
+                    Ok(mut v) => {
+                        // Only the server knows its own profile.
+                        if name == "patchwork:context" {
+                            v["capabilities"] =
+                                json!(caps.iter().map(|c| c.name()).collect::<Vec<_>>());
+                        }
+                        (v.to_string(), false)
+                    }
                     Err(e) => (e, true),
                 };
                 eprintln!("[mcp] {name}: {} ms", t.elapsed().as_millis());

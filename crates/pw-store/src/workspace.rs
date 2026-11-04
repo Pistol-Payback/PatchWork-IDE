@@ -1948,10 +1948,21 @@ mod tests {
 
     #[test]
     fn a_folder_without_a_definition_is_one_primary_root() {
-        let dir = repo().join("crates");
+        let dir = std::env::temp_dir().join(format!("pw-no-definition-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let ws = Workspace::discover(&dir);
         assert!(ws.file.is_none());
         assert_eq!(ws.roots.len(), 1);
         assert_eq!(ws.roots[0].role, Role::Primary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_definition_is_found_at_or_above_the_folder() {
+        let ws = Workspace::discover(&repo().join("crates/pw-store/src"));
+        assert_eq!(
+            ws.file.as_deref().and_then(Path::file_name),
+            Some(std::ffi::OsStr::new("patchwork.workspace.json"))
+        );
     }
 }
