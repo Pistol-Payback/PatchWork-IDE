@@ -234,13 +234,6 @@
     },
     {
       "consumer": "sys.cli",
-      "caller": "patchwork::run",
-      "provider": "sys.workspace",
-      "target": "pw_store::search::Query::new",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
       "caller": "patchwork::workspace",
       "provider": "sys.workspace",
       "target": "pw_store::workspace::Workspace::load",
