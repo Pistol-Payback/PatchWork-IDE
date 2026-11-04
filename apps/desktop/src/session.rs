@@ -474,6 +474,8 @@ pub struct Session {
     pub doc_back: Vec<PathBuf>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
     pub tree_query: String,
+    /// The tag the tree and the graph are filtered by.
+    pub tree_tag: Option<String>,
     pub tree_full: bool,
     pub doc: Option<Doc>,
     pub left: LeftPanel,
@@ -667,6 +669,39 @@ fn open_groups(ws: &Workspace) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|g| pw_ui::explorer::group_key(&g.name))
 }
 
+/// The line an anchor names: a document's heading by its slug, else the first line naming a code
+/// item. 1-based, as the editor reveals it.
+fn anchor_line(text: &str, anchor: &str) -> Option<u32> {
+    let slug = |h: &str| -> String {
+        h.trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect()
+    };
+    let at = |want: &dyn Fn(&str) -> bool| text.lines().position(want).map(|i| i as u32 + 1);
+    at(&|l: &str| l.starts_with('#') && slug(l.trim_start_matches('#')) == anchor)
+        .or_else(|| at(&|l: &str| l.contains(anchor)))
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::anchor_line;
+
+    #[test]
+    fn an_anchor_finds_a_heading_by_its_slug_or_an_item_by_name() {
+        let doc = "# Top\n\n## The canvas (`pw_render::canvas`, phase C2)\nfn open() {}\n";
+        assert_eq!(anchor_line(doc, "top"), Some(1));
+        assert_eq!(
+            anchor_line(doc, "the-canvas-pw_rendercanvas-phase-c2"),
+            Some(3)
+        );
+        assert_eq!(anchor_line(doc, "open"), Some(4));
+        assert_eq!(anchor_line(doc, "nothing"), None);
+    }
+}
+
 /// The Explorer's view of every Work Space root, each under its group.
 fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
     ws.roots
@@ -742,6 +777,7 @@ impl Session {
             work: BTreeMap::new(),
             link_filters: BTreeMap::new(),
             tree_query: String::new(),
+            tree_tag: None,
             tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
             region_at: [0.0, 0.0],
@@ -1404,6 +1440,7 @@ impl Session {
             back: Vec::new(),
         };
         self.doc = Some(doc);
+        self.tree_tag = None;
         self.active_code = None;
         let run = self.run.take();
         self.set_run(run);
@@ -2773,6 +2810,48 @@ impl Session {
         let mut p = Patch::new();
         p.insert("tree", self.tree_html());
         p
+    }
+
+    /// Filter the tree and the graph by a tag; the same tag again clears it.
+    pub fn tag_filter(&mut self, id: &str) -> Patch {
+        self.tree_tag = (self.tree_tag.as_deref() != Some(id)).then(|| id.to_owned());
+        let tag = self.tree_tag.clone();
+        let mut p = self
+            .push_view(
+                ViewSlot::Graph,
+                pw_render::Push::Command {
+                    name: "tag-filter",
+                    id: tag.as_deref(),
+                },
+            )
+            .1;
+        p.insert("tree", self.tree_html());
+        p.insert("details", self.details_html());
+        p
+    }
+
+    /// Open what a selector names: `root:path#anchor`, or `path#anchor` in the root holding the
+    /// open file. One that names no file (a symbol) says so.
+    pub fn open_ref(&mut self, selector: &str) -> Patch {
+        let (place, anchor) = match selector.split_once('#') {
+            Some((p, a)) => (p, Some(a)),
+            None => (selector, None),
+        };
+        let (root, rel) = match place.split_once(':') {
+            Some((r, rel)) => (self.ws.root(r).map(|r| r.path.clone()), rel),
+            None => {
+                let home = self.doc.as_ref().and_then(|d| self.ws.owner_of(&d.path));
+                let home = home.map(|r| r.path.clone());
+                (home.or_else(|| self.roots.first().cloned()), place)
+            }
+        };
+        let file = root.map(|r| r.join(rel)).filter(|f| f.is_file());
+        let Some(file) = file else {
+            self.notice = Some(format!("`{selector}` names no file in this Work Space"));
+            return self.patch_selection();
+        };
+        let line = anchor.and_then(|a| anchor_line(&std::fs::read_to_string(&file).ok()?, a));
+        self.open_location(&file, line)
     }
 
     pub fn set_tree_full(&mut self, full: bool) -> Patch {
@@ -4839,15 +4918,23 @@ impl Session {
                 icon(Icon::Folder, 32)
             ),
             Some(d) => {
+                // A tag filter is a search term, so it narrows a search already typed.
+                let search = match &self.tree_tag {
+                    Some(tag) => format!("{} tag:={tag}", self.tree_query),
+                    None => self.tree_query.clone(),
+                };
                 let req = pw_render::panel::PanelRequest::Tree {
                     expanded: d.expanded.iter().cloned().collect(),
-                    search: self.tree_query.clone(),
+                    search,
                     full: self.tree_full,
                 };
                 match self.panel(&req) {
-                    Some(pw_render::panel::Panel::Tree(t)) => {
-                        pw_ui::tree::render(&t, d.selected.as_deref(), self.tree_full)
-                    }
+                    Some(pw_render::panel::Panel::Tree(t)) => pw_ui::tree::render(
+                        &t,
+                        d.selected.as_deref(),
+                        self.tree_full,
+                        self.tree_tag.as_deref(),
+                    ),
                     _ => r#"<div class="panel-empty">The view of this file fills no tree.</div>"#
                         .into(),
                 }
@@ -4974,6 +5061,7 @@ impl Session {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
             d.map(|d| &d.acf),
+            &self.loaded.registry,
             d.and_then(|d| d.canvas.info.as_ref()),
             d.map_or("", |d| d.profile.as_str()),
             d.and_then(|d| d.selected.as_deref()),
@@ -5389,6 +5477,7 @@ mod tests {
                     missing: b.is_none(),
                     ends: vec![],
                     values: vec![],
+                    chips: vec![],
                 }
             };
             let row = |b: &pw_core::acf::Block| TreeRow {
@@ -5402,6 +5491,10 @@ mod tests {
                 expandable: false,
                 expanded: false,
                 cycle: false,
+                chips: vec![],
+                count: 0,
+                count_hint: String::new(),
+                hint: String::new(),
             };
             Some(match req {
                 PanelRequest::Tree { search, .. } => {
@@ -5421,6 +5514,7 @@ mod tests {
                         .map(row)
                         .collect();
                     Panel::Tree(TreePanel {
+                        legend: vec![],
                         title: "stand-in".into(),
                         count: rows.len(),
                         rows,
@@ -5486,6 +5580,11 @@ mod tests {
                         });
                     }
                     Panel::Details(Box::new(DetailsPanel {
+                        template: None,
+                        chips: vec![],
+                        count: 0,
+                        count_hint: String::new(),
+                        context: vec![],
                         id: b.id.clone(),
                         label: pw_ui::label(b).to_owned(),
                         kind: b.ty.clone(),
@@ -7133,6 +7232,10 @@ e
                     log.push(format!("selection {}", ids.join(",")));
                     false
                 }
+                pw_render::Push::Command { name, id } => {
+                    log.push(format!("{name} {id:?}"));
+                    false
+                }
                 pw_render::Push::Input(_) | pw_render::Push::Pointer { .. } => {
                     log.push("input".into());
                     true
@@ -7170,6 +7273,42 @@ e
             pw_render::Push::Input(pw_render::LaneInput::Leave),
         );
         assert!(taken);
+    }
+
+    #[test]
+    fn a_tag_filters_the_view_and_the_tree_and_the_same_tag_clears_it() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/workspace.acf");
+        s.open(&acf).unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        s.graph_view = Some(Box::new(Probe(log.clone())));
+        s.tag_filter("tag.partial");
+        assert_eq!(s.tree_tag.as_deref(), Some("tag.partial"));
+        s.tag_filter("tag.partial");
+        assert_eq!(s.tree_tag, None);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [r#"tag-filter Some("tag.partial")"#, "tag-filter None"]
+        );
+    }
+
+    #[test]
+    fn a_selector_opens_its_file_at_its_anchor_or_says_it_names_none() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/workspace.acf");
+        s.open(&acf).unwrap();
+        s.open_ref("rust:pw_core::registry::Registry");
+        assert!(s
+            .notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("names no file"));
+        s.notice = None;
+        s.open_ref("no/such/file.md#x");
+        assert!(s.notice.is_some());
+        let p = s.open_ref("docs/contracts/renderer.md#the-canvas-pw_rendercanvas-phase-c2");
+        assert!(s.code_tabs.iter().any(|t| t.path.ends_with("renderer.md")));
+        assert!(p["@editor"].contains("reveal"), "at the heading");
     }
 
     #[test]

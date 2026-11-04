@@ -80,6 +80,17 @@
           "description": "A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact catalogue publishes, never claims anyone authors. A claims file holding one is invalid (`block.predicate-authored`), so no edit authors one and no view of a claims file shows one; fact segments are checked by the same schema and link rules. It classifies, never authorizes: a fact is visible only once the publisher admits it. Part of the effective descriptor; inherited by subtypes.",
           "type": "boolean"
         },
+        "show": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NoteShow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a note kind reads on its block: only a note kind may declare it (`type.show-note`). Inherited; a subtype may declare its own. Presentation, not interpretation: not part of the effective descriptor."
+        },
         "title": {
           "type": "string"
         }
@@ -160,6 +171,17 @@
             "null"
           ]
         },
+        "present": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FieldPresent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the field reads on a note's row. Presentation, not interpretation: not part of the effective descriptor."
+        },
         "required": {
           "type": "boolean"
         },
@@ -183,6 +205,46 @@
         "type"
       ],
       "type": "object"
+    },
+    "FieldPresent": {
+      "description": "How a field of a note reads on its row (`field.present-type`). A field with none shows as a labelled line, so a new field of a new kind is never lost.",
+      "oneOf": [
+        {
+          "description": "What the row says (`string`).",
+          "enum": [
+            "text"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A short state on the row (`string`).",
+          "enum": [
+            "chip"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Selectors of where to look: `root:path#item`, `path#item`, `rust:path` (`string` or `stringList`).",
+          "enum": [
+            "locators"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A document the row opens, as `root:path#anchor` or `path#anchor` (`string`).",
+          "enum": [
+            "doc"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Bookkeeping: only in the note's own details.",
+          "enum": [
+            "hidden"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "FieldRole": {
       "description": "A field's role for the code system (mapping, membership, crossings, islands, isolation builds, impact, contracts), declared by the block type pack.",
@@ -273,7 +335,7 @@
           "description": "`direct` on a reference link (`role: back`, not owned, not an owner slot, no crossing role) lets a person apply or remove it at once, as a tag is (ADR 0022 D12); every other link is structure and always an influence."
         },
         "incoming": {
-          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without one, Nif Kit's `Referenced by`.",
+          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` â†’ `Placed under`, `owner` â†’ `Owns`, `includes` â†’ `In groups`). Without one, Nif Kit's `Referenced by`.",
           "type": [
             "string",
             "null"
@@ -326,6 +388,39 @@
         "targets"
       ],
       "type": "object"
+    },
+    "NoteShow": {
+      "description": "How a note kind reads on its block. Plugin data, so a new kind needs no change in any view.",
+      "oneOf": [
+        {
+          "description": "Read first, at the top of its block.",
+          "enum": [
+            "glance"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Work left to do: counted on its block and on what holds that block.",
+          "enum": [
+            "work"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Points at something else, which is what it opens.",
+          "enum": [
+            "pointer"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Listed on its block.",
+          "enum": [
+            "row"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "Role": {
       "description": "Forward links build the tree; back links are navigational only.",

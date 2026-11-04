@@ -151,7 +151,8 @@ pub struct Prim {
     /// Circle: radius px. Line: width px. Rect: unused.
     pub size: f32,
     /// 0 circle, 1 line, 2 screen rect (`a` = min corner px, `b` = max corner px), 3 arrowhead
-    /// (`a` = base centre, `b` = tip, `size` = half-width px).
+    /// (`a` = base centre, `b` = tip, `size` = half-width px), 4 screen pill (corners as a rect;
+    /// `size`: outline width px, 0 filled), 5 a dashed pill outline (`size`: its width).
     pub kind: u32,
     pub _pad: [u32; 2],
 }
@@ -175,6 +176,17 @@ impl Prim {
             color,
             size: half,
             kind: 3,
+            _pad: [0; 2],
+        }
+    }
+    /// A pill between two screen corners: filled, or an outline `outline` px wide (dashed or not).
+    pub fn pill(min: Point2, max: Point2, outline: f32, dashed: bool, color: Rgba) -> Prim {
+        Prim {
+            a: min,
+            b: max,
+            color,
+            size: outline,
+            kind: if dashed { 5 } else { 4 },
             _pad: [0; 2],
         }
     }
@@ -389,6 +401,41 @@ pub enum Shape {
         #[serde(default)]
         centered: bool,
     },
+    /// A chip: a pill at `(dx, dy)` px from the anchor (its top-left), [`chip_height`] tall and
+    /// [`chip_width`] wide, with `text` in it (empty: a dot). `dashed` draws its outline dashed.
+    Chip {
+        at: u32,
+        #[serde(default)]
+        dx: Len,
+        #[serde(default)]
+        dy: Len,
+        size: f32,
+        text: String,
+        color: Rgba,
+        fill: Rgba,
+        outline: Rgba,
+        #[serde(default)]
+        dashed: bool,
+    },
+}
+
+/// Advance of an average glyph of the UI font, as a fraction of its size.
+const GLYPH_W: f32 = 0.56;
+
+/// How tall a chip of font `size` is.
+pub fn chip_height(size: f32) -> f32 {
+    (size * 1.45).round()
+}
+
+/// How wide a chip of `text` at font `size` is, by the average glyph: a renderer lays chips out
+/// with it, and the canvas draws them to it. Empty text is a dot.
+pub fn chip_width(text: &str, size: f32) -> f32 {
+    let h = chip_height(size);
+    if text.is_empty() {
+        h
+    } else {
+        (text.chars().count() as f32 * GLYPH_W * size + h).round()
+    }
 }
 
 impl Shape {
@@ -400,7 +447,8 @@ impl Shape {
             | Shape::Burst { at, .. }
             | Shape::Glyph { at, .. }
             | Shape::DotRing { at, .. }
-            | Shape::Text { at, .. } => *at,
+            | Shape::Text { at, .. }
+            | Shape::Chip { at, .. } => *at,
             Shape::Line { to, .. }
             | Shape::Arrow { to, .. }
             | Shape::Flow { to, .. }
@@ -423,7 +471,7 @@ impl Shape {
 
     fn text_bytes(&self) -> usize {
         match self {
-            Shape::Text { text, .. } => text.len(),
+            Shape::Text { text, .. } | Shape::Chip { text, .. } => text.len(),
             _ => 0,
         }
     }
@@ -1383,6 +1431,34 @@ impl Canvas {
                     centered: *centered,
                 });
             }
+            Shape::Chip {
+                at,
+                dx,
+                dy,
+                size,
+                text,
+                color,
+                fill,
+                outline,
+                dashed,
+            } => {
+                let r = self.radius(*at, cam.scale);
+                let s = cam.to_screen(self.at(*at));
+                let (w, h) = (chip_width(text, *size), chip_height(*size));
+                let min = [s[0] + dx.eval(r), s[1] + dy.eval(r)];
+                let max = [min[0] + w, min[1] + h];
+                prims.push(Prim::pill(min, max, 0.0, false, alpha(*fill)));
+                prims.push(Prim::pill(min, max, 1.0, *dashed, alpha(*outline)));
+                if !text.is_empty() {
+                    out.labels.push(Label {
+                        text: text.clone(),
+                        pos: [min[0] + w / 2.0, min[1] + (h - *size * 1.25) / 2.0],
+                        size: *size,
+                        color: alpha(*color),
+                        centered: true,
+                    });
+                }
+            }
         }
     }
 }
@@ -1482,6 +1558,60 @@ fn glyph(
         for &pt in paths.iter().flatten().chain(dots) {
             prims.push(Prim::circle(at(pt), (w + extra) * 0.5, c));
         }
+    }
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+
+    #[test]
+    fn a_chip_is_a_filled_pill_an_outline_and_its_text_and_stays_a_fixed_size() {
+        let mut c = Canvas::default();
+        let chip = |text: &str, dashed: bool| {
+            Item::from(Shape::Chip {
+                at: 0,
+                dx: Len::px(-10.0),
+                dy: Len::of(1.0, 4.0),
+                size: 10.0,
+                text: text.into(),
+                color: [1.0; 4],
+                fill: [0.2, 0.2, 0.2, 1.0],
+                outline: [0.9, 0.9, 0.9, 1.0],
+                dashed,
+            })
+        };
+        c.apply(Update {
+            list: Some(List {
+                anchors: vec![Radius {
+                    world: 10.0,
+                    min: 4.0,
+                    max: 20.0,
+                    factor: 1.0,
+                }],
+                groups: vec![Group {
+                    id: "g".into(),
+                    z: 0,
+                    items: vec![chip("planned", true), chip("", false)],
+                }],
+            }),
+            positions: Some(vec![[0.0, 0.0]]),
+            ..Update::default()
+        })
+        .unwrap();
+        let region = [0.0, 0.0, 400.0, 300.0];
+        let f = c.realize(region, 0.0);
+        let kinds: Vec<u32> = f.prims.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [4, 5, 4, 4], "a dashed outline, then a plain one");
+        assert_eq!(f.labels.len(), 1, "a dot has no text");
+        assert_eq!(f.labels[0].text, "planned");
+        let w = f.prims[0].b[0] - f.prims[0].a[0];
+        assert_eq!(w, chip_width("planned", 10.0));
+        // Zoomed, it stays the same size: text is read at a fixed size.
+        let centre = c.camera(region).to_screen([0.0, 0.0]);
+        c.zoom_at(region, centre, 3.0);
+        let z = c.realize(region, 0.0);
+        assert_eq!(z.prims[0].b[0] - z.prims[0].a[0], w);
     }
 }
 

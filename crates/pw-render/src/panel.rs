@@ -55,6 +55,43 @@ pub enum Panel {
     Details(Box<DetailsPanel>),
 }
 
+/// What a chip is, which is how it reads. The renderer says; the IDE only draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChipStyle {
+    /// Something people gave it, in its own colour.
+    #[default]
+    Label,
+    /// A label that changes what checks do.
+    Role,
+    /// What the registry classifies it as.
+    Class,
+    /// A state of the thing it's on.
+    State,
+    /// Something can't be resolved.
+    Warn,
+}
+
+/// A short label on a row.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chip {
+    pub text: String,
+    #[serde(default)]
+    pub style: ChipStyle,
+    /// Its colour, `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    /// What clicking it filters by (an id); none: it only says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// How many things it's on, in a legend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+}
+
 /// One tree row: an occurrence of an id at a depth.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +114,20 @@ pub struct TreeRow {
     /// Already on this row's ancestor path: not expanded again.
     #[serde(default)]
     pub cycle: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
+    /// A count to see without opening it, and what it counts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub count_hint: String,
+    /// What it says at a glance (its tooltip).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +144,9 @@ pub struct TreePanel {
     /// Search results (a flat list) rather than the tree.
     #[serde(default)]
     pub results: bool,
+    /// The file's labels, each with how many things carry it: click one to filter by it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legend: Vec<Chip>,
 }
 
 /// A linked thing as a details row shows it.
@@ -112,6 +166,8 @@ pub struct Entry {
     /// Its values, for an inline row opened in place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(String, Value)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
 }
 
 /// A field: its display name, a hint (its description), and its value (`None`: unset).
@@ -159,6 +215,56 @@ pub struct LinkGroup {
     pub rows: Vec<GroupRow>,
 }
 
+/// What classifies a thing, as the identity section states it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Classified {
+    pub id: String,
+    /// Its label; none when nothing knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Nothing knows it: what it means is unknown, which never reads as "nothing".
+    #[serde(default)]
+    pub unresolved: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
+}
+
+/// One thing said about a block, readable without opening it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextRow {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
+    /// What it opens, as `root:path#anchor` or `path#anchor`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opens: Vec<String>,
+    /// Where to look: selectors, opened the same way when they name a file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locators: Vec<String>,
+    /// Anything else it holds: `(name, value)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<(String, String)>,
+    /// What it links to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Entry>,
+}
+
+/// Rows of one kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSection {
+    pub key: String,
+    pub title: String,
+    /// Read first: above everything else, as text.
+    #[serde(default)]
+    pub glance: bool,
+    pub rows: Vec<ContextRow>,
+}
+
 /// Block Details' own sections for one id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,4 +278,17 @@ pub struct DetailsPanel {
     pub field_count: usize,
     pub slots: Vec<Slot>,
     pub groups: Vec<LinkGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<Classified>,
+    /// The labels it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
+    /// A count to see without opening it, and what it counts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub count_hint: String,
+    /// What's said about it, in reading order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<ContextSection>,
 }
