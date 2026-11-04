@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use pw_core::acf::{Block, ConceptFile};
+use pw_core::present::Presenter;
 use pw_core::registry::{Registry, Role};
 use pw_store::changes::Actor;
 use pw_store::mount::{mounts_for, Edit, Encoding, Mount, Sessions, View};
@@ -498,12 +499,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "acf:get",
-            "One block by key: its type, name, fields and links, and the blocks that link to it.",
+            "One block by key: its type, name, fields and links, how it reads (`presentation`: its template, tags, notes and open work, as every view shows them), and the blocks that link to it.",
             vec![
                 file_param(),
                 Param::required("key", ParamType::Text, "The block's key (its id)."),
             ],
-            "{ block, label, classification, incoming: List<{ from, label }> }",
+            "{ block, label, classification, presentation, incoming: List<{ from, label }> }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -519,6 +520,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 "block": block_json(b),
                 "label": ctx.plugins.registry.label(b),
                 "classification": crate::builtin::classification(&ctx.plugins.registry, b),
+                "presentation": Presenter::new(&ctx.plugins.registry, &v.acf).view(b),
                 "incoming": incoming
             }))
         }),

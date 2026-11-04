@@ -19,6 +19,10 @@ pub const ABSTRACT: &str = "core.abstract";
 pub const NOTE: &str = "core.note";
 /// A label applied by a block's `tags` link.
 pub const TAG: &str = "core.tag";
+/// The link a block holds its notes through (`core.abstract`).
+pub const NOTES: &str = "notes";
+/// The link a block applies tags through (`core.abstract`).
+pub const TAGS: &str = "tags";
 
 const CORE_PACK: &str = include_str!("core-blocks.json");
 
@@ -117,6 +121,44 @@ pub struct BlockTypeDecl {
     /// own. Behaviour, not interpretation: not part of the effective descriptor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditMode>,
+    /// How a note kind reads on its block: only a note kind may declare it (`type.show-note`).
+    /// Inherited; a subtype may declare its own. Presentation, not interpretation: not part of the
+    /// effective descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<NoteShow>,
+}
+
+/// How a note kind reads on its block. Plugin data, so a new kind needs no change in any view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteShow {
+    /// Read first, at the top of its block.
+    Glance,
+    /// Work left to do: counted on its block and on what holds that block.
+    Work,
+    /// Points at something else, which is what it opens.
+    Pointer,
+    /// Listed on its block.
+    #[default]
+    Row,
+}
+
+/// How a field of a note reads on its row (`field.present-type`). A field with none shows as a
+/// labelled line, so a new field of a new kind is never lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldPresent {
+    /// What the row says (`string`).
+    Text,
+    /// A short state on the row (`string`).
+    Chip,
+    /// Selectors of where to look: `root:path#item`, `path#item`, `rust:path` (`string` or
+    /// `stringList`).
+    Locators,
+    /// A document the row opens, as `root:path#anchor` or `path#anchor` (`string`).
+    Doc,
+    /// Bookkeeping: only in the note's own details.
+    Hidden,
 }
 
 /// How a person's edit lands (ADR 0022 D12).
@@ -147,6 +189,10 @@ pub struct FieldDecl {
     /// field name. At most one field per role on a type (inherited included).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<FieldRole>,
+    /// How the field reads on a note's row. Presentation, not interpretation: not part of the
+    /// effective descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<FieldPresent>,
 }
 
 /// A field's role for the code system (mapping, membership, crossings, islands, isolation
@@ -461,6 +507,30 @@ impl Registry {
         self.is_a(id, NOTE) || self.is_a(id, TAG)
     }
 
+    /// How a note kind reads on its block: its nearest declared `show`, by default a row. `None`
+    /// when `id` is not a note kind.
+    pub fn note_show(&self, id: &str) -> Option<NoteShow> {
+        if !self.is_a(id, NOTE) {
+            return None;
+        }
+        Some(
+            self.ancestry(id)
+                .iter()
+                .find_map(|t| self.get(t).and_then(|rt| rt.decl.show))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// What `member` of block `b` is called: its template's label, else `None` (the view names it
+    /// from the member itself). A missing template labels nothing.
+    pub fn member_label<'a>(&'a self, b: &Block, member: &str) -> Option<&'a str> {
+        self.template(b.template.as_deref()?)?
+            .decl
+            .labels
+            .get(member)
+            .map(String::as_str)
+    }
+
     /// Whether `id` is a predicate (declared on it or an ancestor): its blocks are facts.
     pub fn is_predicate(&self, id: &str) -> bool {
         self.ancestry(id)
@@ -595,7 +665,7 @@ impl Registry {
             .iter()
             .filter(|b| {
                 b.links
-                    .get("tags")
+                    .get(TAGS)
                     .is_some_and(|t| t.iter().any(|t| tags.contains(t.as_str())))
             })
             .map(|b| b.id.clone())
@@ -612,7 +682,7 @@ impl Registry {
                 let n = acf
                     .blocks
                     .iter()
-                    .filter(|b| b.links.get("tags").is_some_and(|l| l.contains(&t.id)))
+                    .filter(|b| b.links.get(TAGS).is_some_and(|l| l.contains(&t.id)))
                     .count();
                 Some((t.id.clone(), role.to_owned(), n))
             })
@@ -974,6 +1044,32 @@ impl Registry {
                             f.name,
                             role.field_type()
                         ),
+                    ));
+                }
+            }
+        }
+        // Presentation: `show` only on a note kind, `present` on a field that can read that way.
+        if let Some(rt) = self.get(id) {
+            if rt.decl.show.is_some() && !self.is_a(id, NOTE) {
+                d.push(diag(
+                    "type.show-note",
+                    plugin,
+                    format!("`{id}` declares `show`, but only a note kind reads as a row"),
+                ));
+            }
+            for f in &rt.decl.fields {
+                let fits = match f.present {
+                    None | Some(FieldPresent::Hidden) => true,
+                    Some(FieldPresent::Locators) => {
+                        matches!(f.ty, FieldType::String | FieldType::StringList)
+                    }
+                    Some(_) => f.ty == FieldType::String,
+                };
+                if !fits {
+                    d.push(diag(
+                        "field.present-type",
+                        plugin,
+                        format!("`{id}.{}` can't read as `{:?}`", f.name, f.present),
                     ));
                 }
             }

@@ -40,7 +40,8 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
 }
 ```
 
-- `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden`; `enter`
+- `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden` (a `hidden`
+  rule says why in `reason`: nothing vanishes unexplained); `enter`
   is the forward link whose targets become the nodes on double-click; `related` /
   `relatedIncoming` are the outgoing / incoming link labels Block Details' Connections lists
   first (e.g. a System's Endpoints and the Stitches that join it); there is no separate related
@@ -79,7 +80,8 @@ zoom or redraw. Rules:
 - **List:** *anchors* (one radius rule each — on-screen radius `R = clamp(world × scale, min,
   max) × factor` — and a position) and *groups* (an id, a z-order, items). Items are
   world-anchored: `disc`, `line`, `arrow`, `glyph` (Lucide 24-unit polylines), `dotRing`, `text`,
-  and animations the IDE runs on its own clock — `flow` (arrowheads sliding rim to rim),
+  `chip` (a pill of fixed size with its text, filled and outlined, the outline dashed or not;
+  `chip_width` is the width a renderer lays it out by), and animations the IDE runs on its own clock — `flow` (arrowheads sliding rim to rim),
   `stream` (particles), `shock` and `burst` (a node's activity), and a `fade` on any item. Item
   sizes are `Len = clamp(r × R + px, min, max)`, so a zoom needs no new list; an item's `lod`
   shows it only for an anchor radius range (a name inside the bubble or under it); `pick` is the
@@ -109,16 +111,15 @@ zoom or redraw. Rules:
   renderer answers with what it now shows.
 - **Frame cost** (measured: `acf/native/tests/frame_cost.rs` in PatchWork-Plugins, release,
   on PatchWork's `architecture/workspace.acf`): a frame that is not live calls no renderer and
-  costs only the realization of the retained list — 2.2 µs at PatchWork's level (7 nodes, 20
-  edges, 338 primitives), 4 µs inside Desktop & Agents (13 nodes, 644 primitives), 19–24 µs for
-  the generic block graph of the whole file (202 nodes, ~960 primitives); picking 0.2–3.4 µs.
-  While live, a tick through the wire format (simulate, encode, decode, apply an `f32` position
-  frame of 70–1,600 bytes) adds 13–22 µs at those levels and 450 µs at 202 nodes (the exact
-  O(n²) many-body force). A hover delta (restyle, diff, one or two groups, ~2.7 KB) is
-  45–105 µs, 0.6–0.75 ms at 202 nodes; a new level's list (21–30 KB) about 0.35–0.5 ms. Pan and
+  costs only the realization of the retained list — 3.9 µs at PatchWork's level (8 nodes, 37
+  groups, 416 primitives), 5.7 µs inside Desktop & Agents (14 nodes, 742 primitives), 38–41 µs
+  for the generic block graph of the whole file (371 nodes, ~1,760 primitives); picking
+  0.3–8.7 µs. While live, a tick through the wire format (simulate, encode, decode, apply an
+  `f32` position frame of 78–3,000 bytes) adds 17–28 µs at those levels and 1.2 ms at 371 nodes
+  (the exact O(n²) many-body force). A hover delta (restyle, diff, one or two groups, 3–6 KB) is
+  115–160 µs, 1.6 ms at 371 nodes; a new level's list (30–46 KB) about 0.4–0.9 ms. Pan and
   zoom never reach the renderer. The desktop's status bar shows the live realization cost
   (`CANVAS µs · prims`).
-  The desktop's status bar shows it (`CANVAS µs · prims`).
 - The text viewer (`text@1`) is a renderer like any other on this protocol; the page draws text
   (DOM-only), so it retains no list.
 
@@ -131,9 +132,18 @@ fills them (`RenderPlugin::panel`, `pw_render_panel`):
   kind, via, expandable, expanded, cycle) or flat search results; at most `MAX_ROWS` (2,000),
   `truncated` when cut.
 - `Reveal { id }` / `Roots` → occurrence keys to expand (to show `id`; when a file opens).
-- `Details { id, filters }` → a `DetailsPanel`: identity, fields (declared then open, `None`
-  unset), set single-target slots, and link groups (key, title, open, inline, total, the rows
-  under the group's filter with each row's entry, tag and view key).
+- `Details { id, filters }` → a `DetailsPanel`: identity (with its `template`: id, label,
+  whether it's unresolved, what it classifies the block as), `chips` (its labels), a `count` and
+  what it counts, `context` (what's said about it: sections of rows, each with text, chips, what
+  it opens, where to look, other lines and links; `glance` sections read first), fields
+  (declared then open, `None` unset), set single-target slots, and link groups (key, title, open,
+  inline, total, the rows under the group's filter with each row's entry, tag and view key).
+- A **chip** is text, a style (`label`: something people gave it, in its colour; `role`: a label
+  that changes what checks do; `class`: what the registry classifies it as; `state`; `warn`:
+  something can't be resolved), a hint and, when clicking it filters, an id. Tree rows carry
+  chips, a count and a hint (their tooltip); a `TreePanel` carries a `legend` of the file's labels
+  with how many things carry each; Connections rows carry chips. Nothing here names a concept:
+  the renderer decides what a chip is, from `pw_core::present`.
 - `pw-ui` renders them; the IDE keeps the open/closed state, the filters and its own tabs and
   sections (calls, runs, changes, actions), which it keys by each row's view key. Nothing in
   the IDE builds rows from an ACF.
@@ -145,8 +155,8 @@ a bounded file `.patchwork/overlays/<layer>.json` beside the file (`{ file, laye
 each mark an id with an optional badge, a tone — info, good, warn, bad, note — and a halo;
 at most `MAX_LAYERS` (64) layers and `MAX_MARKS` (10,000) marks, `MAX_LAYER_BYTES` each). The
 IDE re-reads them when their folder changes and pushes them with the overlays; the renderer
-draws them (the `acf` graph engine: toned halos and badges on the nodes holding a marked block,
-a toned glow on the edges carrying one). The `acf` plugin's `acf:mark` / `acf:unmark` /
+draws them (the `acf` graph engine: toned halos and badges, as chips clear of the halo, on the
+nodes holding a marked block, a toned glow on the edges carrying one). The `acf` plugin's `acf:mark` / `acf:unmark` /
 `acf:layers` write and read them, so the CLI, PatchScript and other plugins can.
 
 ## Scenes (the `acf` plugin's graph engine, `patchwork scene`)
@@ -187,6 +197,21 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
   it makes orange, calls both ways with a neighbour a cream a shade darker than a selected
   node), **blocked Stitches red** wherever they are drawn, live activity (violet; orange when a
   Stitch's own symbol changed shape) and run-status icons (the red and yellow tokens).
+- **What a node reads as** comes from `pw_core::present`, and a scene carries it, so `patchwork
+  scene` shows it: `kind` (`Registry::label`, never the base type when a template names one),
+  `template`, `unresolved`, `classes`, `tags`, `open` (work on it and on what it holds) and
+  `glance`. Notes and tags are rows on their block, never nodes.
+- **Chips on a node:** under its name and any status, missing note and mark badges, in reading
+  order: its template's label (or, with no type icon, its type's) quiet on the background;
+  `unresolved` in the warning token when the template isn't registered; then up to two tags,
+  tinted in their colour; a role-bearing tag hollow and dashed, with its role in the text; then
+  `+n`. Open work is a count on the upper-left rim, opposite the run status. Chips stay at a fixed
+  size, so below a radius of 20 px a node's tags become dots on its lower rim (a role hollow), and
+  below 14 px the count becomes a dot. On a dimmed node chips keep 60% where the rest keeps 30%.
+- **Hovering a node** says its glance under its chips: at most two lines, 96 characters.
+- **Tag filter:** `Command { name: "tag-filter", id }` (`None` clears): a node carrying the tag
+  gets a ring in its colour, a node holding something that carries it a fainter one, an edge
+  carrying it keeps its strength, and everything else dims.
 - **Node size:** nodes with something to enter are full size; leaves are drawn at
   `LEAF_SCALE` (0.8) — hit-testing and edge rims follow each node's radius.
 - **Inside a node:** the node rule's type `icon` (stroked in the outline token) heads the
@@ -236,6 +261,7 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
 | `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
 | `renderer.edge-crossing` | A crossing edge's type, or a subtype of it, is a crossing type. |
 | `renderer.open-field` | `open` names a field the node type declares. |
+| `renderer.hidden-reason` | A `hidden` node rule says why, in `reason`. |
 
 An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 
@@ -243,7 +269,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 
 | Plugin | Draws |
 |---|---|
-| `block-graph@1` | Any ACF: every block a box labelled "id · type · name", forward links as edges, layered layout. The fallback. |
+| `block-graph@1` | Any ACF: every block but context (notes, tags) a node with its name and what it's shown as, forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
 Both are the `acf` plugin's (`acf/native` in the PatchWork-Plugins repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,

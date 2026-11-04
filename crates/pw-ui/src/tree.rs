@@ -7,7 +7,7 @@
 use pw_render::panel::{TreePanel, TreeRow};
 use serde_json::json;
 
-use crate::{cmd, esc};
+use crate::{chips, cmd, count_pill, esc};
 
 /// The search box and Simple/Full toggle above the tree (Nif Kit tree header).
 pub fn header(query: &str, full: bool) -> String {
@@ -26,7 +26,13 @@ pub fn header(query: &str, full: bool) -> String {
     )
 }
 
-fn row_html(r: &TreeRow, selected: bool, full: bool, results: bool) -> String {
+fn row_html(
+    r: &TreeRow,
+    selected: bool,
+    full: bool,
+    results: bool,
+    active: Option<&str>,
+) -> String {
     let id = if full {
         format!(r#"<span class="tree-id">{}</span>"#, esc(&r.id))
     } else {
@@ -56,27 +62,47 @@ fn row_html(r: &TreeRow, selected: bool, full: bool, results: bool) -> String {
         via.push_str(" · already on this path");
     }
     let kind = if full { &r.kind_id } else { &r.kind };
+    let glance = if r.hint.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", r.hint)
+    };
+    let extras = format!(
+        r#"<span class="tree-chips">{}</span>{}"#,
+        chips(&r.chips, active),
+        count_pill(r.count, &r.count_hint)
+    );
     format!(
-        r#"<div class="tree-row{}" role="treeitem" style="--depth:{}" data-id="{}" title="{} · {}{}" {}>{toggle}{id}<span class="tree-type">{}</span><span class="tree-name">{}</span>{dot}</div>"#,
+        r#"<div class="tree-row{}" role="treeitem" style="--depth:{}" data-id="{}" title="{} · {}{}{}" {}>{toggle}{id}<span class="tree-type">{}</span><span class="tree-name">{}</span>{extras}{dot}</div>"#,
         if selected { " selected" } else { "" },
         r.depth + 1,
         esc(&r.id),
         esc(&r.id),
         esc(&r.kind_id),
         esc(&via),
+        esc(&glance),
         cmd("select_block", json!({ "id": r.id })),
         esc(kind),
         esc(&r.label),
     )
 }
 
-/// A tree panel under its heading (`patchwork.acf · 34 blocks`), or search results.
-pub fn render(p: &TreePanel, selected: Option<&str>, full: bool) -> String {
+/// A tree panel under its heading (`patchwork.acf · 34 blocks`) and its legend, or search
+/// results. `active`: the label it's filtered by.
+pub fn render(p: &TreePanel, selected: Option<&str>, full: bool, active: Option<&str>) -> String {
+    let legend = if p.legend.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="tree-legend">{}</div>"#,
+            chips(&p.legend, active)
+        )
+    };
     if p.results && p.rows.is_empty() {
-        return r#"<div class="panel-empty">No block matches the search.</div>"#.into();
+        return format!(r#"{legend}<div class="panel-empty">No block matches the search.</div>"#);
     }
     let mut html = format!(
-        r#"<div class="tree" role="tree"><div class="tree-file"><span class="tree-file-name">{}</span><span class="tree-file-count">{} blocks</span></div>"#,
+        r#"<div class="tree" role="tree"><div class="tree-file"><span class="tree-file-name">{}</span><span class="tree-file-count">{} blocks</span></div>{legend}"#,
         esc(&p.title),
         p.count
     );
@@ -86,6 +112,7 @@ pub fn render(p: &TreePanel, selected: Option<&str>, full: bool) -> String {
             selected == Some(r.id.as_str()),
             full,
             p.results,
+            active,
         ));
     }
     if p.truncated {
@@ -114,6 +141,10 @@ mod tests {
             expandable: depth == 0,
             expanded: depth == 0,
             cycle: false,
+            chips: vec![],
+            count: 0,
+            count_hint: String::new(),
+            hint: String::new(),
         }
     }
 
@@ -125,20 +156,63 @@ mod tests {
             rows: vec![row("a", 0, "a"), row("d", 1, "<D>")],
             truncated: false,
             results: false,
+            legend: vec![],
         };
-        let html = render(&p, Some("d"), false);
+        let html = render(&p, Some("d"), false, None);
         assert!(html.contains("&lt;D&gt;"));
         assert!(html.contains(r#"class="tree-row selected""#));
         assert_eq!(html.matches("tree-row").count(), 2);
         assert!(html.contains("4 blocks") && html.contains("Abstract block"));
         assert!(html.contains("toggle_row"));
         assert!(!html.contains("tree-id"), "Simple mode hides ids");
-        assert!(render(&p, None, true).contains("tree-id"));
+        assert!(render(&p, None, true, None).contains("tree-id"));
         let empty = TreePanel {
             results: true,
             rows: vec![],
             ..p
         };
-        assert!(render(&empty, None, false).contains("No block matches"));
+        assert!(render(&empty, None, false, None).contains("No block matches"));
+    }
+
+    #[test]
+    fn rows_show_their_tags_and_count_and_a_legend_filters() {
+        use pw_render::panel::{Chip, ChipStyle};
+        let tag = Chip {
+            text: "partial".into(),
+            color: Some("#336699".into()),
+            filter: Some("tag.partial".into()),
+            ..Chip::default()
+        };
+        let role = Chip {
+            text: "later".into(),
+            style: ChipStyle::Role,
+            color: Some("url(x);".into()),
+            ..Chip::default()
+        };
+        let mut r = row("a", 0, "A");
+        r.chips = vec![tag.clone(), role];
+        r.count = 3;
+        r.count_hint = "3 open here".into();
+        r.hint = "What it is".into();
+        let p = TreePanel {
+            title: "x.acf".into(),
+            count: 1,
+            rows: vec![r],
+            truncated: false,
+            results: false,
+            legend: vec![Chip {
+                count: Some(8),
+                ..tag
+            }],
+        };
+        let html = render(&p, None, false, Some("tag.partial"));
+        assert!(html.contains("tree-legend"));
+        assert!(html.contains(r#"style="--chip:#336699""#));
+        assert!(html.contains(r#"class="chip role" title="""#), "{html}");
+        assert!(!html.contains("url(x)"), "only a colour reaches the style");
+        assert!(html.contains(r#"<span class="count-pill" title="3 open here">3</span>"#));
+        assert!(html.contains("chip label active"));
+        assert!(html.contains("tag_filter"));
+        assert!(html.contains("What it is"), "the glance is the tooltip");
     }
 }

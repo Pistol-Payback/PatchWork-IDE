@@ -369,6 +369,16 @@ fn details_filter(app: Cmd, key: String, query: String) -> Out {
 }
 
 #[tauri::command]
+fn tag_filter(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.tag_filter(&id)))
+}
+
+#[tauri::command]
+fn open_ref(app: Cmd, selector: String) -> Out {
+    Ok(with(&app, |s| s.open_ref(&selector)))
+}
+
+#[tauri::command]
 fn tree_mode(app: Cmd, full: bool) -> Out {
     Ok(with(&app, |s| s.set_tree_full(full)))
 }
@@ -1066,6 +1076,8 @@ fn main() {
             run_session,
             toggle_row,
             tree_search,
+            tag_filter,
+            open_ref,
             details_toggle,
             details_filter,
             context_menu,

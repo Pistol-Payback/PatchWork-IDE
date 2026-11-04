@@ -33,6 +33,7 @@ struct O {
   @location(1) color: vec4<f32>,
   @location(2) @interpolate(flat) kind: u32,
   @location(3) @interpolate(flat) radius: f32,
+  @location(4) @interpolate(flat) half: vec2<f32>,
 };
 
 @vertex
@@ -58,6 +59,12 @@ fn vs(@builtin(vertex_index) vi: u32, inst: I) -> O {
     let half = select(inst.size * 0.5, inst.size + 1.0, inst.kind == 3u);
     px = p0 + d * (c.x * 0.5 + 0.5) + n * c.y * half;
     o.local = c;
+  } else if (inst.kind == 4u || inst.kind == 5u) {
+    // A pill: `local` in px from its centre.
+    let half = (inst.b - inst.a) * 0.5;
+    px = (inst.a + inst.b) * 0.5 + c * half;
+    o.local = c * half;
+    o.half = half;
   } else {
     px = mix(inst.a, inst.b, c * 0.5 + 0.5);
     o.local = c;
@@ -83,6 +90,20 @@ fn fs(i: O) -> @location(0) vec4<f32> {
     let w = (i.radius + 1.0) / i.radius;
     let edge = (1.0 - i.local.x) * 0.5 - abs(i.local.y) * w;
     let a = clamp(edge * i.radius + 0.5, 0.0, 1.0);
+    return vec4(i.color.rgb, i.color.a * a);
+  }
+  if (i.kind == 4u || i.kind == 5u) {
+    // Distance to the pill's edge; an outline keeps the band inside it.
+    let r = i.half.y;
+    let q = vec2(max(abs(i.local.x) - (i.half.x - r), 0.0), i.local.y);
+    let d = length(q) - r;
+    var a = clamp(0.5 - d, 0.0, 1.0);
+    if (i.radius > 0.0) {
+      a = a * clamp(d + i.radius + 0.5, 0.0, 1.0);
+    }
+    if (i.kind == 5u && fract((i.local.x + i.half.x) / 5.0) > 0.55) {
+      a = 0.0;
+    }
     return vec4(i.color.rgb, i.color.a * a);
   }
   return i.color;

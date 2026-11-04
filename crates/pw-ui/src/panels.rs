@@ -103,6 +103,7 @@ pub fn plugins(loaded: &Loaded) -> String {
 /// `view`: what the active renderer says it shows.
 pub fn info(
     acf: Option<&ConceptFile>,
+    reg: &pw_core::registry::Registry,
     view: Option<&ViewInfo>,
     profile: &str,
     selected: Option<&str>,
@@ -134,7 +135,7 @@ pub fn info(
             format!(
                 " · selected <b>{}</b> <span class=\"dim\">{}</span>",
                 esc(label(b)),
-                esc(&b.ty)
+                esc(reg.label(b))
             )
         })
         .unwrap_or_default();

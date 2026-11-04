@@ -199,7 +199,7 @@ function closeWarnings() {
   const panel = document.getElementById('problems');
   if (!panel || panel.classList.contains('hidden')) return false;
   panel.classList.add('hidden');
-  document.querySelector('.nt-trigger')?.setAttribute('aria-expanded', 'false');
+  document.querySelector('[data-toggle="problems"]')?.setAttribute('aria-expanded', 'false');
   return true;
 }
 document.addEventListener('pointerdown', (e) => {
@@ -208,7 +208,7 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && closeWarnings()) {
     e.preventDefault();
-    document.querySelector('.nt-trigger')?.focus({ preventScroll: true });
+    document.querySelector('[data-toggle="problems"]')?.focus({ preventScroll: true });
   }
 });
 
