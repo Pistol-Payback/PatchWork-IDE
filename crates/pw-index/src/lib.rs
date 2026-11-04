@@ -917,6 +917,16 @@ pub fn rust_capabilities() -> Result<Value, String> {
     }
 }
 
+/// Ask the Rust pack what calls in `root` resolve to (`symbols` method, the semantic tier). It runs
+/// the Work Space's build scripts, with `target` as their build directory.
+pub fn rust_symbols(root: &Path, target: &Path) -> Result<Value, String> {
+    let params = json!({ "root": root, "target": target });
+    match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
+        Some(exe) => ProcessPack::spawn(&exe)?.call("symbols", params),
+        None => InProcess(pw_pack_rust::rpc::handle).call("symbols", params),
+    }
+}
+
 /// Ask the Rust pack to plan an isolated build (`build` method): it writes a projection and
 /// returns the commands to run and every limit it met.
 pub fn rust_build(root: &Path, files: &[String], plan: Value) -> Result<Value, String> {

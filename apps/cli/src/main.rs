@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 mod islands;
 mod mcp;
+mod symbols;
 
 use clap::{Parser, Subcommand};
 use pw_core::acf::Block;
@@ -788,6 +789,7 @@ fn main() -> ExitCode {
             };
             let mut host = pw_host::Host::with_plugins(&plugin_dirs);
             host.load(&islands::IslandPlugin);
+            host.load(&symbols::SymbolsPlugin);
             let ws = workspace(&cli.workspace)?;
             let loaded = host.load_plugins(&plugin_dirs);
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -1221,6 +1223,7 @@ fn run(
         Command::Functions => {
             let mut host = pw_host::Host::with_plugins(plugin_dirs);
             host.load(&islands::IslandPlugin);
+            host.load(&symbols::SymbolsPlugin);
             Ok((
                 host.diagnostics.is_empty(),
                 json!({ "functions": host.functions(), "renderPlugins": host.render_plugins(),
@@ -1230,6 +1233,7 @@ fn run(
         Command::Call { name, args, json } => {
             let mut host = pw_host::Host::with_plugins(plugin_dirs);
             host.load(&islands::IslandPlugin);
+            host.load(&symbols::SymbolsPlugin);
             let mut a = match json {
                 Some(j) => {
                     match serde_json::from_str::<Value>(&j).map_err(|e| format!("--args: {e}"))? {

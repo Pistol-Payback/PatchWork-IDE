@@ -107,8 +107,9 @@ read it serves. The opening is reported in `notes`, and is bounded by its own fi
 
 ## Not settled here
 
-- **Method resolution.** The Rust pack leaves every method reference unresolved. It needs a semantic tier
-  ([language-packs](language-packs.md)). It decides how far `rows` can replace `possible`, and whether
+- **Method resolution.** The fact store leaves every method reference unresolved. `symbols:report` shows
+  `rust-analyzer scip` resolves them; publishing that as a fact layer
+  ([language-packs](language-packs.md)) decides how far `rows` can replace `possible`, and whether
   Endpoints can be derived.
 - **An index for text.** A System scope limits which files are read but still walks the root. Across
   reference roots, search stays slower than `grep` until it has an index.

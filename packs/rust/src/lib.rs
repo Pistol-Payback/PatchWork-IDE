@@ -4,3 +4,4 @@ pub mod build;
 pub mod cargo;
 pub mod cut;
 pub mod rpc;
+pub mod scip;

@@ -1849,6 +1849,296 @@ pub fn endpoint_missing(m: &Membership) -> Vec<EndpointMissing> {
     groups.into_values().collect()
 }
 
+/// A call the semantic tier resolved: where it is, and what it reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedReference {
+    /// Qualified as facts are (`plugins:…` for another root).
+    pub file: String,
+    pub line: u32,
+    /// The target's qualified path, by the tool's symbol.
+    pub path: String,
+    /// Where it's defined, when this root indexed it: the surest way to its item.
+    pub defined_in: Option<String>,
+    pub defined_at: Option<u32>,
+}
+
+/// Calls between two Systems no Stitch joins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndeclaredStitch {
+    pub consumer: String,
+    pub provider: String,
+    pub references: usize,
+    pub sample: Vec<(String, u32, String)>,
+}
+
+/// A function reached across a boundary with no Endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingEndpoint {
+    pub symbol: String,
+    pub provider: String,
+    pub consumers: Vec<String>,
+    pub references: usize,
+    /// The Stitches that would carry it, if the Systems are joined.
+    pub stitches: Vec<String>,
+}
+
+/// What code does against what the ACF declares, by the semantic tier. A report, not a check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedReport {
+    pub counts: DerivedCounts,
+    pub stitches: DerivedStitches,
+    pub endpoints: DerivedEndpoints,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedCounts {
+    pub references: usize,
+    /// Reached a function in the facts.
+    pub matched: usize,
+    /// Its target is outside the Work Space, or isn't in the facts.
+    pub unmatched: usize,
+    /// From test code: left out, since a test may reach across a boundary on purpose.
+    pub tests: usize,
+    /// Inside one System, or between a System and one it contains.
+    pub internal: usize,
+    pub crossing: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedStitches {
+    pub declared: usize,
+    pub used: usize,
+    pub undeclared: Vec<UndeclaredStitch>,
+    /// Stitches no call or syntax-tier reference uses: (Stitch, its Systems).
+    pub unused: Vec<(String, Vec<String>)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedEndpoints {
+    pub declared: usize,
+    pub used: usize,
+    /// Endpoints no call or syntax-tier reference reaches: (Endpoint, symbol).
+    pub unused: Vec<(String, String)>,
+    pub unused_total: usize,
+    pub missing: Vec<MissingEndpoint>,
+    pub missing_total: usize,
+}
+
+/// Set what `references` reach against the ACF's Stitches and Endpoints. `max` cuts each list; each
+/// says its total. The syntax tier's crossings count as use too: it sees types and paths, and the
+/// semantic reader sees only functions.
+pub fn derived_report(
+    m: &Membership,
+    f: &pw_index::Facts,
+    acf: &ConceptFile,
+    reg: &Registry,
+    references: &[DerivedReference],
+    max: usize,
+) -> DerivedReport {
+    use pw_core::registry::FieldRole;
+    // The innermost item at a line, with the items of each file together.
+    let mut items: BTreeMap<&str, Vec<&pw_index::Entity>> = BTreeMap::new();
+    for e in &f.entities {
+        items.entry(e.file.as_str()).or_default().push(e);
+    }
+    let at = |file: &str, line: u32| {
+        items
+            .get(file)?
+            .iter()
+            .filter(|e| e.span.start_line <= line && line <= e.span.end_line)
+            .filter(|e| e.kind != "mod" && e.kind != "impl")
+            .min_by_key(|e| e.span.end_line - e.span.start_line)
+            .copied()
+    };
+    let file_owner: BTreeMap<&str, &str> = m
+        .files
+        .iter()
+        .flat_map(|(o, fs)| fs.iter().map(move |f| (f.as_str(), o.as_str())))
+        .collect();
+    let owner_of = pw_core::acf::owners(reg, acf);
+    let contains = |a: &str, b: &str| {
+        let mut x = Some(b);
+        for _ in 0..64 {
+            let Some(id) = x else { return false };
+            if id == a {
+                return true;
+            }
+            x = owner_of.get(id).copied();
+        }
+        false
+    };
+    // Each pair's Stitches, and which block names each symbol.
+    let mut joined: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut stitches: Vec<(String, Vec<String>)> = Vec::new();
+    for b in &acf.blocks {
+        if let (Some(_), Some([x, y])) = (reg.crossing(&b.ty), crate::sides(reg, b)) {
+            joined
+                .entry((x.clone(), y.clone()))
+                .or_default()
+                .push(b.id.clone());
+            joined
+                .entry((y.clone(), x.clone()))
+                .or_default()
+                .push(b.id.clone());
+            stitches.push((b.id.clone(), vec![x, y]));
+        }
+    }
+    let via: BTreeSet<&str> = acf
+        .blocks
+        .iter()
+        .filter_map(|b| Some((b, reg.crossing(&b.ty)?.1)))
+        .flat_map(|(b, l)| b.links.get(&l.label).into_iter().flatten())
+        .map(String::as_str)
+        .collect();
+    // By the item a symbol is, so one naming a re-export matches a call of the item behind it.
+    let endpoints: BTreeMap<String, (&str, &str)> = acf
+        .blocks
+        .iter()
+        .filter(|b| via.contains(b.id.as_str()))
+        .filter_map(|b| {
+            let s = reg.role_value(b, FieldRole::Symbol)?.as_str()?;
+            let item = f.entity(s).map_or(s, |e| e.path.as_str());
+            Some((item.to_owned(), (b.id.as_str(), s)))
+        })
+        .collect();
+
+    let mut counts = DerivedCounts {
+        references: references.len(),
+        ..DerivedCounts::default()
+    };
+    let mut undeclared: BTreeMap<(String, String), UndeclaredStitch> = BTreeMap::new();
+    let mut missing: BTreeMap<String, MissingEndpoint> = BTreeMap::new();
+    let mut used_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut used_symbols: BTreeSet<String> = BTreeSet::new();
+    for r in references {
+        let target = r
+            .defined_in
+            .as_deref()
+            .zip(r.defined_at)
+            .and_then(|(file, line)| at(file, line))
+            .or_else(|| f.entity(&r.path));
+        let Some(target) = target else {
+            counts.unmatched += 1;
+            continue;
+        };
+        counts.matched += 1;
+        let caller = at(&r.file, r.line);
+        let test = r.file.contains("/tests/")
+            || caller.is_some_and(|c| c.path.contains("::tests::") || c.kind == "test");
+        if test {
+            counts.tests += 1;
+            continue;
+        }
+        let a = caller
+            .and_then(|c| m.entity_owner.get(&c.path).map(String::as_str))
+            .or_else(|| file_owner.get(r.file.as_str()).copied());
+        let b = m.entity_owner.get(&target.path).map(String::as_str);
+        let (Some(a), Some(b)) = (a, b) else {
+            counts.unmatched += 1;
+            continue;
+        };
+        if a == b || contains(a, b) || contains(b, a) {
+            counts.internal += 1;
+            continue;
+        }
+        counts.crossing += 1;
+        let pair = (a.to_owned(), b.to_owned());
+        used_pairs.insert(pair.clone());
+        used_symbols.insert(target.path.clone());
+        let declared = joined.get(&pair);
+        if declared.is_none() {
+            let u = undeclared
+                .entry(pair.clone())
+                .or_insert_with(|| UndeclaredStitch {
+                    consumer: pair.0.clone(),
+                    provider: pair.1.clone(),
+                    references: 0,
+                    sample: vec![],
+                });
+            u.references += 1;
+            if u.sample.len() < UNRESOLVED_SITES {
+                u.sample.push((r.file.clone(), r.line, target.path.clone()));
+            }
+        }
+        if !endpoints.contains_key(target.path.as_str()) {
+            let e = missing
+                .entry(target.path.clone())
+                .or_insert_with(|| MissingEndpoint {
+                    symbol: target.path.clone(),
+                    provider: b.to_owned(),
+                    consumers: vec![],
+                    references: 0,
+                    stitches: vec![],
+                });
+            e.references += 1;
+            if !e.consumers.iter().any(|c| c == a) {
+                e.consumers.push(a.to_owned());
+            }
+            for s in declared.into_iter().flatten() {
+                if !e.stitches.contains(s) {
+                    e.stitches.push(s.clone());
+                }
+            }
+        }
+    }
+    // What the syntax tier saw counts as use too.
+    for c in &m.calls {
+        used_pairs.insert((c.consumer.clone(), c.provider.clone()));
+        used_symbols.insert(c.to.clone());
+    }
+    let declared_stitches = stitches.len();
+    let used_stitches = stitches
+        .iter()
+        .filter(|(_, s)| {
+            used_pairs.contains(&(s[0].clone(), s[1].clone()))
+                || used_pairs.contains(&(s[1].clone(), s[0].clone()))
+        })
+        .count();
+    let unused_stitches: Vec<(String, Vec<String>)> = stitches
+        .into_iter()
+        .filter(|(_, s)| {
+            !used_pairs.contains(&(s[0].clone(), s[1].clone()))
+                && !used_pairs.contains(&(s[1].clone(), s[0].clone()))
+        })
+        .take(max)
+        .collect();
+    let unused: Vec<(String, String)> = endpoints
+        .iter()
+        .filter(|(item, _)| !used_symbols.contains(*item))
+        .map(|(_, (e, s))| ((*e).to_owned(), (*s).to_owned()))
+        .collect();
+    let mut undeclared: Vec<UndeclaredStitch> = undeclared.into_values().collect();
+    undeclared.sort_by_key(|u| std::cmp::Reverse(u.references));
+    undeclared.truncate(max);
+    let mut missing: Vec<MissingEndpoint> = missing.into_values().collect();
+    missing.sort_by_key(|e| std::cmp::Reverse(e.references));
+    let missing_total = missing.len();
+    missing.truncate(max);
+    DerivedReport {
+        counts,
+        stitches: DerivedStitches {
+            declared: declared_stitches,
+            used: used_stitches,
+            undeclared,
+            unused: unused_stitches,
+        },
+        endpoints: DerivedEndpoints {
+            declared: endpoints.len(),
+            used: endpoints.len() - unused.len(),
+            unused_total: unused.len(),
+            unused: unused.into_iter().take(max).collect(),
+            missing,
+            missing_total,
+        },
+    }
+}
+
 /// The identity of a `stitch.endpoint-missing` finding: a call (its strongest kind) from a
 /// function one System owns to another System's item that a Stitch between them covers but none
 /// of its Endpoints names. No file or line: moving code keeps it; a new caller of the same item
@@ -2822,6 +3112,35 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn derived_calls_show_what_the_acf_leaves_out() {
+        let fx = Fixture::new(
+            "derived",
+            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+        );
+        let acf = Fixture::acf(None);
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+        let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
+        let facts = pw_index::rust_facts(&fx.dir, &rels).unwrap();
+        let m = fx.membership(&acf, &BTreeMap::new());
+        let call = |path: &str| DerivedReference {
+            file: "crates/a/src/lib.rs".into(),
+            line: 1,
+            path: path.into(),
+            defined_in: None,
+            defined_at: None,
+        };
+        let refs = [call("b::S::go"), call("b::write"), call("std::mem::swap")];
+        let r = derived_report(&m, &facts, &acf, &reg, &refs, 10);
+        assert_eq!((r.counts.crossing, r.counts.unmatched), (2, 1), "{r:#?}");
+        assert_eq!(r.endpoints.missing_total, 1, "{r:#?}");
+        let e = &r.endpoints.missing[0];
+        assert_eq!(e.symbol, "b::S::go");
+        assert_eq!(e.stitches, ["stitch.a.b"]);
+        assert!(r.stitches.undeclared.is_empty(), "{r:#?}");
+        assert_eq!(r.endpoints.unused_total, 0, "{r:#?}");
     }
 
     #[test]

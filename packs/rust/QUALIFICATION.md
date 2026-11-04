@@ -14,6 +14,7 @@ Capabilities are reported separately; passing one does not imply another:
 | **Incremental cut** — `cut` with `changed` (and the host's `units`, skipping `cargo metadata`) | Re-cuts only the units owning the changed files and names them in `cutUnits`; the host's merge equals a full cut on the fixture (`pw-index` test) | syntax |
 | **Buildability** — compiling a selection | A whole library package with its unit tests (E1). Function-level extraction: not supported | E1 |
 | **Runtime enforcement** — outbound Stitches substituted, bypasses refused | Free functions: pass, stub (a panicking stub), block (a stand-in that fails at once; the real code is not compiled in, and the host sets aside tests that reach it); undeclared functions withheld and refused at build time. Methods of re-exported types stay reachable | E1 |
+| **Semantic resolution** — functions and methods resolved by `rust-analyzer scip` | Report only (`symbols:report`). On `Registry::planned` (2026-11-04): every 7 known call sites, nothing extra, in 99 s at 3.4 GB. Not yet a fact tier | semantic |
 | **Proof applicability** | Not supported (Charon/Aeneas track, ADR 0006) | — |
 
 ## Fixtures
