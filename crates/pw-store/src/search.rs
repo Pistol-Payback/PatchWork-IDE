@@ -6,7 +6,7 @@
 //! limit that cuts results is reported (`truncated`), never silent.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use schemars::JsonSchema;
@@ -21,6 +21,9 @@ pub const DEFAULT_MAX_HITS: usize = 200;
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_FILES_PER_ROOT: usize = 200_000;
 pub const MAX_HITS_PER_FILE: usize = 20;
+/// How long one search runs before it stops and says so: a large reference root must not outlast
+/// the tool call that asked.
+pub const DEFAULT_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 const MAX_LINE_CHARS: usize = 240;
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".lake", ".patchwork"];
 
@@ -50,6 +53,8 @@ pub struct Query {
     pub max_hits: usize,
     /// Only files whose root-relative path contains this.
     pub path: Option<String>,
+    /// When to stop: what was found by then comes back, `timed_out`.
+    pub time: std::time::Duration,
 }
 
 impl Query {
@@ -61,6 +66,7 @@ impl Query {
             role: None,
             roots: vec![],
             max_hits: DEFAULT_MAX_HITS,
+            time: DEFAULT_TIME,
             path: None,
         }
     }
@@ -86,6 +92,8 @@ pub struct Results {
     pub hits: Vec<Hit>,
     /// Some limit stopped the search; more matches may exist.
     pub truncated: bool,
+    /// That limit was time: roots may not have been read to the end.
+    pub timed_out: bool,
     pub files_scanned: usize,
     pub roots_searched: Vec<String>,
     /// Requested roots that do not exist on disk (e.g. references not cloned).
@@ -141,8 +149,10 @@ fn search_root(
     budget: &AtomicUsize,
     out: &Mutex<Vec<Hit>>,
     truncated: &Mutex<bool>,
+    timed_out: &AtomicBool,
 ) -> usize {
     let mut files = 0usize;
+    let started = std::time::Instant::now();
     let mut stack: Vec<PathBuf> = vec![root.path.clone()];
     let full = |budget: &AtomicUsize| budget.load(Ordering::Relaxed) >= q.max_hits;
     while let Some(dir) = stack.pop() {
@@ -172,6 +182,11 @@ fn search_root(
                 continue;
             }
             files += 1;
+            if started.elapsed() > q.time {
+                timed_out.store(true, Ordering::Relaxed);
+                *truncated.lock().unwrap() = true;
+                return files;
+            }
             if files > MAX_FILES_PER_ROOT {
                 *truncated.lock().unwrap() = true;
                 return files;
@@ -424,12 +439,14 @@ pub fn search(ws: &Workspace, q: &Query) -> Results {
     let out = Mutex::new(Vec::new());
     let truncated = Mutex::new(false);
     let files = AtomicUsize::new(0);
+    let timed_out = AtomicBool::new(false);
     if !m.whole.is_empty() {
         std::thread::scope(|s| {
             for root in &present {
-                let (m, budget, out, truncated, files) = (&m, &budget, &out, &truncated, &files);
+                let (m, budget, out, truncated, files, timed_out) =
+                    (&m, &budget, &out, &truncated, &files, &timed_out);
                 s.spawn(move || {
-                    let n = search_root(root, m, q, budget, out, truncated);
+                    let n = search_root(root, m, q, budget, out, truncated, timed_out);
                     files.fetch_add(n, Ordering::Relaxed);
                 });
             }
@@ -447,6 +464,7 @@ pub fn search(ws: &Workspace, q: &Query) -> Results {
         query: q.text.clone(),
         hits,
         truncated,
+        timed_out: timed_out.into_inner(),
         files_scanned: files.into_inner(),
         roots_searched: order.iter().map(|s| (*s).to_owned()).collect(),
         roots_missing: missing.iter().map(|r| r.id.clone()).collect(),
@@ -485,6 +503,16 @@ mod tests {
         let r = search(&ws, &q);
         assert_eq!(r.hits.len(), 1);
         assert_eq!(r.hits[0].path, "proofs/PatchWorkProofs/Isolation.lean");
+    }
+
+    #[test]
+    fn a_search_out_of_time_stops_and_says_so() {
+        let ws = ws();
+        let mut q = Query::new("fingerprint");
+        q.role = Some(Role::Primary);
+        q.time = std::time::Duration::ZERO;
+        let r = search(&ws, &q);
+        assert!(r.timed_out && r.truncated, "{r:?}");
     }
 
     #[test]

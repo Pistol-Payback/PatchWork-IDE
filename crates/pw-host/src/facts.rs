@@ -246,6 +246,11 @@ fn filter(a: &Args) -> Result<Filter, String> {
             Some((n(x)?, n(y)?))
         }
     };
+    if let Some(p) = text(a, "path").filter(|p| p.contains(['/', '\\'])) {
+        return Err(format!(
+            "`path` is a qualified path (`pw_core::acf`), not `{p}`: for a folder pass `file` ending in `/`"
+        ));
+    }
     Ok(Filter {
         path: text(a, "path").map(str::to_owned),
         file: text(a, "file").map(str::to_owned),
@@ -351,7 +356,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "Code items (functions, types, modules…) of one fact generation, filtered and paged within a budget.",
             read_params(&[
                 ("path", "Qualified path prefix (`pw_core::acf`)."),
-                ("file", "Exact file (qualified: `plugins:…` for another root)."),
+                ("file", "Exact file, or a folder ending in `/` (qualified: `plugins:…` for another root)."),
                 ("lines", "Line range in `file`, `start-end`: items overlapping it."),
                 ("kind", "Item kind (`fn`, `struct`, …)."),
                 ("crate", "Crate name."),
@@ -366,7 +371,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "References (calls, uses, type and macro mentions) of one fact generation, filtered and paged within a budget.",
             read_params(&[
                 ("path", "The calling item's qualified path prefix."),
-                ("file", "Exact file."),
+                ("file", "Exact file, or a folder ending in `/`."),
                 ("lines", "Line range in `file`, `start-end`."),
                 ("kind", "Reference kind (`call`, `use`, …)."),
                 ("to", "Resolved target's qualified path prefix."),

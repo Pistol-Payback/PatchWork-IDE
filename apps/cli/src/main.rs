@@ -1219,7 +1219,8 @@ fn run(
 ) -> Result<(bool, Value), String> {
     match cmd {
         Command::Functions => {
-            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let mut host = pw_host::Host::with_plugins(plugin_dirs);
+            host.load(&islands::IslandPlugin);
             Ok((
                 host.diagnostics.is_empty(),
                 json!({ "functions": host.functions(), "renderPlugins": host.render_plugins(),

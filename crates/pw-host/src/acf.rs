@@ -763,12 +763,15 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
         decl(
             "acf:tags",
             "The tags this ACF registers: a repository defines its own, so read these first and query by key. Each with its description, root, lifecycle role if any, and how many blocks carry it. A tag with a role changes checks on those blocks.",
-            vec![file_param()],
+            vec![Param::optional("file", ParamType::Path, "The ACF (default: the Work Space's).")],
             "{ tags: List<{ key, name, description, root, lifecycle, blocks }> }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let v = view(ctx, a)?;
+            let v = match text(a, "file") {
+                Some(f) => current(&ctx.path(f))?,
+                None => current(ctx.workspace.acf.as_deref().ok_or("this Work Space names no ACF: pass `file`")?)?,
+            };
             let reg = &ctx.plugins.registry;
             let field = |b: &Block, k: &str| b.fields.get(k).cloned().unwrap_or(Value::Null);
             let tags: Vec<Value> = v

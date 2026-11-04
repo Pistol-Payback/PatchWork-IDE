@@ -15,7 +15,7 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | What Systems exist, and how they are placed | `acf:find`, `patchwork-architecture:systems` |
 | What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
 | What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
-| Where a symbol or text is | `patchwork:entities`, `patchwork:references`, `patchwork:search` |
+| Where a symbol or text is | `patchwork:entities`, `patchwork:references`, `patchwork:search` (primary roots unless `role` or `root` widens it) |
 | Where am I, what can I do here | `patchwork:context` |
 | Everything about a System, file or symbol | `patchwork-architecture:context` |
 | What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |

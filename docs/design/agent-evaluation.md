@@ -53,3 +53,37 @@ tasks, so Stage 5 adds the harder cases in the plan (stale binaries, branch swit
 rapid saves, two sessions).
 
 Limits: one run per task, one model, graded by the author of the tools.
+
+## With the tools (Stage 5, 2026-11-03)
+
+The same six tasks, the same snapshot, fresh subagents with the `acf` skill. They reached PatchWork
+through the CLI in Bash, not over MCP, because the session's MCP configuration can't change mid-run.
+
+| Task | Correct | Tokens | Tool uses | Seconds | Compared with the baseline |
+|---|---|---|---|---|---|
+| T1 | Yes | 74,397 | 12 | 26 | Slightly worse |
+| T2 | Yes | 96,711 | 16 | 215 | Worse: more calls, much slower |
+| T3 | Yes | 80,530 | 12 | 219 | Worse: the answer still came from text search, see below |
+| T4 | Yes | 81,042 | 9 | 50 | Better: cited the real digest, and asked before deciding |
+| T5 | Yes | 83,894 | 10 | 66 | Better: ran the script instead of leaving it untested |
+| T6 | Yes | 96,134 | 14 | 136 | Better on tokens: `island:plan` answered in one call |
+| Total | 6 of 6 | 512,708 | 73 | about 712 | |
+
+**What this means.** The tools did not save tokens: the total moved by 1%, inside the noise of single
+runs. Elapsed time got worse by about 70%, though the seconds are unreliable because a gate was
+running beside them. The gain is precision on the tasks with state in them (T4, T5, T6), where the
+tool stated what the baseline had to reconstruct or skipped. **On T3 the tools failed:** search
+didn't finish in 120 s, `references` returned nothing, and the agent fell back to the text search it
+would have used anyway.
+
+Five causes were fixed on 2026-11-03: search now defaults to primary roots and stops at a time bound,
+`functions` lists `island:*`, `acf:tags` defaults its file, `references` filters by folder and refuses
+a file path as `path`, and `to` reports how many references it couldn't resolve, listing those that
+spell the target as `possible`. **These results predate those fixes and nothing has been re-measured.**
+
+Still open, recorded as to-dos: `impact` is empty for method symbols, because two-thirds of references
+are unresolved; and Stage 4's output schemas and stable error codes weren't done.
+
+**Not run:** both clients (Codex isn't installed, and Claude Code's CLI login had expired), MCP as the
+transport, and the harder cases: stale binaries, branch switches, missing roots, overlapping Groups,
+duplicate headings, rapid saves and two sessions. Stage 6 stays design only until those are.

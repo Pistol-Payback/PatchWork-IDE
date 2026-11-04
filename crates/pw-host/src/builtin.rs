@@ -222,10 +222,11 @@ impl Plugin for Patchwork {
         r.function(
             decl(
                 "patchwork:search",
-                "Search file paths and contents across the Work Space (bounded; says when cut).",
+                "Search file paths and contents (bounded by hits and time; says when cut). The primary roots unless `role` or `root` says otherwise, because reference roots can be very large: `scope` says what was read.",
                 vec![
                     Param::required("query", ParamType::Text, "Words to find."),
-                    Param::optional("root", ParamType::List, "Only these root ids."),
+                    Param::optional("role", ParamType::Text, "Which roots: primary (the default), reference or all.").one_of(&["primary", "reference", "all"]),
+                    Param::optional("root", ParamType::List, "Only these root ids, whatever their role."),
                     Param::optional("path", ParamType::Text, "Only files whose path contains this."),
                     Param::optional("max", ParamType::Int, "Most hits (default 200)."),
                 ],
@@ -238,10 +239,21 @@ impl Plugin for Patchwork {
                 }
                 q.roots = crate::list(a, "root");
                 q.path = text(a, "path").map(str::to_owned);
+                use pw_store::workspace::Role;
+                q.role = match (text(a, "role"), q.roots.is_empty()) {
+                    (Some("reference"), _) => Some(Role::Reference),
+                    (Some("primary"), _) | (None, true) => Some(Role::Primary),
+                    _ => None,
+                };
                 let r = pw_store::search::search(ctx.workspace, &q);
                 let claims = claims(ctx);
                 let home = ctx.workspace.primary().next().map(|r| r.id.clone());
                 let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+                v["scope"] = json!(match q.role {
+                    Some(Role::Primary) => "primary roots: pass role=reference, role=all or `root` for the rest",
+                    Some(Role::Reference) => "reference roots",
+                    None => "the roots asked for",
+                });
                 if let Some(hits) = v["hits"].as_array_mut() {
                     for h in hits {
                         let (root, path) = (
