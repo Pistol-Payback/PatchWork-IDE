@@ -151,10 +151,40 @@ Landings take a Work Space lease, one at a time.
 
 Anything reading the Work Space while a record is open knows a landing is in progress.
 
-**Modfolio.** Its version control will carry this natively: a push sends a whole Work Space, with each smaller repository going to
-its own place on the platform. The landing record is how this works on Git until then. Remotes are where it gets harder,
-since a push can be refused for reasons PatchWork doesn't control, so landing stays local to the Work Space until Modfolio's
-Source system is designed against this.
+**History.** An island's commits aren't ancestors of `main`, so a landing is a three-way merge from the recorded base, not an
+ordinary Git merge. Recommended: one landing commit per repository, naming the island, with the island's own log kept as a
+record. Keeping its commits would mean grafting them. The owner decides (ADR 0026).
+
+## Local, and on the host
+
+Islanding is a local version control layer. Modfolio is a Git-like host: repositories stay separate on its backend. What's
+different is how they're handled locally, and that its CLI can push a whole Work Space.
+
+**Repositories stay plain Git.** Every repository can be cloned and built with no PatchWork, and nothing PatchWork needs is stored
+in one. Grants, the island registry and landing records are local metadata.
+
+**A Work Space revision** is what a push publishes: the exact revision of every repository in the set, a lock file for the Work
+Space. The landing record already holds what's needed.
+
+```json
+{ "workspaceRevision": 1, "repositories": { "patchwork": "3f2a…", "plugins": "9c1e…" } }
+```
+
+- **Pull** gets that set, or any part of it, and can always ask for the latest of each knowingly.
+- **Push** checks every repository first, updates them, and publishes the revision last, so a reader never sees a half-pushed
+  set. One that's refused, or that the person can't write, stops the Work Space push and says which. Reference roots aren't pushed.
+- **Hosted, roots are named by remote and revision.** `patchwork.workspace.json` holds relative paths today, and pulling lays them
+  out.
+- **Build recipes run code.** A pulled Work Space's recipes need consent before anything runs, by their exact bytes.
+
+**What the host has to do that a machine can't.** A repository can be in several Work Spaces, and a local gate only sees its own
+callers. Host-side checks across the Work Spaces it knows, or versioned APIs, cover what's left.
+
+**Local means local.** An island isn't on the host and can't move between machines. Handing one over would need its grant and
+record to sync, which nothing needs yet.
+
+**Shared build cache.** An island per task multiplies builds, so a Work Space keeps one cache all its islands use, keyed so a capture's
+stable layout gets incremental builds. Without it, parallel islands run a disk out.
 
 ## Commands
 

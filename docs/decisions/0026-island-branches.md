@@ -46,6 +46,15 @@ PatchWork already knows what a System is and what it depends on. So a branch can
    smaller repositories going to their own places on the platform. Until then, PatchWork holds it together with a durable
    landing record, so a failure part way through is finished, never left half landed.
 
+8. **Islanding is local; repositories stay plain Git.** This is a local version control layer, on top of Git and JJ, not storage
+   of its own. Every repository can always be cloned and built with no PatchWork. Islands, grants and landing records are
+   local metadata, so contributors, CI and existing tools are unaffected, and nobody is locked in.
+
+9. **A Work Space can be pushed and pulled, as a Work Space revision.** Modfolio hosts repositories that stay separate on the
+   backend, and hosts the Work Space alongside them. A push publishes a **Work Space revision**: the exact revision of every
+   repository in the set. Pulling gets a set known to work together, never just the latest of each. The revision is published
+   last, so a reader never sees a half-pushed set.
+
 ## Consequences
 
 - A low-level System gets a small island, and one near the top gets most of the repository. That's correct, and the plan
@@ -61,10 +70,20 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 - A landing is one step across repositories, so a rename spanning PatchWork and its plugins needs no intermediate state
   that's safe alone.
 - Git can't commit to two repositories as one step, so on Git the record is what makes it whole, and it's rolled forward.
+- Islands are local to one machine: one can't be moved or handed to someone else unless grants and records come to sync.
+- A repository can be in several Work Spaces, and a landing's gate only sees callers in its own. Someone else's Work Space can
+  still break. This needs host-side checks or versioned APIs, and only Modfolio can see those dependents.
+- Pulling a Work Space brings build recipes, which run code, so building a pulled one needs consent, as plugins do.
+- If islands become the normal way to work, one build per island is the real limit: they need a shared build cache from the
+  start. Five parallel sessions took J: to 0.3 GB free on 2026-11-04.
 
 ## Not decided here
 
 - Item-level grants, once a language plugin can cut items and a landing can check them.
-- How a landing maps onto Modfolio's Work Space push, once that's designed.
+- **Owner to decide:** whether an island's commits are kept in history. An island has a history of its own, so its commits
+  aren't ancestors of `main`: landing is a three-way merge from the recorded base, not an ordinary Git merge. They'd need
+  grafting to appear. The design's recommendation is one landing commit, with the island's log kept as a record.
+- How a landing and a Work Space revision map onto Modfolio's push, once that's designed: it needs an all-or-nothing rule,
+  checking every repository first, since one can be refused or unwritable.
 - Whether an island can stay alive across several merges, taking upstream changes in.
 - How this reaches Modfolio's Source system, which owns history in the end (ADR 0018).
