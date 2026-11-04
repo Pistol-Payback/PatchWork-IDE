@@ -32,6 +32,24 @@ pub(crate) fn runtime_error(msg: impl Into<String>) -> Diagnostic {
 }
 
 impl RuntimeValue {
+    /// A host's JSON argument as a value of `ty`, if it is one.
+    pub(crate) fn of_argument(value: &Json, ty: &crate::parser::Type) -> Option<RuntimeValue> {
+        use crate::parser::Type;
+        Some(match (ty, value) {
+            (Type::Int, Json::Number(n)) => RuntimeValue::Int(n.as_i64()?),
+            (Type::Float, Json::Number(n)) => RuntimeValue::Float(n.as_f64()?),
+            (Type::Bool, Json::Bool(b)) => RuntimeValue::Bool(*b),
+            (Type::String, Json::String(s)) => RuntimeValue::Str(s.clone()),
+            (Type::Json, v) => crate::functions::json_value(v.clone()).ok()?,
+            (Type::Array(item), Json::Array(items)) => RuntimeValue::Array(
+                items
+                    .iter()
+                    .map(|v| RuntimeValue::of_argument(v, item))
+                    .collect::<Option<_>>()?,
+            ),
+            _ => return None,
+        })
+    }
     /// Storage size for the script's memory limits: text by its bytes, other scalars by
     /// their fixed size.
     pub(crate) fn bytes(&self) -> usize {

@@ -1323,6 +1323,17 @@ impl Session {
         let mut failed = vec![];
         let mut lines: Vec<(Level, String)> = vec![];
         for (path, run) in targets.iter().zip(batch.documents) {
+            if let Ok(r) = &run {
+                if !r.result.outcome.stops_publication() && !r.result.outputs.is_empty() {
+                    let dir = pw_store::prefs::data_dir().join("outputs");
+                    match host::keep_outputs(&r.result.outputs, &dir) {
+                        Ok(kept) => lines.extend(kept.iter().map(|p| {
+                            (Level::Success, format!("Kept {}", p.display()))
+                        })),
+                        Err(e) => lines.push((Level::Error, e)),
+                    }
+                }
+            }
             let name = path
                 .as_ref()
                 .map(|p| self.display_path(p))
@@ -1392,6 +1403,10 @@ impl Session {
             }
         }
         let outcome = batch.outcome;
+        let mut event = Map::new();
+        event.insert("script".into(), json!(label));
+        event.insert("outcome".into(), json!(outcome.word()));
+        self.dispatch_event("core:script.finished", event);
         lines.push((
             if outcome == pw_script::Outcome::Passed {
                 Level::Success
@@ -1417,6 +1432,40 @@ impl Session {
         let mut p = self.patch_scripts();
         p.extend(self.patch_console());
         p
+    }
+
+    /// Dispatches an event on the UI thread (master-registry §4b), when something listens: a
+    /// handler that fails says so on the console and the others still run.
+    pub fn dispatch_event(&mut self, event: &str, args: Map<String, Value>) {
+        self.ensure_scripts();
+        let Some(s) = self.settings.scripts.scripts.as_ref() else {
+            return;
+        };
+        if !s.catalogue.handlers.iter().any(|h| h.event == event) {
+            return;
+        }
+        let root = self.roots.first().cloned().unwrap_or_default();
+        let ctx = pw_host::Context {
+            workspace: &self.ws,
+            plugins: &self.loaded,
+            plugin_dirs: &self.plugin_dirs,
+            cwd: &root,
+        };
+        let lines: Vec<String> = match pw_host::events::dispatch(&self.host, s, event, &args, &ctx)
+        {
+            Ok(d) => d
+                .handlers
+                .iter()
+                .filter_map(|h| {
+                    let e = h.error.as_ref()?;
+                    Some(format!("{} ({event}): {e}", h.function))
+                })
+                .collect(),
+            Err(e) => vec![e],
+        };
+        for line in lines {
+            self.console.push(Level::Warning, "event", &line);
+        }
     }
 
     /// Block Details' Scripts subtab for the selected block: the actions tagged for its type

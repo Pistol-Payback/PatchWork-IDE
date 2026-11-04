@@ -118,6 +118,7 @@ pub struct Component<'a> {
     pub title: &'a str,
     pub functions: &'a [String],
     pub actions: &'a [Value],
+    pub handlers: &'a [Value],
 }
 
 /// A problem with one plugin's scripts (shown in the Scripts tab and `patchwork plugins`).
@@ -128,6 +129,26 @@ pub struct Problem {
     pub message: String,
 }
 
+/// An event handler a `scripts` component declares (ADR 0017): a `Scope Function` of the
+/// namespace, or a registered function (`plugin:name`), called when `event` is dispatched and
+/// its `filters` match. Higher priorities run first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandlerDecl {
+    pub event: String,
+    pub function: String,
+    #[serde(default = "default_priority")]
+    pub priority: i32,
+    #[serde(default)]
+    pub filters: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub plugin: String,
+}
+
+fn default_priority() -> i32 {
+    1
+}
+
 /// Every action and function the plugins declare, and what could not be used.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +156,7 @@ pub struct Catalogue {
     pub actions: Vec<Action>,
     /// `Scope Function` sources: (origin `<plugin>/<path>`, source).
     pub functions: Vec<(String, String)>,
+    pub handlers: Vec<HandlerDecl>,
     pub problems: Vec<Problem>,
 }
 
@@ -207,7 +229,17 @@ pub fn read(components: &[Component]) -> Catalogue {
         };
         let mut actions = vec![];
         let mut functions = vec![];
+        let mut handlers = vec![];
         let result: Result<(), String> = (|| {
+            for h in c.handlers {
+                let mut d: HandlerDecl =
+                    serde_json::from_value(h.clone()).map_err(|e| format!("a handler: {e}"))?;
+                if !(-9999..=9999).contains(&d.priority) {
+                    return Err(format!("`{}`: a priority is -9999 to 9999", d.function));
+                }
+                d.plugin = c.plugin.to_owned();
+                handlers.push(d);
+            }
             for f in c.functions {
                 let (_, text) = read_file(c.folder, f, files, &mut total)?;
                 functions.push((format!("{}/{f}", c.plugin), text));
@@ -260,6 +292,7 @@ pub fn read(components: &[Component]) -> Catalogue {
                     }
                 }
                 out.functions.extend(functions);
+                out.handlers.extend(handlers);
             }
             Err(m) => out.problems.push(problem(m)),
         }
@@ -558,6 +591,7 @@ mod tests {
                 title: "Good scripts",
                 functions: &funcs,
                 actions: &good_actions,
+                handlers: &[],
             },
             Component {
                 plugin: "bad",
@@ -566,6 +600,7 @@ mod tests {
                 title: "Bad",
                 functions: &[],
                 actions: &bad_actions,
+                handlers: &[],
             },
         ]);
         let _ = std::fs::remove_dir_all(&dir);

@@ -594,6 +594,65 @@ impl Plugin for Patchwork {
             ),
             Box::new(|_: &Context, a: &Args| script_categories(a)),
         )?;
+        // Events (ADR 0017, master-registry §4b): the core's first, and what's listening.
+        r.event(crate::events::EventDecl {
+            name: "core:selection.changed".into(),
+            description: "The open ACF's selection changed.".into(),
+            params: vec![
+                Param::required("file", ParamType::Path, "The open ACF."),
+                Param::required("blocks", ParamType::List, "The selected blocks."),
+                Param::required("types", ParamType::List, "Their block types."),
+            ],
+            allow_script_dispatch: false,
+            flush_on_reload: true,
+        })?;
+        r.event(crate::events::EventDecl {
+            name: "core:script.finished".into(),
+            description: "A script run ended.".into(),
+            params: vec![
+                Param::required("script", ParamType::Text, "What ran."),
+                Param::required("outcome", ParamType::Text, "Its outcome."),
+            ],
+            allow_script_dispatch: false,
+            flush_on_reload: true,
+        })?;
+        r.function(
+            decl(
+                "patchwork:events",
+                "Every declared event and the handlers listening to it, with their priorities and filters.",
+                vec![],
+                "{ events: List<{ name, description, params, allowScriptDispatch, flushOnReload }>, handlers: List<{ event, function, priority, filters, plugin }> }",
+            ),
+            Box::new(|ctx: &Context, _: &Args| {
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                Ok(crate::events::list(&host, &s))
+            }),
+        )?;
+        r.function(
+            decl(
+                "patchwork:event_dispatch",
+                "Raise an event that allows it (`allowScriptDispatch`), calling its handlers in priority order. Handlers read and change nothing.",
+                vec![
+                    Param::required("event", ParamType::Text, "The event."),
+                    Param::optional("args", ParamType::Text, "Its parameters, as a JSON object."),
+                ],
+                "{ handlers: List<{ function, plugin, result, error }>, stopped }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| {
+                let event = text(a, "event").unwrap_or_default();
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let allowed = host.event(event).is_some_and(|e| e.allow_script_dispatch);
+                if !allowed {
+                    return Err(format!("`{event}` can't be raised from here"));
+                }
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                let args: Args = serde_json::from_str(text(a, "args").unwrap_or("{}"))
+                    .map_err(|e| format!("args: {e}"))?;
+                let d = crate::events::dispatch(&host, &s, event, &args, ctx)?;
+                Ok(json!(d))
+            }),
+        )?;
         // PatchScript (docs/contracts/patchscript.md): the scripts plugins ship and the user's
         // saved copies, validated and run like the desktop's Scripts tab does.
         r.function(

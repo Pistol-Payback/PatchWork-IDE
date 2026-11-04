@@ -80,6 +80,32 @@ impl Space {
         host.attempt(function, &args, &ctx)
     }
 
+    /// Gives the plugin's component these event handlers.
+    fn listen(&self, handlers: Value) {
+        let path = self.dir.join("plugins/test-scripts/plugin.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["components"][0]["handlers"] = handlers;
+        std::fs::write(path, manifest.to_string()).unwrap();
+    }
+
+    /// Dispatches `core:script.finished`, as the desktop does.
+    fn dispatch(&self, outcome: &str) -> pw_host::events::Dispatch {
+        let host = Host::with_plugins(&self.plugins);
+        let loaded = host.load_plugins(&self.plugins);
+        let scripts = scripts::load(&loaded, &host, None);
+        assert!(scripts.catalogue.problems.is_empty(), "{:?}", scripts.catalogue.problems);
+        let ctx = Context {
+            workspace: &self.ws,
+            plugins: &loaded,
+            plugin_dirs: &self.plugins,
+            cwd: &self.dir,
+        };
+        let args = json!({ "script": "x", "outcome": outcome });
+        let args: Args = args.as_object().cloned().unwrap();
+        pw_host::events::dispatch(&host, &scripts, "core:script.finished", &args, &ctx).unwrap()
+    }
+
     /// Records the user's decision, as `patchwork scripts allow` does.
     fn allow(&self, action: &str) {
         let host = Host::with_plugins(&self.plugins);
@@ -313,4 +339,59 @@ fn a_saved_function_joins_the_namespace() {
         json!({ "script": "test-scripts:uses", "files": ["doc.acf"] }),
     );
     assert_eq!(v.unwrap()["outcome"], "passed");
+}
+
+#[test]
+fn events_call_their_handlers_by_priority_filter_and_stop_when_asked() {
+    let lib = concat!(
+        "Input string outcome
+",
+        "Scope Function first returns string
+",
+        "return \"saw \" + outcome
+",
+        "end
+"
+    );
+    let s = Space::new("events", &[], lib);
+    let plugin = s.dir.join("plugins/test-scripts/scripts");
+    std::fs::write(plugin.join("stop.pws"), "Scope Function stop returns bool
+return true
+end").unwrap();
+    std::fs::write(plugin.join("boom.pws"), "Scope Function boom
+fail(\"no\")
+end").unwrap();
+    std::fs::write(plugin.join("never.pws"), "Scope Function never
+end").unwrap();
+    let path = s.dir.join("plugins/test-scripts/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["components"][0]["functions"] =
+        json!(["scripts/lib.pws", "scripts/stop.pws", "scripts/boom.pws", "scripts/never.pws"]);
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    s.listen(json!([
+        { "event": "core:script.finished", "function": "never", "priority": 1 },
+        { "event": "core:script.finished", "function": "stop", "priority": 5 },
+        { "event": "core:script.finished", "function": "first", "priority": 9,
+          "filters": { "outcome": "failed" } },
+        { "event": "core:script.finished", "function": "boom", "priority": 7 },
+    ]));
+    let d = s.dispatch("failed");
+    let order: Vec<&str> = d.handlers.iter().map(|h| h.function.as_str()).collect();
+    assert_eq!(order, ["first", "boom", "stop"]);
+    assert_eq!(d.handlers[0].result, Some(json!("saw failed")));
+    // A failing handler is reported, and the ones after it still run.
+    assert!(d.handlers[1].error.is_some());
+    assert!(d.stopped);
+    // A filter that doesn't match leaves its handler out.
+    let d = s.dispatch("passed");
+    assert_eq!(d.handlers[0].function, "boom");
+    let listed = s.call("patchwork:events", json!({})).unwrap();
+    assert!(listed.to_string().contains("core:selection.changed"));
+    assert_eq!(listed["handlers"].as_array().unwrap().len(), 4);
+    // The core's events aren't anyone else's to raise.
+    let raised = s.call(
+        "patchwork:event_dispatch",
+        json!({ "event": "core:script.finished" }),
+    );
+    assert!(raised.is_err());
 }

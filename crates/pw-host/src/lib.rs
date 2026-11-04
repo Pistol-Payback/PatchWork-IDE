@@ -27,6 +27,7 @@ pub mod facts;
 pub mod influence;
 pub mod make;
 pub mod native;
+pub mod events;
 pub mod scripts;
 pub mod trail;
 
@@ -517,6 +518,7 @@ pub struct Host {
     functions: BTreeMap<String, Vec<Function>>,
     renderers: Vec<RenderEntry>,
     natives: Vec<native::NativeStatus>,
+    events: BTreeMap<String, events::EventDecl>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -547,6 +549,23 @@ impl Registrar<'_> {
     /// The plugin registering (NVSE `GetPluginHandle`).
     pub fn plugin(&self) -> &str {
         &self.plugin
+    }
+
+    /// Declare an event (ADR 0017), before anything dispatches or listens to it. Its name is
+    /// `<this plugin>:<name>`; `core:` is the IDE's.
+    pub fn event(&mut self, decl: events::EventDecl) -> Result<(), String> {
+        let (space, _) = decl
+            .name
+            .split_once(':')
+            .ok_or_else(|| format!("`{}` is not `<plugin>:<name>`", decl.name))?;
+        if space != self.plugin && !(space == "core" && self.plugin == "patchwork") {
+            return Err(format!("`{}` isn't this plugin's event", decl.name));
+        }
+        if self.host.events.contains_key(&decl.name) {
+            return Err(format!("`{}` is declared twice", decl.name));
+        }
+        self.host.events.insert(decl.name.clone(), decl);
+        Ok(())
     }
 
     /// Register a function. Its name must be `<this plugin>:<name>`; a name and version may be
@@ -834,6 +853,16 @@ impl Host {
 
     pub fn plugins(&self) -> &[PluginInfo] {
         &self.plugins
+    }
+
+    /// A declared event.
+    pub fn event(&self, name: &str) -> Option<&events::EventDecl> {
+        self.events.get(name)
+    }
+
+    /// Every declared event, in name order.
+    pub fn events(&self) -> Vec<&events::EventDecl> {
+        self.events.values().collect()
     }
 
     /// Every function, newest version of each name first within its name, names in order.

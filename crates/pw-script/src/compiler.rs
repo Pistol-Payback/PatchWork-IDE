@@ -298,6 +298,15 @@ impl<'a> Linker<'a> {
             registry: env.registry,
         }
     }
+    /// A namespace function compiled on its own, with its inputs' defaults.
+    pub(crate) fn compiled(
+        &self,
+        name: &str,
+    ) -> Result<(Arc<Function>, Vec<Option<Expression>>), Diagnostic> {
+        let function = self.function(name)?;
+        let defaults = self.defaults.borrow().get(name).cloned().unwrap_or_default();
+        Ok((function, defaults))
+    }
     /// The namespace functions compiled so far: everything a script loads, for its consent.
     pub(crate) fn loaded(&self) -> Vec<String> {
         let mut names: Vec<String> = self.compiled.borrow().keys().cloned().collect();

@@ -3,7 +3,7 @@
 //! types against and the VM dispatches through; there is no other access to the document.
 //! Nothing here names a concept type: `Is` asks the registry, `walk(root, "tree")` follows the
 //! links the registry declares forward.
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use pw_core::acf::{qualifier, Block, ConceptFile};

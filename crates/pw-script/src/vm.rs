@@ -243,6 +243,8 @@ pub(crate) struct Script<'a> {
     pub outputs: Vec<EmittedDocument>,
     output_bytes: usize,
     pub context: JobContext,
+    /// What the outermost function returned, when a function runs on its own.
+    pub returned: Option<serde_json::Value>,
     line: u32,
     io_in: usize,
     io_out: usize,
@@ -280,6 +282,7 @@ impl<'a> Script<'a> {
                 keep_bytes: MAX_REPORT_BYTES,
                 ..JobContext::default()
             },
+            returned: None,
             line: 0,
             io_in: 0,
             io_out: 0,
@@ -316,6 +319,15 @@ impl<'a> Script<'a> {
     ) -> Result<bool, Diagnostic> {
         self.bindings[0] = Some(this);
         self.resolve(condition)?.boolean()
+    }
+
+    /// The value of `expression` here.
+    pub fn evaluate(&mut self, expression: &Expression) -> Result<RuntimeValue, Diagnostic> {
+        self.resolve(expression)
+    }
+    /// The frame's variables, for a function run on its own.
+    pub fn bind(&mut self, bindings: Vec<Option<RuntimeValue>>) {
+        self.bindings = bindings;
     }
 
     /// How the job ended, from what happened to it.
@@ -961,14 +973,19 @@ impl<'a> Script<'a> {
             Instruction::Return(value) => {
                 let value = value.as_ref().map(|v| self.resolve(v)).transpose()?;
                 // Leave the function's loops and branches, then its call.
+                let mut value = value;
                 while let Some(frame) = self.stack.pop() {
                     if let Frame::Call { caller, result, .. } = frame {
                         self.bindings = caller;
-                        if let (Some(slot), Some(value)) = (result, value) {
+                        if let (Some(slot), Some(value)) = (result, value.take()) {
                             self.bindings[slot] = Some(value);
                         }
                         break;
                     }
+                }
+                // No caller: a function run on its own, returning to the host.
+                if let Some(v) = value {
+                    self.returned = Some(v.to_json()?);
                 }
             }
             Instruction::For { slot, source, body } => {

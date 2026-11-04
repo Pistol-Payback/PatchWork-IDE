@@ -1962,6 +1962,30 @@ impl Session {
     /// Select `id`; with `additive` (Ctrl-click) toggle it in the multi-selection instead of
     /// replacing it (Nif Kit selection). The island is re-planned from the new selection.
     pub fn select_with(&mut self, id: &str, additive: bool) -> Patch {
+        let p = self.select_blocks(id, additive);
+        self.selection_changed();
+        p
+    }
+
+    /// `core:selection.changed`, for what listens to it.
+    fn selection_changed(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let types: BTreeSet<&str> = d
+            .acf
+            .blocks
+            .iter()
+            .filter(|b| d.selection.contains(&b.id))
+            .map(|b| b.ty.as_str())
+            .collect();
+        let args = serde_json::json!({
+            "file": d.path, "blocks": d.selection, "types": types,
+        });
+        if let Some(args) = args.as_object().cloned() {
+            self.dispatch_event("core:selection.changed", args);
+        }
+    }
+
+    fn select_blocks(&mut self, id: &str, additive: bool) -> Patch {
         // A jump, unless it selects exactly what is selected already.
         let same = self
             .doc

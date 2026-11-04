@@ -44,7 +44,7 @@ pub use inputs::{
 };
 pub use console::{Counts, JobRecord, Message, Outcome, Severity};
 pub use schedule::{
-    loaded_functions, run, run_batch, Aggregate, Batch, Options, Progress, Schedule,
+    loaded_functions, run, run_batch, run_function, Aggregate, Batch, Options, Progress, Schedule,
 };
 pub use vm::{EmittedDocument, Limits, ReadRecord, RunResult, Target};
 

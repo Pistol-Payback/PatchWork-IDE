@@ -132,6 +132,7 @@ fn components(loaded: &Loaded) -> Vec<catalogue::Component<'_>> {
                     title,
                     functions,
                     actions,
+                    handlers,
                 } => Some(catalogue::Component {
                     plugin: &p.manifest.id,
                     folder: &p.path,
@@ -139,6 +140,7 @@ fn components(loaded: &Loaded) -> Vec<catalogue::Component<'_>> {
                     title,
                     functions,
                     actions,
+                    handlers,
                 }),
                 _ => None,
             })

@@ -924,6 +924,44 @@ fn keep_messages(result: &mut RunResult, messages: Vec<Message>, cap: usize) {
     }
 }
 
+/// Runs a `Scope Function` on a scratch document with `args` by input name (a missing one takes
+/// its default): an event's handler. It reads, and changes nothing. Returns what it returned.
+pub fn run_function(
+    name: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+    env: &Env,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<serde_json::Value, Diagnostic> {
+    let linker = Linker::new(env);
+    let (function, defaults) = linker.compiled(name)?;
+    let mut bindings = vec![None; function.slots];
+    let frame = Frame::Body {
+        instructions: function.body.clone(),
+        index: 0,
+    };
+    let mut doc = Document::owned(scratch(), String::new(), Vec::new(), limits.edit_bytes);
+    let mut script = Script::new(env, limits, &mut doc, frame, Vec::new());
+    for (slot, (input, ty)) in function.inputs.iter().enumerate() {
+        let value = match (args.get(input), defaults.get(slot).and_then(Option::as_ref)) {
+            (Some(v), _) => RuntimeValue::of_argument(v, ty).ok_or_else(|| {
+                error("script.type", format!("{name}: {input} is the wrong type"))
+            })?,
+            (None, Some(default)) => script.evaluate(default)?,
+            (None, None) => {
+                return Err(error(
+                    "script.type",
+                    format!("{name} needs its input {input}"),
+                ))
+            }
+        };
+        bindings[slot] = Some(value);
+    }
+    script.bind(bindings);
+    script.finish(cancel)?;
+    Ok(script.returned.take().unwrap_or(serde_json::Value::Null))
+}
+
 /// The namespace functions `source` loads, transitively, as `(name, origin, source)`: what an
 /// action's `execute` consent is bound to, so changing a helper is undecided again.
 pub fn loaded_functions(
