@@ -72,6 +72,181 @@ pub fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// A text search, by `role`, `root`, `path`, `system`, `reach` and `max`, each hit with its owner.
+fn find_text(ctx: &Context, a: &Args, mut q: pw_store::search::Query) -> Result<Value, String> {
+    if let Some(m) = a.get("max").and_then(Value::as_i64) {
+        q.max_hits = m.clamp(1, 5000) as usize;
+    }
+    q.roots = crate::list(a, "root");
+    q.path = text(a, "path").map(str::to_owned);
+    use pw_store::workspace::Role;
+    q.role = match (text(a, "role"), q.roots.is_empty()) {
+        (Some("reference"), _) => Some(Role::Reference),
+        (Some("primary"), _) | (None, true) => Some(Role::Primary),
+        _ => None,
+    };
+    let scope = Scope::of(ctx, a)?;
+    let label = scope.as_ref().map(|s| s.label.clone());
+    let home = ctx.workspace.primary().next().map(|r| r.id.clone());
+    if let Some(s) = scope {
+        let home = home.clone();
+        q.keep = Some(pw_store::search::Keep(std::sync::Arc::new(
+            move |root, rel| {
+                if Some(root) == home.as_deref() {
+                    s.holds(rel)
+                } else {
+                    s.holds(&format!("{root}:{rel}"))
+                }
+            },
+        )));
+    }
+    let r = pw_store::search::search(ctx.workspace, &q);
+    let claims = claims(ctx);
+    let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+    v["answer"] = json!(match (r.hits.is_empty(), r.truncated) {
+        (false, false) => "found",
+        (true, false) => "empty",
+        (_, true) => "incomplete",
+    });
+    v["scope"] = json!(label.unwrap_or_else(|| match q.role {
+        Some(Role::Primary) =>
+            "primary roots: pass role=reference, role=all or `root` for the rest",
+        Some(Role::Reference) => "reference roots",
+        None => "the roots asked for",
+    }
+    .to_owned()));
+    if let Some(hits) = v["hits"].as_array_mut() {
+        for h in hits {
+            let (root, path) = (
+                h["root"].as_str().unwrap_or_default().to_owned(),
+                h["path"].as_str().unwrap_or_default().to_owned(),
+            );
+            let at = if Some(&root) == home.as_ref() {
+                path
+            } else {
+                format!("{root}:{path}")
+            };
+            match owners_of(&claims, &at).as_slice() {
+                [] => {}
+                [one] => h["owner"] = json!(one),
+                many => h["owners"] = json!(many),
+            }
+            h["at"] = match h["line"].as_u64() {
+                Some(l) => json!(format!("{at}:{l}")),
+                None => json!(at),
+            };
+        }
+    }
+    if let Some(at) = v["hits"][0]["at"].as_str().map(str::to_owned) {
+        v["ask"] = json!([crate::facts::question(
+            format!("What is `{at}` part of?"),
+            "patchwork:trail",
+            json!({ "at": at }),
+        )]);
+    }
+    Ok(v)
+}
+
+/// Blocks a block's crossing-side links join it to: the Systems its Stitches reach, by the
+/// registry's roles, never by type.
+fn stitched(ctx: &Context, acf: &pw_core::acf::ConceptFile, id: &str) -> Vec<String> {
+    use pw_core::registry::CrossingRole;
+    let reg = &ctx.plugins.registry;
+    let mut out = Vec::new();
+    for b in &acf.blocks {
+        for l in reg.links(&b.ty) {
+            if l.crossing != Some(CrossingRole::Sides) {
+                continue;
+            }
+            let sides = b.links.get(&l.label).map(Vec::as_slice).unwrap_or_default();
+            if sides.iter().any(|s| s == id) {
+                out.extend(sides.iter().filter(|s| *s != id).cloned());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The Systems a read or search is limited to.
+pub struct Scope {
+    pub label: String,
+    systems: std::collections::HashSet<String>,
+    claims: Vec<(String, Vec<String>)>,
+}
+
+impl Scope {
+    /// From a call's `system` and `reach`: none when it has neither. A System stands for what it
+    /// owns, since a file claimed by a child is the child's. `reach` adds what its Stitches join
+    /// it to: System level only, as Endpoints don't match the code.
+    pub fn of(ctx: &Context, a: &Args) -> Result<Option<Scope>, String> {
+        let (system, reach) = (text(a, "system"), text(a, "reach"));
+        let Some(id) = system.or(reach) else {
+            return Ok(None);
+        };
+        let unknown = || {
+            crate::Failure::new("system.unknown", format!("no System `{id}`"))
+                .recovery("`acf:find` or `patchwork-architecture:systems` lists them")
+                .text()
+        };
+        let acf = ctx
+            .workspace
+            .acf
+            .as_ref()
+            .and_then(|a| pw_store::mount::View::open(a).ok())
+            .ok_or_else(unknown)?
+            .acf;
+        if !acf.blocks.iter().any(|b| b.id == id) {
+            return Err(unknown());
+        }
+        let mut roots = vec![id.to_owned()];
+        if reach.is_some() {
+            roots.extend(stitched(ctx, &acf, id));
+        }
+        let owners = pw_core::acf::owners(&ctx.plugins.registry, &acf);
+        let within = |b: &str| {
+            let mut at = Some(b);
+            for _ in 0..acf.blocks.len().min(64) {
+                let Some(x) = at else { break };
+                if roots.iter().any(|r| r == x) {
+                    return true;
+                }
+                at = owners.get(x).copied();
+            }
+            false
+        };
+        let systems = acf
+            .blocks
+            .iter()
+            .map(|b| b.id.as_str())
+            .filter(|b| within(b))
+            .map(str::to_owned)
+            .collect();
+        let word = if reach.is_some() { "reach" } else { "system" };
+        Ok(Some(Scope {
+            label: format!("{word}={id}"),
+            systems,
+            claims: claims(ctx),
+        }))
+    }
+
+    /// Whether the scope holds `at`: a home-root path, or `root:path`.
+    pub fn holds(&self, at: &str) -> bool {
+        owners_of(&self.claims, at)
+            .iter()
+            .any(|o| self.systems.contains(o))
+    }
+}
+
+/// `system` and `reach`, for a read or a search.
+pub fn scope_params() -> Vec<Param> {
+    vec![
+        Param::optional("system", ParamType::Block, "Only files this System and its children claim."),
+        Param::optional("reach", ParamType::Block, "Only this System and the Systems its Stitches join it to: what can reach it, at System level. Its own callers are included."),
+    ]
+}
+
 /// The blocks claiming `at`, the most specific glob winning; several on a tie. Globs only, never
 /// the pack: per-hit membership would be the slow open again, so this says who claims a file, not
 /// who owns each item in it.
@@ -119,6 +294,7 @@ impl Plugin for Patchwork {
         crate::acf::register(r)?;
         // Bounded reads of the code facts over the Work Space's fact catalogue (A1, ADR 0021).
         crate::facts::register(r)?;
+        crate::trail::register(r)?;
         // Influence proposals: a person's edits held for the AI (ADR 0022).
         crate::influence::register(r)?;
         crate::context::register(r)?;
@@ -226,6 +402,8 @@ impl Plugin for Patchwork {
                 "Search file paths and contents (bounded by hits and time; says when cut). The primary roots unless `role` or `root` says otherwise, because reference roots can be very large: `scope` says what was read.",
                 vec![
                     Param::required("query", ParamType::Text, "Words to find."),
+                    Param::optional("system", ParamType::Block, "Only files this System and its children claim."),
+                    Param::optional("reach", ParamType::Block, "Only this System and the Systems its Stitches join it to."),
                     Param::optional("role", ParamType::Text, "Which roots: primary (the default), reference or all.").one_of(&["primary", "reference", "all"]),
                     Param::optional("root", ParamType::List, "Only these root ids, whatever their role."),
                     Param::optional("path", ParamType::Text, "Only files whose path contains this."),
@@ -258,51 +436,59 @@ impl Plugin for Patchwork {
                 },
             })),
             Box::new(|ctx: &Context, a: &Args| {
-                let mut q = pw_store::search::Query::new(text(a, "query").unwrap_or_default());
-                if let Some(m) = a.get("max").and_then(Value::as_i64) {
-                    q.max_hits = m.clamp(1, 5000) as usize;
-                }
-                q.roots = crate::list(a, "root");
-                q.path = text(a, "path").map(str::to_owned);
-                use pw_store::workspace::Role;
-                q.role = match (text(a, "role"), q.roots.is_empty()) {
-                    (Some("reference"), _) => Some(Role::Reference),
-                    (Some("primary"), _) | (None, true) => Some(Role::Primary),
-                    _ => None,
-                };
-                let r = pw_store::search::search(ctx.workspace, &q);
-                let claims = claims(ctx);
-                let home = ctx.workspace.primary().next().map(|r| r.id.clone());
-                let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
-                v["answer"] = json!(match (r.hits.is_empty(), r.truncated) {
-                    (false, false) => "found",
-                    (true, false) => "empty",
-                    (_, true) => "incomplete",
-                });
-                v["scope"] = json!(match q.role {
-                    Some(Role::Primary) => "primary roots: pass role=reference, role=all or `root` for the rest",
-                    Some(Role::Reference) => "reference roots",
-                    None => "the roots asked for",
-                });
-                if let Some(hits) = v["hits"].as_array_mut() {
-                    for h in hits {
-                        let (root, path) = (
-                            h["root"].as_str().unwrap_or_default().to_owned(),
-                            h["path"].as_str().unwrap_or_default().to_owned(),
-                        );
-                        let at = if Some(&root) == home.as_ref() {
-                            path
-                        } else {
-                            format!("{root}:{path}")
-                        };
-                        match owners_of(&claims, &at).as_slice() {
-                            [] => {}
-                            [one] => h["owner"] = json!(one),
-                            many => h["owners"] = json!(many),
-                        }
+                let q = pw_store::search::Query::new(text(a, "query").unwrap_or_default());
+                find_text(ctx, a, q)
+            }),
+        )?;
+        r.function(
+            decl(
+                "patchwork:grep",
+                "Find text in files as grep does, exact or by pattern, with no other context needed: the primary roots unless `role` or `root` says otherwise. Every hit names its owning System, and patchwork:trail walks from a hit up to the root for the Systems and notes around it.",
+                vec![
+                    Param::required("pattern", ParamType::Text, "The text to find, exactly."),
+                    Param::optional("regex", ParamType::Bool, "Read `pattern` as a regular expression."),
+                    Param::optional("ignore_case", ParamType::Bool, "Ignore case."),
+                    Param::optional("system", ParamType::Block, "Only files this System and its children claim."),
+                    Param::optional("reach", ParamType::Block, "Only this System and the Systems its Stitches join it to."),
+                    Param::optional("role", ParamType::Text, "Which roots: primary (the default), reference or all.").one_of(&["primary", "reference", "all"]),
+                    Param::optional("root", ParamType::List, "Only these root ids, whatever their role."),
+                    Param::optional("path", ParamType::Text, "Only files whose path contains this."),
+                    Param::optional("max", ParamType::Int, "Most hits (default 200)."),
+                ],
+                "{ hits: List<{ root, path, line, at, text, owner?, owners? }>, truncated, timedOut, answer, scope, ask?, … }: `at` is what patchwork:trail takes",
+            )
+            .with_output(json!({
+                "type": "object",
+                "required": ["hits", "truncated", "answer", "scope"],
+                "properties": {
+                    "hits": { "type": "array", "items": { "type": "object" } },
+                    "truncated": { "type": "boolean" },
+                    "timedOut": { "type": "boolean" },
+                    "answer": { "enum": ["found", "incomplete", "empty"] },
+                    "scope": { "type": "string" },
+                    "ask": { "type": "array", "items": { "type": "object" } },
+                },
+            })),
+            Box::new(|ctx: &Context, a: &Args| {
+                let pattern = text(a, "pattern").unwrap_or_default();
+                let on = |k: &str| a.get(k).and_then(Value::as_bool) == Some(true);
+                let grep = if on("regex") {
+                    pw_store::search::Grep::pattern(pattern, on("ignore_case")).map_err(|e| {
+                        crate::Failure::new("argument.invalid", format!("`pattern`: {e}"))
+                            .recovery("without `regex`, it's matched as exact text")
+                            .text()
+                    })?
+                } else {
+                    pw_store::search::Grep::Literal {
+                        text: pattern.to_owned(),
+                        ignore_case: on("ignore_case"),
                     }
-                }
-                Ok(v)
+                };
+                let mut q = pw_store::search::Query::new("");
+                q.paths = false;
+                q.grep = Some(grep);
+                q.per_file = q.max_hits;
+                find_text(ctx, a, q)
             }),
         )?;
         r.function(

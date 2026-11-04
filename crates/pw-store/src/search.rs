@@ -55,6 +55,58 @@ pub struct Query {
     pub path: Option<String>,
     /// When to stop: what was found by then comes back, `timed_out`.
     pub time: std::time::Duration,
+    /// Only files this says to keep, as (root id, root-relative path): skipped unread.
+    pub keep: Option<Keep>,
+    /// Match lines as grep does, against this, not words: file names aren't matched.
+    pub grep: Option<Grep>,
+    /// Most hits from one file; more sets `truncated`.
+    pub per_file: usize,
+}
+
+/// A line matcher as grep has it.
+#[derive(Debug, Clone)]
+pub enum Grep {
+    /// This exact text.
+    Literal {
+        text: String,
+        ignore_case: bool,
+    },
+    Regex(regex::Regex),
+}
+
+impl Grep {
+    /// A regular expression, or why it isn't one.
+    pub fn pattern(pattern: &str, ignore_case: bool) -> Result<Grep, String> {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .build()
+            .map(Grep::Regex)
+            .map_err(|e| e.to_string())
+    }
+
+    fn matches(&self, line: &str) -> bool {
+        match self {
+            Grep::Literal {
+                text,
+                ignore_case: false,
+            } => line.contains(text.as_str()),
+            Grep::Literal { text, .. } => line.to_lowercase().contains(&text.to_lowercase()),
+            Grep::Regex(r) => r.is_match(line),
+        }
+    }
+}
+
+/// A caller's file predicate: this crate doesn't know Systems.
+#[derive(Clone)]
+pub struct Keep(pub std::sync::Arc<KeepFile>);
+
+/// Whether to keep a file, by root id and root-relative path.
+pub type KeepFile = dyn Fn(&str, &str) -> bool + Send + Sync;
+
+impl std::fmt::Debug for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keep")
+    }
 }
 
 impl Query {
@@ -67,6 +119,9 @@ impl Query {
             roots: vec![],
             max_hits: DEFAULT_MAX_HITS,
             time: DEFAULT_TIME,
+            keep: None,
+            grep: None,
+            per_file: MAX_HITS_PER_FILE,
             path: None,
         }
     }
@@ -104,16 +159,19 @@ struct Matcher {
     terms: Vec<String>,
     whole: String,
     fold: bool,
+    grep: Option<Grep>,
 }
 
 impl Matcher {
-    fn new(q: &str) -> Matcher {
+    fn new(query: &Query) -> Matcher {
+        let q = query.text.as_str();
         let fold = !q.chars().any(char::is_uppercase);
         let norm = |s: &str| if fold { s.to_lowercase() } else { s.to_owned() };
         Matcher {
             terms: q.split_whitespace().map(norm).collect(),
             whole: norm(q.trim()),
             fold,
+            grep: query.grep.clone(),
         }
     }
     fn path(&self, rel: &str) -> bool {
@@ -125,7 +183,9 @@ impl Matcher {
         !self.terms.is_empty() && self.terms.iter().all(|t| hay.contains(t.as_str()))
     }
     fn line(&self, line: &str) -> bool {
-        if self.fold {
+        if let Some(g) = &self.grep {
+            g.matches(line)
+        } else if self.fold {
             line.to_lowercase().contains(&self.whole)
         } else {
             line.contains(&self.whole)
@@ -199,6 +259,9 @@ fn search_root(
             if q.path.as_ref().is_some_and(|f| !rel.contains(f.as_str())) {
                 continue;
             }
+            if q.keep.as_ref().is_some_and(|k| !(k.0)(&root.id, &rel)) {
+                continue;
+            }
             let push = |h: Hit| {
                 if budget.fetch_add(1, Ordering::Relaxed) < q.max_hits {
                     out.lock().unwrap().push(h);
@@ -215,7 +278,7 @@ fn search_root(
                 });
             }
             if q.content && !is_secret(&name) {
-                content_hits(&p, m, |line, text| {
+                let cut = content_hits(&p, m, q.per_file, |line, text| {
                     push(Hit {
                         root: root.id.clone(),
                         path: rel.clone(),
@@ -223,24 +286,28 @@ fn search_root(
                         text: Some(text),
                     })
                 });
+                if cut {
+                    *truncated.lock().unwrap() = true;
+                }
             }
         }
     }
     files
 }
 
-fn content_hits(path: &Path, m: &Matcher, mut hit: impl FnMut(usize, String)) {
+/// A file's matching lines, up to `most`: whether it stopped there with more to read.
+fn content_hits(path: &Path, m: &Matcher, most: usize, mut hit: impl FnMut(usize, String)) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
-        return;
+        return false;
     };
     if meta.len() > MAX_FILE_BYTES {
-        return;
+        return false;
     }
     let Ok(bytes) = std::fs::read(path) else {
-        return;
+        return false;
     };
     if bytes[..bytes.len().min(8000)].contains(&0) {
-        return; // binary
+        return false; // binary
     }
     let text = String::from_utf8_lossy(&bytes);
     let mut n = 0;
@@ -248,11 +315,12 @@ fn content_hits(path: &Path, m: &Matcher, mut hit: impl FnMut(usize, String)) {
         if m.line(line) {
             hit(i + 1, clip(line));
             n += 1;
-            if n >= MAX_HITS_PER_FILE {
-                return;
+            if n >= most {
+                return true;
             }
         }
     }
+    false
 }
 
 /// A file in a Work Space root.
@@ -427,7 +495,7 @@ pub fn list_files(ws: &Workspace, role: Option<Role>, max: usize) -> (Vec<FileRe
 /// Search the Work Space. Roots are searched in parallel; hits come back in root order, then
 /// path order, then line order.
 pub fn search(ws: &Workspace, q: &Query) -> Results {
-    let m = Matcher::new(&q.text);
+    let m = Matcher::new(q);
     let selected: Vec<&Root> = ws
         .roots
         .iter()
@@ -440,7 +508,7 @@ pub fn search(ws: &Workspace, q: &Query) -> Results {
     let truncated = Mutex::new(false);
     let files = AtomicUsize::new(0);
     let timed_out = AtomicBool::new(false);
-    if !m.whole.is_empty() {
+    if !m.whole.is_empty() || m.grep.is_some() {
         std::thread::scope(|s| {
             for root in &present {
                 let (m, budget, out, truncated, files, timed_out) =
@@ -503,6 +571,35 @@ mod tests {
         let r = search(&ws, &q);
         assert_eq!(r.hits.len(), 1);
         assert_eq!(r.hits[0].path, "proofs/PatchWorkProofs/Isolation.lean");
+    }
+
+    #[test]
+    fn grep_matches_lines_exactly_and_by_pattern() {
+        let ws = ws();
+        let mut q = Query::new("");
+        q.role = Some(Role::Primary);
+        q.paths = false;
+        q.path = Some("crates/pw-core".into()); // not this test's own text
+        q.grep = Some(Grep::Literal {
+            text: "pub fn is_crossing_side(".into(),
+            ignore_case: false,
+        });
+        let r = search(&ws, &q);
+        assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
+        assert_eq!(r.hits[0].path, "crates/pw-core/src/registry.rs");
+
+        q.grep = Some(Grep::Regex(
+            regex::Regex::new(r"fn is_crossing_\w+\(").unwrap(),
+        ));
+        assert_eq!(search(&ws, &q).hits.len(), 1);
+
+        q.grep = Some(Grep::Literal {
+            text: "fn".into(),
+            ignore_case: false,
+        });
+        q.per_file = 1;
+        q.max_hits = 100_000;
+        assert!(search(&ws, &q).truncated, "a file's cut is reported");
     }
 
     #[test]
@@ -583,7 +680,7 @@ mod tests {
         let r = search(&ws, &q);
         assert_eq!(r.hits.len(), 5);
         assert!(r.truncated);
-        assert!(Matcher::new("occurrence").line("message Occurrence {"));
-        assert!(!Matcher::new("OCCURRENCE").line("message Occurrence {"));
+        assert!(Matcher::new(&Query::new("occurrence")).line("message Occurrence {"));
+        assert!(!Matcher::new(&Query::new("OCCURRENCE")).line("message Occurrence {"));
     }
 }

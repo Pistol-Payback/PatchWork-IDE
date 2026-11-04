@@ -88,6 +88,27 @@ fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
     assert_eq!(row["owner"], "sys.core", "{row}");
     assert_eq!(row["root"], "patchwork", "{row}");
     assert!(r["hints"].to_string().contains("`to`"), "{r}");
+    assert_eq!(r["ask"][0]["function"], "patchwork:references", "{r}");
+    assert_eq!(r["ask"][0]["args"]["reach"], "sys.core", "{r}");
+
+    // The question it offered, asked as given: name matches inside what can reach the owner.
+    let v = read(&[
+        "patchwork:references",
+        "--arg",
+        "name=planned",
+        "--arg",
+        "reach=sys.core",
+    ]);
+    let r = &v["data"]["result"];
+    assert!(r["possibleTotal"].as_u64().unwrap() >= 7, "{r}");
+    let v = read(&[
+        "patchwork:references",
+        "--arg",
+        "name=planned",
+        "--arg",
+        "system=sys.script",
+    ]);
+    assert!(v["data"]["result"]["possible"].is_null(), "{v}");
 
     let path = format!("to={}", row["path"].as_str().unwrap());
     let v = read(&["patchwork:references", "--arg", &path]);
@@ -97,6 +118,89 @@ fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
     assert_eq!(r["possible"][0]["root"], "patchwork", "{r}");
     assert_eq!(r["resolution"]["method"]["resolved"], 0, "{r}");
     assert!(r["unknowns"].to_string().contains("kind method"), "{r}");
+}
+
+#[test]
+fn a_search_can_stay_inside_a_system() {
+    let v = call(&[
+        "patchwork:search",
+        "--arg",
+        "query=fn planned",
+        "--arg",
+        "system=sys.core",
+    ]);
+    let r = &v["data"]["result"];
+    assert_eq!(r["scope"], "system=sys.core", "{r}");
+    let hits = r["hits"].as_array().unwrap();
+    assert!(!hits.is_empty(), "{r}");
+    assert!(hits.iter().all(|h| h["owner"] == "sys.core"), "{r}");
+
+    let v = call(&[
+        "patchwork:search",
+        "--arg",
+        "query=x",
+        "--arg",
+        "system=sys.ghost",
+    ]);
+    assert_eq!(v["data"]["code"], "system.unknown", "{v}");
+}
+
+#[test]
+fn a_text_hit_walks_up_to_the_root() {
+    let v = call(&[
+        "patchwork:grep",
+        "--arg",
+        "pattern=pub fn planned(",
+        "--arg",
+        "path=crates/pw-core",
+    ]);
+    let r = &v["data"]["result"];
+    assert_eq!(r["answer"], "found", "{r}");
+    let at = r["hits"][0]["at"].as_str().unwrap();
+    assert!(at.starts_with("crates/pw-core/src/registry.rs:"), "{r}");
+    assert_eq!(r["ask"][0]["function"], "patchwork:trail", "{r}");
+
+    let arg = format!("at={at}");
+    let v = read(&["patchwork:trail", "--arg", &arg]);
+    let r = &v["data"]["result"];
+    assert_eq!(
+        r["item"]["path"], "pw_core::registry::Registry::planned",
+        "{r}"
+    );
+    let trail = r["trail"].as_array().unwrap();
+    assert_eq!(trail[0]["key"], "sys.core", "{r}");
+    assert!(trail.len() > 1, "up to the root: {r}");
+    assert!(
+        trail[0]["notes"].as_array().is_some_and(|n| !n.is_empty()),
+        "{r}"
+    );
+
+    let v = call(&[
+        "patchwork:grep",
+        "--arg",
+        "pattern=pub fn pl(",
+        "--arg",
+        "regex=true",
+    ]);
+    assert_eq!(v["data"]["code"], "argument.invalid", "{v}");
+}
+
+#[test]
+fn orientation_stays_short_and_names_the_commit() {
+    let v = call(&["patchwork:context"]);
+    let r = &v["data"]["result"];
+    assert!(r["binary"]["commit"].is_string(), "{r}");
+    assert!(
+        r["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["role"] == "primary"),
+        "{r}"
+    );
+    assert!(r["referenceRoots"]["total"].as_u64().is_some(), "{r}");
+    let v = call(&["patchwork:context", "--arg", "detail=true"]);
+    assert!(v["data"]["result"]["referenceRoots"].is_null(), "{v}");
 }
 
 #[test]

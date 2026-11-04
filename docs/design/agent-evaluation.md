@@ -92,6 +92,13 @@ Crossing analysis reads resolved references only, so `check` can't see a crossin
 Still open, recorded as to-dos: method resolution, method crossings, `impact` on method symbols, and
 output schemas on the remaining functions.
 
-**Not run:** both clients (Codex isn't installed, and Claude Code's CLI login had expired), MCP as the
-transport, and the harder cases: stale binaries, branch switches, missing roots, overlapping Groups,
+**A reading that held up, and one that didn't.** Fable's review found the fallback wasn't for lack of a
+route: `references` could return nothing, a cold open could starve its own read, and text search walked
+60 roots. `patchwork:search` answers "where is this written?", not "what calls this?"
+([ai-traversal-and-query](ai-traversal-and-query.md)). Its "7 call sites" and our 9 are both right:
+the snapshot had 9, and `planned` has since changed signature. Before any re-run, confirm that
+`patchwork:context` names the commit under test: a served binary can be hours old.
+
+**Not run:** MCP as the transport for these tasks (Claude Code's and Codex's servers do start, seen as
+running `patchwork mcp` processes on 2026-11-03; the note that Codex wasn't installed was wrong), and the harder cases: stale binaries, branch switches, missing roots, overlapping Groups,
 duplicate headings, rapid saves and two sessions. Stage 6 stays design only until those are.

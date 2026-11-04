@@ -264,11 +264,15 @@ fn filter(a: &Args) -> Result<Filter, String> {
         kind: text(a, "kind").map(str::to_owned),
         krate: text(a, "crate").map(str::to_owned),
         to: text(a, "to").map(str::to_owned),
+        within: None,
     })
 }
 
 fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
-    let f = filter(a)?;
+    let mut f = filter(a)?;
+    if let Some(s) = crate::builtin::Scope::of(ctx, a)? {
+        f.within = Some(within(s));
+    }
     let cursor = text(a, "cursor").map(Cursor::parse).transpose()?;
     if let Some(c) = &cursor {
         if c.kind != kind.name() || c.filter != f.digest() {
@@ -283,13 +287,14 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
             .text());
         }
     }
-    // One budget for the whole request: opening, decoding and the scan.
+    let src = source(ctx, a, cursor.as_ref())?;
+    // The budget is the scan's: a cold open must not starve the read it serves. `notes` reports
+    // the opening, which the catalogue's own limits bound.
     let budget = Budget {
         bytes: int(a, "bytes").map_or(Budget::default().bytes, |b| b.min(query::MAX_BYTES)),
         started: Some(std::time::Instant::now()),
         ..Budget::rows(int(a, "limit").unwrap_or(200))
     };
-    let src = source(ctx, a, cursor.as_ref())?;
     let page = query::read(
         &src.facts,
         &src.catalogue,
@@ -315,7 +320,98 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
             }
         }
     }
+    if kind == Kind::Entities && f.name.is_some() {
+        let ask = next_questions(ctx, &v);
+        if !ask.is_empty() {
+            v["ask"] = json!(ask);
+        }
+    }
     Ok(v)
+}
+
+/// The innermost item at a file's line, if the facts know one.
+pub fn item_at(ctx: &Context, file: &str, line: u32) -> Result<Option<Value>, String> {
+    let mut a = Args::new();
+    a.insert("file".into(), json!(file));
+    a.insert("lines".into(), json!(format!("{line}-{line}")));
+    let page = read(ctx, &a, Kind::Entities)?;
+    let span = |r: &Value| {
+        let n = |k: &str| r["span"][k].as_u64().unwrap_or(0);
+        n("endLine").saturating_sub(n("startLine"))
+    };
+    let rows = page["rows"].as_array().cloned().unwrap_or_default();
+    Ok(rows.into_iter().min_by_key(span))
+}
+
+/// A question an answer offers, as the exact call that answers it.
+pub fn question(text: String, function: &str, args: Value) -> Value {
+    json!({ "question": text, "function": function, "args": args })
+}
+
+/// What can be asked next about a name's matches: only what the database can answer for that
+/// row, so a method's references are offered as name matches, reached through its owner.
+fn next_questions(ctx: &Context, page: &Value) -> Vec<Value> {
+    let Some(row) = page["rows"].as_array().and_then(|r| r.first()) else {
+        return vec![];
+    };
+    let Some(path) = row["path"].as_str() else {
+        return vec![];
+    };
+    let tail = path.rsplit("::").next().unwrap_or(path);
+    let mut out = Vec::new();
+    match row["owner"].as_str() {
+        Some(owner) => out.push(question(
+            format!("What refers to `{path}`, among what can reach {owner}?"),
+            "patchwork:references",
+            json!({ "name": tail, "reach": owner }),
+        )),
+        None => out.push(question(
+            format!("What refers to `{path}`?"),
+            "patchwork:references",
+            json!({ "to": path }),
+        )),
+    }
+    if let Some(file) = row["file"].as_str() {
+        out.push(question(
+            format!("What else is in `{file}`?"),
+            "patchwork:entities",
+            json!({ "file": file }),
+        ));
+    }
+    if let Some(owner) = row["owner"].as_str() {
+        if ctx
+            .plugins
+            .pack_identities()
+            .contains_key("patchwork-architecture")
+        {
+            out.push(question(
+                format!("How does {owner} fit together?"),
+                "patchwork-architecture:context",
+                json!({ "target": owner }),
+            ));
+        }
+    }
+    out
+}
+
+/// A scope as a filter, remembering each file: a fact read asks once per row.
+fn within(s: crate::builtin::Scope) -> query::Within {
+    let label = s.label.clone();
+    let seen = std::sync::Mutex::new(std::collections::HashMap::<String, bool>::new());
+    query::Within {
+        label,
+        holds: std::sync::Arc::new(move |file| {
+            let Ok(mut seen) = seen.lock() else {
+                return s.holds(file);
+            };
+            if let Some(v) = seen.get(file) {
+                return *v;
+            }
+            let v = s.holds(file);
+            seen.insert(file.to_owned(), v);
+            v
+        }),
+    }
 }
 
 /// A row's root and owning System, by claim globs: a file with no answer has neither.
@@ -401,6 +497,7 @@ fn page_schema(rows: Value) -> Value {
             "unknowns": { "type": "array", "items": { "type": "string" } },
             "notes": { "type": "array", "items": { "type": "string" } },
             "hints": { "type": "array", "items": { "type": "string" } },
+            "ask": { "type": "array", "items": { "type": "object" }, "description": "What to ask next, as exact calls." },
             "answer": { "enum": ["found", "ambiguous", "incomplete", "empty"] },
             "possible": { "type": "array", "items": { "type": "object" } },
             "possibleTotal": { "type": "integer" },
@@ -432,6 +529,7 @@ fn read_params(extra: &[(&str, &str)]) -> Vec<Param> {
     for (n, d) in extra {
         p.push(Param::optional(n, ParamType::Text, d));
     }
+    p.extend(crate::builtin::scope_params());
     p.push(Param::optional(
         "limit",
         ParamType::Int,
@@ -514,6 +612,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ("lines", "Line range in `file`, `start-end`."),
                 ("kind", "Reference kind (`call`, `use`, …)."),
                 ("to", "Resolved target's qualified path prefix."),
+                ("name", "A target's name (`planned`, `Registry::planned`), when its path isn't known or the reference can't resolve: resolved ones are `rows`, unresolved spellings of it are `possible`."),
             ]),
             PAGE,
         )

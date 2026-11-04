@@ -25,7 +25,7 @@ pub const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// first 512 characters stand alone.
 pub const INSTRUCTIONS: &str = "PatchWork is this Work Space's code database: query it before reading across files. Orient: acf__info and acf__find on architecture/workspace.acf show the Systems. Locate: patchwork__search, patchwork__entities, patchwork__references. Understand: acf__get and acf__links follow how Systems connect. Before editing a file or block, run influence__list for it: a person's pending edits are proposals you must read and decide on. Empty results over incomplete coverage are not evidence of absence.
 
-Code facts: find a symbol with patchwork__entities `name`, then pass its `path` as `to` on patchwork__references; read `answer` first (resolved `rows`, name matches in `possible`); follow `next` cursors; every page names its generation, coverage and unknowns. The `acf` skill has the full workflow.";
+Code facts: find a symbol with patchwork__entities `name`; each answer gives its owner and `ask`, the next questions as exact calls; limit reads and search with `system` or `reach`; read `answer` first (proven `rows`, name matches in `possible`); follow `next` cursors; every page names its generation, coverage and unknowns. The `acf` skill has the full workflow.";
 
 /// [`INSTRUCTIONS`], with what this server can't do first: a degraded Work Space still serves, and
 /// its limits must reach the model before its answers do.

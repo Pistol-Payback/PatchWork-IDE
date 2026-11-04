@@ -25,6 +25,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `packs/rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json`, `patchwork search --role reference` | `reference-library` |
 | Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
+| How agents query and traverse a Work Space: questions, answers, System scope | [ai-traversal-and-query](docs/design/ai-traversal-and-query.md) (proposed), [cli](docs/contracts/cli.md) | `acf` |
 | What's left on a System: specs, to-dos, tags | `patchwork-architecture:status`, [roadmap](docs/roadmap.md#whats-left-by-system) | `acf` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | `acf` |
 

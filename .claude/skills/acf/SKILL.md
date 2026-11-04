@@ -15,9 +15,11 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | What Systems exist, and how they are placed | `acf:find`, `patchwork-architecture:systems` |
 | What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
 | What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
-| A symbol, when you only know its name | `patchwork:entities` with `name`, then pass a row's `path` onward |
-| What refers to a symbol | `patchwork:references` with `to`: `rows` are resolved, `possible` are only name matches |
-| Where text is | `patchwork:search` (primary roots unless `role` or `root` widens it) |
+| What a name is | `patchwork:entities` with `name`: identity, root and owner |
+| What refers to it | `patchwork:references` with `name` or `to`: `rows` are proven, `possible` only spell it |
+| What can reach it | `reach=<its owner>` on `patchwork:references` or `patchwork:search`: Stitch level |
+| Where text is written | `patchwork:grep`, exact or `regex`, by `system` or `reach` when you can; `patchwork:search` for words and file names |
+| What a place is part of | `patchwork:trail` with `at` from a hit: bottom block up to the root, with notes and tags |
 | Where am I, what can I do here | `patchwork:context` |
 | Everything about a System, file or symbol | `patchwork-architecture:context` |
 | What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |
@@ -26,9 +28,16 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | Whether a repeat task already exists as a script | `patchwork:scripts`, then `patchwork:script_preview` |
 | Whether a System can be isolated, and how far | `island:plan`, then `island:run` and `island:status` |
 
-Start from the System, not the text. Find the symbol, read its owner and the Stitches around it,
-and only then search. Each answer gives you the identity the next query takes, so you shouldn't need
-a line number from grep to reach the database.
+You have questions, not commands: ask the database until you can walk it yourself
+([ai-traversal-and-query](../../../docs/design/ai-traversal-and-query.md)). Start from the System, not
+the text. Find the name, read its owner, bound the question with `reach`, and only then search. Each
+answer gives identities and `ask`, the next questions as exact calls, and offers only what the database
+can answer. `patchwork-architecture:context` on a System is the map: claimed paths, Endpoints, Stitches,
+specs and to-dos. With that, walk the ACF and read files directly.
+
+If you know nothing yet, grep is fine: `patchwork:grep` needs no context. Then walk up from the hit with
+`patchwork:trail` to learn which Systems it sits in and what's been noted there. Text answers "where is
+this written?", not what calls it.
 
 Read `answer` before the rows: `found`, `ambiguous` (several things have that name), `incomplete`
 (something it couldn't see may belong in the answer) or `empty`. `resolution` says which reference

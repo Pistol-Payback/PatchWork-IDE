@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use pw_store::influence as inf;
 use serde_json::{json, Value};
 
-use crate::{Args, Context, Effects, FunctionDecl, Registrar};
+use crate::{Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
 
 /// The digest of a file, or `missing`.
 fn identity(path: Option<&Path>) -> String {
@@ -57,6 +57,7 @@ fn binary() -> Value {
         .map(|d| inf::utc(d.as_millis() as u64));
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("PW_COMMIT"),
         "path": exe,
         "bytes": meta.map(|m| m.len()),
         "built": built,
@@ -107,6 +108,28 @@ fn assemble(ctx: &Context) -> Value {
     })
 }
 
+/// The first thing an agent reads, so it stays small: primary roots in full, the rest as a count,
+/// and what's wrong as a count. `detail` keeps everything.
+fn compact(mut v: Value) -> Value {
+    let all = v["roots"].as_array().cloned().unwrap_or_default();
+    let (primary, other): (Vec<Value>, Vec<Value>) =
+        all.into_iter().partition(|r| r["role"] == "primary");
+    let cloned = other.iter().filter(|r| r["exists"] == true).count();
+    v["roots"] = json!(primary);
+    v["referenceRoots"] = json!({ "total": other.len(), "present": cloned });
+    if let Some(h) = v["health"].as_object_mut() {
+        for (k, x) in h.iter_mut() {
+            if k != "limits" {
+                if let Some(n) = x.as_array().map(Vec::len) {
+                    *x = json!(n);
+                }
+            }
+        }
+    }
+    v["detail"] = json!("`detail=true` lists every root and diagnostic");
+    v
+}
+
 type Cached = Option<(Value, Value)>;
 
 fn cache() -> &'static Mutex<Cached> {
@@ -120,21 +143,32 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             name: "patchwork:context".to_owned(),
             version: 1,
             description: "Start here. What this Work Space is: its roots and policies, its dedicated and edits ACFs, this binary and the loaded packs, who you are and how that was established, what is degraded, how many proposals are pending. Cheap: it reads no code. `inputs` names what the answer describes; `changed` says they moved while it was assembled.".to_owned(),
-            params: vec![],
+            params: vec![Param::optional(
+                "detail",
+                ParamType::Bool,
+                "Every root and diagnostic, not the short form.",
+            )],
             returns: "{ workspace, definition, acf, editsAcf, pendingProposals, roots, binary, packs, caller, health, inputs, changed, next }".to_owned(),
             effects: Effects::Read,
             actions: vec![],
             highlights: vec![],
             output: None,
         },
-        Box::new(|ctx: &Context, _a: &Args| {
+        Box::new(|ctx: &Context, a: &Args| {
+            let shown = |v: Value| {
+                if a.get("detail").and_then(Value::as_bool) == Some(true) {
+                    v
+                } else {
+                    compact(v)
+                }
+            };
             let before = inputs(ctx);
             if let Ok(c) = cache().lock() {
                 if let Some((key, v)) = c.as_ref() {
                     if *key == before {
                         let mut v = v.clone();
                         v["cached"] = json!(true);
-                        return Ok(v);
+                        return Ok(shown(v));
                     }
                 }
             }
@@ -149,7 +183,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     *c = Some((after, v.clone()));
                 }
             }
-            Ok(v)
+            Ok(shown(v))
         }),
     )
 }

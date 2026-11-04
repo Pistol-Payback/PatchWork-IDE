@@ -13,3 +13,5 @@ serde_json.workspace = true
 schemars.workspace = true
 # Digests of influence proposals' revisions and anchors (ADR 0022).
 sha2 = "0.10"
+# `patchwork:grep`: its automata bound a pattern's cost, so a pattern can't hang a search.
+regex = "1"
