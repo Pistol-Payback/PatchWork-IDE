@@ -206,7 +206,7 @@ pub fn map_code(
                 .collect();
             // Facts are written as the code plugin's predicate blocks: without its types the
             // catalogue cannot publish, and the fresh facts are not had either (said on stderr).
-            match pw_index::blocks::Codec::for_rust_pack(reg, Default::default())
+            match pw_index::blocks::Codec::for_active_pack(reg, Default::default())
                 .and_then(|c| Ok(pw_index::generations::Store::for_home(&root)?.with_codec(c)))
                 .and_then(|s| {
                     let found = pw_index::generations::Discovery {
@@ -3032,7 +3032,7 @@ impl Session {
                 let declaration = self.facts.borrow().as_ref().and_then(|f| {
                     f.entities
                         .iter()
-                        .find(|x| x.path == row.symbol && x.kind == "reexport")
+                        .find(|x| x.path == row.symbol && x.is(pw_index::class::REEXPORT))
                         .map(|x| (x.file.clone(), x.span.start_line))
                 });
                 if let Some((file, line)) = declaration {
@@ -5317,9 +5317,7 @@ mod tests {
                 depth: 0,
                 id: b.id.clone(),
                 label: pw_ui::label(b).to_owned(),
-                kind: reg
-                    .get(&b.ty)
-                    .map_or(b.ty.clone(), |t| t.decl.title.clone()),
+                kind: reg.label(b).to_owned(),
                 kind_id: b.ty.clone(),
                 via: None,
                 expandable: false,
@@ -5522,6 +5520,7 @@ mod tests {
     /// PatchWork's own Work Space and its plugins' data, with stand-ins for their render
     /// plugins and no consent step (no plugin code runs).
     fn session() -> Session {
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
@@ -6030,7 +6029,7 @@ mod tests {
             "Snapshot Stitch stays live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("18 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("21 inbound"),
             "{}",
             p["info"]
         );

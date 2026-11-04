@@ -29,9 +29,29 @@ produced them.
 
 ## 3. The language-pack protocol
 
-A **language pack** is a plugin native package (`adapter: "languagePack"`) that runs as an
-external process and speaks typed JSON-RPC over stdio (the LSP/SCIP model). It wraps existing
-tools; PatchWork defines the protocol and the shared block types.
+A **language pack** is a plugin's `languagePack` component: a program that runs as an external
+process and speaks typed JSON-RPC over stdio (the LSP/SCIP model). It wraps existing tools; PatchWork
+defines the protocol and the shared block types.
+
+### What an entity is
+
+An entity names a **template** (`rust.struct`) and its **base**, the block type it's stored as: `code.entity`
+or a subtype. The plugin declares both ([block-model](../contracts/block-model.md#templates)), so the pack
+emits what the registry resolves. Its tags are how the host reads it without knowing the language; these are
+the protocol's classes (`pw_index::class`):
+
+| Tag | Means to the host |
+|---|---|
+| `code.callable` | Can be called: an Endpoint candidate, a coverage target |
+| `code.method` | Called through a receiver or type, so the syntax tier can't resolve its callers |
+| `code.interface` | A contract others implement: calls through it are dispatched |
+| `code.container` | A type with members, which change with it |
+| `code.module`, `code.impl`, `code.macro`, `code.test` | What those are, to selectors, impact and completeness |
+| `code.reexport` | Another name for an item: follow its `target` |
+| `code.part` | Structure under an item, not an item: no path, selector or impact report resolves to it |
+
+`initialize` also declares `inputs`: `names` and `suffixes` say what a cut reads, and `sources` which of those
+re-cut one unit at a time. Any other input changing re-cuts everything.
 
 ### Capabilities (declared in the manifest, negotiated at start)
 
@@ -64,7 +84,7 @@ macros, generated code, unindexed files) — the `impact.unknowns-surfaced` and
 
 | Language | `syntax` | `symbols` | `flow` | `build-island` |
 |---|---|---|---|---|
-| **Rust** (first, dogfooded) | tree-sitter-rust | `rust-analyzer scip` | **Charon** (rustc MIR → ULLBC/LLBC) | cargo: stub crates via `[patch]`, feature gates; `#[pw_stitch]` for E2 |
+| **Rust** (first, dogfooded; `packs/rust`, a plugin) | tree-sitter-rust | `rust-analyzer scip` | **Charon** (rustc MIR → ULLBC/LLBC) | cargo: stub crates via `[patch]`, feature gates; `#[pw_stitch]` for E2 |
 | TypeScript/JS | tree-sitter | `scip-typescript` | tree-sitter intra-procedural CFG (Atlas-style) | tsconfig `paths` / import-map aliasing to stubs |
 | C/C++ | tree-sitter | `scip-clang` (`compile_commands.json`) | Clang CFG | link-time `--wrap` / weak-symbol stubs |
 | Python | tree-sitter | `scip-python` | tree-sitter CFG | `sys.modules` stub injection |
@@ -103,7 +123,7 @@ pack cannot cut is reported at E0, never silently linked.
 
 | Phase | Delivers | Exit criteria |
 |---|---|---|
-| **L1 Protocol** ✅ (ADR 0009: protocol v1, host `pw-index`, built-in packs in process; manifest kind and schema file remain) | Manifest kind `languagePack`, JSON-RPC schema (`schemas/language-pack.schema.json`), host in `pw-index` | A stub pack answers `syntax` for a file; results land as blocks |
+| **L1 Protocol** ✅ (ADR 0009: protocol v1, host `pw-index`; the `languagePack` manifest kind, `schemas/language-pack.schema.json`, admission and a time limit per method are built, and a process has one pack) | Manifest kind `languagePack`, JSON-RPC schema (`schemas/language-pack.schema.json`), host in `pw-index` | A stub pack answers `syntax` for a file; results land as blocks |
 | **L2 Rust symbols** ⚠️ syntax tier done (ADR 0009: tree-sitter items, use-resolved references, call crossings vs declared Stitches); the semantic tier reports (`symbols:report`, run on request, changing no fact or check), and publishing it as a fact layer remains | Rust pack wrapping `rust-analyzer scip`; Stitch derivation | Derived vs declared Stitches for PatchWork itself: `stitch.undeclared` / `stitch.unused` report |
 | **L3 Rust island build** ✅ (ADR 0009: `patchwork island`, facades with pass/stub/block, bypasses refused at build time) | `build-island` for cargo; stub generation | `session run` builds and tests one island of PatchWork with an outbound Stitch stubbed (E1) |
 | **L4 Rust flow** | Charon-backed `flow` for one function | `flow.cfg` for a function renders in the block graph |

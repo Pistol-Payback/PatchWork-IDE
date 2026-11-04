@@ -1,0 +1,155 @@
+{
+  "ledgerVersion": 1,
+  "namespace": "rust",
+  "types": [],
+  "templates": [
+    {
+      "number": 1,
+      "id": "crate"
+    },
+    {
+      "number": 2,
+      "id": "mod"
+    },
+    {
+      "number": 3,
+      "id": "struct"
+    },
+    {
+      "number": 4,
+      "id": "enum"
+    },
+    {
+      "number": 5,
+      "id": "union"
+    },
+    {
+      "number": 6,
+      "id": "type-alias"
+    },
+    {
+      "number": 7,
+      "id": "trait"
+    },
+    {
+      "number": 8,
+      "id": "variant"
+    },
+    {
+      "number": 9,
+      "id": "field"
+    },
+    {
+      "number": 10,
+      "id": "const"
+    },
+    {
+      "number": 11,
+      "id": "static"
+    },
+    {
+      "number": 12,
+      "id": "assoc-const"
+    },
+    {
+      "number": 13,
+      "id": "assoc-type"
+    },
+    {
+      "number": 14,
+      "id": "macro"
+    },
+    {
+      "number": 15,
+      "id": "macro-call"
+    },
+    {
+      "number": 16,
+      "id": "extern-crate"
+    },
+    {
+      "number": 17,
+      "id": "foreign-mod"
+    },
+    {
+      "number": 18,
+      "id": "foreign-static"
+    },
+    {
+      "number": 19,
+      "id": "foreign-type"
+    },
+    {
+      "number": 20,
+      "id": "type-param"
+    },
+    {
+      "number": 21,
+      "id": "lifetime-param"
+    },
+    {
+      "number": 22,
+      "id": "const-param"
+    },
+    {
+      "number": 23,
+      "id": "fn"
+    },
+    {
+      "number": 24,
+      "id": "method"
+    },
+    {
+      "number": 25,
+      "id": "assoc-fn"
+    },
+    {
+      "number": 26,
+      "id": "impl-method"
+    },
+    {
+      "number": 27,
+      "id": "required-method"
+    },
+    {
+      "number": 28,
+      "id": "provided-method"
+    },
+    {
+      "number": 29,
+      "id": "test"
+    },
+    {
+      "number": 30,
+      "id": "closure"
+    },
+    {
+      "number": 31,
+      "id": "foreign-fn"
+    },
+    {
+      "number": 32,
+      "id": "proc-macro"
+    },
+    {
+      "number": 33,
+      "id": "impl"
+    },
+    {
+      "number": 34,
+      "id": "trait-impl"
+    },
+    {
+      "number": 35,
+      "id": "negative-impl"
+    },
+    {
+      "number": 36,
+      "id": "reexport"
+    },
+    {
+      "number": 37,
+      "id": "glob-reexport"
+    }
+  ]
+}

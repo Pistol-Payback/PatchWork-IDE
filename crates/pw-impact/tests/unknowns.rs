@@ -38,7 +38,8 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
     ] }))
     .unwrap();
     let root = dir.canonicalize().unwrap();
-    let facts = pw_index::rust_facts(&root, &rels).unwrap();
+    pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+    let facts = pw_index::pack_facts(&root, &rels).unwrap();
     // PatchWork's fixture plugins: test data, never the default plugins.
     let reg = pw_plugins::load(&[
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")

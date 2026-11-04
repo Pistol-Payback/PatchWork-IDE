@@ -1,7 +1,7 @@
 # Derived code structure
 
 **Status: design for [ADR 0024](../decisions/0024-code-structure-is-derived.md), accepted direction
-(owner, 2026-11-04). Not built.** How the ACF comes to hold the code as blocks, with people and agents
+(owner, 2026-11-04). Steps 2 to 4 are built; steps 1 and 5 aren't.** How the ACF comes to hold the code as blocks, with people and agents
 writing only what the code can't say.
 
 ## The layers
@@ -39,8 +39,8 @@ remain explicitly unresolved.
 Any plugin can create one from the registry: an existing type, plus tags and label overrides.
 
 ```json
-{ "id": "rust.struct", "base": "code.symbol", "number": 4,
-  "label": "Struct", "tags": ["rust.value-type"] }
+{ "id": "struct", "number": 3, "base": "code.entity", "label": "Struct",
+  "tags": ["code.container", "rust.value-type"] }
 ```
 
 **The test.** A template can only set tags and labels on what its base already has. Adding a field or a link
@@ -92,6 +92,30 @@ giving that vocabulary a registered home.
 
 The list is a proposal. The test above decides each one.
 
+**Decided (built).** The table above was the proposal; applying the test changed it:
+
+| Primitive | Form | Why |
+|---|---|---|
+| Module, crate | Templates on `code.entity`, not `code.module` | A fact must be a predicate, and those shapes weren't; they added links no fact fills, so they're retired |
+| Struct, enum, union, alias, variant, field, const, static, associated const and type | Templates on `code.entity` | Their differences are classification. A field's type and a type's generics are its `signature`, which every entity has |
+| Trait | Template on `code.entity` | `members` doesn't need a slot: each member names its trait as `parent`, the field that also gives fields their type and methods their impl |
+| Function, method, associated function, trait method (required, provided), trait impl method, test, proc macro, foreign function, closure | Templates on `code.callable` | That's a real type: `receiver` and `qualifiers` are structure only callables have |
+| Impl (inherent, trait, negative) | Templates on `code.impl` | `forType` and `implements` are structure. They're fields, not links: an authored or fact block can't link to a fact, whose key doesn't survive an edit |
+| Re-export, glob re-export | Templates on `code.reexport` | `target` is structure, and following it is machine-checked behaviour |
+| Generic, lifetime and const parameters | Templates on `code.entity`, and in the owner's `signature` | They matter to facades and to reading a bound |
+| Item-position macro call, extern block, extern crate | Templates on `code.entity` | Each is a place something can be hidden; `rust.unknown-expansion` says so |
+| Package | `code.unit`, as it was | Language-neutral: no template |
+| Reference | `code.reference`, as it was | Its `kind` vocabulary could be templates too; its shape is step 1's |
+
+`code.symbol`, `package`, `module`, `source-file`, `function`, `type`, `interface`, `field`, `constant` and
+`test` are retired: authored blocks don't state code structure, and nothing used them. `flow.*` now targets
+`code.callable`. `code.entity` loses `kind`, since the template says it, and its key becomes the template plus
+`file`, `startByte` and `path`.
+
+A `code.part` entity (field, variant, parameter, closure, crate root, macro call) is in the facts, and no
+path resolves to it: a field and a method can share a name, and references resolve to items. It's addressed by
+its own path form: `Type.name`, `Type.0`, `Item::<T>`, `f::{closure#0}`.
+
 ## Derived Endpoints
 
 A function block is an Endpoint when a reference from another System reaches it. It's a derived label, so it
@@ -126,9 +150,9 @@ reference, and a layer through the fact catalogue. See [language-packs](language
 
 1. **Publish the semantic tier as facts**, with the column. Agents get method callers here, before any block
    model change.
-2. **Make the Rust pack a plugin.** Templates are a plugin's to register.
-3. **Add templates**, with their storage, fallback and `check` listing.
-4. **Register Rust's primitives** and map facts onto them.
+2. **Make the Rust pack a plugin.** Templates are a plugin's to register. Built.
+3. **Add templates**, with their storage, fallback and `check` listing. Built.
+4. **Register Rust's primitives** and map facts onto them. Built.
 5. **Derive Endpoints.** `check` compares crossings with Stitches, and the authored Endpoints, their baseline
    and `stitch.endpoint-missing` go.
 

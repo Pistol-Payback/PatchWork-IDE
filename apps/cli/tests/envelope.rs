@@ -2,6 +2,8 @@
 //! PatchWork's own architecture. A small validator for the schema features the envelope uses
 //! (`type`, `enum`, `required`, `properties`, `additionalProperties: false`, `items`, `anyOf`,
 //! `minimum`), so an unknown the schema requires can never silently disappear from the output.
+mod common;
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,6 +90,7 @@ fn validate(schema: &Value, v: &Value, at: &str, errors: &mut Vec<String>) {
 fn envelope(args: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_patchwork"))
         .args(args)
+        .env("PW_LANGUAGE_PACK", common::pack_program())
         .current_dir(repo())
         .output()
         .unwrap();

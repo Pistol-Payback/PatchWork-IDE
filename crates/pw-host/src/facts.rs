@@ -99,7 +99,7 @@ fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
         })
         .collect();
     // Facts are blocks of the predicate types the pack names (ADR 0021).
-    let store = Codec::for_rust_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())
+    let store = Codec::for_active_pack(&ctx.plugins.registry, ctx.plugins.pack_identities())
         .and_then(|codec| Ok(Store::for_home(&home)?.with_codec(codec)));
     Ok(Scope {
         store,
@@ -262,6 +262,8 @@ fn filter(a: &Args) -> Result<Filter, String> {
         file: text(a, "file").map(str::to_owned),
         lines,
         kind: text(a, "kind").map(str::to_owned),
+        template: text(a, "template").map(str::to_owned),
+        tag: text(a, "tag").map(str::to_owned),
         krate: text(a, "crate").map(str::to_owned),
         to: text(a, "to").map(str::to_owned),
         within: None,
@@ -583,6 +585,38 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     )?;
     r.function(
         decl(
+            "patchwork:templates",
+            "What the code facts are, by template: each one's label, base, tags and count, the templates not registered, and any entity with none. `unresolved` and `unclassified` empty means everything found is classified.",
+            vec![acf_param()],
+            "{ generation, entities, templates: List<{ template, label, base, tags, count }>, unresolved: List<{ template, count }>, unclassified }",
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let src = source(ctx, a, None)?;
+            let reg = &ctx.plugins.registry;
+            let mut facts = src.facts;
+            facts.resolve_templates(reg);
+            let unclassified = facts.entities.iter().filter(|e| e.template.is_empty()).count();
+            let templates: Vec<Value> = facts
+                .templates()
+                .into_iter()
+                .filter_map(|(t, count)| {
+                    let r = reg.template(&t)?;
+                    Some(json!({ "template": t, "label": r.decl.label, "base": r.decl.base, "tags": r.decl.tags, "count": count }))
+                })
+                .collect();
+            let unresolved: Vec<Value> = facts
+                .unresolved_templates()
+                .into_iter()
+                .map(|(t, count)| json!({ "template": t, "count": count }))
+                .collect();
+            Ok(json!({
+                "generation": src.generation, "entities": facts.entities.len(),
+                "templates": templates, "unresolved": unresolved, "unclassified": unclassified,
+            }))
+        }),
+    )?;
+    r.function(
+        decl(
             "patchwork:entities",
             "Code items (functions, types, modules…) of one fact generation, filtered and paged within a budget.",
             read_params(&[
@@ -590,7 +624,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ("path", "Qualified path prefix (`pw_core::acf`)."),
                 ("file", "Exact file, or a folder ending in `/` (qualified: `plugins:…` for another root)."),
                 ("lines", "Line range in `file`, `start-end`: items overlapping it."),
-                ("kind", "Item kind (`fn`, `struct`, …)."),
+                ("template", "What the item is, a registered template (`rust.struct`)."),
+                ("tag", "A tag of its template (`code.callable`)."),
                 ("crate", "Crate name."),
             ]),
             PAGE,

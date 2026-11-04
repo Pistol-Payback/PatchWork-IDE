@@ -2,6 +2,20 @@
   "version": 1,
   "findings": [
     {
+      "consumer": "sys.acf",
+      "caller": "plugins:acf/native/src/lib.rs",
+      "provider": "sys.plugins",
+      "target": "pw_plugin_sdk::export_plugin",
+      "kind": "macro"
+    },
+    {
+      "consumer": "sys.architecture",
+      "caller": "plugins:patchwork-architecture/native/src/lib.rs",
+      "provider": "sys.plugins",
+      "target": "pw_plugin_sdk::export_plugin",
+      "kind": "macro"
+    },
+    {
       "consumer": "sys.cli",
       "caller": "patchwork::check_workspace",
       "provider": "sys.isolate",
@@ -83,13 +97,6 @@
       "caller": "patchwork::migrate_workspace",
       "provider": "sys.core",
       "target": "pw_core::edit::canonical",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
-      "caller": "patchwork::run",
-      "provider": "sys.index",
-      "target": "pw_index::rust_capabilities",
       "kind": "call"
     },
     {
@@ -278,7 +285,7 @@
       "consumer": "sys.impact",
       "caller": "pw_impact::tests::Fixture::new",
       "provider": "sys.index",
-      "target": "pw_index::rust_facts",
+      "target": "pw_index::pack_facts",
       "kind": "call"
     },
     {
@@ -292,7 +299,7 @@
       "consumer": "sys.impact",
       "caller": "unknowns::a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_evidence",
       "provider": "sys.index",
-      "target": "pw_index::rust_facts",
+      "target": "pw_index::pack_facts",
       "kind": "call"
     },
     {
@@ -313,7 +320,21 @@
       "consumer": "sys.isolate",
       "caller": "pw_isolate::code::tests::changes_are_attributed_to_their_systems_and_stitches",
       "provider": "sys.index",
-      "target": "pw_index::rust_facts_update",
+      "target": "pw_index::pack_facts_update",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.isolate",
+      "caller": "pw_isolate::code::tests::pack_facts",
+      "provider": "sys.index",
+      "target": "pw_index::pack::in_process",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.isolate",
+      "caller": "pw_isolate::code::tests::workspace_facts",
+      "provider": "sys.index",
+      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {
@@ -452,6 +473,13 @@
     {
       "consumer": "sys.run",
       "caller": "pw_run::island::qualification::island",
+      "provider": "sys.index",
+      "target": "pw_index::pack::in_process",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.run",
+      "caller": "pw_run::island::qualification::island",
       "provider": "sys.workspace",
       "target": "pw_store::workspace::Workspace::implicit",
       "kind": "call"
@@ -496,6 +524,13 @@
       "caller": "pw_run::stats::group_rollups",
       "provider": "sys.isolate",
       "target": "pw_isolate::is_group",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.run",
+      "caller": "pw_run::tests_lib::a_run_remembers_bindings_as_check_does",
+      "provider": "sys.index",
+      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {
@@ -1175,6 +1210,13 @@
       "caller": "patchwork_desktop::session::tests::right_click_menus_offer_what_the_target_can_do",
       "provider": "sys.isolate",
       "target": "pw_isolate::item_key",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.ui",
+      "caller": "patchwork_desktop::session::tests::session",
+      "provider": "sys.index",
+      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {

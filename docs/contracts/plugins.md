@@ -33,6 +33,7 @@ concept tree with their own.
 |---|---|---|
 | `blocks` | A block type pack (see [block-model](block-model.md)) | ✅ loaded and validated |
 | `renderer` | A render profile for ACF files (see [renderer](renderer.md)) | ✅ validated; admission via `patchwork render-profiles` |
+| `languagePack` | A language pack's program: `program` (a path inside the plugin without the platform's extension: `bin/pw-pack-rust`), `languages`. A child process speaking the pack protocol, run only once the user allowed its exact bytes (below) | ✅ `rust`, admitted by `pw_host::native::admit_pack` |
 | `scripts` | PatchScript (`.pws`) actions and `Scope Function` functions ([patchscript](patchscript.md)): an action has `id` (1–64 lowercase letters, digits, `-`, `_`; its id is `<plugin>:<id>`), `title`, optional `description`, `source`, optional `form` (`*.form.html`), `scope` (`block`, `file` or `run`, matching its script's `Scope`), `blockTypes` (`All` and/or block types: discovery tags, never authority) and optional `structural` (default `false`: the run may only edit fields and names of its blocks; `true` lets it add owned blocks, remove or rekey blocks and change links, types and, on a whole file, roots: [patchscript](patchscript.md#runs)) | ✅ read and validated (`pw_script::catalogue`): an action whose script does not validate, whose `scope` differs, or that tags an unknown type is reported and left out |
 
 A plugin's `description` names a block type pack as one of its features when the plugin ships
@@ -63,11 +64,17 @@ stand-ins for their render plugins, as no plugin code runs in PatchWork's tests 
 |---|---|---|
 | `acf` | — | No block types: the ACF system. Its graph renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf:block-graph` and `acf:workspace` profiles, and its view functions. ACF files' foundation functions (`acf:info`, `get`, `find`, `walk`, `links`, `pull`, `push`, `set`, `remove`, `convert`, `move`, `copy`) are the IDE's own since H1 (`pw_host::acf`, over the host's one session per file), reserved: a plugin registering one is reported (`plugin.function-reserved`) and the rest of it still loads. Its graph engine draws behind the IDE's canvas (C2), it fills the rail's tree and Block Details (C3), highlights ACF text (`acf:highlight`, C4) and marks views for other plugins and agents (`acf:mark` / `acf:unmark` / `acf:layers`, C5) ([design](../design/ide-canvas-and-acf-plugin.md)) |
 | `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; the `knowledge-graph` render profile (drawn by `acf`'s `knowledge-graph@1`) and `patchwork-architecture:*` functions |
-| `patchwork-code` | `code` | `package`, `module`, `source-file`, `symbol` → `function`, `type`, `interface`, `impl`, `field`, `constant`, `test`; `call-site`; the fact predicates (ADR 0021) `segment`, `unit`, `entity`, `reference`, `limit`, which language packs' facts are written as |
+| `patchwork-code` | `code` | The fact predicates (ADR 0021) language packs' facts are written as: `segment`, `unit`, `reference`, `limit`, and `entity` with its shapes `callable`, `impl`, `reexport`, the bases of a language's templates; `call-site` for `flow.*` |
 | `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
 | `patchwork-evidence` | `evidence` | `contract`, `record`, `workload`, `observation`, `criticality` — verification and statistics |
 | `patchwork-testing` | `testing` | `session` (selected Systems, mode, suites; owns policies), `stitch-policy` (pass / stub / block / fault on one direction of a Stitch — `stitch`, `from` — or one `endpoint` in it) — ADR 0010, 0013 |
 | `patchwork-distributed` | `distributed` | `zone`, `component`, `service`, `function`, `endpoint`, `channel`, `datastore`, `schedule` |
+
+**The Rust pack, `packs/rust`, is a plugin in this repository**, namespace `rust`: its templates and its
+program, which `plugins` folders and `packs` folders are both searched for. PatchWork's own check needs it, so
+its gate builds it from this checkout and allows it in the gate's store: the one plugin program that gate runs.
+No crate links it; tests hand it in (`pw_index::pack::in_process`) as a dev-dependency, and the CLI's run its
+program through `PW_LANGUAGE_PACK`, which names a pack for whoever starts the process.
 
 `examples/plugins/aws-shop` shows a user plugin extending `patchwork-distributed` with AWS
 types, and `examples/aws-shop.acf` maps a small backend with it.
@@ -102,7 +109,11 @@ closed-registry wording below is the state before ADR 0017 is built.
 enablement is stored apart (Nif Kit protocol 1). Adapters:
 
 - `languagePack` — per-language *cut*, *build* and *flow* over JSON-RPC (ADR 0006,
-  [language-packs](../design/language-packs.md)), wrapping tree-sitter, SCIP, Charon, Clang, Joern.
+  [language-packs](../design/language-packs.md)), wrapping tree-sitter, SCIP, Charon, Clang, Joern. Built as
+  the `languagePack` component above, without the separate package layout: the same admission by exact
+  bytes, listed with the libraries by `patchwork plugins`, `allow` and `deny`. An allowed program runs from
+  `native-cache/<sha256>`, so rebuilding it isn't blocked, with a time limit per method; past it the process
+  is killed and the call fails. It isn't yet sandboxed.
 - `evidenceSource` — imports tests, coverage, traces, scans as `evidence.*` blocks.
 - `renderPlugin` — render plugin code, registered in the master registry with the file types
   it opens (profiles alone are a `renderer` component and need no native package).
@@ -176,7 +187,7 @@ third-party delivery yet.
 | **Block type packs** | Block types, fields and links for a concept domain (architecture, code, flow, evidence, distributed, a user's own) | `blocks` component | ✅ built | ADR 0002; [block-model](block-model.md) | Language contributions, custom editors' data model |
 | **Render profiles** | Which blocks become nodes and edges, entering, merged edges, the related tab | `renderer` component | ✅ built | ADR 0003; [renderer](renderer.md) | Custom editors / webview views |
 | **Render plugins** | Layout and drawing code (`block-graph@1`, live `knowledge-graph@1`) | `renderPlugin` native adapter | Built-in only (closed Rust registry); third-party planned as sandboxed native packages, never TypeScript | ADR 0003, ADR 0004; [renderer](renderer.md) | Custom editors |
-| **Language packs** | Per language: *cut* (code entities, symbols, dependencies → Systems and Stitches), *build* (compile an isolated selection), *flow* (control and data flow); ecosystem build units (Cargo, npm, …) | `languagePack` native adapter (JSON-RPC over stdio) | Rust pack L1–L3 built at the syntax tier (ADR 0009): built in, called in process through the protocol, or a process via `PW_PACK_RUST`; qualified per [`packs/rust/QUALIFICATION.md`](../../packs/rust/QUALIFICATION.md). Semantic tier, flow and other languages designed | ADR 0006; [language-packs](../design/language-packs.md); [code identity and externals](../design/code-identity-and-externals.md) | Language servers, SCIP indexers |
+| **Language packs** | Per language: *cut* (code entities, symbols, dependencies → Systems and Stitches), *build* (compile an isolated selection), *flow* (control and data flow); ecosystem build units (Cargo, npm, …), and the language's templates | `languagePack` component (JSON-RPC over stdio), admitted by exact bytes | Rust pack L1–L3 built at the syntax tier (ADR 0009): a real plugin, `packs/rust`, qualified per [`packs/rust/QUALIFICATION.md`](../../packs/rust/QUALIFICATION.md). One pack per process: routing by file isn't built. Semantic tier as facts, flow and other languages designed | ADR 0006; [language-packs](../design/language-packs.md); [code identity and externals](../design/code-identity-and-externals.md) | Language servers, SCIP indexers |
 | **Tool adapters** | A third-party tool run on an island, its invocation template and result parser (ZAP, cargo-test, cargo-fuzz, Lean, TLC, …) | `tool` component (data); custom parsers later as sandboxed WASM | Designed. Today: tests, structured fuzzing, ZAP and fault suites are built into `pw-run` | ADR 0005 §7, ADR 0008; [isolated-verification](../design/isolated-verification.md) | Test controllers, task providers |
 | **Evidence sources** | Imports external results (test reports, coverage, traces, scans) as evidence on Systems and Stitches | `evidenceSource` native adapter | Designed. Today: runs store their own evidence (`.patchwork/runs`) | ADR 0008; [evidence](evidence.md) | Test controllers, coverage providers |
 | **Stitch policy enforcers** | How pass / block / stub / fault / observe is enforced at a Stitch: E1 build (don't link), E2 in-process, E3 network proxy, E4 OS sandbox | Native adapter per mechanism (planned) | Partial: E1 build-time facades (Rust pack, ADR 0009) and in-process fault points (`pw-fault`) at `serve`'s Stitches; E3, E4 designed | ADR 0005 §5, ADR 0008 | Debug adapters (interposition) |

@@ -206,7 +206,7 @@ pub fn run(
         "out": out,
         "facades": facades.iter().map(|(p, s)| json!({ "package": p, "stitches": s })).collect::<Vec<_>>(),
     });
-    let built = pw_index::rust_build(&opts.root, files, plan)?;
+    let built = pw_index::pack_build(&opts.root, files, plan)?;
     let command: Vec<String> = built["commands"][0]
         .as_array()
         .ok_or("the pack returned no command")?
@@ -399,6 +399,7 @@ mod qualification {
         let mut opts = Options::new(&fx.dir, &fx.dir.join("architecture.acf"), plugins);
         opts.target_dir = fx.dir.join("target");
         let ws = pw_store::workspace::Workspace::implicit(&fx.dir);
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
         let ctx = Context::load(&opts, &ws).unwrap();
         let files: Vec<String> = ["Cargo.toml", "crates/a/Cargo.toml", "crates/b/Cargo.toml"]
             .iter()

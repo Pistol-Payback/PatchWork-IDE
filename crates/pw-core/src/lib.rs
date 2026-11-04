@@ -15,3 +15,6 @@ pub mod encoding;
 pub mod ledger;
 pub mod registry;
 pub mod synthetic;
+
+#[cfg(test)]
+mod templates_tests;

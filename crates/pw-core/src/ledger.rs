@@ -29,6 +29,12 @@ pub struct Ledger {
     /// Types removed from the pack; their numbers are never reused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_types: Vec<LedgerRetiredType>,
+    /// Templates in use, by number (their own number space, ADR 0024).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<LedgerRetiredType>,
+    /// Templates removed from the pack; their numbers are never reused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_templates: Vec<LedgerRetiredType>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -123,6 +129,26 @@ pub fn check_numbers(plugin: &str, pack: &BlockPack) -> Vec<Diagnostic> {
                             ),
                         ));
                     }
+                }
+            }
+        }
+    }
+    let mut templates: BTreeMap<u32, &str> = BTreeMap::new();
+    for t in &pack.templates {
+        let qualified = format!("{}.{}", pack.namespace, t.id);
+        match t.number {
+            None | Some(0) => d.push(diag(
+                "pack.numbers-assigned",
+                &qualified,
+                format!("template `{qualified}` (plugin `{plugin}`) has no permanent `number`"),
+            )),
+            Some(n) => {
+                if let Some(other) = templates.insert(n, &t.id) {
+                    d.push(diag(
+                        "template.number-unique",
+                        &qualified,
+                        format!("number {n} is also `{}.{other}`'s", pack.namespace),
+                    ));
                 }
             }
         }
@@ -232,6 +258,44 @@ pub fn check(pack: &BlockPack, ledger: &Ledger) -> Vec<Diagnostic> {
             ));
         }
     }
+    let templates: BTreeMap<u32, &str> = pack
+        .templates
+        .iter()
+        .filter_map(|t| Some((t.number?, t.id.as_str())))
+        .collect();
+    for lt in &ledger.templates {
+        match templates.get(&lt.number) {
+            Some(id) if *id == lt.id => {}
+            Some(id) => d.push(diag(
+                "ledger.template-kept",
+                format!("{ns}.{id}"),
+                format!(
+                    "template number {} was published as `{ns}.{}`; a number keeps its template",
+                    lt.number, lt.id
+                ),
+            )),
+            None => d.push(diag(
+                "ledger.template-kept",
+                format!("{ns}.{}", lt.id),
+                format!(
+                    "published template number {} (`{ns}.{}`) is gone from the pack; retire it with `patchwork plugins ledger --publish`",
+                    lt.number, lt.id
+                ),
+            )),
+        }
+    }
+    for r in &ledger.retired_templates {
+        if let Some(id) = templates.get(&r.number) {
+            d.push(diag(
+                "ledger.number-not-reused",
+                format!("{ns}.{id}"),
+                format!(
+                    "template number {} was retired (`{ns}.{}`) and is reused by `{ns}.{id}`",
+                    r.number, r.id
+                ),
+            ));
+        }
+    }
     d
 }
 
@@ -258,6 +322,15 @@ pub fn unpublished(pack: &BlockPack, ledger: Option<&Ledger>) -> Vec<String> {
             ),
         }
     }
+    let templates: BTreeSet<u32> = ledger
+        .map(|l| l.templates.iter().map(|t| t.number).collect())
+        .unwrap_or_default();
+    out.extend(
+        pack.templates
+            .iter()
+            .filter(|t| t.number.is_some_and(|n| !templates.contains(&n)))
+            .map(|t| format!("{}.{}", pack.namespace, t.id)),
+    );
     out
 }
 
@@ -273,8 +346,10 @@ pub fn publish(
     if let Some(prev) = previous {
         problems.extend(check(pack, prev).into_iter().filter(|d| {
             // Gone declarations are what publishing retires; everything else must be fixed.
-            !(matches!(d.rule, "ledger.type-kept" | "ledger.member-kept")
-                && d.message.contains("is gone"))
+            !(matches!(
+                d.rule,
+                "ledger.type-kept" | "ledger.member-kept" | "ledger.template-kept"
+            ) && d.message.contains("is gone"))
         }));
     }
     if !problems.is_empty() {
@@ -285,6 +360,8 @@ pub fn publish(
         namespace: pack.namespace.clone(),
         types: vec![],
         retired_types: vec![],
+        templates: vec![],
+        retired_templates: vec![],
     });
     let declared: BTreeMap<u32, &BlockTypeDecl> = pack
         .types
@@ -312,6 +389,22 @@ pub fn publish(
         }
     }
     ledger.types = kept;
+    let declared_templates: BTreeMap<u32, &str> = pack
+        .templates
+        .iter()
+        .filter_map(|t| Some((t.number?, t.id.as_str())))
+        .collect();
+    let gone = std::mem::take(&mut ledger.templates)
+        .into_iter()
+        .filter(|t| !declared_templates.contains_key(&t.number));
+    ledger.retired_templates.extend(gone);
+    ledger.templates = declared_templates
+        .into_iter()
+        .map(|(number, id)| LedgerRetiredType {
+            number,
+            id: id.to_owned(),
+        })
+        .collect();
     // Add new types and members.
     for (n, t) in &declared {
         let entry = match ledger.types.iter_mut().position(|lt| lt.number == *n) {

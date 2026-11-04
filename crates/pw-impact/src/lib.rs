@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use pw_core::acf::ConceptFile;
-use pw_index::Facts;
+use pw_index::{class, Facts};
 use pw_isolate::code::Membership;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -86,16 +86,13 @@ pub fn items_for_symbol(facts: &Facts, symbol: &str) -> Vec<String> {
         return vec![];
     };
     let mut out = vec![e.path.clone()];
-    if matches!(
-        e.kind.as_str(),
-        "struct" | "enum" | "union" | "trait" | "mod" | "type"
-    ) {
+    if e.is(class::CONTAINER) || e.is(class::MODULE) {
         let prefix = format!("{}::", e.path);
         out.extend(
             facts
                 .entities
                 .iter()
-                .filter(|x| x.path.starts_with(&prefix) && x.kind != "impl")
+                .filter(|x| x.path.starts_with(&prefix) && !x.is(class::IMPL) && !x.is(class::PART))
                 .map(|x| x.path.clone()),
         );
     }
@@ -109,7 +106,7 @@ pub fn item_at(facts: &Facts, file: &str, line: u32) -> Option<String> {
     facts
         .entities
         .iter()
-        .filter(|e| e.file == file && e.kind != "impl")
+        .filter(|e| e.file == file && !e.is(class::IMPL) && !e.is(class::PART))
         .filter(|e| e.span.start_line <= line && line <= e.span.end_line)
         .min_by_key(|e| e.span.end_line - e.span.start_line)
         .map(|e| e.path.clone())
@@ -351,7 +348,7 @@ pub fn report(
         .iter()
         .chain(items.iter().map(|(i, _, _)| i))
         .filter_map(|p| input.facts.entities.iter().find(|e| &e.path == p))
-        .filter(|e| e.kind == "method" || e.kind == "trait")
+        .filter(|e| e.is(class::METHOD) || e.is(class::INTERFACE))
         .map(|e| e.path.as_str())
         .collect();
     if !methods.is_empty() {

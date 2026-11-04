@@ -451,6 +451,7 @@ mod tests {
                 kind: "call".into(),
                 kinds: vec!["call".into()],
                 target_kind: "fn".into(),
+                target_callable: true,
                 near: vec![],
                 declared_by: vec!["s".into()],
                 endpoint: None,

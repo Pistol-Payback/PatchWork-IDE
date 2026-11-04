@@ -13,11 +13,17 @@ step "cargo clippy";    cargo clippy --all-targets --locked -- -D warnings
 step "cargo test";      cargo test --locked
 # The default plugins are plugins like any other (ADR 0017): they live in ../PatchWork-Plugins,
 # which has its own gate (its check.sh builds and tests them against this checkout). This gate
-# needs only their data, to check PatchWork's own ACF. The gate's store is empty: no plugin code
-# runs in this gate, and the user's own decisions are never read.
+# needs only their data, to check PatchWork's own ACF. The one plugin program that runs in this
+# gate is the Rust pack, built here from this repository and allowed in the gate's own store; the
+# user's own decisions are never read.
 case "${CARGO_TARGET_DIR:-}" in /*) target="$CARGO_TARGET_DIR" ;; "") target="$PWD/target" ;; *) target="$PWD/$CARGO_TARGET_DIR" ;; esac
 export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
+step "build the Rust pack into its plugin"
+cargo build -q --locked -p pw-pack-rust
+mkdir -p packs/rust/bin
+cp "$target/debug/pw-pack-rust" packs/rust/bin/
+cargo run -q --locked -p patchwork-cli -- plugins allow rust > /dev/null
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
 step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null

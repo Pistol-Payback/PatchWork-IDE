@@ -137,7 +137,7 @@ What is built (2026-10-31):
 - **A3** polls the primary root's source files and manifests every 400 ms (OS notifications
   are not used yet) and releases a batch once a poll sees no further change. The Rust pack's
   `cut` takes `changed` and re-cuts only the units that own those files (`cutUnits`); the host
-  merges them into the cached facts (`pw_index::rust_facts_update`; a changed manifest re-cuts
+  merges them into the cached facts (`pw_index::pack_facts_update`; a changed manifest re-cuts
   everything). A one-file edit in PatchWork takes ≈ 100 ms in a release build, most of it
   `cargo metadata`. `pw_index::diff` names added, removed, moved, body and signature changes and
   added or removed calls; `pw_isolate::code::attribute` maps them to Systems and Stitches

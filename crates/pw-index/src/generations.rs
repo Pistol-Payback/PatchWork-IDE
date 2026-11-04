@@ -272,9 +272,9 @@ pub struct ClaimFile {
     pub file: PathBuf,
 }
 
-/// The Rust pack's identity and tools, as `initialize` reports them.
-pub fn rust_pack_identity() -> (String, Vec<String>) {
-    match crate::rust_capabilities() {
+/// The active pack's identity and tools, as `initialize` reports them.
+pub fn active_pack_identity() -> (String, Vec<String>) {
+    match crate::pack_capabilities() {
         Ok(i) => {
             let pack = format!(
                 "{} {}",
@@ -323,9 +323,9 @@ impl PackInputs {
         }
     }
 
-    /// The Rust pack's.
-    pub fn rust() -> PackInputs {
-        crate::rust_capabilities()
+    /// The active pack's.
+    pub fn active() -> PackInputs {
+        crate::pack_capabilities()
             .map(|c| PackInputs::of(&c))
             .unwrap_or_default()
     }
@@ -1560,7 +1560,7 @@ pub fn open(
     rediscover: &dyn Fn() -> Discovery,
 ) -> Result<Opened, String> {
     // Only the files the pack reads are analysis inputs (and what it is handed).
-    let inputs_of = PackInputs::rust();
+    let inputs_of = PackInputs::active();
     let admitted = inputs_of.filter(&found.parts);
     let parts = &admitted[..];
     let started = Instant::now();
@@ -1570,7 +1570,7 @@ pub fn open(
         *t = Instant::now();
     };
     let mut t = started;
-    let pack = rust_pack_identity();
+    let pack = active_pack_identity();
     let (inputs, claim_bytes) = read_inputs(&pack, parts, claims, &store.limits);
     if let Some(c) = inputs
         .claims
@@ -1651,14 +1651,14 @@ pub fn open(
                             && c.manifest.inputs.config == inputs.config;
                         recut.push((p.prefix.clone(), changed.len()));
                         if same_tools {
-                            crate::rust_facts_update(&p.root, &p.files, old, &changed)
+                            crate::pack_facts_update(&p.root, &p.files, old, &changed)
                         } else {
-                            crate::rust_facts(&p.root, &p.files)
+                            crate::pack_facts(&p.root, &p.files)
                         }
                     }
                     _ => {
                         recut.push((p.prefix.clone(), p.files.len()));
-                        crate::rust_facts(&p.root, &p.files)
+                        crate::pack_facts(&p.root, &p.files)
                     }
                 };
                 let (f, indexed) = match cut {
@@ -1804,7 +1804,8 @@ mod tests {
                 krate: "k".into(),
                 path: format!("k::{entity}"),
                 name: entity.into(),
-                kind: "fn".into(),
+                template: "rust.fn".into(),
+                base: "code.callable".into(),
                 // Its own place in the file: another item is another logical fact.
                 span: crate::Span {
                     start_line: 1,
@@ -1813,9 +1814,8 @@ mod tests {
                     end_byte: 1,
                 },
                 fingerprint: entity.into(),
-                signature: None,
                 public: true,
-                target: None,
+                ..crate::Entity::default()
             }],
             files: vec!["lib.rs".into()],
             ..Facts::default()
@@ -2306,7 +2306,7 @@ mod tests {
         };
         let o = open(&s, &found, &[], &|| found.clone()).unwrap();
         let g = o.pinned.unwrap().generation();
-        let recheck = || read_inputs(&rust_pack_identity(), &parts, &[], &s.limits).0;
+        let recheck = || read_inputs(&active_pack_identity(), &parts, &[], &s.limits).0;
         let deep = Facts {
             entities: vec![crate::Entity {
                 file: "crates/b/src/lib.rs".into(),

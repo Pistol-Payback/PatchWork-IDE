@@ -27,6 +27,13 @@
             "null"
           ]
         },
+        "template": {
+          "description": "Qualified template id (ADR 0024). `type` stays the base, so the block can still say what it is when the template is gone; labels and tags are read from the registry at runtime and never copied here. An unregistered template is kept as it is, and reported.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "type": {
           "description": "Qualified type id, e.g. `architecture.system`.",
           "type": "string"
@@ -65,6 +72,5 @@
     "schemaVersion"
   ],
   "title": "ConceptFile",
-  "type": "object",
-  "$id": "https://patchwork.local/schemas/acf.schema.json"
+  "type": "object"
 }

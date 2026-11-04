@@ -26,6 +26,7 @@ Add `--plugins <dir>` (repeatable) to include more plugin folders, e.g. `--plugi
 | One-off or still-forming concept | `core.abstract` block: any `fields`, `children` / `references` links. |
 | A concept that recurs, needs validation or UI | New type in a plugin pack, `extends` the closest existing type. |
 | Provider/language specialisation | Extend the general type (`aws.lambda extends distributed.function`), add fields only. |
+| The same structure, classified or labelled differently | A **template** in the pack's `templates` (ADR 0024): an existing type plus tags and a label. A new field or link slot is a real type. |
 
 Never create a parallel type for something a default type already models — walks, scripts and
 impact analysis only understand your type if it *is a* the general one.

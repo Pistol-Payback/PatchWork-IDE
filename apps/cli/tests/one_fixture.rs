@@ -2,6 +2,8 @@
 //! all three. A two-crate workspace where `a` calls `b`'s Endpoint, names `b`'s type and calls a
 //! method whose receiver the syntax tier cannot resolve; the fixture plugins (`fx` Systems and
 //! the `testing` session types), never the default plugins.
+mod common;
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,6 +63,7 @@ fn envelope(dir: &Path, args: &[&str]) -> Value {
     all.extend(args.iter().map(|a| (*a).to_owned()));
     let out = Command::new(env!("CARGO_BIN_EXE_patchwork"))
         .args(&all)
+        .env("PW_LANGUAGE_PACK", common::pack_program())
         .current_dir(dir)
         .output()
         .unwrap();

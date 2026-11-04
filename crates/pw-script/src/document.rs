@@ -425,6 +425,7 @@ impl Document {
                 self.acf.blocks.push(Block {
                     id: id.clone(),
                     ty,
+                    template: None,
                     name: None,
                     fields: Default::default(),
                     links: Default::default(),

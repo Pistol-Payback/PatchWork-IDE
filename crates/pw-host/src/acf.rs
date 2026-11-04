@@ -497,7 +497,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 file_param(),
                 Param::required("key", ParamType::Text, "The block's key (its id)."),
             ],
-            "{ block, incoming: List<{ from, label }> }",
+            "{ block, label, classification, incoming: List<{ from, label }> }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -509,7 +509,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 .iter()
                 .map(|(from, label)| json!({ "from": from, "label": label }))
                 .collect();
-            Ok(json!({ "block": block_json(b), "incoming": incoming }))
+            Ok(json!({
+                "block": block_json(b),
+                "label": ctx.plugins.registry.label(b),
+                "classification": crate::builtin::classification(&ctx.plugins.registry, b),
+                "incoming": incoming
+            }))
         }),
     )?;
     r.function(
@@ -928,6 +933,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let n = Block {
                 id: key.clone(),
                 ty,
+                template: None,
                 name: None,
                 fields,
                 links: Default::default(),

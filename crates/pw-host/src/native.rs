@@ -517,6 +517,65 @@ impl Drop for NativeRender {
     }
 }
 
+/// A file's copy in the hash-named cache, created if need be, checked to still be the bytes the
+/// user allowed. Nothing runs or loads from the built file, so it's never held open.
+fn cached(built: &Path, sha: &str, suffix: &str) -> Result<PathBuf, String> {
+    let cache = admission::cache_dir();
+    let copy = cache.join(format!("{sha}{suffix}"));
+    std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    if !copy.is_file() {
+        std::fs::copy(built, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    }
+    match admission::fingerprint(&copy)? {
+        (s, _) if s == sha => Ok(copy),
+        _ => Err("the cached copy differs from the allowed bytes".into()),
+    }
+}
+
+/// Admit one language pack of `plugin`: an allowed program is installed as this process's pack
+/// (`pw_index::pack`), from its cached copy. Consent is by exact bytes, as for a library.
+pub(crate) fn admit_pack(
+    plugin: &str,
+    component: &pw_plugins::LanguagePackComponent,
+    store: &Store,
+) -> NativeStatus {
+    let mut status = NativeStatus {
+        plugin: plugin.to_owned(),
+        component: component.id.clone(),
+        library: component.program.clone(),
+        state: "failed",
+        sha256: None,
+        message: None,
+    };
+    if !component.program.is_file() {
+        status.state = "missing";
+        status.message = Some("the program is not built".into());
+        return status;
+    }
+    let sha = match admission::fingerprint(&component.program) {
+        Ok((sha, _)) => sha,
+        Err(e) => {
+            status.message = Some(e);
+            return status;
+        }
+    };
+    status.sha256 = Some(sha.clone());
+    match store.decision(plugin, &sha) {
+        None => status.state = "pending",
+        Some(Decision::Deny) => status.state = "denied",
+        Some(Decision::Allow) => {
+            match cached(&component.program, &sha, std::env::consts::EXE_SUFFIX) {
+                Ok(copy) => {
+                    pw_index::pack::install(pw_index::pack::Pack::process(copy));
+                    status.state = "loaded";
+                }
+                Err(e) => status.message = Some(e),
+            }
+        }
+    }
+    status
+}
+
 /// Admit and load one native component of `plugin` into `host`.
 pub(crate) fn admit_and_load(
     host: &mut Host,
@@ -561,25 +620,8 @@ pub(crate) fn admit_and_load(
         match libs.get(&sha) {
             Some(l) => *l,
             None => {
-                let cache = admission::cache_dir();
-                let copy = cache.join(format!("{sha}{}", std::env::consts::DLL_SUFFIX));
-                let opened = std::fs::create_dir_all(&cache)
-                    .map_err(|e| format!("{}: {e}", cache.display()))
-                    .and_then(|()| {
-                        if copy.is_file() {
-                            Ok(())
-                        } else {
-                            std::fs::copy(&component.library, &copy)
-                                .map(|_| ())
-                                .map_err(|e| format!("{}: {e}", copy.display()))
-                        }
-                    })
-                    // The copy must still be the bytes the user allowed.
-                    .and_then(|()| match admission::fingerprint(&copy) {
-                        Ok((s, _)) if s == sha => Lib::open(&copy),
-                        Ok(_) => Err("the cached copy differs from the allowed bytes".into()),
-                        Err(e) => Err(e),
-                    });
+                let opened = cached(&component.library, &sha, std::env::consts::DLL_SUFFIX)
+                    .and_then(|copy| Lib::open(&copy));
                 match opened {
                     Ok(l) => {
                         libs.insert(sha.clone(), l);
@@ -621,4 +663,36 @@ pub(crate) fn admit_and_load(
         None => status.state = "loaded",
     }
     status
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    /// A pack program runs only once its exact bytes are allowed: never built, undecided and
+    /// denied all leave nothing installed.
+    #[test]
+    fn a_language_pack_is_admitted_by_its_exact_bytes() {
+        let dir = std::env::temp_dir().join(format!("pw-admit-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let component = pw_plugins::LanguagePackComponent {
+            id: "pack".into(),
+            title: "Pack".into(),
+            program: dir.join("pack.exe"),
+            languages: vec!["x".into()],
+        };
+        let mut store = Store::default();
+        assert_eq!(admit_pack("p", &component, &store).state, "missing");
+        std::fs::write(&component.program, b"a program").unwrap();
+        assert_eq!(admit_pack("p", &component, &store).state, "pending");
+        store
+            .decide("p", &component.program, Decision::Deny)
+            .unwrap();
+        assert_eq!(admit_pack("p", &component, &store).state, "denied");
+        // Other bytes are undecided again.
+        std::fs::write(&component.program, b"another program").unwrap();
+        assert_eq!(admit_pack("p", &component, &store).state, "pending");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

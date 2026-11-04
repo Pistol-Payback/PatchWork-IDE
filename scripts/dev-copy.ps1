@@ -23,11 +23,11 @@ if ($Workspace -and (-not $prefs.workspace -or $retired)) { $set += @('--arg', "
 & $cli call patchwork:preferences @set | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "setting the copy's preferences failed ($LASTEXITCODE)" }
 
-# The Rebuild click is the consent for the plugin libraries this build produced, by their exact
+# The Rebuild click is the consent for the plugin code this build produced, by its exact
 # bytes, in this copy's own store only.
 foreach ($manifest in Get-ChildItem -Path $plugins -Filter plugin.json -Recurse -Depth 1) {
     $m = Get-Content -Raw $manifest.FullName | ConvertFrom-Json
-    if (-not ($m.components | Where-Object { $_.kind -eq 'native' })) { continue }
+    if (-not ($m.components | Where-Object { $_.kind -eq 'native' -or $_.kind -eq 'languagePack' })) { continue }
     & $cli plugins allow $m.id | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "allowing $($m.id) in the copy failed ($LASTEXITCODE)" }
     Write-Output "allowed $($m.id) in $Copy"

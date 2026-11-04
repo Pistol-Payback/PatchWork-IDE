@@ -21,8 +21,8 @@ kept distinct.
 1. **Pack protocol v1** (`packs/rust/src/rpc.rs`): JSON-RPC-shaped lines on stdio; `initialize`
    declares capabilities *and their limits*; `cut` returns build units, entities, references,
    files and unsupported constructs; `build` plans a projection and returns the commands for the
-   host. The host is `pw-index` (`sys.index`). Built-in packs are called **in process through
-   the same protocol**; `PW_PACK_RUST` runs an external pack process instead.
+   host. The host is `pw-index` (`sys.index`). A pack is a plugin's program, run as a child process
+   (ADR 0024 order step 2 ended the built-in form, and `PW_LANGUAGE_PACK` replaced `PW_PACK_RUST`).
 2. **Rust cut, syntax tier:** tree-sitter items with qualified paths (module tree followed like
    rustc), spans, signatures, exact-`pub` visibility and fingerprints that ignore names,
    comments and layout; references attributed to their enclosing function and resolved through

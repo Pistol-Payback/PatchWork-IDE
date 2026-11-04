@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use pw_core::acf::{Block, ConceptFile, ACF_SCHEMA_VERSION};
 use pw_core::encoding::PackIdentity;
-use pw_core::registry::Registry;
+use pw_core::registry::{Classification, Registry};
 use serde_json::{Map, Value};
 
 use crate::{Entity, FactLimit, Facts, Reference, Unit};
@@ -89,12 +89,12 @@ impl Codec {
         })
     }
 
-    /// The Rust pack's predicates over `registry`.
-    pub fn for_rust_pack(
+    /// The active pack's predicates over `registry`.
+    pub fn for_active_pack(
         registry: &Registry,
         packs: BTreeMap<String, PackIdentity>,
     ) -> Result<Codec, String> {
-        let caps = crate::rust_capabilities()?;
+        let caps = crate::pack_capabilities()?;
         Codec::new(
             registry.clone(),
             Predicates::from_capabilities(&caps)?,
@@ -118,9 +118,13 @@ fn obj(v: Value) -> Map<String, Value> {
     }
 }
 
-/// An entity's fields, its span flattened (`startLine`, …).
+/// An entity's fields, its span flattened (`startLine`, …). What it is lives on the block, as
+/// its type and template, and its tags live in the registry: neither is a field.
 fn entity_fields(e: &Entity) -> Map<String, Value> {
     let mut m = obj(serde_json::to_value(e).unwrap_or(Value::Null));
+    for k in ["template", "base", "tags", "unresolved"] {
+        m.remove(k);
+    }
     if let Some(Value::Object(span)) = m.remove("span") {
         m.extend(span);
     }
@@ -135,6 +139,8 @@ fn entity_of(mut m: Map<String, Value>) -> Result<Entity, String> {
         }
     }
     m.insert("span".into(), Value::Object(span));
+    m.insert("template".into(), Value::from(""));
+    m.insert("base".into(), Value::from(""));
     serde_json::from_value(Value::Object(m)).map_err(|e| format!("entity: {e}"))
 }
 
@@ -149,8 +155,15 @@ fn key_text(v: Option<&Value>) -> String {
 impl Codec {
     /// A fact's logical key: its root, tier, type and key fields' values. The unit a layer
     /// covers is not part of it, so merging a tier's layers keeps every key.
-    fn key(&self, scope: &Scope, ty: &str, fields: &Map<String, Value>) -> String {
-        let mut t = format!("{}\0{}\0{ty}", scope.prefix, scope.tier);
+    fn key(
+        &self,
+        scope: &Scope,
+        ty: &str,
+        template: Option<&str>,
+        fields: &Map<String, Value>,
+    ) -> String {
+        let template = template.unwrap_or_default();
+        let mut t = format!("{}\0{}\0{ty}\0{template}", scope.prefix, scope.tier);
         for k in self.registry.predicate_key(ty) {
             t.push('\0');
             t.push_str(&key_text(fields.get(k)));
@@ -166,8 +179,8 @@ impl Codec {
         let mut blocks: Vec<Block> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         let mut conflicts: Vec<String> = Vec::new();
-        let mut add = |ty: &str, fields: Map<String, Value>| {
-            let id = self.key(scope, ty, &fields);
+        let mut add = |ty: &str, template: Option<&str>, fields: Map<String, Value>| {
+            let id = self.key(scope, ty, template, &fields);
             match at.get(&id) {
                 Some(&i) => {
                     let mut was = blocks[i].fields.clone();
@@ -194,6 +207,7 @@ impl Codec {
                     blocks.push(Block {
                         id,
                         ty: ty.to_owned(),
+                        template: template.map(str::to_owned),
                         name: None,
                         fields,
                         links: BTreeMap::new(),
@@ -211,22 +225,30 @@ impl Codec {
         seg.insert("files".into(), Value::from(facts.files.clone()));
         seg.insert("unsupported".into(), Value::from(facts.unsupported.clone()));
         seg.insert("problems".into(), Value::from(facts.problems.clone()));
-        add(&p.segment, seg);
+        add(&p.segment, None, seg);
         for u in &facts.units {
-            add(&p.unit, obj(serde_json::to_value(u).unwrap_or(Value::Null)));
+            add(
+                &p.unit,
+                None,
+                obj(serde_json::to_value(u).unwrap_or(Value::Null)),
+            );
         }
         for e in &facts.entities {
-            add(&p.entity, entity_fields(e));
+            // Stored as its base, naming its template: a block whose template goes missing
+            // still says what it is.
+            add(&e.base, Some(e.template.as_str()), entity_fields(e));
         }
         for r in &facts.references {
             add(
                 &p.reference,
+                None,
                 obj(serde_json::to_value(r).unwrap_or(Value::Null)),
             );
         }
         for l in &facts.limits {
             add(
                 &p.limit,
+                None,
                 obj(serde_json::to_value(l).unwrap_or(Value::Null)),
             );
         }
@@ -280,8 +302,17 @@ impl Codec {
                 let u: Unit = serde_json::from_value(Value::Object(m))
                     .map_err(|e| format!("unit {}: {e}", b.id))?;
                 f.units.extend(std::iter::repeat_n(u, n));
-            } else if b.ty == p.entity {
-                let e = entity_of(m)?;
+            } else if self.registry.is_a(&b.ty, &p.entity) {
+                let mut e = entity_of(m)?;
+                e.base = b.ty.clone();
+                e.template = b.template.clone().unwrap_or_default();
+                // Read from the registry, never stored; a missing template is unresolved, and
+                // its empty tags mean nothing.
+                match self.registry.classification(b.template.as_deref()) {
+                    Classification::Resolved(tags) => e.tags = tags.to_vec(),
+                    Classification::Untemplated => {}
+                    Classification::Unresolved => e.unresolved = true,
+                }
                 f.entities.extend(std::iter::repeat_n(e, n));
             } else if b.ty == p.reference {
                 let r: Reference = serde_json::from_value(Value::Object(m))
@@ -346,9 +377,10 @@ impl Codec {
 #[cfg(test)]
 pub(crate) fn test_codec() -> Codec {
     let pack: pw_core::registry::BlockPack = serde_json::from_str(TEST_PACK).unwrap();
-    let (reg, d) = Registry::build([("test".to_owned(), pack)]);
+    let rust = serde_json::from_str(include_str!("../../../packs/rust/blocks.json")).unwrap();
+    let (reg, d) = Registry::build([("code".to_owned(), pack), ("rust".to_owned(), rust)]);
     assert!(d.is_empty(), "{d:?}");
-    let p = |t: &str| format!("test.{t}");
+    let p = |t: &str| format!("code.{t}");
     Codec::new(
         reg,
         Predicates {
@@ -367,7 +399,7 @@ pub(crate) fn test_codec() -> Codec {
 /// against the same shapes by its gate).
 #[cfg(test)]
 pub(crate) const TEST_PACK: &str = r#"{
-  "namespace": "test",
+  "namespace": "code",
   "types": [
     { "id": "segment", "number": 1, "title": "Segment", "predicate": true, "fields": [
       { "name": "scope", "number": 1, "type": "string", "required": true },
@@ -387,12 +419,11 @@ pub(crate) const TEST_PACK: &str = r#"{
       { "name": "targets", "number": 6, "type": "json" },
       { "name": "deps", "number": 7, "type": "json" },
       { "name": "supports", "number": 8, "type": "int" } ] },
-    { "id": "entity", "number": 3, "title": "Entity", "predicate": true, "key": ["file", "startByte", "kind", "path"], "fields": [
+    { "id": "entity", "number": 3, "title": "Entity", "predicate": true, "key": ["file", "startByte", "path"], "fields": [
       { "name": "file", "number": 1, "type": "string", "required": true },
       { "name": "krate", "number": 2, "type": "string" },
       { "name": "path", "number": 3, "type": "string", "required": true },
       { "name": "name", "number": 4, "type": "string" },
-      { "name": "kind", "number": 5, "type": "string", "required": true },
       { "name": "startLine", "number": 6, "type": "int" },
       { "name": "endLine", "number": 7, "type": "int" },
       { "name": "startByte", "number": 8, "type": "int" },
@@ -400,8 +431,18 @@ pub(crate) const TEST_PACK: &str = r#"{
       { "name": "fingerprint", "number": 10, "type": "string" },
       { "name": "signature", "number": 11, "type": "string" },
       { "name": "public", "number": 12, "type": "bool" },
-      { "name": "target", "number": 13, "type": "string" },
-      { "name": "supports", "number": 14, "type": "int" } ] },
+      { "name": "supports", "number": 14, "type": "int" },
+      { "name": "parent", "number": 15, "type": "string" },
+      { "name": "visibility", "number": 16, "type": "string" },
+      { "name": "attrs", "number": 17, "type": "stringList" } ] },
+    { "id": "callable", "number": 6, "title": "Callable", "extends": "code.entity", "fields": [
+      { "name": "receiver", "number": 1, "type": "string" },
+      { "name": "qualifiers", "number": 2, "type": "stringList" } ] },
+    { "id": "reexport", "number": 7, "title": "Re-export", "extends": "code.entity", "fields": [
+      { "name": "target", "number": 1, "type": "string" } ] },
+    { "id": "impl", "number": 8, "title": "Implementation", "extends": "code.entity", "fields": [
+      { "name": "forType", "number": 1, "type": "string" },
+      { "name": "implements", "number": 2, "type": "string" } ] },
     { "id": "reference", "number": 4, "title": "Reference", "predicate": true, "key": ["file", "line", "kind", "text", "from", "resolved"], "fields": [
       { "name": "file", "number": 1, "type": "string", "required": true },
       { "name": "line", "number": 2, "type": "int", "required": true },
@@ -431,10 +472,47 @@ mod tests {
         }
     }
 
+    /// The Rust plugin's templates gone: the facts still read, as their base shapes, and nothing
+    /// claims to know what they are (ADR 0024).
+    #[test]
+    fn a_segment_read_without_its_templates_is_unresolved_and_keeps_them() {
+        let (dir, parts) = crate::tests::two_roots("templates");
+        let facts = crate::pack_facts(&parts[1].root, &parts[1].files).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = test_codec();
+        let bytes = c.encode(&facts, &scope()).unwrap();
+        let (with, _) = c.decode(&bytes).unwrap();
+        assert_eq!(
+            with.entities, facts.entities,
+            "tags come back from the registry"
+        );
+
+        let pack: pw_core::registry::BlockPack = serde_json::from_str(TEST_PACK).unwrap();
+        let (reg, d) = Registry::build([("code".to_owned(), pack)]);
+        assert!(d.is_empty(), "{d:?}");
+        let bare = Codec::new(reg, c.predicates.clone(), BTreeMap::new()).unwrap();
+        let (without, _) = bare.decode(&bytes).unwrap();
+        assert_eq!(without.entities.len(), facts.entities.len());
+        assert!(without
+            .entities
+            .iter()
+            .all(|e| e.unresolved && e.tags.is_empty()));
+        assert!(without
+            .entity("a::run")
+            .is_none_or(|e| !e.is(crate::class::CALLABLE)));
+        let unresolved = without.unresolved_templates();
+        assert_eq!(unresolved.values().sum::<usize>(), facts.entities.len());
+        assert!(unresolved.contains_key("rust.fn"), "{unresolved:?}");
+        // A save keeps them: the identity is in the block, whoever reads it.
+        let again = bare.encode(&without, &scope()).unwrap();
+        let (back, _) = c.decode(&again).unwrap();
+        assert_eq!(back.entities, facts.entities);
+    }
+
     #[test]
     fn facts_round_trip_through_fact_blocks_in_the_binary_encoding() {
         let (dir, parts) = crate::tests::two_roots("blocks");
-        let facts = crate::rust_facts(&parts[1].root, &parts[1].files).unwrap();
+        let facts = crate::pack_facts(&parts[1].root, &parts[1].files).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let c = test_codec();
         let bytes = c.encode(&facts, &scope()).unwrap();
@@ -473,7 +551,7 @@ mod tests {
         let refs: Vec<&Block> = acf
             .blocks
             .iter()
-            .filter(|b| b.ty == "test.reference")
+            .filter(|b| b.ty == "code.reference")
             .collect();
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].fields["supports"], 2);
@@ -501,7 +579,8 @@ mod tests {
             krate: "k".into(),
             path: "k::f".into(),
             name: "f".into(),
-            kind: "fn".into(),
+            template: "rust.fn".into(),
+            base: "code.callable".into(),
             span: crate::Span {
                 start_line: 1,
                 end_line: 1,
@@ -509,9 +588,8 @@ mod tests {
                 end_byte: 1,
             },
             fingerprint: "a".into(),
-            signature: None,
             public: true,
-            target: None,
+            ..Entity::default()
         };
         let two = Facts {
             entities: vec![
@@ -538,7 +616,7 @@ mod tests {
             "mod http { pub struct A; pub struct B; }\npub use http::{A, B};\n",
         )
         .unwrap();
-        let facts = crate::rust_facts(&parts[0].root, &parts[0].files).unwrap();
+        let facts = crate::pack_facts(&parts[0].root, &parts[0].files).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let c = test_codec();
         let (back, _) = c.decode(&c.encode(&facts, &scope()).unwrap()).unwrap();
@@ -546,7 +624,7 @@ mod tests {
         assert!(
             back.entities
                 .iter()
-                .filter(|e| e.kind == "reexport")
+                .filter(|e| e.is(crate::class::REEXPORT))
                 .count()
                 >= 2
         );

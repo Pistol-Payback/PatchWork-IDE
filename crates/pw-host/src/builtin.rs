@@ -350,7 +350,7 @@ impl Plugin for Patchwork {
                     file_param(),
                     Param::required("id", ParamType::Block, "The block's id."),
                 ],
-                "{ block, incoming: List<{ label, from }>, owner }",
+                "{ block, label, classification, incoming: List<{ label, from }>, owner }",
             ),
             Box::new(|ctx: &Context, a: &Args| {
                 let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
@@ -374,7 +374,13 @@ impl Plugin for Patchwork {
                 let owner = pw_core::acf::owners(&ctx.plugins.registry, &acf)
                     .get(id)
                     .map(|o| (*o).to_owned());
-                Ok(json!({ "block": b, "incoming": incoming, "owner": owner }))
+                Ok(json!({
+                    "block": b,
+                    "label": ctx.plugins.registry.label(b),
+                    "classification": classification(&ctx.plugins.registry, b),
+                    "incoming": incoming,
+                    "owner": owner
+                }))
             }),
         )?;
         r.function(
@@ -956,5 +962,16 @@ mod search_tests {
             ["sys.acf"]
         );
         assert!(owners_of(&claims, "docs/vision.md").is_empty());
+    }
+}
+
+/// What a block's template says, as CLI, MCP and scripts read it: `null` with no template, its
+/// tags, or `unresolved`, which never means "none" (ADR 0024).
+pub(crate) fn classification(reg: &pw_core::registry::Registry, b: &pw_core::acf::Block) -> Value {
+    use pw_core::registry::Classification::*;
+    match reg.classification(b.template.as_deref()) {
+        Untemplated => Value::Null,
+        Resolved(tags) => json!({ "template": b.template, "tags": tags }),
+        Unresolved => json!({ "template": b.template, "unresolved": true }),
     }
 }

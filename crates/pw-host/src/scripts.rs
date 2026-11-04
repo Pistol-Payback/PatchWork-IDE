@@ -752,6 +752,7 @@ mod tests {
         Block {
             id: id.into(),
             ty: "t".into(),
+            template: None,
             name: Some(name.into()),
             fields: Default::default(),
             links: Default::default(),

@@ -185,7 +185,7 @@
       "type": "object"
     },
     "FieldRole": {
-      "description": "A field's role for the code system (mapping, membership, crossings, islands, isolation builds, impact, contracts), declared by the block pack.",
+      "description": "A field's role for the code system (mapping, membership, crossings, islands, isolation builds, impact, contracts), declared by the block type pack.",
       "oneOf": [
         {
           "description": "Globs of the code the block claims (`stringList`): code membership.",
@@ -273,7 +273,7 @@
           "description": "`direct` on a reference link (`role: back`, not owned, not an owner slot, no crossing role) lets a person apply or remove it at once, as a tag is (ADR 0022 D12); every other link is structure and always an influence."
         },
         "incoming": {
-          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` â†’ `Placed under`, `owner` â†’ `Owns`, `includes` â†’ `In groups`). Without one, Nif Kit's `Referenced by`.",
+          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without one, Nif Kit's `Referenced by`.",
           "type": [
             "string",
             "null"
@@ -334,6 +334,56 @@
         "back"
       ],
       "type": "string"
+    },
+    "TemplateDecl": {
+      "additionalProperties": false,
+      "description": "A **template** (ADR 0024): presentation and classification for an existing block type. A block keeps its base `type` and the template's id, and nothing else is copied into the ACF, so a changed label needs no rewrite. It can only set tags and labels on what its base has: a new field or link slot is a real type.",
+      "properties": {
+        "base": {
+          "description": "Qualified id of the existing type this classifies, in any pack.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "description": "Local id; the registered id is `<namespace>.<id>`, shared with the pack's type ids.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What it's called: replaces the base type's title wherever a block is shown.",
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Label overrides for members its base already has (`template.label-member`).",
+          "type": "object"
+        },
+        "number": {
+          "description": "Permanent number within the pack's templates (ADR 0019): a binary ACF records it, so a fact carries a number instead of a tag link. Required for plugins' packs.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "What it means to a check: read by CLI, MCP, scripts and render plugins alike.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base",
+        "id",
+        "label"
+      ],
+      "type": "object"
     }
   },
   "description": "A set of block types declared by one plugin component.",
@@ -341,6 +391,13 @@
     "namespace": {
       "description": "Prefix of every type id in the pack: `<namespace>.<type id>`.",
       "type": "string"
+    },
+    "templates": {
+      "description": "Registry-resolved presentation and classification for existing types (ADR 0024).",
+      "items": {
+        "$ref": "#/definitions/TemplateDecl"
+      },
+      "type": "array"
     },
     "types": {
       "default": [],

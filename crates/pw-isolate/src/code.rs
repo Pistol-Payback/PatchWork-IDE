@@ -17,6 +17,8 @@ use pw_core::registry::{Diagnostic, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use pw_index::class;
+
 use crate::{crossings, island};
 
 /// Extensions counted as source code (every one must be owned by some block).
@@ -171,6 +173,8 @@ pub struct CallCrossing {
     /// The target item's kind (`fn`, `method`, `macro`, `struct`, `const`, …).
     #[serde(default)]
     pub target_kind: String,
+    /// Whether that item can be called.
+    pub target_callable: bool,
     /// When no Stitch declares this crossing: Stitches that exist nearby but do not cover it,
     /// with why: `other direction` (a Stitch lets the provider use the consumer, not this way)
     /// or `parent level` (a Stitch joins Systems that contain these two, but a crossing between
@@ -245,7 +249,7 @@ fn complete_crates(
             .entry(e.krate.as_str())
             .or_default()
             .insert(e.file.as_str());
-        if e.kind == "macro" {
+        if e.is(class::MACRO) {
             macros.insert(e.krate.as_str());
         }
     }
@@ -460,6 +464,10 @@ pub struct Membership {
     pub duplicate_paths: Vec<DuplicatePath>,
     /// Per Stitch and resolved Endpoint, whether the other side's code uses it (with a pack).
     pub endpoint_use: Vec<EndpointUse>,
+    /// Entities per template (with a pack).
+    pub templates: BTreeMap<String, usize>,
+    /// Those whose template isn't registered.
+    pub unresolved_templates: BTreeMap<String, usize>,
     /// Item path → owning System (with a pack).
     #[serde(skip)]
     pub entity_owner: BTreeMap<String, String>,
@@ -626,7 +634,7 @@ impl ItemSelector {
 
     /// The path an entity stands for: an impl block stands for its type.
     fn subject(e: &pw_index::Entity) -> String {
-        if e.kind == "impl" {
+        if e.is(class::IMPL) {
             let module = e.path.rsplit_once("::<impl").map_or("", |(m, _)| m);
             format!("{module}::{}", e.name)
         } else {
@@ -700,6 +708,8 @@ pub fn membership(
             .map(|b| b.id.clone())
             .collect(),
         pack: facts.map(|f| f.pack.clone()),
+        templates: facts.map(|f| f.templates()).unwrap_or_default(),
+        unresolved_templates: facts.map(|f| f.unresolved_templates()).unwrap_or_default(),
         ..Membership::default()
     };
     if facts.is_some() {
@@ -1059,14 +1069,14 @@ fn items(
         path: e.path.clone(),
         file: e.file.clone(),
         line: e.span.start_line,
-        kind: e.kind.clone(),
+        kind: e.template.clone(),
         fingerprint: e.fingerprint.clone(),
         claim: claim.to_owned(),
     };
     let candidates = |b: &Binding| -> Vec<String> {
         f.entities
             .iter()
-            .filter(|e| e.fingerprint == b.fingerprint && e.kind == b.kind && e.path != b.path)
+            .filter(|e| e.fingerprint == b.fingerprint && e.template == b.kind && e.path != b.path)
             .map(|e| e.path.clone())
             .collect()
     };
@@ -1095,7 +1105,7 @@ fn items(
     // Paths the pack gives to more than one item (`impl` blocks are named by their type and
     // trait, so two of them may share a path too).
     let mut by_path: BTreeMap<&str, Vec<(String, u32)>> = BTreeMap::new();
-    for e in &f.entities {
+    for e in f.entities.iter().filter(|e| !e.is(class::PART)) {
         by_path
             .entry(e.path.as_str())
             .or_default()
@@ -1113,7 +1123,7 @@ fn items(
     // Entity ownership: the file's owner, unless an item selector claims it (most specific wins).
     let mut bound: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut bound_items: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for e in &f.entities {
+    for e in f.entities.iter().filter(|e| !e.is(class::PART)) {
         let file_owner = owner_of.get(e.file.as_str()).map(|o| (*o).to_owned());
         let mut best: Vec<(usize, &str, &str)> = Vec::new();
         for (system, raw, sel) in selectors {
@@ -1284,21 +1294,17 @@ fn items(
             }
             // `use a_crate;` and `use m::{self}` name a crate or module, not a missing item.
             let to = to.strip_suffix("::self").unwrap_or(to);
-            if to == head || f.entity(to).is_some_and(|e| e.kind == "mod") {
+            if to == head || f.entity(to).is_some_and(|e| e.is(class::MODULE)) {
                 continue;
             }
             let (parent, _) = to.rsplit_once("::").unwrap_or((to, ""));
             let parent_entity = f.entity(parent);
-            if parent_entity.is_some_and(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "struct" | "enum" | "union" | "trait" | "type" | "impl"
-                )
-            }) {
+            if parent_entity.is_some_and(|e| e.is(class::CONTAINER) || e.is(class::IMPL)) {
                 member_refs += 1;
                 continue;
             }
-            let module_indexed = parent == head || parent_entity.is_some_and(|e| e.kind == "mod");
+            let module_indexed =
+                parent == head || parent_entity.is_some_and(|e| e.is(class::MODULE));
             let (status, reason) = if !module_indexed {
                 (
                     "unknown",
@@ -1406,7 +1412,8 @@ fn items(
             line: r.line,
             kind: r.kind.clone(),
             kinds: vec![r.kind.clone()],
-            target_kind: target.kind.clone(),
+            target_kind: target.template.clone(),
+            target_callable: target.is(class::CALLABLE),
             near,
             declared_by,
             endpoint,
@@ -1483,7 +1490,7 @@ fn items(
             .map(|r| (r.file.clone(), r.line))
             .collect();
         let name = target.path.rsplit("::").next().unwrap_or(&target.path);
-        let named: Vec<(String, u32)> = if exact.is_empty() && target.kind == "method" {
+        let named: Vec<(String, u32)> = if exact.is_empty() && target.is(class::METHOD) {
             f.references
                 .iter()
                 .filter(|r| r.kind == "method" && r.text.rsplit('.').next() == Some(name))
@@ -1564,7 +1571,7 @@ fn items(
         for u in &uses {
             let e = by_stitch.entry(u.stitch.as_str()).or_default();
             e.0 += 1;
-            if f.entity(&u.symbol).is_some_and(|x| x.kind == "method") {
+            if f.entity(&u.symbol).is_some_and(|x| x.is(class::METHOD)) {
                 e.1 += 1;
             }
         }
@@ -1944,7 +1951,7 @@ pub fn derived_report(
     use pw_core::registry::FieldRole;
     // The innermost item at a line, with the items of each file together.
     let mut items: BTreeMap<&str, Vec<&pw_index::Entity>> = BTreeMap::new();
-    for e in &f.entities {
+    for e in f.entities.iter().filter(|e| !e.is(class::PART)) {
         items.entry(e.file.as_str()).or_default().push(e);
     }
     let at = |file: &str, line: u32| {
@@ -1952,7 +1959,7 @@ pub fn derived_report(
             .get(file)?
             .iter()
             .filter(|e| e.span.start_line <= line && line <= e.span.end_line)
-            .filter(|e| e.kind != "mod" && e.kind != "impl")
+            .filter(|e| !e.is(class::MODULE) && !e.is(class::IMPL))
             .min_by_key(|e| e.span.end_line - e.span.start_line)
             .copied()
     };
@@ -2030,7 +2037,7 @@ pub fn derived_report(
         counts.matched += 1;
         let caller = at(&r.file, r.line);
         let test = r.file.contains("/tests/")
-            || caller.is_some_and(|c| c.path.contains("::tests::") || c.kind == "test");
+            || caller.is_some_and(|c| c.path.contains("::tests::") || c.is(class::TEST));
         if test {
             counts.tests += 1;
             continue;
@@ -2177,7 +2184,7 @@ pub fn baseline_path(acf_path: &Path) -> std::path::PathBuf {
 pub fn needs_endpoint(c: &CallCrossing) -> bool {
     match c.kind.as_str() {
         "call" | "macro" => true,
-        "path" => matches!(c.target_kind.as_str(), "fn" | "method"),
+        "path" => c.target_callable,
         _ => false,
     }
 }
@@ -2958,6 +2965,17 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
 
 #[cfg(test)]
 mod tests {
+    /// Facts from the pack this crate's tests depend on, in process.
+    fn pack_facts(root: &Path, files: &[String]) -> Result<pw_index::Facts, String> {
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::pack_facts(root, files)
+    }
+
+    fn workspace_facts(parts: &[pw_index::RootFiles]) -> Result<pw_index::Facts, String> {
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::workspace_facts(parts)
+    }
+
     use super::*;
 
     /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
@@ -3103,7 +3121,7 @@ mod tests {
         ) -> Membership {
             let reg = pw_plugins::load(&[fixture_plugins()]).registry;
             let rels: Vec<String> = self.files().into_iter().map(|f| f.rel).collect();
-            let facts = pw_index::rust_facts(&self.dir, &rels).unwrap();
+            let facts = pack_facts(&self.dir, &rels).unwrap();
             membership(acf, &reg, &self.files(), false, Some(&facts), previous)
         }
     }
@@ -3123,7 +3141,7 @@ mod tests {
         let acf = Fixture::acf(None);
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
-        let facts = pw_index::rust_facts(&fx.dir, &rels).unwrap();
+        let facts = pack_facts(&fx.dir, &rels).unwrap();
         let m = fx.membership(&acf, &BTreeMap::new());
         let call = |path: &str| DerivedReference {
             file: "crates/a/src/lib.rs".into(),
@@ -3293,7 +3311,7 @@ mod tests {
         let acf = Fixture::acf(None);
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
-        let before = pw_index::rust_facts(&fx.dir, &rels).unwrap();
+        let before = pack_facts(&fx.dir, &rels).unwrap();
         // b changes the Stitch's body; a stops calling it.
         std::fs::write(
             fx.dir.join("crates/b/src/lib.rs"),
@@ -3309,7 +3327,7 @@ mod tests {
             "crates/a/src/lib.rs".to_owned(),
             "crates/b/src/lib.rs".to_owned(),
         ];
-        let after = pw_index::rust_facts_update(&fx.dir, &rels, &before, &changed).unwrap();
+        let after = pw_index::pack_facts_update(&fx.dir, &rels, &before, &changed).unwrap();
         let mut changes = pw_index::diff(&before, &after, &changed);
         // A non-Rust file A owns (no language pack: attributed at file level).
         let mut files = fx.files();
@@ -3969,7 +3987,7 @@ mod tests {
     #[test]
     fn external_use_needs_a_stitch_naming_a_claimed_package_and_used_by_its_caller() {
         let (acf, reg, files) = patchwork();
-        let facts = pw_index::workspace_facts(&patchwork_roots()).unwrap();
+        let facts = workspace_facts(&patchwork_roots()).unwrap();
         let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         let ext: Vec<&EndpointUse> = m
             .endpoint_use
@@ -4090,7 +4108,7 @@ mod tests {
             rel: format!("other:{r}"),
             abs: dir.join("other").join(r),
         }));
-        let facts = pw_index::workspace_facts(&[
+        let facts = workspace_facts(&[
             pw_index::RootFiles {
                 prefix: String::new(),
                 root: dir.join("home"),
@@ -4173,7 +4191,7 @@ mod tests {
     #[test]
     fn patchwork_with_the_rust_pack_resolves_every_symbol_and_call() {
         let (acf, reg, files) = patchwork();
-        let facts = pw_index::workspace_facts(&patchwork_roots()).unwrap();
+        let facts = workspace_facts(&patchwork_roots()).unwrap();
         let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
         assert!(

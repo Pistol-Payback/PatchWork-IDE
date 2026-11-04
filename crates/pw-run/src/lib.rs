@@ -343,7 +343,7 @@ impl Context {
         let entities: Vec<(String, u32, u32, String)> = facts
             .iter()
             .flat_map(|f| &f.entities)
-            .filter(|e| matches!(e.kind.as_str(), "fn" | "method"))
+            .filter(|e| e.is(pw_index::class::CALLABLE))
             .filter_map(|e| {
                 let owner = membership.entity_owner.get(&e.path)?;
                 Some((
@@ -878,6 +878,7 @@ mod tests_lib {
         let identity = ws.acf_identity(&opts.acf_path);
         let history = pw_store::siblings::binding_history(&root, &identity);
         assert!(!history.exists());
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
         Context::load(&opts, &ws).unwrap();
         let saved = pw_index::load_bindings(&history, &identity, "", "").bindings;
         assert!(

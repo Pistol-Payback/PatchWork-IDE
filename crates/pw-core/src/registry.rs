@@ -35,6 +35,36 @@ pub struct BlockPack {
     pub namespace: String,
     #[serde(default)]
     pub types: Vec<BlockTypeDecl>,
+    /// Registry-resolved presentation and classification for existing types (ADR 0024).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<TemplateDecl>,
+}
+
+/// A **template** (ADR 0024): presentation and classification for an existing block type. A
+/// block keeps its base `type` and the template's id, and nothing else is copied into the ACF,
+/// so a changed label needs no rewrite. It can only set tags and labels on what its base has: a
+/// new field or link slot is a real type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemplateDecl {
+    /// Local id; the registered id is `<namespace>.<id>`, shared with the pack's type ids.
+    pub id: String,
+    /// Permanent number within the pack's templates (ADR 0019): a binary ACF records it, so a
+    /// fact carries a number instead of a tag link. Required for plugins' packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// Qualified id of the existing type this classifies, in any pack.
+    pub base: String,
+    /// What it's called: replaces the base type's title wherever a block is shown.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What it means to a check: read by CLI, MCP, scripts and render plugins alike.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Label overrides for members its base already has (`template.label-member`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -282,9 +312,32 @@ pub struct RegisteredType {
     pub decl: BlockTypeDecl,
 }
 
+/// A template as registered: its qualified id and the plugin that declared it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredTemplate {
+    /// Qualified id.
+    pub id: String,
+    pub plugin: String,
+    pub decl: TemplateDecl,
+}
+
+/// What a block's template says about it: read this, never the base type, to classify a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Classification<'r> {
+    /// The block names no template: its type says what it is.
+    Untemplated,
+    /// The template's tags.
+    Resolved(&'r [String]),
+    /// The template isn't registered, so whether it carried semantics can't be said: never read
+    /// as the base type, and never as "not a struct".
+    Unresolved,
+}
+
 #[derive(Debug, Clone)]
 pub struct Registry {
     types: BTreeMap<String, RegisteredType>,
+    templates: BTreeMap<String, RegisteredTemplate>,
     namespaces: BTreeMap<String, String>,
 }
 
@@ -294,6 +347,7 @@ impl Registry {
         let pack: BlockPack = serde_json::from_str(CORE_PACK).expect("core-blocks.json is valid");
         let mut reg = Registry {
             types: BTreeMap::new(),
+            templates: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         };
         let diags = reg.try_add(CORE_NAMESPACE, &pack, true);
@@ -344,6 +398,35 @@ impl Registry {
 
     pub fn types(&self) -> impl Iterator<Item = &RegisteredType> {
         self.types.values()
+    }
+
+    pub fn template(&self, id: &str) -> Option<&RegisteredTemplate> {
+        self.templates.get(id)
+    }
+
+    pub fn templates(&self) -> impl Iterator<Item = &RegisteredTemplate> {
+        self.templates.values()
+    }
+
+    /// What a block naming `template` is, by the registry alone.
+    pub fn classification<'r>(&'r self, template: Option<&str>) -> Classification<'r> {
+        match template {
+            None => Classification::Untemplated,
+            Some(t) => self.template(t).map_or(Classification::Unresolved, |r| {
+                Classification::Resolved(&r.decl.tags)
+            }),
+        }
+    }
+
+    /// How a block is shown: its template's label, else its type's title, else its type's id. A
+    /// missing template falls back to the base type; presentation is never an error.
+    pub fn label<'a>(&'a self, b: &'a Block) -> &'a str {
+        b.template
+            .as_deref()
+            .and_then(|t| self.template(t))
+            .map(|t| t.decl.label.as_str())
+            .or_else(|| self.get(&b.ty).map(|t| t.decl.title.as_str()))
+            .unwrap_or(&b.ty)
     }
 
     /// Parent chain from `id` (inclusive) up to `core.abstract`.
@@ -579,6 +662,7 @@ impl Registry {
                     .iter()
                     .chain(t.links.iter().flat_map(|l| l.targets.iter()))
             })
+            .chain(pack.templates.iter().map(|t| &t.base))
             .filter(|r| !own.contains(*r) && !self.types.contains_key(*r))
             .cloned()
             .collect()
@@ -626,6 +710,22 @@ impl Registry {
                 ));
             }
         }
+        for t in &pack.templates {
+            if !valid_ident(&t.id) {
+                d.push(diag(
+                    "template.id-valid",
+                    plugin,
+                    format!("template id `{}` must match [a-z][a-z0-9-]*", t.id),
+                ));
+            }
+            if !local.insert(t.id.as_str()) {
+                d.push(diag(
+                    "template.unique-id",
+                    plugin,
+                    format!("`{ns}.{}` is declared twice", t.id),
+                ));
+            }
+        }
         if !d.is_empty() {
             return d;
         }
@@ -649,8 +749,35 @@ impl Registry {
         for id in &ids {
             d.extend(self.check_type(plugin, id));
         }
+        for t in &pack.templates {
+            for member in t.labels.keys() {
+                let has = self.fields(&t.base).iter().any(|f| &f.name == member)
+                    || self.link(&t.base, member).is_some();
+                if !has {
+                    d.push(diag(
+                        "template.label-member",
+                        plugin,
+                        format!(
+                            "`{ns}.{}` labels `{member}`, which `{}` doesn't have: a template adds no members",
+                            t.id, t.base
+                        ),
+                    ));
+                }
+            }
+        }
         if d.is_empty() {
             self.namespaces.insert(ns.to_owned(), plugin.to_owned());
+            for t in &pack.templates {
+                let id = format!("{ns}.{}", t.id);
+                self.templates.insert(
+                    id.clone(),
+                    RegisteredTemplate {
+                        id,
+                        plugin: plugin.to_owned(),
+                        decl: t.clone(),
+                    },
+                );
+            }
         } else {
             for id in &ids {
                 self.types.remove(id);

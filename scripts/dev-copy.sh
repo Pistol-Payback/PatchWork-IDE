@@ -24,11 +24,11 @@ else
     "$cli" call patchwork:preferences --arg "pluginDirs=$plugins" >/dev/null
 fi
 
-# The Rebuild click is the consent for the plugin libraries this build produced, by their exact
+# The Rebuild click is the consent for the plugin code this build produced, by its exact
 # bytes, in this copy's own store only.
 for manifest in "$plugins"/*/plugin.json; do
     [ -f "$manifest" ] || continue
-    grep -q '"kind": *"native"' "$manifest" || continue
+    grep -Eq '"kind": *"(native|languagePack)"' "$manifest" || continue
     id=$(sed -n 's/^ *"id": *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
     "$cli" plugins allow "$id" >/dev/null
     echo "allowed $id in $copy"

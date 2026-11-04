@@ -1,8 +1,8 @@
 # ADR 0024: Code structure is derived, intent is authored
 
-- **Status:** accepted direction (owner, 2026-11-04). Not built: this states where the block model is
-  going. Until each step lands, [systems-and-stitches](../contracts/systems-and-stitches.md) describes
-  what runs today.
+- **Status:** accepted direction (owner, 2026-11-04). The Rust pack as a plugin, templates and Rust's primitives
+  are built ([block-model](../contracts/block-model.md#templates)). Derived Endpoints aren't: until they land,
+  [systems-and-stitches](../contracts/systems-and-stitches.md) describes what runs today.
 - **Refines:** ADR 0021 (facts are blocks), ADR 0006 and ADR 0009 (language packs), ADR 0013 (crossings).
 - **Design:** [derived-code-structure](../design/derived-code-structure.md).
 
@@ -63,4 +63,3 @@ code already says, and drift again.
   functions. Today's per-Endpoint Stitch can express that, and this loses it unless a tag or contract
   brings it back.
 - Whether `Derive` reads belong in the `navigation` profile.
-- The exact primitive list and template storage. The design proposes them.

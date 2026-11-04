@@ -842,6 +842,7 @@ fn block(id: String, ty: &str, fields: Value, links: BTreeMap<String, Vec<String
     Block {
         id,
         ty: ty.to_owned(),
+        template: None,
         name: None,
         fields: match fields {
             Value::Object(m) => m,

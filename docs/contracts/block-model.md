@@ -44,13 +44,39 @@ Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 
 ## Derived and authored
 
-**Accepted direction, not built (ADR 0024).** What the code states is derived by language plugins into
-blocks, and authored blocks hold only intent: Systems, Stitches, contracts, notes and tags. Rust's
-primitives are **templates**: a template supplies registry-resolved presentation and classification for an
-existing block type, the ACF retains its base type and template identity, missing presentation falls back
-gracefully, and missing semantics remain explicitly unresolved. A new block type is justified only by a
-difference in structure or machine-checked behaviour
-([derived-code-structure](../design/derived-code-structure.md)).
+**Accepted direction (ADR 0024); templates and Rust's primitives are built, derived Endpoints aren't.** What
+the code states is derived by language plugins into blocks, and authored blocks hold only intent: Systems,
+Stitches, contracts, notes and tags. A new block type is justified only by a difference in structure or
+machine-checked behaviour ([derived-code-structure](../design/derived-code-structure.md)).
+
+### Templates
+
+A **template** supplies registry-resolved presentation and classification for an existing block type. The ACF
+retains its base type and template identity. Missing presentation falls back gracefully; missing semantics
+remain explicitly unresolved. Any plugin declares them in its block type pack:
+
+```json
+{ "namespace": "rust", "templates": [
+  { "id": "struct", "number": 3, "base": "code.entity", "label": "Struct",
+    "tags": ["code.container", "rust.value-type"], "labels": { "signature": "Definition" } }] }
+```
+
+- `id` is qualified like a type's (`rust.struct`) and shares its namespace with the pack's types. `base` is a
+  registered type of any pack; a block of it or a subtype can name the template.
+- `label` replaces the type's title wherever a block is shown (`Registry::label`). `labels` override members
+  the base already has. `tags` are what it means to a check: CLI, MCP, scripts and render plugins read the same
+  ones (`Registry::classification`), and a render plugin never owns them. A tag is a string, not a `core.tag`.
+- **The test:** a template sets tags and labels on what its base has. A new field or link slot is a real type.
+- **Storage:** a block holds `type`, always the base, and `template`, its id. Labels and tags are read at
+  runtime and never copied, so a changed label rewrites nothing. In a binary ACF a block names an entry of the
+  template table, one small number however many blocks use it ([acf-encoding](acf-encoding.md)).
+
+| When a template isn't registered | |
+|---|---|
+| Presentation | The base type's title |
+| Classification | `Unresolved`: never read as the base type, and never "not a struct". Every missing template counts, since one that's gone can't say whether it carried semantics |
+| The stored block | Keeps its type and template through every read and save, binary included |
+| `check` | `unresolvedTemplates` lists them with counts, the claims file's and the facts' together. Not a violation |
 
 ## Block type packs
 
@@ -128,7 +154,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `pack.namespace-valid` | Namespace matches `[a-z][a-z0-9-]*`. |
 | `pack.namespace-reserved` | `core` is reserved for built-ins. |
 | `pack.namespace-unique` | One plugin per namespace. |
-| `pack.references-resolve` | Every `extends`/`targets` type exists once all packs are loaded. |
+| `pack.references-resolve` | Every `extends`/`targets` type and every template's `base` exists once all packs are loaded. |
 | `type.id-valid`, `type.unique-id` | Local ids are well formed and unique in the pack. |
 | `type.extends-acyclic` | Every type reaches `core.abstract`. |
 | `type.link-label-unique`, `type.field-name-unique` | No redeclaration, including inherited ones. |
@@ -142,6 +168,8 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `block.notes-bound` | At most 256 notes of one kind on a block, on every write path. |
 | `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
 | `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
+| `template.id-valid`, `template.unique-id` | A template's local id is well formed, and unique among the pack's types and templates. |
+| `template.label-member` | A template labels only members its base has: it adds none. |
 
 A pack that breaks a rule is rejected **as a whole** with a diagnostic naming its plugin;
 every other pack still loads.
@@ -150,25 +178,26 @@ every other pack still loads.
 
 Every type in a pack has a permanent `number` (≥ 1, unique in the pack), and every field and link
 a type declares has one (≥ 1, unique among that type's own fields and links; inherited members
-keep their declaring type's number). A binary ACF names a type as `(plugin index << 32) | number`
+keep their declaring type's number). Every template has one too, in a number space of its own. A binary ACF names a type as `(plugin index << 32) | number`
 and a member by its number, so numbers never follow declaration order: moving a declaration
 changes nothing.
 
 A pack's **allocation ledger** (`<pack>.ledger.json`, named by the manifest component's
 `ledger`; the built-in block type pack's is `crates/pw-core/src/core-blocks.ledger.json`) is its published
 record of every number it allocated: per type its number, local id and members (number, name,
-kind), plus retired types and members. `patchwork plugins ledger <plugin>` reports the pack
+kind), each template's number and local id, plus retired types, members and templates. `patchwork plugins ledger <plugin>` reports the pack
 against it; `--publish` adds new allocations and retires numbers the pack no longer declares.
 Rust: `pw_core::ledger`. Lean: none (a named proof gap).
 
 | Rule | Statement |
 |---|---|
-| `pack.numbers-assigned` | Every type and every member it declares has a number (≥ 1). Required for plugins' packs and the built-in block type pack. |
-| `type.number-unique` | Type numbers are unique in the pack. |
+| `pack.numbers-assigned` | Every type, every member it declares and every template has a number (≥ 1). Required for plugins' packs and the built-in block type pack. |
+| `type.number-unique`, `template.number-unique` | Type numbers are unique in the pack, and template numbers among its templates. |
 | `type.member-number-unique` | A type's own fields and links have unique numbers. |
 | `ledger.type-kept` | A published type number still names the same local id, unless the ledger retired it. |
 | `ledger.member-kept` | A published member number still names the same member and kind, unless retired. |
-| `ledger.number-not-reused` | A retired type or member number is never used again. |
+| `ledger.template-kept` | A published template number still names the same local id, unless retired. |
+| `ledger.number-not-reused` | A retired type, member or template number is never used again. |
 | `ledger.version`, `ledger.namespace` | The ledger is version 1 and for the pack's namespace. |
 
 A numbering or ledger violation rejects the pack as a whole, like the rules above. Numbers the
@@ -204,6 +233,7 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `acf.schema-version`, `acf.roots-exist` | Supported version; roots are blocks. |
 | `block.unique-id` | Block ids are unique. |
 | `block.type-registered` | The block's type is registered. |
+| `block.template-base` | A registered template names a base the block's type is, or extends. An unregistered one isn't a violation: `check` lists it. |
 | `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). |
 | `block.link-declared`, `block.link-cardinality` | Link labels exist on the type; `one` links have ≤ 1 target. |
 | `block.link-target-exists`, `block.link-target-type` | Targets exist and are a subtype of an allowed target. |

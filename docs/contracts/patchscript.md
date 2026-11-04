@@ -23,7 +23,7 @@ unless listed here.
 | Nif Script | PatchScript |
 |---|---|
 | `Scope Block` / `File` / `Run` / `Function` | same; `Scope Block where this.Is("architecture.system")` replaces per-type scopes |
-| NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.function")` (subtype-aware) |
+| NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.callable")` (subtype-aware) |
 | `walk(root, "sceneChildren" \| "allReferences")` | `walk(root, "tree" \| "allReferences" \| <link label>)`; `tree` follows forward links, the ones the Concept Tree is built from |
 | typed NIF field access, `rawJSON` | `Field(name)` (`json`), `SetField(name, value)`, link members, `Rename(id)` ([Handles](#handles-blocks-and-files-over-a-candidate)) |
 | engine commands | registered functions (ADR 0017), read-only, by qualified name |
@@ -54,7 +54,7 @@ Input string Target = "m0"
 Scope File
     block target = this.Block(Target)
     For (block b : this.SelectedBlocks)
-        if b.Is("code.function") && startsWith(b.Name, Prefix)
+        if b.Is("code.callable") && startsWith(b.Name, Prefix)
             target.AddLink("members", b)
         endif
     loop

@@ -1,9 +1,9 @@
 //! Plugin discovery and admission. Contract: `docs/contracts/plugins.md`.
 //!
 //! A plugin is a folder with `plugin.json` (Nif Kit script-plugin manifest, version 1) whose
-//! components are `blocks` (a block type pack), `renderer` (a render profile for ACF files) or
-//! `scripts` (PatchScript actions). A broken plugin produces diagnostics for itself only;
-//! every other plugin still loads.
+//! components are `blocks` (a block type pack), `renderer` (a render profile for ACF files),
+//! `scripts` (PatchScript actions), `native` (a library) or `languagePack` (a program). A broken
+//! plugin produces diagnostics for itself only; every other plugin still loads.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component as PathPart, Path, PathBuf};
@@ -63,6 +63,17 @@ pub enum Component {
         title: String,
         library: String,
     },
+    /// A language pack (ADR 0006): a program the host runs as a child process and speaks the
+    /// pack protocol to, only after the user allowed its exact bytes. `program` is the path
+    /// inside the plugin without the platform's extension (`bin/pw-pack-rust` →
+    /// `bin/pw-pack-rust.exe` on Windows).
+    LanguagePack {
+        id: String,
+        title: String,
+        program: String,
+        /// The languages it answers for.
+        languages: Vec<String>,
+    },
     /// PatchScript functions and actions (run once `pw-script` exists).
     #[serde(rename_all = "camelCase")]
     Scripts {
@@ -93,6 +104,19 @@ pub struct LoadedPlugin {
     pub profiles: Vec<RenderProfile>,
     /// Its native components, with their libraries resolved for this platform.
     pub natives: Vec<NativeComponent>,
+    /// Its language packs, with their programs resolved for this platform.
+    pub language_packs: Vec<LanguagePackComponent>,
+}
+
+/// A plugin's language pack: what the host runs once the user allowed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguagePackComponent {
+    pub id: String,
+    pub title: String,
+    /// The program for this platform (it may not be built yet).
+    pub program: PathBuf,
+    pub languages: Vec<String>,
 }
 
 /// A plugin's native component: what the host loads once the user allowed it.
@@ -119,6 +143,11 @@ pub fn library_file(rel: &str) -> PathBuf {
         std::env::consts::DLL_SUFFIX
     );
     p.with_file_name(file)
+}
+
+/// `rel` (`bin/pw-pack-rust`) as this platform names a program (`bin/pw-pack-rust.exe`).
+pub fn program_file(rel: &str) -> PathBuf {
+    PathBuf::from(format!("{rel}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// A render profile that passed validation, under its qualified id `<plugin>:<profile>`.
@@ -322,6 +351,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
     let mut ledgers = Vec::new();
     let mut profiles = Vec::new();
     let mut natives = Vec::new();
+    let mut language_packs = Vec::new();
     for c in &manifest.components {
         let (source, rule) = match c {
             Component::Blocks { source, .. } => (source, "pack.valid-json"),
@@ -338,6 +368,27 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
                     id: id.clone(),
                     title: title.clone(),
                     library: folder.join(library_file(library)),
+                });
+                continue;
+            }
+            Component::LanguagePack {
+                id,
+                title,
+                program,
+                languages,
+            } => {
+                contained(folder, program).ok_or_else(|| {
+                    diag(
+                        "plugin.paths-contained",
+                        &manifest.id,
+                        format!("`{program}` must be a relative path inside the plugin"),
+                    )
+                })?;
+                language_packs.push(LanguagePackComponent {
+                    id: id.clone(),
+                    title: title.clone(),
+                    program: folder.join(program_file(program)),
+                    languages: languages.clone(),
                 });
                 continue;
             }
@@ -393,6 +444,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
         ledgers,
         profiles,
         natives,
+        language_packs,
     })
 }
 
@@ -432,6 +484,45 @@ fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_pack_component_resolves_its_program_and_stays_inside_the_plugin() {
+        let dir = std::env::temp_dir().join(format!("pw-language-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |id: &str, program: &str| {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::write(
+                dir.join(id).join("plugin.json"),
+                format!(
+                    r#"{{"manifestVersion": 1, "id": "{id}", "title": "{id}", "version": "1.0.0", "components": [
+                        {{"kind": "languagePack", "id": "pack", "title": "Pack", "program": "{program}", "languages": ["x"]}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+        write("good", "bin/pack");
+        write("escapes", "../pack");
+        let loaded = load(std::slice::from_ref(&dir));
+        let good = loaded
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "good")
+            .unwrap();
+        assert_eq!(good.language_packs[0].languages, ["x"]);
+        assert_eq!(
+            good.language_packs[0].program,
+            dir.join("good").join(program_file("bin/pack"))
+        );
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "plugin.paths-contained" && d.subject == "escapes"),
+            "{:?}",
+            loaded.diagnostics
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_load_order_puts_listed_plugins_first_and_later_ones_win() {

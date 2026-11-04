@@ -253,6 +253,12 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- Templates (ADR 0024): the `template.*` and `ledger.template-kept` rules, `block.template-base` and the
+  unresolved classification are Rust checks only (no Lean model of the registry, like the ledger). The pack's
+  total classification is tested against the grammar and an independent walk (`packs/rust/src/primitives.rs`),
+  not proved: ADR 0020's Law is still proposed. `pw_isolate::code`'s no-pack fallback still reads `Cargo.toml`
+  and finds Rust definitions by keyword, and `cargo:` names an external package there: language knowledge left
+  in a core crate.
 - Field roles (C6): `type.field-role-unique` and `field.role-type` are Rust checks only (no
   Lean model of the registry). Isolation sessions (`pw_isolate::session`) still name the
   testing plugin's `testing.session` / `testing.stitch-policy` types and their members by name

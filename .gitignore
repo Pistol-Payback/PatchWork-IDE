@@ -34,3 +34,4 @@ references/*
 
 # Hand-written front ends (not build output), despite the dist/ rule above
 !apps/desktop/dist/
+packs/*/bin/

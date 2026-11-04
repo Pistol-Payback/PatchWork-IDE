@@ -7,12 +7,14 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=blocks.json");
     // The workspace's lock file: a dependency bumped through it alone is another build.
     println!("cargo:rerun-if-changed=../../Cargo.lock");
     let mut files: Vec<_> = std::fs::read_dir(Path::new("src"))
         .map(|d| d.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
     files.push(Path::new("Cargo.toml").to_path_buf());
+    files.push(Path::new("blocks.json").to_path_buf());
     files.push(Path::new("../../Cargo.lock").to_path_buf());
     files.sort();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

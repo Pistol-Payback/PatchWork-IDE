@@ -4,19 +4,48 @@
 //! a pack does. Without a pack the facts are absent and callers fall back to the syntax tier
 //! in `pw_isolate::code` (whole files, manifest lines), saying so.
 
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub mod blocks;
 pub mod generations;
+pub mod pack;
 pub mod query;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What a template's tags mean to core code: the language-neutral classes of the pack protocol
+/// ([language-packs](../../docs/design/language-packs.md)). A pack's plugin declares them on its
+/// templates; nothing here names a language's items.
+pub mod class {
+    /// Can be called: a function, however its language spells it.
+    pub const CALLABLE: &str = "code.callable";
+    /// Called through a receiver or a type, so the syntax tier can't resolve its callers.
+    pub const METHOD: &str = "code.method";
+    /// A contract other types implement: calls through it are dispatched.
+    pub const INTERFACE: &str = "code.interface";
+    /// A type with members, which change with it.
+    pub const CONTAINER: &str = "code.container";
+    pub const MODULE: &str = "code.module";
+    /// An implementation block: it stands for the type it's written for.
+    pub const IMPL: &str = "code.impl";
+    /// Another name for an item elsewhere: its `target`.
+    pub const REEXPORT: &str = "code.reexport";
+    pub const MACRO: &str = "code.macro";
+    pub const TEST: &str = "code.test";
+    /// Structure under an item (a field, a variant, a parameter, a closure), not an item itself:
+    /// no path, selector or impact report resolves to one.
+    pub const PART: &str = "code.part";
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Span {
     pub start_line: u32,
@@ -25,21 +54,64 @@ pub struct Span {
     pub end_byte: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Entity {
     pub file: String,
     pub krate: String,
     pub path: String,
     pub name: String,
-    pub kind: String,
+    /// What it is: a registered template (ADR 0024). A fact stores this and its base type, and
+    /// reads its label and tags from the registry.
+    pub template: String,
+    /// The block type it's stored as, which the template classifies.
+    pub base: String,
+    /// The template's tags, as the pack declared them or the registry resolved them. Read with
+    /// [`Entity::is`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The template isn't registered, so its tags are unknown: `tags` being empty doesn't mean
+    /// it has none. `check` lists these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unresolved: bool,
     pub span: Span,
     pub fingerprint: String,
+    /// Its header as written: a function's parameters, a type's generics, a field's type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     pub public: bool,
+    /// The qualified path of what it's written in, when that isn't its module: the type a field
+    /// or method belongs to, the trait of a trait item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// A narrower visibility than `public`, as written (`pub(crate)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    /// Attributes that change what it means, as written (`cfg(windows)`, `derive(Clone)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<String>,
+    /// How a callable takes its receiver (`&self`), when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    /// A callable's modifiers (`async`, `unsafe`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qualifiers: Vec<String>,
+    /// What a re-export names: the qualified path, when syntax resolution succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The type an implementation is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_type: Option<String>,
+    /// The interface an implementation implements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implements: Option<String>,
+}
+
+impl Entity {
+    /// Whether its template carries `tag` (see [`class`]).
+    pub fn is(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -106,6 +178,28 @@ pub struct Facts {
     /// the `krate` it is about, or neither (the whole inventory). Absent from older packs.
     #[serde(default)]
     pub limits: Vec<FactLimit>,
+    /// Paths to entities, built on the first lookup: every reference of a check asks.
+    #[serde(skip)]
+    #[schemars(skip)]
+    by_path: PathIndex,
+}
+
+/// Each path's first entity that's an item ([`class::PART`] isn't), with the entity list it was
+/// built from: replaced entities make it stale, and it's rebuilt.
+#[derive(Debug, Default)]
+struct PathIndex(Mutex<Option<IndexedPaths>>);
+
+#[derive(Debug)]
+struct IndexedPaths {
+    /// The list's address and length.
+    list: (usize, usize),
+    first: Arc<HashMap<String, usize>>,
+}
+
+impl Clone for PathIndex {
+    fn clone(&self) -> PathIndex {
+        PathIndex::default()
+    }
 }
 
 /// One pack limit, structured.
@@ -125,16 +219,67 @@ impl Facts {
     /// target the pack could not resolve names nothing it knows (`None`), never its own `use`
     /// line: callers report such a path as unresolved instead of binding to the re-export.
     pub fn entity(&self, path: &str) -> Option<&Entity> {
+        let first = self.paths();
         let mut p = path.to_owned();
         for _ in 0..8 {
-            let e = self.entities.iter().find(|e| e.path == p)?;
-            match (&e.kind[..], &e.target) {
-                ("reexport", Some(t)) => p = t.clone(),
-                ("reexport", None) => return None,
+            let e = &self.entities[*first.get(&p)?];
+            match (e.is(class::REEXPORT), &e.target) {
+                (true, Some(t)) => p = t.clone(),
+                (true, None) => return None,
                 _ => return Some(e),
             }
         }
         None
+    }
+
+    fn paths(&self) -> Arc<HashMap<String, usize>> {
+        let list = (self.entities.as_ptr() as usize, self.entities.len());
+        let mut index = self.by_path.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = index.as_ref().filter(|i| i.list == list) {
+            return i.first.clone();
+        }
+        let mut first = HashMap::with_capacity(self.entities.len());
+        for (i, e) in self.entities.iter().enumerate() {
+            if !e.is(class::PART) {
+                first.entry(e.path.clone()).or_insert(i);
+            }
+        }
+        let first = Arc::new(first);
+        *index = Some(IndexedPaths {
+            list,
+            first: first.clone(),
+        });
+        first
+    }
+
+    /// Entities whose template isn't registered, with how many of each (ADR 0024).
+    pub fn unresolved_templates(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut out = std::collections::BTreeMap::new();
+        for e in self.entities.iter().filter(|e| e.unresolved) {
+            *out.entry(e.template.clone()).or_default() += 1;
+        }
+        out
+    }
+
+    /// Marks entities whose template `reg` doesn't hold as unresolved, for facts that came straight
+    /// from a pack rather than through the registry. Their tags were the pack's; a registry that
+    /// doesn't know the template can't say them.
+    pub fn resolve_templates(&mut self, reg: &pw_core::registry::Registry) {
+        for e in self.entities.iter_mut() {
+            if !e.template.is_empty() && reg.template(&e.template).is_none() {
+                e.unresolved = true;
+                e.tags.clear();
+            }
+        }
+    }
+
+    /// How many entities of each template, by id.
+    pub fn templates(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut out = std::collections::BTreeMap::new();
+        for e in &self.entities {
+            *out.entry(e.template.clone()).or_default() += 1;
+        }
+        out
     }
 }
 
@@ -378,11 +523,24 @@ pub trait Transport {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String>;
 }
 
+/// One answer's bound: past it the pack is reported, never read on (rule 6).
+pub const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How long a pack may take over `method`: past it the process is killed and the call fails.
+/// `symbols` runs a whole semantic analysis; the others read files and write a projection.
+fn time_limit(method: &str) -> Duration {
+    Duration::from_secs(match method {
+        "initialize" => 30,
+        "symbols" => 30 * 60,
+        _ => 10 * 60,
+    })
+}
+
 /// A pack running as a child process (the normal case: packs are native packages).
 pub struct ProcessPack {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    lines: Receiver<std::io::Result<String>>,
     next: u64,
 }
 
@@ -395,11 +553,27 @@ impl ProcessPack {
             .spawn()
             .map_err(|e| format!("{}: {e}", exe.display()))?;
         let stdin = child.stdin.take().ok_or("pack: no stdin")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("pack: no stdout")?);
+        let stdout = child.stdout.take().ok_or("pack: no stdout")?;
+        // Read on a thread, so a pack that never answers can be timed out.
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                let read = (&mut stdout)
+                    .take(MAX_RESPONSE_BYTES)
+                    .read_line(&mut line)
+                    .map(|_| line);
+                let stop = !matches!(&read, Ok(l) if !l.is_empty());
+                if send.send(read).is_err() || stop {
+                    return;
+                }
+            }
+        });
         Ok(ProcessPack {
             child,
             stdin,
-            stdout,
+            lines,
             next: 1,
         })
     }
@@ -419,10 +593,16 @@ impl Transport for ProcessPack {
         let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         writeln!(self.stdin, "{req}").map_err(|e| format!("pack: {e}"))?;
         self.stdin.flush().map_err(|e| format!("pack: {e}"))?;
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
+        let limit = time_limit(method);
+        let line = self
+            .lines
+            .recv_timeout(limit)
+            .map_err(|_| format!("pack: `{method}` gave no answer in {}s", limit.as_secs()))?
             .map_err(|e| format!("pack: {e}"))?;
+        if line.is_empty() {
+            let code = self.child.wait().ok().and_then(|s| s.code());
+            return Err(format!("pack: exited during `{method}` (code {code:?})"));
+        }
         let resp: Value = serde_json::from_str(&line).map_err(|e| format!("pack response: {e}"))?;
         if resp["id"] != json!(id) {
             return Err(format!("pack answered request {} for {id}", resp["id"]));
@@ -449,8 +629,8 @@ pub fn index(pack: &mut dyn Transport, root: &Path, files: &[String]) -> Result<
     Ok(facts)
 }
 
-/// A built-in pack: its protocol handler called in process (the same JSON requests and
-/// responses as a pack process, without the process).
+/// A pack's protocol handler called in process (the same JSON requests and responses as a pack
+/// process, without the process).
 pub struct InProcess(pub fn(&Value) -> Value);
 
 impl Transport for InProcess {
@@ -642,7 +822,7 @@ impl Facts {
 pub fn workspace_facts(parts: &[RootFiles]) -> Result<Facts, String> {
     let mut out = Vec::new();
     for (i, p) in parts.iter().enumerate() {
-        match rust_facts(&p.root, &p.files) {
+        match pack_facts(&p.root, &p.files) {
             Ok(f) => out.push(f.qualify(&p.prefix)),
             Err(e) if i == 0 => return Err(e),
             Err(e) => {
@@ -664,7 +844,7 @@ pub fn workspace_facts(parts: &[RootFiles]) -> Result<Facts, String> {
 }
 
 /// [`workspace_facts`] after `changed` files changed (qualified as in the facts): each root
-/// whose files changed is re-cut on its own ([`rust_facts_update`]) and joined again; the
+/// whose files changed is re-cut on its own ([`pack_facts_update`]) and joined again; the
 /// others keep their facts.
 pub fn workspace_facts_update(
     parts: &[RootFiles],
@@ -673,7 +853,7 @@ pub fn workspace_facts_update(
 ) -> Result<Facts, String> {
     if parts.len() <= 1 {
         let p = parts.first().ok_or("no root to index")?;
-        return rust_facts_update(&p.root, &p.files, old, changed);
+        return pack_facts_update(&p.root, &p.files, old, changed);
     }
     let prefixes: Vec<&str> = parts.iter().map(|p| p.prefix.as_str()).collect();
     let mut out = Vec::new();
@@ -692,7 +872,7 @@ pub fn workspace_facts_update(
         let after = if mine.is_empty() {
             before
         } else {
-            rust_facts_update(&p.root, &p.files, &before, &mine)?
+            pack_facts_update(&p.root, &p.files, &before, &mine)?
         };
         out.push(after.qualify(&p.prefix));
     }
@@ -725,30 +905,35 @@ impl Facts {
     }
 }
 
-/// Facts after `changed` files changed: only the units owning changed Rust files are re-cut,
-/// with `old`'s build units (no `cargo metadata`), and merged into `old` (live activity). A
-/// changed manifest re-cuts everything; changes to other files leave the facts as they are.
-pub fn rust_facts_update(
+/// Facts after `changed` files changed: only the units owning changed source files (the pack's
+/// `inputs.sources`) are re-cut, with `old`'s build units, and merged into `old` (live
+/// activity). Another input changing (a manifest) re-cuts everything; a file the pack doesn't
+/// read leaves the facts as they are.
+pub fn pack_facts_update(
     root: &Path,
     files: &[String],
     old: &Facts,
     changed: &[String],
 ) -> Result<Facts, String> {
-    if changed
-        .iter()
-        .any(|f| f.ends_with("Cargo.toml") || f.ends_with("Cargo.lock"))
-    {
-        return rust_facts(root, files);
+    let pack = pack::active()?;
+    let caps = pack.capabilities()?;
+    let inputs = generations::PackInputs::of(caps);
+    let sources: Vec<&str> = caps["inputs"]["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let source = |f: &String| sources.iter().any(|s| f.ends_with(s));
+    if changed.iter().any(|f| !source(f) && inputs.admits(f)) {
+        return pack_facts(root, files);
     }
-    let rust: Vec<&String> = changed.iter().filter(|f| f.ends_with(".rs")).collect();
-    if rust.is_empty() {
+    let changed: Vec<&String> = changed.iter().filter(|f| source(f)).collect();
+    if changed.is_empty() {
         return Ok(old.clone());
     }
-    let params = json!({ "root": root, "files": files, "changed": rust, "units": old.units });
-    let r = match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
-        Some(exe) => ProcessPack::spawn(&exe)?.call("cut", params),
-        None => InProcess(pw_pack_rust::rpc::handle).call("cut", params),
-    }?;
+    let params = json!({ "root": root, "files": files, "changed": changed, "units": old.units });
+    let r = pack.call("cut", params)?;
     let dirs: Vec<String> = serde_json::from_value(r["cutUnits"].clone()).unwrap_or_default();
     let cut: Facts = serde_json::from_value(r).map_err(|e| format!("pack cut result: {e}"))?;
     Ok(old.clone().merge(cut, &dirs))
@@ -796,7 +981,8 @@ pub fn diff(old: &Facts, new: &Facts, files: &[String]) -> Changes {
     fn items<'a>(f: &'a Facts, files: &[String]) -> BTreeMap<String, &'a Entity> {
         f.entities
             .iter()
-            .filter(|e| files.iter().any(|x| x == &e.file) && e.kind != "impl")
+            .filter(|e| files.iter().any(|x| x == &e.file))
+            .filter(|e| !e.is(class::IMPL) && !e.is(class::PART))
             .map(|e| (e.path.clone(), e))
             .collect()
     }
@@ -814,7 +1000,7 @@ pub fn diff(old: &Facts, new: &Facts, files: &[String]) -> Changes {
                 // Same fingerprint and kind as a removed item: a rename or move.
                 match removed
                     .iter()
-                    .find(|r| r.fingerprint == e.fingerprint && r.kind == e.kind)
+                    .find(|r| r.fingerprint == e.fingerprint && r.template == e.template)
                 {
                     Some(r) => {
                         moved_from.insert(r.path.clone());
@@ -900,41 +1086,28 @@ pub fn diff(old: &Facts, new: &Facts, files: &[String]) -> Changes {
     out
 }
 
-/// Facts from the Rust pack: an external pack process when `PW_PACK_RUST` names one, else the
-/// built-in pack in process.
-pub fn rust_facts(root: &Path, files: &[String]) -> Result<Facts, String> {
-    match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
-        Some(exe) => index(&mut ProcessPack::spawn(&exe)?, root, files),
-        None => index(&mut InProcess(pw_pack_rust::rpc::handle), root, files),
-    }
+/// Facts from the active language pack.
+pub fn pack_facts(root: &Path, files: &[String]) -> Result<Facts, String> {
+    index(&mut *pack::active()?.open()?, root, files)
 }
 
-/// The Rust pack's `initialize` answer: name, version, protocol and declared capabilities.
-pub fn rust_capabilities() -> Result<Value, String> {
-    match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
-        Some(exe) => ProcessPack::spawn(&exe)?.call("initialize", json!({})),
-        None => InProcess(pw_pack_rust::rpc::handle).call("initialize", json!({})),
-    }
+/// The active pack's `initialize` answer: name, version, protocol and declared capabilities.
+pub fn pack_capabilities() -> Result<Value, String> {
+    pack::active()?.capabilities().cloned()
 }
 
-/// Ask the Rust pack what calls in `root` resolve to (`symbols` method, the semantic tier). It runs
-/// the Work Space's build scripts, with `target` as their build directory.
-pub fn rust_symbols(root: &Path, target: &Path) -> Result<Value, String> {
+/// Ask the active pack what calls in `root` resolve to (`symbols` method, the semantic tier). It
+/// runs the Work Space's build scripts, with `target` as their build directory.
+pub fn pack_symbols(root: &Path, target: &Path) -> Result<Value, String> {
     let params = json!({ "root": root, "target": target });
-    match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
-        Some(exe) => ProcessPack::spawn(&exe)?.call("symbols", params),
-        None => InProcess(pw_pack_rust::rpc::handle).call("symbols", params),
-    }
+    pack::active()?.call("symbols", params)
 }
 
-/// Ask the Rust pack to plan an isolated build (`build` method): it writes a projection and
+/// Ask the active pack to plan an isolated build (`build` method): it writes a projection and
 /// returns the commands to run and every limit it met.
-pub fn rust_build(root: &Path, files: &[String], plan: Value) -> Result<Value, String> {
+pub fn pack_build(root: &Path, files: &[String], plan: Value) -> Result<Value, String> {
     let params = json!({ "root": root, "files": files, "plan": plan });
-    match std::env::var_os("PW_PACK_RUST").map(PathBuf::from) {
-        Some(exe) => ProcessPack::spawn(&exe)?.call("build", params),
-        None => InProcess(pw_pack_rust::rpc::handle).call("build", params),
-    }
+    pack::active()?.call("build", params)
 }
 
 #[cfg(test)]
@@ -1252,7 +1425,7 @@ edition = \"2021\"
         );
         assert!(facts.units.iter().any(|u| u.dir == "other:crates/a"));
         // A root's part, unqualified, is what indexing it alone gives.
-        let alone = rust_facts(&parts[1].root, &parts[1].files).unwrap();
+        let alone = pack_facts(&parts[1].root, &parts[1].files).unwrap();
         let part = facts.part("other:", &["", "other:"]);
         assert_eq!(part.files, alone.files);
         assert_eq!(part.entities, alone.entities);
@@ -1290,29 +1463,54 @@ edition = \"2021\"
     }
 
     #[test]
+    fn a_pack_that_cannot_run_or_stops_answering_is_an_error() {
+        let gone = Path::new("no-such-pack-program");
+        assert!(ProcessPack::spawn(gone).is_err());
+        assert_eq!(time_limit("initialize"), Duration::from_secs(30));
+        assert!(time_limit("symbols") > time_limit("cut"));
+    }
+
+    #[test]
+    fn a_source_change_recuts_a_unit_and_a_manifest_change_recuts_everything() {
+        let (dir, parts) = two_roots("update-kinds");
+        let p = &parts[1];
+        let old = pack_facts(&p.root, &p.files).unwrap();
+        // Nothing the pack reads: the facts stay as they are, no process, no read.
+        let same = pack_facts_update(&p.root, &p.files, &old, &["notes.md".into()]).unwrap();
+        assert_eq!(same.entities, old.entities);
+        std::fs::write(
+            p.root.join("crates/a/src/lib.rs"),
+            "pub fn more() {}
+",
+        )
+        .unwrap();
+        for changed in ["crates/a/src/lib.rs", "Cargo.toml"] {
+            let new = pack_facts_update(&p.root, &p.files, &old, &[changed.into()]).unwrap();
+            assert!(
+                new.entities.iter().any(|e| e.path == "a::more"),
+                "{changed}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_unresolvable_reexport_names_nothing_never_its_use_line() {
-        let e = |path: &str, kind: &str, target: Option<&str>| Entity {
+        let e = |path: &str, tags: &[&str], target: Option<&str>| Entity {
             file: "b/src/lib.rs".into(),
             krate: "b".into(),
             path: path.into(),
             name: path.rsplit("::").next().unwrap().into(),
-            kind: kind.into(),
-            span: Span {
-                start_line: 1,
-                end_line: 1,
-                start_byte: 0,
-                end_byte: 0,
-            },
-            fingerprint: String::new(),
-            signature: None,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             public: true,
             target: target.map(Into::into),
+            ..Entity::default()
         };
         let facts = Facts {
             entities: vec![
-                e("b::real", "fn", None),
-                e("b::alias", "reexport", Some("b::real")),
-                e("b::lost", "reexport", None),
+                e("b::real", &[class::CALLABLE], None),
+                e("b::alias", &[class::REEXPORT], Some("b::real")),
+                e("b::lost", &[class::REEXPORT], None),
             ],
             ..Default::default()
         };
@@ -1341,8 +1539,8 @@ edition = \"2021\"
         assert!(facts.pack.starts_with("rust ") && facts.pack.ends_with("(syntax)"));
         let parse = facts.entity("pw_serve::parse_request").unwrap();
         assert_eq!(
-            (parse.path.as_str(), parse.kind.as_str()),
-            ("pw_serve::http::parse_request", "fn")
+            (parse.path.as_str(), parse.template.as_str()),
+            ("pw_serve::http::parse_request", "rust.fn")
         );
         assert_eq!(parse.file, "crates/pw-serve/src/http.rs");
         assert!(facts.entity("pw_isolate::plan").is_some());
@@ -1385,13 +1583,13 @@ edition = \"2021\"
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        let before = rust_facts(&root, &files).unwrap();
+        let before = pack_facts(&root, &files).unwrap();
 
         // A new call, a renamed function (same body) and a new function in `a`.
         w("a/src/lib.rs", "pub fn run() { b::write(1); b::read(); }\npub fn new_name() -> u8 { 7 }\npub fn extra() {}\n");
         let changed = vec!["a/src/lib.rs".to_owned()];
-        let after = rust_facts_update(&root, &files, &before, &changed).unwrap();
-        let full = rust_facts(&root, &files).unwrap();
+        let after = pack_facts_update(&root, &files, &before, &changed).unwrap();
+        let full = pack_facts(&root, &files).unwrap();
         let paths = |f: &Facts| {
             let mut p: Vec<(String, String)> = f
                 .entities

@@ -37,7 +37,7 @@ fn report(ctx: &Context, a: &Args) -> Result<Value, String> {
             continue;
         }
         let target = root.path.join(".patchwork/symbols");
-        let answer = pw_index::rust_symbols(&root.path, &target).map_err(|e| {
+        let answer = pw_index::pack_symbols(&root.path, &target).map_err(|e| {
             let f = Failure::new("tool.failed", format!("{}: {e}", root.id));
             if e.contains("rustup component add") {
                 Failure::new("tool.unavailable", e.clone())

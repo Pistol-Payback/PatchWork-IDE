@@ -40,6 +40,11 @@ pub struct Block {
     /// Qualified type id, e.g. `architecture.system`.
     #[serde(rename = "type")]
     pub ty: String,
+    /// Qualified template id (ADR 0024). `type` stays the base, so the block can still say what
+    /// it is when the template is gone; labels and tags are read from the registry at runtime
+    /// and never copied here. An unregistered template is kept as it is, and reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -61,6 +66,18 @@ impl ConceptFile {
         let mut d = self.validate(reg);
         d.retain(|x| x.rule != PREDICATE_AUTHORED);
         d
+    }
+
+    /// Templates this file names that aren't registered, with how many blocks name each. Not a
+    /// violation: the blocks keep their identity, and `check` lists them.
+    pub fn unresolved_templates(&self, reg: &Registry) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        for t in self.blocks.iter().filter_map(|b| b.template.as_deref()) {
+            if reg.template(t).is_none() {
+                *out.entry(t.to_owned()).or_default() += 1;
+            }
+        }
+        out
     }
 
     pub fn validate(&self, reg: &Registry) -> Vec<Diagnostic> {
@@ -109,6 +126,18 @@ impl ConceptFile {
                         b.ty
                     ),
                 ));
+            }
+            if let Some(t) = b.template.as_deref().and_then(|t| reg.template(t)) {
+                if !reg.is_a(&b.ty, &t.decl.base) {
+                    d.push(diag(
+                        "block.template-base",
+                        &b.id,
+                        format!(
+                            "template `{}` is for `{}`, and `{}` isn't one",
+                            t.id, t.decl.base, b.ty
+                        ),
+                    ));
+                }
             }
             check_fields(&types, b, &mut d);
             check_links(&types, b, &by_id, &mut d);

@@ -641,8 +641,8 @@ impl Workspace {
     }
 
     /// Plugin folders: a **primary** root that directly holds plugin folders (a plugins
-    /// repository), else every directory named `plugins` within two levels of it (excluded
-    /// paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
+    /// repository), else every directory named `plugins` or `packs` within two levels of it
+    /// (excluded paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
     /// replaces all of it; so do the plugin folders the preferences name (a test copy's own,
     /// `pw_store::prefs`).
     pub fn plugin_dirs(&self) -> Vec<PathBuf> {
@@ -680,7 +680,7 @@ impl Workspace {
                             continue;
                         }
                         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                        if name == "plugins" {
+                        if name == "plugins" || name == "packs" {
                             out.push(p);
                         } else if !name.starts_with('.')
                             && !matches!(name, "target" | "node_modules" | "dist")
@@ -832,6 +832,7 @@ impl Workspace {
         let block = |id: &str, ty: &str, name: Option<&str>| Block {
             id: id.to_owned(),
             ty: ty.to_owned(),
+            template: None,
             name: name.map(str::to_owned),
             fields: serde_json::Map::new(),
             links: BTreeMap::new(),

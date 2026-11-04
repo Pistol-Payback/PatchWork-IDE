@@ -1,0 +1,384 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Dep": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "package": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "optional",
+        "package"
+      ],
+      "type": "object"
+    },
+    "Entity": {
+      "properties": {
+        "attrs": {
+          "description": "Attributes that change what it means, as written (`cfg(windows)`, `derive(Clone)`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "base": {
+          "description": "The block type it's stored as, which the template classifies.",
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "forType": {
+          "description": "The type an implementation is for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "implements": {
+          "description": "The interface an implementation implements.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "krate": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "description": "The qualified path of what it's written in, when that isn't its module: the type a field or method belongs to, the trait of a trait item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "public": {
+          "type": "boolean"
+        },
+        "qualifiers": {
+          "description": "A callable's modifiers (`async`, `unsafe`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "receiver": {
+          "description": "How a callable takes its receiver (`&self`), when it does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signature": {
+          "description": "Its header as written: a function's parameters, a type's generics, a field's type.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "span": {
+          "$ref": "#/definitions/Span"
+        },
+        "tags": {
+          "description": "The template's tags, as the pack declared them or the registry resolved them. Read with [`Entity::is`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target": {
+          "description": "What a re-export names: the qualified path, when syntax resolution succeeds.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "description": "What it is: a registered template (ADR 0024). A fact stores this and its base type, and reads its label and tags from the registry.",
+          "type": "string"
+        },
+        "unresolved": {
+          "description": "The template isn't registered, so its tags are unknown: `tags` being empty doesn't mean it has none. `check` lists these.",
+          "type": "boolean"
+        },
+        "visibility": {
+          "description": "A narrower visibility than `public`, as written (`pub(crate)`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "base",
+        "file",
+        "fingerprint",
+        "krate",
+        "name",
+        "path",
+        "public",
+        "span",
+        "template"
+      ],
+      "type": "object"
+    },
+    "FactLimit": {
+      "description": "One pack limit, structured.",
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "krate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problem": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "problem",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Reference": {
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "resolved": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "kind",
+        "line",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "properties": {
+        "endByte": {
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "endLine": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "startByte": {
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "startLine": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "endByte",
+        "endLine",
+        "startByte",
+        "startLine"
+      ],
+      "type": "object"
+    },
+    "Unit": {
+      "properties": {
+        "deps": {
+          "items": {
+            "$ref": "#/definitions/Dep"
+          },
+          "type": "array"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string"
+        },
+        "package": {
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/definitions/UnitTarget"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deps",
+        "dir",
+        "manifest",
+        "package",
+        "targets",
+        "version",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "UnitTarget": {
+      "properties": {
+        "kind": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "krate": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "src": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "krate",
+        "name",
+        "src"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "What a pack reported about a primary root.",
+  "properties": {
+    "entities": {
+      "items": {
+        "$ref": "#/definitions/Entity"
+      },
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "limits": {
+      "default": [],
+      "description": "The same limits, structured (protocol `limits`): each names the root-relative `file` or the `krate` it is about, or neither (the whole inventory). Absent from older packs.",
+      "items": {
+        "$ref": "#/definitions/FactLimit"
+      },
+      "type": "array"
+    },
+    "pack": {
+      "default": "",
+      "description": "`rust 0.1.0 (syntax)`: which pack, version and analysis tier produced these.",
+      "type": "string"
+    },
+    "problems": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "references": {
+      "items": {
+        "$ref": "#/definitions/Reference"
+      },
+      "type": "array"
+    },
+    "units": {
+      "items": {
+        "$ref": "#/definitions/Unit"
+      },
+      "type": "array"
+    },
+    "unsupported": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "entities",
+    "files",
+    "problems",
+    "references",
+    "units",
+    "unsupported"
+  ],
+  "title": "Facts",
+  "type": "object"
+}

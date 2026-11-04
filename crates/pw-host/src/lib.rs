@@ -692,6 +692,47 @@ impl Host {
                 }
                 self.natives.push(s);
             }
+            for c in &p.language_packs {
+                let s = native::admit_pack(&p.manifest.id, c, &store);
+                let say = |rule, message: String| diag(rule, &p.manifest.id, message);
+                match s.state {
+                    "pending" => self.diagnostics.push(say(
+                        "plugin.native-unconfirmed",
+                        format!(
+                            "`{}` wants to run a program ({}); allow it in the Warnings dropdown or with `patchwork plugins allow {}`",
+                            c.title,
+                            c.program.display(),
+                            p.manifest.id
+                        ),
+                    )),
+                    "missing" => self.diagnostics.push(say(
+                        "plugin.native-missing",
+                        format!("`{}` is not built: {}", c.title, c.program.display()),
+                    )),
+                    "failed" => self.diagnostics.push(say(
+                        "plugin.native-failed",
+                        format!(
+                            "`{}`: {}",
+                            c.title,
+                            s.message.clone().unwrap_or_default()
+                        ),
+                    )),
+                    _ => {}
+                }
+                self.natives.push(s);
+            }
+        }
+    }
+
+    /// Admit the language packs of the plugins in `dirs` and nothing else: what a command that
+    /// reads code needs, without loading a host.
+    pub fn load_language_packs(dirs: &[PathBuf]) {
+        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let store = admission::Store::load();
+        for p in &data.plugins {
+            for c in &p.language_packs {
+                native::admit_pack(&p.manifest.id, c, &store);
+            }
         }
     }
 
@@ -700,7 +741,7 @@ impl Host {
         &self.natives
     }
 
-    /// Record the user's decision for every native library of `plugin` in `dirs`, as its bytes
+    /// Record the user's decision for every library and program of `plugin` in `dirs`, as its bytes
     /// are now. Only the user's own command or click calls this.
     pub fn decide(
         plugin: &str,
@@ -713,7 +754,12 @@ impl Host {
             .iter()
             .find(|p| p.manifest.id == plugin)
             .ok_or_else(|| format!("no plugin `{plugin}`"))?;
-        if p.natives.is_empty() {
+        let files = p
+            .natives
+            .iter()
+            .map(|c| &c.library)
+            .chain(p.language_packs.iter().map(|c| &c.program));
+        if files.clone().next().is_none() {
             return Err(format!("`{plugin}` has no native code to decide on"));
         }
         let mut store = admission::Store::load();
@@ -722,10 +768,8 @@ impl Host {
         } else {
             admission::Decision::Deny
         };
-        let entries = p
-            .natives
-            .iter()
-            .map(|c| store.decide(plugin, &c.library, decision))
+        let entries = files
+            .map(|f| store.decide(plugin, f, decision))
             .collect::<Result<Vec<_>, _>>()?;
         store.save()?;
         Ok(entries)

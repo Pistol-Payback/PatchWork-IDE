@@ -348,7 +348,8 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
             }
             continue;
         }
-        let from = PathBuf::from(expand(
+        // Relative to the repository; `{target}` makes it absolute.
+        let from = root.path.join(expand(
             o["from"].as_str().unwrap_or_default(),
             &target,
             build,

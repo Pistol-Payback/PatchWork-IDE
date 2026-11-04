@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 
 /// PatchWork's Work Space ACF (ADR 0018 amendment 2): its whole architecture, every repository.
 const DEFAULT_ARCHITECTURE: &str = "architecture/workspace.acf";
-const SCHEMAS: &str = "`block-pack`, `acf`, `render-profile`, `plugin-manifest` or `workspace`";
+const SCHEMAS: &str =
+    "`block-pack`, `acf`, `render-profile`, `plugin-manifest`, `language-pack` or `workspace`";
 
 #[derive(Parser)]
 #[command(
@@ -110,7 +111,10 @@ fn code_facts(
             abs: f.abs,
         })
         .collect();
-    let facts = pw_index::workspace_facts(&root_files(&parts));
+    let mut facts = pw_index::workspace_facts(&root_files(&parts));
+    if let Ok(f) = &mut facts {
+        f.resolve_templates(reg);
+    }
     // This ACF's own binding history (H3), observed with this pack against these claims.
     let identity = ws.acf_identity(acf_path);
     let pack = facts.as_ref().map(|f| f.pack.clone()).unwrap_or_default();
@@ -759,6 +763,8 @@ fn main() -> ExitCode {
             .collect(),
         Err(_) => cli.plugin_dirs,
     };
+    // A pack is a program the user allowed; every command that reads code reaches it.
+    pw_host::Host::load_language_packs(&plugin_dirs);
     // The hook speaks the hook protocol: exit 2 and stderr block the tool, exit 0 lets it run.
     if let Command::InfluenceHook = cli.command {
         return influence_hook(&cli.workspace);
@@ -1307,6 +1313,8 @@ fn run(
             for b in &file.blocks {
                 *types.entry(b.ty.as_str()).or_default() += 1;
             }
+            // Templates no plugin registers (ADR 0024): kept, and listed here with their counts.
+            let mut unresolved_templates = file.unresolved_templates(&loaded.registry);
             // Code membership, when the ACF maps blocks to code (`paths`).
             let code = if file.blocks.iter().any(|b| {
                 loaded
@@ -1358,7 +1366,10 @@ fn run(
                         });
                     }
                 }
+                unresolved_templates
+                    .extend(m.unresolved_templates.iter().map(|(t, n)| (t.clone(), *n)));
                 Some(json!({
+                    "templates": m.templates,
                     "analysis": m.analysis,
                     "pack": m.pack,
                     "entities": m.entity_owner.len(),
@@ -1427,7 +1438,7 @@ fn run(
             };
             // A tag with a lifecycle role silences findings on what it marks: always say so.
             let lifecycle_tags: Vec<Value> = reg_lifecycle(&file, &loaded.registry);
-            let data = json!({ "blocks": types, "contracts": known.len(), "code": code, "lifecycleTags": lifecycle_tags,
+            let data = json!({ "blocks": types, "contracts": known.len(), "code": code, "lifecycleTags": lifecycle_tags, "unresolvedTemplates": unresolved_templates,
                                "codeMapping": code_mapping,
                                "workspace": ws_check.summary,
                                "violations": violations });
@@ -1437,6 +1448,7 @@ fn run(
             "block-pack" => Ok((true, json!(schemars::schema_for!(BlockPack)))),
             "acf" => Ok((true, json!(schemars::schema_for!(ConceptFile)))),
             "plugin-manifest" => Ok((true, json!(schemars::schema_for!(Manifest)))),
+            "language-pack" => Ok((true, json!(schemars::schema_for!(pw_index::Facts)))),
             "render-profile" => Ok((true, json!(schemars::schema_for!(RenderProfile)))),
             "workspace" => Ok((
                 true,
@@ -1736,7 +1748,7 @@ fn run(
         Command::Packs => Ok((
             true,
             json!({
-                "packs": [pw_index::rust_capabilities()?],
+                "packs": [pw_index::pack_capabilities()?],
                 "qualification": "packs/rust/QUALIFICATION.md",
             }),
         )),

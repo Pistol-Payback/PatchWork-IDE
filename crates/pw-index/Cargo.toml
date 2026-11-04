@@ -14,5 +14,6 @@ schemars.workspace = true
 pw-core.workspace = true
 # Content digests of fact inputs and sealed segments (ADR 0021).
 sha2 = "0.10"
-# The built-in Rust pack, called in process through the pack protocol.
+
+[dev-dependencies]
 pw-pack-rust.workspace = true

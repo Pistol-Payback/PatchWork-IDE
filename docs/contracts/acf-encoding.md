@@ -56,6 +56,7 @@ unless noted:
 | 6 | Keys |
 | 7 | Blocks |
 | 8 | Roots |
+| 9 | Templates (may be empty) |
 
 Unknown kinds below 0x8000 are refused; kinds from 0x8000 are optional extensions, skipped
 unless a feature flag requires them.
@@ -81,9 +82,11 @@ unless a feature flag requires them.
   (into the Blocks section), varuint recordLength`.
 - **Keys:** per keyed block `str key, varuint wireIndex`, sorted by key bytes (binary search);
   keys unique (`encoding.key-unique`).
-- **Blocks:** per block a record: `varuint flags` (reserved: 0 in version 1; any other value is
-  `encoding.feature-unknown` — frozen is the reader's judgment, never stored), `opt str
-  displayName`, `varuint memberCount`, then per member `varuint memberIndex` (its position in the
+- **Templates** (ADR 0024): per template by first use, `u64 localTemplate`, `str qualifiedName`.
+  `localTemplate` is `(pluginIndex << 32) | number`, 0 when the writer knew only the name. The name is what
+  survives the plugin being gone, so a save keeps a template no registry holds.
+- **Blocks:** per block a record: `varuint template` (0 for none, else 1 + its entry in Templates; frozen is
+  the reader's judgment, never stored), `opt str displayName`, `varuint memberCount`, then per member `varuint memberIndex` (its position in the
   type's descriptor) and its value: a field's is a **tagged value** (so a value that does not match
   its declared kind still round-trips; validation reports it), a link's is `targets`; then
   `varuint openFieldCount` and per field `str name, tagged value`; then `varuint openLinkCount` and

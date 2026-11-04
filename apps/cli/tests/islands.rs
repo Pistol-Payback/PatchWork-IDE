@@ -1,5 +1,7 @@
 //! `island:plan` and `patchwork:script_preview` on PatchWork's own architecture, through the CLI.
 
+mod common;
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +17,7 @@ fn call(args: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_patchwork"))
         .arg("call")
         .args(args)
+        .env("PW_LANGUAGE_PACK", common::pack_program())
         .current_dir(repo())
         .output()
         .unwrap();

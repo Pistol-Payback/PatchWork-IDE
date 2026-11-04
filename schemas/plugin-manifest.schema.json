@@ -5,7 +5,7 @@
     "Component": {
       "oneOf": [
         {
-          "description": "Block types: `source` is a block pack (`schemas/block-pack.schema.json`); `ledger` its published allocation ledger (ADR 0019, `pw_core::ledger`), when it has one.",
+          "description": "Block types: `source` is a block type pack (`schemas/block-pack.schema.json`); `ledger` its published allocation ledger (ADR 0019, `pw_core::ledger`), when it has one.",
           "properties": {
             "id": {
               "type": "string"
@@ -65,7 +65,7 @@
           "type": "object"
         },
         {
-          "description": "Native code (ADR 0017): a library the host loads â€” only after the user allowed its exact bytes â€” which registers functions and render plugins. `library` is the path inside the plugin without the platform's prefix and extension (`bin/block_graph_native` â†’ `bin/block_graph_native.dll`, `bin/libblock_graph_native.so`).",
+          "description": "Native code (ADR 0017): a library the host loads — only after the user allowed its exact bytes — which registers functions and render plugins. `library` is the path inside the plugin without the platform's prefix and extension (`bin/acf_native` → `bin/acf_native.dll`, `bin/libacf_native.so`).",
           "properties": {
             "id": {
               "type": "string"
@@ -87,6 +87,41 @@
             "id",
             "kind",
             "library",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A language pack (ADR 0006): a program the host runs as a child process and speaks the pack protocol to, only after the user allowed its exact bytes. `program` is the path inside the plugin without the platform's extension (`bin/pw-pack-rust` → `bin/pw-pack-rust.exe` on Windows).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "languagePack"
+              ],
+              "type": "string"
+            },
+            "languages": {
+              "description": "The languages it answers for.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "program": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "languages",
+            "program",
             "title"
           ],
           "type": "object"

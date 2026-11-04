@@ -67,7 +67,7 @@ fn entity<'a>(cut: &'a Cut, path: &str) -> Option<&'a Entity> {
     let mut p = path.to_owned();
     for _ in 0..8 {
         let e = cut.entities.iter().find(|e| e.path == p)?;
-        match (&e.kind[..], &e.target) {
+        match (e.kind(), &e.target) {
             ("reexport", Some(t)) => p = t.clone(),
             _ => return Some(e),
         }
@@ -302,7 +302,7 @@ pub fn build(params: &Value) -> Result<Value, String> {
         let public_mods: BTreeSet<&str> = cut
             .entities
             .iter()
-            .filter(|e| &e.krate == krate && e.kind == "mod" && e.public)
+            .filter(|e| &e.krate == krate && e.kind() == "mod" && e.public)
             .map(|e| e.path.as_str())
             .collect();
         // Reachable from outside only through a chain of `pub mod`s.
@@ -321,12 +321,12 @@ pub fn build(params: &Value) -> Result<Value, String> {
             let Some((name, module)) = segs.split_last() else {
                 continue;
             };
-            let is_type = match e.kind.as_str() {
-                "struct" | "enum" | "union" | "trait" | "type" | "const" => true,
+            let is_type = match e.kind() {
+                "struct" | "enum" | "union" | "trait" | "type-alias" | "const" => true,
                 "reexport" => entity(&cut, &e.path).is_some_and(|t| {
                     matches!(
-                        t.kind.as_str(),
-                        "struct" | "enum" | "union" | "trait" | "type" | "const" | "mod"
+                        t.kind(),
+                        "struct" | "enum" | "union" | "trait" | "type-alias" | "const" | "mod"
                     )
                 }),
                 _ => false,
@@ -334,7 +334,7 @@ pub fn build(params: &Value) -> Result<Value, String> {
             if is_type {
                 root_mod.at(module).reexports.insert(name.clone());
                 types += 1;
-            } else if matches!(e.kind.as_str(), "fn" | "static" | "reexport") {
+            } else if matches!(e.kind(), "fn" | "static" | "reexport") {
                 withheld.push(e.path.clone());
             }
         }
@@ -349,7 +349,7 @@ pub fn build(params: &Value) -> Result<Value, String> {
                 continue;
             };
             let target = entity(&cut, &s.symbol);
-            let kind = target.map(|t| t.kind.as_str()).unwrap_or("");
+            let kind = target.map(Entity::kind).unwrap_or("");
             withheld.retain(|w| w != &s.symbol);
             if s.policy == "block" && kind != "fn" {
                 stitches.push(json!({ "id": s.id, "symbol": s.symbol, "policy": "block" }));
@@ -381,8 +381,13 @@ pub fn build(params: &Value) -> Result<Value, String> {
                                 .and_then(|x| entity(&cut, x))
                                 .is_some_and(|e| {
                                     matches!(
-                                        e.kind.as_str(),
-                                        "struct" | "enum" | "union" | "trait" | "type" | "const"
+                                        e.kind(),
+                                        "struct"
+                                            | "enum"
+                                            | "union"
+                                            | "trait"
+                                            | "type-alias"
+                                            | "const"
                                     )
                                 });
                         if externs.contains(head) || local_type {

@@ -53,8 +53,9 @@ mod section {
     pub const KEYS: u16 = 6;
     pub const BLOCKS: u16 = 7;
     pub const ROOTS: u16 = 8;
-    pub const ALL: [u16; 8] = [
-        STRINGS, PLUGINS, TYPES, MOUNTS, DIRECTORY, KEYS, BLOCKS, ROOTS,
+    pub const TEMPLATES: u16 = 9;
+    pub const ALL: [u16; 9] = [
+        STRINGS, PLUGINS, TYPES, MOUNTS, DIRECTORY, KEYS, BLOCKS, ROOTS, TEMPLATES,
     ];
 }
 
@@ -93,6 +94,15 @@ pub struct TypeEntry {
     pub descriptor_sha256: [u8; 32],
 }
 
+/// A template as a file records it (the template table, ADR 0024). The name is what survives
+/// the template's plugin being gone; `local_template` is `(plugin index << 32) | permanent
+/// number`, 0 when the writer had no registered template of that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateEntry {
+    pub local_template: u64,
+    pub qualified_name: String,
+}
+
 /// A decoded file: the ACF (keys as ids), the tables it was written with, and what could not be
 /// interpreted by the installed plugins.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +110,7 @@ pub struct Decoded {
     pub acf: ConceptFile,
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
+    pub templates: Vec<TemplateEntry>,
     /// Keys of frozen blocks: their type is not installed, or its installed descriptor differs.
     /// In block order, each once (the decoder checks membership with a set, S4a).
     pub frozen: Vec<String>,
@@ -779,12 +790,55 @@ pub fn encode(
             },
         );
     }
+    // Templates, by first use: a record names an entry, so a fact costs one small number. One a
+    // registry doesn't hold keeps its name, and the number the file it came from recorded.
+    let mut template_at: HashMap<&str, usize> = HashMap::new();
+    let mut templates: Vec<TemplateEntry> = Vec::new();
+    for t in acf.blocks.iter().filter_map(|b| b.template.as_deref()) {
+        if template_at.contains_key(t) {
+            continue;
+        }
+        let local_template = match reg.template(t) {
+            Some(r) => {
+                let plugin_index = match plugins.iter().position(|p| p.id == r.plugin) {
+                    Some(i) => i,
+                    None => {
+                        plugins.push(plugin_entry(&r.plugin));
+                        plugins.len() - 1
+                    }
+                };
+                ((plugin_index as u64) << 32) | u64::from(r.decl.number.unwrap_or_default())
+            }
+            None => previous
+                .and_then(|p| {
+                    let e = p.templates.iter().find(|e| e.qualified_name == t)?;
+                    let plugin = &p.plugins.get((e.local_template >> 32) as usize)?.id;
+                    let at = match plugins.iter().position(|x| x.id == *plugin) {
+                        Some(i) => i,
+                        None => {
+                            plugins.push(plugin_entry(plugin));
+                            plugins.len() - 1
+                        }
+                    };
+                    Some(((at as u64) << 32) | (e.local_template & 0xFFFF_FFFF))
+                })
+                .unwrap_or(0),
+        };
+        template_at.insert(t, templates.len());
+        templates.push(TemplateEntry {
+            local_template,
+            qualified_name: t.to_owned(),
+        });
+    }
     // Strings, in a fixed order: tables first, then blocks in wire order, then roots.
     for p in &plugins {
         strings.intern(&p.id);
         strings.intern(&p.pack.version);
     }
     for t in &types {
+        strings.intern(&t.qualified_name);
+    }
+    for t in &templates {
         strings.intern(&t.qualified_name);
     }
     let mut mounts: Vec<String> = vec![String::new()];
@@ -826,8 +880,13 @@ pub fn encode(
         let r = &resolved[&cache_key];
         let d = &r.descriptor;
         let mut w = Writer::default();
-        // Flags: reserved, 0 in version 1 (frozen is the reader's judgment, never stored).
-        w.varuint(0);
+        // The block's template: 0 for none, else 1 + its entry. Frozen is the reader's judgment,
+        // never stored.
+        w.varuint(
+            b.template
+                .as_deref()
+                .map_or(0, |t| template_at[t] as u64 + 1),
+        );
         w.varuint(b.name.as_deref().map_or(0, |n| strings.intern(n) + 1));
         let mut members: Vec<(usize, bool)> = Vec::new();
         let mut declared_fields = HashSet::new();
@@ -925,7 +984,12 @@ pub fn encode(
     for m in &mounts {
         mounts_w.varuint(strings.index[m.as_str()]);
     }
-    let sections: [(u16, Vec<u8>, usize); 8] = [
+    let mut templates_w = Writer::default();
+    for t in &templates {
+        templates_w.u64(t.local_template);
+        templates_w.varuint(strings.index[&t.qualified_name]);
+    }
+    let sections: [(u16, Vec<u8>, usize); 9] = [
         (section::STRINGS, strings_w.0, strings.list.len()),
         (section::PLUGINS, plugins_w.0, plugins.len()),
         (section::TYPES, types_w.0, types.len()),
@@ -934,6 +998,7 @@ pub fn encode(
         (section::KEYS, keys_w.0, keys.len()),
         (section::BLOCKS, records.0, acf.blocks.len()),
         (section::ROOTS, roots.0, acf.roots.len()),
+        (section::TEMPLATES, templates_w.0, templates.len()),
     ];
     let mut out = Writer::default();
     out.0.extend_from_slice(&MAGIC);
@@ -1171,6 +1236,27 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         });
     }
     tr.done("types")?;
+    // Templates.
+    let (data, n) = get(section::TEMPLATES)?;
+    if n > limits::TYPES {
+        return Err(bad("encoding.bounds", format!("{n} templates")));
+    }
+    let mut ttr = Reader::new(data);
+    let mut templates = Vec::with_capacity(n.min(data.len()));
+    for _ in 0..n {
+        let local_template = ttr.u64()?;
+        if (local_template >> 32) as usize >= plugins.len() {
+            return Err(bad(
+                "encoding.bounds",
+                "a template names a plugin the file lacks",
+            ));
+        }
+        templates.push(TemplateEntry {
+            local_template,
+            qualified_name: str_at(&mut ttr)?,
+        });
+    }
+    ttr.done("templates")?;
     // Mounts.
     let (data, n) = get(section::MOUNTS)?;
     let mut mr = Reader::new(data);
@@ -1256,12 +1342,16 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         };
         let mut br = Reader::new(&data[start..end]);
         let d = &descriptors[*t];
-        if br.varuint()? != 0 {
-            return Err(bad(
-                "encoding.feature-unknown",
-                format!("block {i} has record flags this reader does not know"),
-            ));
-        }
+        let template = match br.varuint()? {
+            0 => None,
+            k => Some(
+                templates
+                    .get(k as usize - 1)
+                    .ok_or_else(|| bad("encoding.bounds", format!("block {i}'s template")))?
+                    .qualified_name
+                    .clone(),
+            ),
+        };
         let name = match br.varuint()? {
             0 => None,
             k if (k as usize) <= strings.len() => Some(strings[k as usize - 1].clone()),
@@ -1293,6 +1383,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         blocks.push(Block {
             id: key_of(i),
             ty: types[*t].qualified_name.clone(),
+            template,
             name,
             fields,
             links,
@@ -1342,6 +1433,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         },
         plugins,
         types,
+        templates,
         frozen,
         notes,
     })

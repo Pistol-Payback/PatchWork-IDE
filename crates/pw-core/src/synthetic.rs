@@ -72,6 +72,7 @@ fn block(id: &str) -> Block {
     Block {
         id: id.to_owned(),
         ty: "core.abstract".into(),
+        template: None,
         name: None,
         fields: Default::default(),
         links: Default::default(),

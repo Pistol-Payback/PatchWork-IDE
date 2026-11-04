@@ -19,11 +19,18 @@ Step 'cargo test' { cargo test --locked }
 # The default plugins are plugins like any other (ADR 0017): they live in ../PatchWork-Plugins,
 # which has its own gate (its check.ps1 builds and tests them against this checkout). This gate
 # needs only their data, to check PatchWork's own ACF. Native code runs here only once allowed,
-# and the gate's store (target/.../gate-data) is empty: no plugin code runs in this gate, and
-# the user's own decisions are never read.
+# in the gate's own store (target/.../gate-data): the one plugin program that runs in this gate is
+# the Rust pack, built here from this repository, and the user's own decisions are never read.
 $target = if (-not $env:CARGO_TARGET_DIR) { Join-Path $root 'target' } elseif ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR)) }
 $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
+Step 'build the Rust pack into its plugin' {
+    cargo build -q --locked -p pw-pack-rust
+    if ($LASTEXITCODE -ne 0) { return }
+    New-Item -ItemType Directory -Force packs/rust/bin | Out-Null
+    Copy-Item (Join-Path $target 'debug/pw-pack-rust.exe') packs/rust/bin/ -Force
+    cargo run -q --locked -p patchwork-cli -- plugins allow rust | Out-Null
+}
 Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check --require-pack }
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
 Step 'binary ACF round trip' { cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins | Out-Null }

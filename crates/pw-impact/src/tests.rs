@@ -62,7 +62,8 @@ impl Fixture {
             .collect();
         let rels: Vec<String> = rels.iter().map(|r| (*r).to_owned()).collect();
         let dir = dir.canonicalize().unwrap();
-        let facts = pw_index::rust_facts(&dir, &rels).unwrap();
+        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        let facts = pw_index::pack_facts(&dir, &rels).unwrap();
         // PatchWork's fixture plugins: test data, never the default plugins.
         let reg = pw_plugins::load(&[
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
