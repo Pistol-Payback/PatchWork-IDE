@@ -145,6 +145,49 @@ redirection, scripts) without checking `influence:list` for it first.
   "hooks": [ { "type": "command", "command": "patchwork influence-hook" } ] } ] } }
 ```
 
+## Waiting for Ready
+
+A person's Ready button sends their finished edits for review (ADR 0023 decision 9). It's a durable request, so nothing is
+lost if no session is listening, and a session that starts later finds it. Nothing tells you unless you look, because
+an MCP notification doesn't start a turn:
+
+- **Now:** `patchwork call influence:wait --arg seconds=0` gives any request waiting. `influence:list` shows each one's
+  `reviews` state.
+- **While the person works:** in Claude Code, run a `Monitor` over a loop that prints only when something arrives, so
+  their click starts your turn:
+
+  ```bash
+  while :; do
+    r=$(patchwork call influence:wait --arg seconds=600) || { echo "influence:wait failed"; break; }
+    case "$r" in *'"timedOut":false'*) echo "$r"; break ;; esac
+  done
+  ```
+
+  Without `since`, each call finds what's waiting, and a request someone took is left out, so this is safe to restart.
+  Scope it with `--arg file=<root:path>` or `--arg system=<id>`; `--arg kinds=proposal.saved,proposal.revised` watches
+  saves instead.
+- **When one arrives:**
+  1. `influence:take --arg request=<id>`. If it's refused (`influence.request-taken`), another session has it: stop.
+  2. Read its note and each proposal in `covers` (`proposal@revision`) with `influence:get`.
+  3. Answer on the proposals, as in *Influence proposals*: `influence:comment`, or `influence:decide`. Only the person
+     Applies.
+  4. `influence:answer --arg request=<id> --arg text=<short summary>`, which they see on the button.
+- A request with no `covers` is just their note: answer it the way they'd want, then `influence:answer`.
+- You can't send a request (`influence.request-person`): only a person at the desktop does.
+
+## Showing a person something
+
+When you want someone to look at a System, a group or any block, show them instead of describing where it is:
+
+```bash
+patchwork call patchwork:show --arg file=architecture/workspace.acf --arg select=sys.index.rust --arg 'note=Review this: it moved' --arg 'marks=[{"id":"sys.index.rust","badge":"Review","tone":"note","halo":true}]'
+```
+
+It opens the ACF in their running window at the block's level, selects it, marks it, says your note in the status bar and
+brings the window forward. It answers once the window took it. `window.none` means no window is open on this Work Space
+(your marks are still written), so tell them in words as well. Use your own `layer` for marks, since writing one replaces
+it. Don't pull someone's window around while they're working unless they asked, or you've something they need to see now.
+
 ## Who you are
 
 `PW_CALLER` is your stable agent identity (the client files set it): it owns your proposals across

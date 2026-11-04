@@ -184,7 +184,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 
 - **Roles:** `primary` — the code being built; ACF files and plugins are discovered only here.
   A primary root that directly holds plugin folders (a plugins repository) is itself a plugin
-  folder; otherwise folders named `plugins` or `packs` within two levels are. Tools and tests find
+  folder; otherwise folders named `plugins` within two levels are. Tools and tests find
   plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
   `reference` — read-only material; shown and searched, never discovered, built or written.
 - `referenceManifest` adds one reference root per manifest entry (clones folder overridable with
@@ -343,6 +343,14 @@ operation), a completed record; recovery honours live reservations and leaves an
 target unresolved. The save log is `.patchwork/influence/saves.jsonl`. Bounds: a change 256 KiB,
 an event's text 4 KiB, the edits ACF 32 MiB and 200 000 blocks, a cursor read 10 000 changes.
 
+A person's **review request** (ADR 0023 decision 9) is a `core.influence-review` block in the same stream: not an event
+of one proposal, since it covers several. `review.requested` names each pending proposal of a person's that no earlier
+request covers at its current revision (`proposal@revision`), with an optional note, and needs nothing pending when it
+has one. `review.taken` and `review.answered` follow it. A cursor delivers them after what they cover. `influence:list`'s
+`file` and `author` narrow `changes` too; the cursor walks everything, so its `next` is valid under any filter, and what a
+filter left out is passed, never delivered later. `influence:wait` reads committed state, so it survives a restart, and
+a request with no session listening is found by the next one.
+
 | Rule | Statement |
 |---|---|
 | `influence.never-claims` | The edits ACF is never the Work Space ACF nor in a root's `architecture`: it is never a claims file or an analysis input. |
@@ -350,6 +358,10 @@ an event's text 4 KiB, the edits ACF 32 MiB and 200 000 blocks, a cursor read 10
 | `influence.unavailable` | A Work Space whose configured edits ACF is missing or unreadable has unavailable influence state: saves, edits and the hook refuse, never fall through to a direct write; `influence:init` recreates an empty one on a person's choice. |
 | `influence.revision-bound` | A consideration, a decision and an Apply are about one exact revision; a new revision needs them again, and is made only from the current one. |
 | `influence.person-applies` | Apply needs a person established by the desktop (in-process, or a job presenting its token), or an agent presenting a live grant a person issued with `influence:delegate` (`PW_DELEGATION_TOKEN`, scoped to that agent, expiring, revocable, recorded as `grantedBy`); a declared `PW_CALLER` attributes, it never approves. |
+| `influence.request-person` | A review request comes from a person established by the desktop: an agent can't ask itself, and a declared person isn't one. |
+| `influence.request-empty` | A request covers something, or carries a note. |
+| `influence.request-taken` | The first agent to take a request holds it; a second is refused and told who has it. |
+| `influence.request-untaken` | Only who took a request answers it. |
 | `influence.agent-bound` | An agent holds at most 200 pending proposals and makes at most 30 a minute; past that it is refused and told why. A person isn't bounded. Ownership is the stable identity in `PW_CALLER`: `PW_SESSION` and `PW_MODEL` are metadata on every revision and event, and never decide who may revise. |
 | `influence.guarded` | Apply writes only the proposal's target, only while the target is exactly the revision's base (a moved span is rebased as a new revision, never relocated), at most once per revision (a retry returns the recorded outcome), and records a prepared operation first; an ACF Apply is one session transaction (blocks, removals and roots together). Recovery never touches a live reservation and never records an application the target does not hold. |
 | `influence.depends` | A proposal is applied only after every proposal it `depends` on is applied. |

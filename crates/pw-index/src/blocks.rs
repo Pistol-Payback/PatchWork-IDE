@@ -377,8 +377,11 @@ impl Codec {
 #[cfg(test)]
 pub(crate) fn test_codec() -> Codec {
     let pack: pw_core::registry::BlockPack = serde_json::from_str(TEST_PACK).unwrap();
-    let rust = serde_json::from_str(include_str!("../../../packs/rust/blocks.json")).unwrap();
-    let (reg, d) = Registry::build([("code".to_owned(), pack), ("rust".to_owned(), rust)]);
+    let stub = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/pack-stub/blocks.json"
+    ))
+    .unwrap();
+    let (reg, d) = Registry::build([("code".to_owned(), pack), ("stub".to_owned(), stub)]);
     assert!(d.is_empty(), "{d:?}");
     let p = |t: &str| format!("code.{t}");
     Codec::new(
@@ -472,7 +475,7 @@ mod tests {
         }
     }
 
-    /// The Rust plugin's templates gone: the facts still read, as their base shapes, and nothing
+    /// A language plugin's templates gone: the facts still read, as their base shapes, and nothing
     /// claims to know what they are (ADR 0024).
     #[test]
     fn a_segment_read_without_its_templates_is_unresolved_and_keeps_them() {
@@ -502,7 +505,7 @@ mod tests {
             .is_none_or(|e| !e.is(crate::class::CALLABLE)));
         let unresolved = without.unresolved_templates();
         assert_eq!(unresolved.values().sum::<usize>(), facts.entities.len());
-        assert!(unresolved.contains_key("rust.fn"), "{unresolved:?}");
+        assert!(unresolved.contains_key("stub.fn"), "{unresolved:?}");
         // A save keeps them: the identity is in the block, whoever reads it.
         let again = bare.encode(&without, &scope()).unwrap();
         let (back, _) = c.decode(&again).unwrap();
@@ -579,7 +582,7 @@ mod tests {
             krate: "k".into(),
             path: "k::f".into(),
             name: "f".into(),
-            template: "rust.fn".into(),
+            template: "stub.fn".into(),
             base: "code.callable".into(),
             span: crate::Span {
                 start_line: 1,
@@ -609,15 +612,23 @@ mod tests {
 
     #[test]
     fn a_grouped_reexport_is_one_fact_per_name() {
-        // `pub use http::{A, B};`: two items at one place, told apart by their paths.
-        let (dir, parts) = crate::tests::two_roots("grouped");
-        std::fs::write(
-            parts[0].root.join("crates/b/src/lib.rs"),
-            "mod http { pub struct A; pub struct B; }\npub use http::{A, B};\n",
-        )
-        .unwrap();
-        let facts = crate::pack_facts(&parts[0].root, &parts[0].files).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        // One declaration naming two items: one place, told apart by their paths.
+        let e = |name: &str| Entity {
+            file: "lib.stub".into(),
+            krate: "b".into(),
+            path: format!("b::{name}"),
+            name: name.into(),
+            template: "stub.reexport".into(),
+            base: "code.reexport".into(),
+            tags: vec![crate::class::REEXPORT.into()],
+            target: Some(format!("b::http::{name}")),
+            public: true,
+            ..Entity::default()
+        };
+        let facts = Facts {
+            entities: vec![e("A"), e("B")],
+            ..Facts::default()
+        };
         let c = test_codec();
         let (back, _) = c.decode(&c.encode(&facts, &scope()).unwrap()).unwrap();
         assert_eq!(back.entities, facts.entities);

@@ -23,4 +23,5 @@ pub mod prefs;
 pub mod script_categories;
 pub mod search;
 pub mod siblings;
+pub mod transfer;
 pub mod workspace;

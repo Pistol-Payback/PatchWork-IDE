@@ -666,6 +666,110 @@ fn actor(f: &str) -> Actor {
     }
 }
 
+/// The proposals `a`'s `file` and `author` keep, for a cursor read: `None` with neither.
+fn kept(all: &[inf::Proposal], a: &Args) -> Option<std::collections::BTreeSet<String>> {
+    let (file, author) = (text(a, "file"), text(a, "author"));
+    (file.is_some() || author.is_some()).then(|| {
+        all.iter()
+            .filter(|p| file.is_none_or(|f| p.current().anchor.file == f))
+            .filter(|p| author.is_none_or(|w| p.author == w))
+            .map(|p| p.id.clone())
+            .collect()
+    })
+}
+
+/// A person's request for review (ADR 0023 decision 9), from the Ready button or the function.
+pub fn request_review(
+    ws: &pw_store::workspace::Workspace,
+    note: Option<&str>,
+    scope: Option<&str>,
+    wanted: &dyn Fn(&inf::Proposal) -> bool,
+) -> Result<inf::Review, String> {
+    inf::request_review(
+        sessions(),
+        ws,
+        actor("influence:request"),
+        &author(),
+        note,
+        scope,
+        wanted,
+    )
+}
+
+/// Longest one `influence:wait` blocks, and how often it looks.
+const MAX_WAIT_SECONDS: u64 = 600;
+const WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The rule for `influence:wait`: the requested kinds, and a scope; drops requests someone
+/// already took, so a late window stays quiet.
+fn wait(ctx: &Context, a: &Args) -> Result<Value, String> {
+    let kinds = match list(a, "kinds") {
+        k if k.is_empty() => vec![inf::REVIEW_REQUESTED.to_owned()],
+        k => k,
+    };
+    let seconds = a
+        .get("seconds")
+        .and_then(Value::as_u64)
+        .map_or(60, |s| s.clamp(0, MAX_WAIT_SECONDS));
+    let scope = crate::builtin::Scope::of(ctx, a)?;
+    let in_scope = |p: &inf::Proposal| {
+        let file = &p.current().anchor.file;
+        let bare = file.split_once(':').map_or(file.as_str(), |(_, rest)| rest);
+        scope
+            .as_ref()
+            .is_none_or(|s| s.holds(file) || s.holds(bare))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut cursor = list(a, "since");
+    loop {
+        let (all, reviews) = inf::stream(ctx.workspace)?;
+        let keep = match (kept(&all, a), scope.is_some()) {
+            (k, false) => k,
+            (k, true) => Some(
+                all.iter()
+                    .filter(|p| in_scope(p))
+                    .filter(|p| k.as_ref().is_none_or(|k| k.contains(&p.id)))
+                    .map(|p| p.id.clone())
+                    .collect(),
+            ),
+        };
+        let c = inf::changes(&all, &reviews, &cursor, inf::MAX_CHANGES, keep.as_ref());
+        let states = inf::review_states(&reviews);
+        let open = |item: &Value| {
+            let id = item["review"]["id"].as_str().unwrap_or_default();
+            states
+                .iter()
+                .find(|s| s.request.id == id)
+                .is_none_or(|s| s.state == "sent")
+        };
+        let events: Vec<Value> = c
+            .items
+            .into_iter()
+            .filter(|i| kinds.contains(&inf::item_kind(i)))
+            .filter(|i| {
+                inf::item_kind(i) != inf::REVIEW_REQUESTED
+                    || a.get("taken").and_then(Value::as_bool) == Some(true)
+                    || open(i)
+            })
+            .map(|mut i| {
+                i["kind"] = json!(inf::item_kind(&i));
+                i
+            })
+            .collect();
+        cursor = c.next;
+        let timed_out = std::time::Instant::now() >= deadline;
+        if !events.is_empty() || timed_out {
+            let timed_out = events.is_empty();
+            return Ok(
+                json!({ "events": events, "next": cursor, "timedOut": timed_out, "gap": c.gap }),
+            );
+        }
+        if !c.truncated {
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+}
+
 pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
@@ -676,14 +780,14 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("file", ParamType::Text, "A file's Work Space identity (`root:path`)."),
                 Param::optional("author", ParamType::Text, "Who proposed it."),
                 Param::optional("since", ParamType::List, "A cursor: the `next` an earlier list returned (empty: from the start)."),
-                Param::optional("changes", ParamType::Int, "Most revisions and events after `since` (default 1000, at most 10000)."),
+                Param::optional("changes", ParamType::Int, "Most revisions, events and review steps after `since` (default 1000, at most 10000). `file` and `author` narrow them too."),
                 Param::optional("limit", ParamType::Int, "Most proposals (default 200, at most 10000)."),
             ],
-            "{ proposals, truncated, changes?: { items, next, truncated, gap } }",
+            "{ proposals, reviews, truncated, changes?: { items, next, truncated, gap } }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
-            let all = inf::proposals(ctx.workspace)?;
+            let (all, reviews) = inf::stream(ctx.workspace)?;
             let limit = a.get("limit").and_then(Value::as_u64).map_or(200, |n| n.clamp(1, 10_000) as usize);
             let rows: Vec<Value> = all
                 .iter()
@@ -694,12 +798,90 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 .map(|p| state_json(p, ctx.workspace))
                 .collect();
             let truncated = rows.len() > limit;
-            let mut v = json!({ "proposals": rows.into_iter().take(limit).collect::<Vec<_>>(), "truncated": truncated });
+            let mut v = json!({
+                "proposals": rows.into_iter().take(limit).collect::<Vec<_>>(),
+                "reviews": inf::review_states(&reviews),
+                "truncated": truncated,
+            });
             if a.contains_key("since") {
                 let n = a.get("changes").and_then(Value::as_u64).map_or(1000, |n| n.clamp(1, inf::MAX_CHANGES as u64) as usize);
-                v["changes"] = json!(inf::changes(&all, &list(a, "since"), n));
+                v["changes"] = json!(inf::changes(&all, &reviews, &list(a, "since"), n, kept(&all, a).as_ref()));
             }
             Ok(v)
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:wait",
+            "Wait for a person's review request (ADR 0023 decision 9), or other events: blocks until a matching one exists or `seconds` pass, then answers once. Reads committed state, so a restart loses nothing. Call it in a loop with `next`; Claude Code's Monitor can watch that loop, so a person's Ready click starts a turn. Without `since` it finds what's already waiting.",
+            vec![
+                Param::optional("since", ParamType::List, "A cursor: the `next` an earlier call returned (empty: from the start)."),
+                Param::optional("kinds", ParamType::List, "Which: review.requested (the default), review.taken, review.answered, proposal.saved, proposal.revised, proposal.applied, proposal.comment and the other decisions."),
+                Param::optional("file", ParamType::Text, "Only proposals on this file's Work Space identity (`root:path`)."),
+                Param::optional("author", ParamType::Text, "Only proposals by this author."),
+                Param::optional("system", ParamType::Block, "Only proposals on files this System and its children claim."),
+                Param::optional("seconds", ParamType::Int, "Longest to wait (default 60, at most 600)."),
+                Param::optional("taken", ParamType::Bool, "Include requests someone has already taken (default false)."),
+            ],
+            "{ events: List<{ kind, review? | proposal?, revision?, event? }>, next, timedOut, gap }",
+            Effects::Read,
+        ),
+        Box::new(|ctx: &Context, a: &Args| wait(ctx, a)),
+    )?;
+    r.function(
+        decl(
+            "influence:request",
+            "Send pending edits for review, as the Ready button does: a durable request naming every pending proposal no earlier request covered. Only a person at the desktop can: an agent can't ask itself.",
+            vec![
+                Param::optional("note", ParamType::Text, "What's wanted (at most 4 KiB). With a note, nothing need be pending."),
+                Param::optional("file", ParamType::Text, "Only proposals on this file's Work Space identity (`root:path`)."),
+            ],
+            "{ request, covers }",
+            Effects::Intent,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let file = text(a, "file");
+            let r = request_review(ctx.workspace, text(a, "note"), file, &|p| {
+                file.is_none_or(|f| p.current().anchor.file == f)
+            })?;
+            Ok(json!({ "request": r.id, "covers": r.covers }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:take",
+            "Take a review request, so other windows stay quiet. The first to take it holds it.",
+            vec![Param::required(
+                "request",
+                ParamType::Text,
+                "The request's id, from `influence:wait`.",
+            )],
+            "{ taken }",
+            Effects::Intent,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let who = author();
+            let id = text(a, "request").unwrap_or_default();
+            let r = inf::take_review(sessions(), ctx.workspace, actor("influence:take"), &who, id)?;
+            Ok(json!({ "taken": r.id }))
+        }),
+    )?;
+    r.function(
+        decl(
+            "influence:answer",
+            "End a review request you took, once your comments are on its proposals. `text` is a short summary the person sees.",
+            vec![
+                Param::required("request", ParamType::Text, "The request's id."),
+                Param::optional("text", ParamType::Text, "A summary (at most 4 KiB)."),
+            ],
+            "{ answered }",
+            Effects::Intent,
+        ),
+        Box::new(|ctx: &Context, a: &Args| {
+            let who = author();
+            let id = text(a, "request").unwrap_or_default();
+            let r = inf::answer_review(sessions(), ctx.workspace, actor("influence:answer"), &who, id, text(a, "text"))?;
+            Ok(json!({ "answered": r.id }))
         }),
     )?;
     r.function(

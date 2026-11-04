@@ -141,6 +141,24 @@
       ]
     },
     {
+      "id": "influence-review", "number": 17,
+      "title": "Influence review",
+      "description": "One immutable step of a person's review request (ADR 0023 decision 9): requested, taken or answered. About several proposals, so not an event of one.",
+      "fields": [
+        { "name": "kind", "number": 1, "type": "string", "required": true, "description": "review.requested, review.taken or review.answered." },
+        { "name": "author", "number": 2, "type": "string", "required": true },
+        { "name": "established", "number": 3, "type": "string", "required": true, "description": "How the author's identity was established: a request is only ever `desktop`." },
+        { "name": "at", "number": 4, "type": "string", "required": true, "description": "RFC 3339 in UTC: for display, never for ordering." },
+        { "name": "request", "number": 5, "type": "string", "description": "The request a taken or answered step belongs to." },
+        { "name": "covers", "number": 6, "type": "stringList", "description": "What it's a review of: proposal@revision, exactly." },
+        { "name": "parents", "number": 7, "type": "stringList", "description": "The stream items it follows." },
+        { "name": "text", "number": 8, "type": "string", "description": "The request's note, or the answer (bounded)." },
+        { "name": "scope", "number": 9, "type": "string", "description": "The file or System it was sent from." },
+        { "name": "session", "number": 10, "type": "string", "description": "The window it came from." },
+        { "name": "model", "number": 11, "type": "string", "description": "The model it ran on." }
+      ]
+    },
+    {
       "id": "note", "number": 12,
       "title": "Note",
       "description": "Short context on a block, the NifSkope way: a block of its own, owned by the block it is on through `notes`. Written at once even with influence editing on. `acf:note` sets `author`, `created` and `updated`; `check` never interprets a note's text.",

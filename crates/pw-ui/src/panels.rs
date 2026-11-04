@@ -147,6 +147,48 @@ pub fn info(
     )
 }
 
+/// The Ready button (ADR 0023 decision 9): what's waiting to be sent, else where the last request
+/// stands.
+pub fn ready_trigger(pending: usize, state: Option<&str>) -> String {
+    let count = |n: usize| format!(r#"<span class="nt-count">{n}</span>"#);
+    match (pending, state) {
+        (0, Some("sent")) => "Sent".to_owned(),
+        (0, Some("taken")) => "Taken".to_owned(),
+        (0, Some("answered")) => "Answered".to_owned(),
+        (0, _) => "Ready".to_owned(),
+        (n, _) => format!("Ready {}", count(n)),
+    }
+}
+
+/// A line on what Ready would send and who has the last request.
+pub fn ready_status(pending: usize, state: Option<(&str, Option<&str>)>) -> String {
+    let waiting = match pending {
+        0 => "Nothing new to send: a note still reaches the AI.".to_owned(),
+        1 => "1 pending proposal to send.".to_owned(),
+        n => format!("{n} pending proposals to send."),
+    };
+    let last = match state {
+        Some(("sent", _)) => " Your last request is waiting for a session.".to_owned(),
+        Some(("taken", who)) => {
+            format!(
+                " {} has your last request.",
+                esc(who.unwrap_or("A session"))
+            )
+        }
+        Some(("answered", _)) => " Your last request is answered, in its proposals.".to_owned(),
+        _ => String::new(),
+    };
+    waiting + &last
+}
+
+/// The note and Send: rendered apart from the trigger, so a poll never clears what's being typed.
+pub fn ready_form() -> String {
+    format!(
+        r#"<textarea class="input ready-note" rows="3" maxlength="4096" placeholder="What you'd like done (optional)" aria-label="Note for the AI" data-input-cmd="ready_note" data-args="{{}}"></textarea><button class="ready-send" {}>Send to the AI</button>"#,
+        cmd("ready_send", json!({}))
+    )
+}
+
 pub fn status(path: Option<&std::path::Path>, problems: usize) -> String {
     let doc = path.map_or_else(|| "No active ACF".to_owned(), |p| esc(&p.to_string_lossy()));
     let warn = if problems > 0 {
@@ -354,6 +396,21 @@ pub fn file_rail(f: &pw_render::FileFacts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ready_button_says_whats_waiting_then_where_the_request_stands() {
+        assert_eq!(ready_trigger(0, None), "Ready");
+        assert!(
+            ready_trigger(3, Some("taken")).contains(">3<"),
+            "new edits come first"
+        );
+        assert_eq!(ready_trigger(0, Some("sent")), "Sent");
+        assert_eq!(ready_trigger(0, Some("taken")), "Taken");
+        assert_eq!(ready_trigger(0, Some("answered")), "Answered");
+        assert!(ready_status(1, None).starts_with("1 pending proposal "));
+        assert!(ready_status(0, Some(("taken", Some("claude")))).contains("claude has"));
+        assert!(ready_form().contains("ready_send"));
+    }
     use pw_core::registry::Diagnostic;
 
     fn d(subject: &str) -> Diagnostic {

@@ -89,6 +89,12 @@ Code, and an absolute path in user configuration for Codex.
   with every caller and data file in the same change; add no compatibility shims, migrations or
   readers for retired forms. Existing ones may be removed when touched.
 
+## Waiting for a person
+
+A person's edits are how they tell you what they want, and the Ready button says when they've finished
+(ADR 0023 decision 9). When they ask you to wait for it, follow the `acf` skill's *Waiting for Ready*. Answer a request,
+don't race it: `influence:take` it first, comment on the proposals, then `influence:answer`.
+
 ## Before finishing
 
 Run `scripts/check.ps1` (Windows) or `scripts/check.sh`. It runs fmt, clippy, cargo tests,

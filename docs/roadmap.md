@@ -50,7 +50,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - The master registry ([ADR 0017](decisions/0017-master-registry.md),
   [design](design/master-registry.md)): ✅ registry in process with `patchwork functions` /
   `patchwork call` (`crates/pw-host`); ✅ views by file type, the render plugin core and the rail
-  owned by the active view; ✅ native loading with exact-byte admission and the SDK (3a); ✅ block-graph and knowledge-graph as libraries in the plugins repository (3b); ✅ the default plugins are real plugins: PatchWork neither links nor tests them, the plugins repository has its own gate (3c); next: render plugins own the right rail (text viewer by default); native loading
+  owned by the active view; ✅ native loading with exact-byte admission and the SDK (3a); ✅ block-graph and knowledge-graph as libraries in the plugins repository (3b); ✅ the default plugins are real plugins: PatchWork's production code never links them, the plugins repository has its own gate (3c); next: render plugins own the right rail (text viewer by default); native loading
   with a whitelist and consent, block-graph and knowledge-graph moving into their plugin
   folders as libraries; PatchScript resolving calls through the registry; events.
 
@@ -256,7 +256,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 - Templates (ADR 0024): the `template.*` and `ledger.template-kept` rules, `block.template-base` and the
   unresolved classification are Rust checks only (no Lean model of the registry, like the ledger). The pack's
-  total classification is tested against the grammar and an independent walk (`packs/rust/src/primitives.rs`),
+  total classification is tested against the grammar and an independent walk (`PatchWork-Plugins/patchwork-rust/native/src/primitives.rs`),
   not proved: ADR 0020's Law is still proposed. `pw_isolate::code`'s no-pack fallback still reads `Cargo.toml`
   and finds Rust definitions by keyword, and `cargo:` names an external package there: language knowledge left
   in a core crate.
@@ -322,7 +322,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 - Rust pack (ADR 0009): syntax tier only — method calls, glob imports, trait dispatch and macro
   output unresolved; no feature unification; E1 cannot substitute methods or isolate binaries;
   split/merge lineage not detected; no Lean model of item ownership. See
-  `packs/rust/QUALIFICATION.md`.
+  `PatchWork-Plugins/patchwork-rust/QUALIFICATION.md`.
 
 - Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
   results are attributed per crate, not per Stitch; ZAP scans only `serve`. Session runs

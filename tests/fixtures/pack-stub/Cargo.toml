@@ -1,0 +1,12 @@
+[package]
+name = "pw-pack-stub"
+description = "A language pack for PatchWork's own tests: speaks the pack protocol and answers with the facts its fixtures spell out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -564,7 +564,7 @@ fn the_cursor_delivers_parents_first_and_reports_truncation_and_gaps() {
         decide(&s, &w, &id, "comment", &rev).unwrap();
     }
     let all = proposals(&w).unwrap();
-    let full = changes(&all, &[], 100);
+    let full = changes(&all, &[], &[], 100, None);
     assert_eq!(full.items.len(), 5, "one revision and four events");
     assert!(!full.truncated && !full.gap);
     assert!(
@@ -575,7 +575,7 @@ fn the_cursor_delivers_parents_first_and_reports_truncation_and_gaps() {
     let mut cursor = Vec::new();
     let mut seen = 0;
     loop {
-        let c = changes(&all, &cursor, 2);
+        let c = changes(&all, &[], &cursor, 2, None);
         seen += c.items.len();
         cursor = c.next;
         if !c.truncated {
@@ -584,9 +584,9 @@ fn the_cursor_delivers_parents_first_and_reports_truncation_and_gaps() {
         assert_eq!(c.items.len(), 2);
     }
     assert_eq!(seen, 5);
-    assert!(changes(&all, &cursor, 2).items.is_empty());
+    assert!(changes(&all, &[], &cursor, 2, None).items.is_empty());
     // An unknown cursor element is a gap: everything again, flagged.
-    let g = changes(&all, &["nope".into()], 100);
+    let g = changes(&all, &[], &["nope".into()], 100, None);
     assert!(g.gap && g.items.len() == 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -922,4 +922,156 @@ fn an_agent_owns_across_windows_and_restarts_and_is_bounded() {
     )
     .is_ok());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn proposal_on(s: &Sessions, w: &Workspace, name: &str, who_is: &str) -> (String, String) {
+    let text = "fn a() {}\n";
+    let file = w
+        .primary()
+        .next()
+        .unwrap()
+        .path
+        .join(format!("src/{name}.rs"));
+    std::fs::write(&file, text).unwrap();
+    let anchor = Anchor::code(&w.acf_identity(&file), text, 0, 2).unwrap();
+    propose(
+        s,
+        w,
+        Actor::User,
+        &who(who_is),
+        "code",
+        anchor,
+        json!({ "text": "//" }),
+        vec![],
+        None,
+        vec![],
+    )
+    .unwrap()
+}
+
+/// `changes` honours a filter (ADR 0023's first step), and a cursor walks everything whatever
+/// the filter, so one taken under a filter stays valid and nothing is delivered twice.
+#[test]
+fn a_filter_narrows_the_stream_and_its_cursor_stays_valid() {
+    let (_d, w) = ws("filter");
+    let s = Sessions::default();
+    let (one, _) = proposal_on(&s, &w, "one", "user:pat");
+    let (two, _) = proposal_on(&s, &w, "two", "user:kim");
+    let all = proposals(&w).unwrap();
+    let only: BTreeSet<String> = [one.clone()].into();
+    let c = changes(&all, &[], &[], 100, Some(&only));
+    assert_eq!(c.items.len(), 1);
+    assert_eq!(c.items[0]["proposal"], json!(one));
+    assert!(
+        !c.truncated,
+        "an item left out is not an item still to come"
+    );
+    // The cursor covers what the filter hid, so a later read under it gives nothing old.
+    assert!(changes(&all, &[], &c.next, 100, Some(&only))
+        .items
+        .is_empty());
+    let unfiltered = changes(&all, &[], &c.next, 100, None);
+    assert!(!unfiltered.gap, "the cursor is valid under no filter");
+    assert!(
+        unfiltered.items.is_empty(),
+        "what a filter left out is passed, not owed: {}",
+        two
+    );
+    assert_eq!(changes(&all, &[], &[], 100, None).items.len(), 2);
+}
+
+#[test]
+fn a_request_covers_what_is_pending_once_and_is_taken_and_answered() {
+    let (_d, w) = ws("review");
+    let s = Sessions::default();
+    let person = Author::new("user:pat", "desktop");
+    let agent = Author::new("claude", "declared");
+    let any = |_: &Proposal| true;
+    let err = request_review(&s, &w, Actor::User, &person, None, None, &any).unwrap_err();
+    assert!(err.contains("influence.request-empty"), "{err}");
+    let (id, rev) = proposal_on(&s, &w, "a", "user:pat");
+    // An agent can't ask itself, and a declared person isn't a person at the desktop.
+    let declared = Author::new("user:pat", "declared");
+    for who_it_is in [&agent, &declared] {
+        let err = request_review(&s, &w, Actor::User, who_it_is, None, None, &any).unwrap_err();
+        assert!(err.contains("influence.request-person"), "{err}");
+    }
+    let r = request_review(&s, &w, Actor::User, &person, Some("look at a"), None, &any).unwrap();
+    assert_eq!(r.covers, [format!("{id}@{rev}")]);
+    // Nothing new: covered, so a second click has nothing to send.
+    let err = request_review(&s, &w, Actor::User, &person, None, None, &any).unwrap_err();
+    assert!(err.contains("influence.request-empty"), "{err}");
+
+    // Durable, and in the stream after the revision it covers.
+    let (all, reviews) = stream(&w).unwrap();
+    let c = changes(&all, &reviews, &[], 100, None);
+    assert_eq!(item_kind(&c.items[0]), "proposal.saved");
+    assert_eq!(item_kind(c.items.last().unwrap()), REVIEW_REQUESTED);
+    assert_eq!(ready_count(&all, &reviews), 0);
+
+    let err = answer_review(&s, &w, Actor::Call("x".into()), &agent, &r.id, None).unwrap_err();
+    assert!(err.contains("influence.request-untaken"), "{err}");
+    take_review(&s, &w, Actor::Call("x".into()), &agent, &r.id).unwrap();
+    let other = Author::new("other", "declared");
+    let err = take_review(&s, &w, Actor::Call("y".into()), &other, &r.id).unwrap_err();
+    assert!(err.contains("influence.request-taken"), "{err}");
+    let err = answer_review(&s, &w, Actor::Call("y".into()), &other, &r.id, None).unwrap_err();
+    assert!(err.contains("influence.request-untaken"), "{err}");
+    answer_review(&s, &w, Actor::Call("x".into()), &agent, &r.id, Some("fine")).unwrap();
+    let (_, reviews) = stream(&w).unwrap();
+    let st = review_states(&reviews);
+    assert_eq!(st.len(), 1);
+    assert_eq!(st[0].state, "answered");
+    assert_eq!(st[0].taken_by.as_deref(), Some("claude"));
+    assert_eq!(st[0].answer.as_deref(), Some("fine"));
+}
+
+#[test]
+fn a_new_revision_is_pending_again() {
+    let (d, w) = ws("review-rev");
+    let s = Sessions::default();
+    let person = Author::new("user:pat", "desktop");
+    let any = |_: &Proposal| true;
+    let (file, id, r1) = code_proposal(&s, &w, &d, "a.rs", "fn a() {}\n", "a", "b");
+    request_review(&s, &w, Actor::User, &person, None, None, &any).unwrap();
+    let (all, reviews) = stream(&w).unwrap();
+    assert_eq!(ready_count(&all, &reviews), 0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let at = text.find('a').unwrap();
+    let a = Anchor::code(&w.acf_identity(&file), &text, at, at + 1).unwrap();
+    let r2 = revise(
+        &s,
+        &w,
+        Actor::User,
+        &id,
+        &person,
+        &r1,
+        a,
+        json!({ "text": "c" }),
+    )
+    .unwrap();
+    let (all, reviews) = stream(&w).unwrap();
+    assert_eq!(
+        ready_count(&all, &reviews),
+        1,
+        "a new revision hasn't been sent"
+    );
+    let r = request_review(&s, &w, Actor::User, &person, None, None, &any).unwrap();
+    assert_eq!(r.covers, [format!("{id}@{r2}")]);
+}
+
+#[test]
+fn a_note_needs_nothing_pending_and_no_file_filter_keeps_it() {
+    let (_d, w) = ws("review-note");
+    let s = Sessions::default();
+    let person = Author::new("user:pat", "desktop");
+    let any = |_: &Proposal| true;
+    let r = request_review(&s, &w, Actor::User, &person, Some("a question"), None, &any).unwrap();
+    assert!(r.covers.is_empty());
+    let (all, reviews) = stream(&w).unwrap();
+    assert!(changes(&all, &reviews, &[], 10, None).items.len() == 1);
+    // A filter is about files, and a note alone is about none.
+    assert!(changes(&all, &reviews, &[], 10, Some(&BTreeSet::new()))
+        .items
+        .is_empty());
 }

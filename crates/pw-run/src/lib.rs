@@ -833,24 +833,15 @@ mod tests_lib {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
-        w(
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
-        );
-        w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
-        w("crates/a/src/lib.rs", "pub fn run() { b::write(1); }\n");
-        w(
-            "crates/b/Cargo.toml",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        w(
-            "crates/b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x + 1 }\n",
-        );
+        w("stub.unit", "");
+        w("crates/a/stub.unit", "package a\ndep b\n");
+        w("crates/a/src/lib.stub", "fn run call:b::write\n");
+        w("crates/b/stub.unit", "package b\n");
+        w("crates/b/src/lib.stub", "fn write body=x+1\n");
         w(
             "architecture.acf",
             &serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
                 { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] }, "links": { "owner": ["sys.root"] } },
                 { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } },
                 { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
@@ -878,7 +869,7 @@ mod tests_lib {
         let identity = ws.acf_identity(&opts.acf_path);
         let history = pw_store::siblings::binding_history(&root, &identity);
         assert!(!history.exists());
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::pack::in_process(pw_pack_stub::handle);
         Context::load(&opts, &ws).unwrap();
         let saved = pw_index::load_bindings(&history, &identity, "", "").bindings;
         assert!(
@@ -1026,7 +1017,5 @@ mod tests_lib {
                 .0,
             "sys.core"
         );
-        let crates: Vec<&str> = ctx.crates().iter().map(|c| c.name.as_str()).collect();
-        assert!(crates.contains(&"patchwork-desktop") && !crates.contains(&"pw-core"));
     }
 }

@@ -443,6 +443,34 @@
       "kind": "call"
     },
     {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::acknowledge",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::inbox",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::publish",
+      "kind": "call"
+    },
+    {
+      "consumer": "sys.plugins",
+      "caller": "show::it_reaches_a_live_window_and_says_when_there_is_none",
+      "provider": "sys.workspace",
+      "target": "pw_store::transfer::read",
+      "kind": "call"
+    },
+    {
       "consumer": "sys.run",
       "caller": "pw_run::Context::load",
       "provider": "sys.core",
@@ -461,20 +489,6 @@
       "caller": "pw_run::faults::run",
       "provider": "sys.isolate",
       "target": "pw_isolate::session::parse_key",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
-      "caller": "pw_run::island::qualification::island",
-      "provider": "sys.index",
-      "target": "pw_index::pack::in_process",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
-      "caller": "pw_run::island::qualification::island",
-      "provider": "sys.workspace",
-      "target": "pw_store::workspace::Workspace::implicit",
       "kind": "call"
     },
     {
@@ -1091,13 +1105,6 @@
       "caller": "patchwork_desktop::session::tests::right_click_menus_offer_what_the_target_can_do",
       "provider": "sys.isolate",
       "target": "pw_isolate::item_key",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::session::tests::session",
-      "provider": "sys.index",
-      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {

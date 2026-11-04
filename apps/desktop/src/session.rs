@@ -557,6 +557,10 @@ pub struct Session {
     pub console: pw_ui::console::Console,
     pub bottom: Bottom,
     logged_notice: Option<String>,
+    /// The note in the Ready panel.
+    ready_note: String,
+    /// The edits ACF's length and modified time when the Ready button last looked.
+    ready_seen: Option<(u64, std::time::SystemTime)>,
     pub last_error: Option<String>,
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
@@ -778,6 +782,8 @@ impl Session {
             console: Default::default(),
             bottom: Bottom::Info,
             logged_notice: None,
+            ready_note: String::new(),
+            ready_seen: None,
             last_error,
             dismissed_warnings: HashMap::new(),
             reports: Default::default(),
@@ -3846,6 +3852,7 @@ impl Session {
                     selection: d.selection.clone(),
                     draft: None,
                     to,
+                    note: None,
                 }
             }
             Some(p) => {
@@ -3862,6 +3869,7 @@ impl Session {
                     selection: vec![],
                     draft: draft.filter(|_| tab.dirty),
                     to,
+                    note: None,
                 }
             }
         };
@@ -3979,7 +3987,13 @@ impl Session {
             self.open_code_with(&t.path, t.draft.clone())
         };
         match crate::transfer::acknowledge(ticket) {
-            Ok(()) => self.notice = Some("Moved here from another window".into()),
+            Ok(()) => {
+                self.notice = Some(
+                    t.note
+                        .clone()
+                        .unwrap_or_else(|| "Moved here from another window".into()),
+                )
+            }
             Err(e) => self.last_error = Some(format!("could not acknowledge the move: {e}")),
         }
         p.insert("status", self.status_html());
@@ -3987,6 +4001,69 @@ impl Session {
     }
 
     /// Adopt the tabs other windows dropped on this one. `None`: nothing arrived.
+    /// What the Ready button shows (ADR 0023 decision 9).
+    fn ready_into(&self, p: &mut Patch) {
+        use pw_store::influence as inf;
+        let Ok((all, reviews)) = inf::stream(&self.ws) else {
+            return;
+        };
+        let pending = inf::ready_count(&all, &reviews);
+        let states = inf::review_states(&reviews);
+        let last = states.last();
+        p.insert(
+            "ready",
+            pw_ui::panels::ready_trigger(pending, last.map(|s| s.state)),
+        );
+        p.insert(
+            "ready-status",
+            pw_ui::panels::ready_status(pending, last.map(|s| (s.state, s.taken_by.as_deref()))),
+        );
+    }
+
+    /// The Ready button follows the edits ACF, whichever process wrote it.
+    pub fn poll_ready(&mut self) -> Option<Patch> {
+        let path = pw_store::influence::edits_path(&self.ws).ok()??;
+        let m = std::fs::metadata(path).ok()?;
+        let seen = (m.len(), m.modified().ok()?);
+        if self.ready_seen == Some(seen) {
+            return None;
+        }
+        self.ready_seen = Some(seen);
+        let mut p = Patch::new();
+        self.ready_into(&mut p);
+        Some(p)
+    }
+
+    pub fn set_ready_note(&mut self, note: String) -> Patch {
+        self.ready_note = note;
+        Patch::new()
+    }
+
+    /// Send what's pending for review: a durable request, there whether or not a session is
+    /// waiting.
+    pub fn ready_send(&mut self) -> Patch {
+        let note = std::mem::take(&mut self.ready_note);
+        let mut p = Patch::new();
+        match pw_host::influence::request_review(&self.ws, Some(&note), None, &|_| true) {
+            Ok(r) => {
+                self.last_error = None;
+                self.notice = Some(match r.covers.len() {
+                    0 => "Your note is with the AI".to_owned(),
+                    1 => "1 proposal sent for review".to_owned(),
+                    n => format!("{n} proposals sent for review"),
+                });
+                p.insert("ready-form", pw_ui::panels::ready_form());
+            }
+            Err(e) => {
+                self.ready_note = note;
+                self.last_error = Some(e);
+            }
+        }
+        self.ready_into(&mut p);
+        p.insert("status", self.status_html());
+        p
+    }
+
     pub fn poll_inbox(&mut self) -> Option<Patch> {
         let root = pw_run::plain(self.roots.first()?);
         let tickets = crate::transfer::inbox(&root, std::process::id());
@@ -4591,6 +4668,8 @@ impl Session {
         p.insert("status", self.status_html());
         p.insert("problems", self.problems_html());
         p.insert("problem-count", self.problem_count());
+        self.ready_into(&mut p);
+        p.insert("ready-form", pw_ui::panels::ready_form());
         if matches!(self.left, LeftPanel::Profiles | LeftPanel::Isolation) {
             p.insert("left", self.left_body());
         }
@@ -5549,10 +5628,32 @@ mod tests {
         v
     }
 
+    /// The Rust pack, built from the sibling PatchWork-Plugins repository: these tests read
+    /// PatchWork's own code. A sibling that can't be reached fails them (ADR 0025).
+    fn rust_pack() -> &'static Path {
+        static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        PROGRAM.get_or_init(|| {
+            let manifest =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../PatchWork-Plugins/Cargo.toml");
+            assert!(manifest.is_file(), "{}", manifest.display());
+            let exe = std::env::current_exe().unwrap();
+            let debug = exe.parent().and_then(Path::parent).unwrap();
+            let built = std::process::Command::new(env!("CARGO"))
+                .args(["build", "-q", "--locked", "--offline", "-p", "pw-pack-rust"])
+                .arg("--manifest-path")
+                .arg(&manifest)
+                .env("CARGO_TARGET_DIR", debug.parent().unwrap())
+                .status()
+                .unwrap();
+            assert!(built.success(), "the Rust pack builds");
+            debug.join(format!("pw-pack-rust{}", std::env::consts::EXE_SUFFIX))
+        })
+    }
+
     /// PatchWork's own Work Space and its plugins' data, with stand-ins for their render
-    /// plugins and no consent step (no plugin code runs).
+    /// plugins and no consent step (the Rust pack is the only plugin code that runs).
     fn session() -> Session {
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        std::env::set_var(pw_index::pack::PACK_ENV, rust_pack());
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
@@ -6165,11 +6266,11 @@ mod tests {
         assert_eq!(plan.islands.len(), 1);
         assert_eq!(
             plan.islands[0].internal.len(),
-            1,
-            "Snapshot Stitch stays live inside the island"
+            2,
+            "the Snapshot Stitch and the Rust pack's qualification stay live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("21 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
             "{}",
             p["info"]
         );
@@ -6727,6 +6828,68 @@ mod tests {
         assert!(s.explorer_search("session.rs")["left"].contains("apps/desktop/src/session.rs"));
         let p = s.set_left(LeftPanel::Concepts);
         assert!(p["left"].contains("aws-shop.acf") && !p["left"].contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn a_ticket_for_a_file_already_open_goes_to_that_level_and_says_why() {
+        let mut s = session();
+        let path = s.roots[0].join("architecture/workspace.acf");
+        s.open(&path).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-show-{}", std::process::id()));
+        let t = crate::transfer::Ticket {
+            id: crate::transfer::new_id(),
+            kind: "acf".into(),
+            path: path.clone(),
+            focus: Some("sys.index".into()),
+            selection: vec!["sys.index.rust".into()],
+            to: Some(1),
+            note: Some("claude: look here".into()),
+            ..Default::default()
+        };
+        let ticket = crate::transfer::write(&dir, &t).unwrap();
+        s.adopt_transfer(&ticket);
+        let d = s.doc.as_ref().unwrap();
+        assert_eq!(d.focus.as_deref(), Some("sys.index"));
+        assert_eq!(d.selection, ["sys.index.rust"]);
+        assert_eq!(s.notice.as_deref(), Some("claude: look here"));
+        assert!(crate::transfer::ack_path(&ticket).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ready_button_sends_what_is_pending_and_follows_the_request() {
+        use pw_store::influence as inf;
+        let dir = std::env::temp_dir().join(format!("pw-desktop-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("PW_DATA_DIR", dir.join("data"));
+        let created = pw_store::workspace::create(&dir.join("ws"), Some("Ready")).unwrap();
+        std::fs::create_dir_all(dir.join("ws/src")).unwrap();
+        std::fs::write(dir.join("ws/src/a.rs"), "a\nb\n").unwrap();
+        pw_host::influence::set_caller("user:pat");
+        let mut s = Session::new(created.workspace);
+        let file = s.roots[0].join("src/a.rs");
+        s.open_path(&file);
+        s.save_file(&file, "a\nB\n");
+        let p = s.poll_ready().expect("the first look renders");
+        assert!(p.get("ready").unwrap().contains(">1<"), "{p:?}");
+        assert!(s.poll_ready().is_none(), "nothing changed");
+
+        s.set_ready_note("the b line".to_owned());
+        let p = s.ready_send();
+        assert_eq!(p.get("ready").unwrap(), "Sent");
+        assert!(p.contains_key("ready-form"), "the note is cleared");
+        let (_, reviews) = inf::stream(&s.ws).unwrap();
+        assert_eq!(reviews[0].text.as_deref(), Some("the b line"));
+        assert_eq!(reviews[0].established, "desktop");
+
+        // Nothing more to send: said, and the note kept for another try.
+        s.set_ready_note(String::new());
+        let p = s.ready_send();
+        assert!(
+            p.get("status").unwrap().contains("influence.request-empty"),
+            "{p:?}"
+        );
     }
 
     #[test]

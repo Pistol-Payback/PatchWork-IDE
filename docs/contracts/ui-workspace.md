@@ -263,6 +263,22 @@ a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files 
   panel opens, every folder above the file expands, and the row is selected and scrolled into
   view.
 
+## Being shown something (built)
+
+An agent points a person at something with `patchwork:show`: a ticket addressed to the running window, the same inbox a
+moved tab uses (`pw_store::transfer`). The window opens the ACF, goes to the level, selects the blocks, says why in the
+status bar, comes forward and acknowledges. A window republishes its record every second, so a killed window's stale
+record stops counting after 5 seconds. With several windows on a Work Space, the one most recently heard takes it. It
+changes what a person sees and writes no canonical file, so it's `intent`, and agents can use it without an edit grant.
+
+## The Ready button (ADR 0023 decision 9, built)
+
+A person's edits are how they talk to the AI, and only they know when a batch is finished. The header's **Ready** shows
+how many pending proposals haven't been sent, and otherwise where the last request stands: Sent, Taken or Answered. Its
+panel says what would go and who has the last request, and takes an optional note; **Send to the AI** records a durable
+request. With a note, nothing need be pending. It follows the edits ACF, whichever process wrote it, on the window's
+poll, and a poll never clears a note being typed. A failed send keeps the note and says why in the status bar.
+
 ## Influence editing (ADR 0022, built)
 
 With influence editing on (a global preference, default on; Settings, `patchwork:preferences
