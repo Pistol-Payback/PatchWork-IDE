@@ -41,8 +41,10 @@ PatchWork already knows what a System is and what it depends on. So a branch can
    exact revision of every repository it read, including ones the island didn't change. If any moved, it merges and tests
    again. Landings go one at a time.
 
-7. **One writable repository per landing, to start.** A closure can read any repository. Until there's a recovery protocol
-   for a partly finished landing, an island writes to one.
+7. **An island operates at the Work Space level.** It can read and write any repository of the Work Space, and it lands as
+   one change across all of them. Modfolio's version control will carry that natively: a push sends a whole Work Space, its
+   smaller repositories going to their own places on the platform. Until then, PatchWork holds it together with a durable
+   landing record, so a failure part way through is finished, never left half landed.
 
 ## Consequences
 
@@ -56,11 +58,13 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 - Decision 6 means a merge costs a gate, and a busy Work Space may run it twice.
 - A System claiming items of a shared file can't be islanded by file permissions alone. The first version refuses, or needs
   a person to grant the whole file.
-- Work spanning both repositories lands in two steps until decision 7 is lifted, so the first must be safe alone.
+- A landing is one step across repositories, so a rename spanning PatchWork and its plugins needs no intermediate state
+  that's safe alone.
+- Git can't commit to two repositories as one step, so on Git the record is what makes it whole, and it's rolled forward.
 
 ## Not decided here
 
 - Item-level grants, once a language plugin can cut items and a landing can check them.
-- The protocol that would lift decision 7: prepared commits, expected revisions and a durable recovery record.
+- How a landing maps onto Modfolio's Work Space push, once that's designed.
 - Whether an island can stay alive across several merges, taking upstream changes in.
 - How this reaches Modfolio's Source system, which owns history in the end (ADR 0018).

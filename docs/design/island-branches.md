@@ -32,8 +32,8 @@ plugin's `closure` (ADR 0020), and it's the **least** closure, with named relati
 Inbound callers stay out: they're what landing checks (below).
 
 **The closure crosses repositories.** A System in PatchWork-Plugins depends on PatchWork crates, so its island holds parts of
-both, laid out as the Work Space defines them, exactly as a run's capture is. It reads across repositories and writes to one
-(ADR 0026 decision 7).
+both, laid out as the Work Space defines them, exactly as a run's capture is. An island operates at the Work Space level: it
+can write to any of them, and it lands across all of them as one change (ADR 0026 decision 7).
 
 **Size is shown first.** A plan lists the files, Systems and repositories it would bring, and what it can't cut (macros,
 build scripts, generated code) as unknowns. `sys.core` gives a small island, and `sys.ui` most of the repository.
@@ -138,11 +138,23 @@ Landings take a Work Space lease, one at a time.
 5. **Publish, if those are still current.** The merge names the revisions it was tested against, including repositories it
    doesn't change. If one moved, nothing lands: it merges the new revision and goes back to step 4. For example, island A's gate
    tests against Plugins P0, B lands P1 meanwhile, and A's result says nothing about P1.
-6. **It merges**, never rebases, on the one repository it writes to.
+6. **It merges**, never rebases, on every repository it wrote to, as one change.
 
-**Crossing repositories.** A change needing both repositories lands as two islands, in an order where each is safe alone. Landing
-both at once is future work, and needs a defined owner, prepared commits, expected revisions, a durable recovery record, and
-one point where the new combination becomes visible.
+**One change across repositories.** Git can't commit to two repositories as one step, so a landing makes it one:
+
+1. **Prepare every merge first**, without moving any `main`, and run steps 4 and 5 on that exact set.
+2. **Write the landing record**, durable, in the origin Work Space: each repository's merge commit and the revision it replaces.
+3. **Move each `main`.** It's quick, and it's where a failure could fall.
+4. **Finish from the record.** After a failure or a crash, the next PatchWork to open the Work Space sees the record and rolls
+   forward. It never rolls back, because that exact set already passed the gate together. A repository whose `main` moved
+   meanwhile stops it and says so, for a person to resolve.
+
+Anything reading the Work Space while a record is open knows a landing is in progress.
+
+**Modfolio.** Its version control will carry this natively: a push sends a whole Work Space, with each smaller repository going to
+its own place on the platform. The landing record is how this works on Git until then. Remotes are where it gets harder,
+since a push can be refused for reasons PatchWork doesn't control, so landing stays local to the Work Space until Modfolio's
+Source system is designed against this.
 
 ## Commands
 
@@ -173,7 +185,8 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 2. **The tree and history**, on ADR 0025's capture and ADR 0018's C2.
 3. **The grant:** the origin's record and registry, atomic creation, read-only files, the hook.
 4. **Shared files:** refusing or granting them, and block-level checks on the shared ACF.
-5. **Landing,** with its lease and input binding, which needs the one gate from ADR 0025 and ADR 0018's merge preview.
+5. **Landing,** with its lease, input binding and landing record, which needs the one gate from ADR 0025 and ADR 0018's merge
+   preview.
 6. **Branch island in the IDE.**
 
 ## Contracts these change
@@ -181,4 +194,4 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 [workspace-store](../contracts/workspace-store.md), [ui-workspace](../contracts/ui-workspace.md), [cli](../contracts/cli.md) and
 [agent-workflow](../contracts/agent-workflow.md), each in the step that builds it. Rules to add then: `island.closure-complete`,
 `island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current` and
-`island.one-writable-repository`.
+`island.landed-whole`.
