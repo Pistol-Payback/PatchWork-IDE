@@ -1150,7 +1150,7 @@ mod search_tests {
             ),
             ("sys.a".to_owned(), vec!["shared/**".to_owned()]),
             ("sys.b".to_owned(), vec!["shared/**".to_owned()]),
-            ("sys.acf".to_owned(), vec!["plugins:acf/**".to_owned()]),
+            ("sys.acf".to_owned(), vec!["acf:**".to_owned()]),
         ];
         assert_eq!(owners_of(&claims, "apps/desktop/src/main.rs"), ["sys.ui"]);
         assert_eq!(
@@ -1162,10 +1162,7 @@ mod search_tests {
             ["sys.a", "sys.b"],
             "a tie is reported"
         );
-        assert_eq!(
-            owners_of(&claims, "plugins:acf/native/src/lib.rs"),
-            ["sys.acf"]
-        );
+        assert_eq!(owners_of(&claims, "acf:native/src/lib.rs"), ["sys.acf"]);
         assert!(owners_of(&claims, "docs/vision.md").is_empty());
     }
 }

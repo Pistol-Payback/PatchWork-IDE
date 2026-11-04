@@ -361,7 +361,7 @@ pub fn claims_digest(acf: &ConceptFile) -> String {
     format!("{:016x}", crate::files::fingerprint(text.as_bytes()))
 }
 
-/// The primary roots `acf`'s code claims name by qualifier (`plugins:acf/**`), read by role
+/// The primary roots `acf`'s code claims name by qualifier (`acf:**`), read by role
 /// (the field its types give the `code` role), in first-claimed order.
 pub fn claimed_roots(acf: &ConceptFile, reg: &Registry) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -381,7 +381,7 @@ pub fn claimed_roots(acf: &ConceptFile, reg: &Registry) -> Vec<String> {
 /// every other primary root its claims name (`claimed`, from [`claimed_roots`]: a claim decides
 /// what a graph describes, not where the file lives). The Work Space ACF (ADR 0018 amendment 2)
 /// describes every primary root. The home root's files keep their root-relative paths, other
-/// roots' files are qualified by root id (`plugins:acf/native/src/lib.rs`), as the claims are.
+/// roots' files are qualified by root id (`acf:native/src/lib.rs`), as the claims are.
 /// Each root is bounded by `max`; `true` when one was cut. The home root comes first.
 pub fn code_files_for(
     ws: &Workspace,
