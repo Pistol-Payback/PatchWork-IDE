@@ -1110,6 +1110,12 @@ pub fn pack_build(root: &Path, files: &[String], plan: Value) -> Result<Value, S
     pack::active()?.call("build", params)
 }
 
+/// Ask the active pack for the least set of build units `select` needs across `roots` (`closure`
+/// method, ADR 0020): what it copies, declares external, and can't know.
+pub fn pack_closure(roots: Value, select: Value) -> Result<Value, String> {
+    pack::active()?.call("closure", json!({ "roots": roots, "select": select }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

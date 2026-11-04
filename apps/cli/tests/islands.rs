@@ -25,6 +25,33 @@ fn call(args: &[&str]) -> Value {
 }
 
 #[test]
+fn a_branch_plan_is_the_closure_placed_on_systems() {
+    let v = call(&["island:branch_plan", "--arg", "systems=sys.core"]);
+    assert_eq!(v["status"], "ok", "{v}");
+    let d = &v["data"]["result"];
+    let packages: Vec<&str> = d["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["package"].as_str().unwrap())
+        .collect();
+    assert!(packages.contains(&"pw-core"), "{packages:?}");
+    assert!(!packages.contains(&"patchwork-desktop"), "{packages:?}");
+    assert!(!packages.contains(&"pw-ui"), "{packages:?}");
+    let core = d["reach"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["system"] == "sys.core")
+        .unwrap();
+    assert_eq!(core["selected"], true);
+    assert_eq!(d["truncated"]["scan"], false);
+
+    let far = call(&["island:branch_plan", "--arg", "systems=sys.nope"]);
+    assert_ne!(far["status"], "ok", "{far}");
+}
+
+#[test]
 fn every_way_of_listing_functions_shows_the_island_ones() {
     let out = Command::new(env!("CARGO_BIN_EXE_patchwork"))
         .arg("functions")
