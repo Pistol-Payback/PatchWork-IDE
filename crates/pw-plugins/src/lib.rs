@@ -539,8 +539,9 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_itself_a_plugin_loads_as_that_plugin() {
-        let dir = std::env::temp_dir().join(format!("pw-plugin-root-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let parent = std::env::temp_dir().join(format!("pw-plugin-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let dir = parent.join("alone");
         std::fs::create_dir_all(dir.join("native")).unwrap();
         std::fs::write(
             dir.join("plugin.json"),
@@ -550,7 +551,7 @@ mod tests {
         let loaded = load(std::slice::from_ref(&dir));
         let ids: Vec<_> = loaded.plugins.iter().map(|p| &p.manifest.id).collect();
         assert_eq!(ids, ["alone"], "{:?}", loaded.diagnostics);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

@@ -57,8 +57,8 @@ for line in os.environ["ROOTS"].splitlines():
     id, _, run = line.split("\t")
     if id not in plugins:
         bad.append("not loaded: " + id)
-    elif run and (plugins[id].get("native") or {"state": "loaded"})["state"] != "loaded":
-        bad.append(id + ": native " + plugins[id]["native"]["state"])
+    elif run:
+        bad += [id + ": native " + n["state"] for n in plugins[id].get("native") or [] if n["state"] != "loaded"]
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 '
