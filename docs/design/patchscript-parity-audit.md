@@ -140,5 +140,8 @@ So do static block types through links and `Incoming`: those accesses are checke
   `patchwork:script_run` must. Its candidate still publishes: only the verdict is missing.
 - **Native functions run in sequence.** The ABI's function declaration carries no `shares` yet, so a script calling one
   can't be shown isolated. Adding it is a plugin API change.
+- **`patchwork:script_run` is a `write` function.** So a client of `patchwork mcp` with the `edit` capability can start an
+  action the user allowed to execute, without the `execute` capability. The consent still holds, since no agent can
+  grant it. Making `script_run` an `execute` function would close this, and take it away from `edit` clients.
 - **A test copy's Rebuild doesn't allow its own actions yet.** Design §5 says it should, as it does for libraries; that
   belongs with execution bases (`audience: development`, §6).

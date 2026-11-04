@@ -12,7 +12,9 @@ use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
 use pw_plugins::{Component, Loaded};
 use pw_script::catalogue::{self, Action, ActionScope, Catalogue, Problem};
-use pw_script::{Effect, Env, FunctionSig, Namespace, Outcome, ParamKind, ScriptMetadata};
+use pw_script::{
+    Effect, Env, FunctionSig, Functions, Namespace, Outcome, ParamKind, ScriptMetadata,
+};
 use pw_store::mount::{Edit, Mount};
 use pw_store::workspace::Workspace;
 use serde_json::{Map, Value};
@@ -225,6 +227,30 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
         }
     }
     catalogue.actions = kept;
+    // A handler listens to a declared event, and calls something that exists.
+    let mut handlers = std::mem::take(&mut catalogue.handlers);
+    handlers.retain(|h| {
+        let exists = if h.function.contains(':') {
+            functions.signature(&h.function).is_some()
+        } else {
+            namespace.names().any(|n| n == h.function)
+        };
+        let why = if host.event(&h.event).is_none() {
+            Some(format!("handler `{}`: no event `{}`", h.function, h.event))
+        } else if !exists {
+            Some(format!("handler: no function `{}`", h.function))
+        } else {
+            None
+        };
+        if let Some(message) = &why {
+            catalogue.problems.push(Problem {
+                plugin: h.plugin.clone(),
+                message: message.clone(),
+            });
+        }
+        why.is_none()
+    });
+    catalogue.handlers = handlers;
     for mut a in copies {
         let v = pw_script::validate(&a.source, &env(false));
         if let Some(m) = v.metadata.filter(|_| v.valid) {

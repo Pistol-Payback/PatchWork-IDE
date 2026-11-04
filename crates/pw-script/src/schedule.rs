@@ -340,7 +340,7 @@ pub fn run_batch(
     let block_reason = access::block_reason(&compiled.access);
     let captured: Vec<Captured> = targets
         .into_iter()
-        .map(|t| capture(t, &compiled, env, limits, block_reason.is_none()))
+        .map(|t| capture(t, &compiled, &values, env, limits, block_reason.is_none()))
         .collect();
     // Shares, from the number of jobs: fixed before anything starts.
     let total: usize = captured.iter().map(|d| d.jobs.len()).sum();
@@ -465,6 +465,7 @@ pub fn run_batch(
 fn capture(
     target: Target,
     compiled: &Compiled,
+    values: &[RuntimeValue],
     env: &Env,
     limits: &Limits,
     blocks_isolated: bool,
@@ -532,11 +533,11 @@ fn capture(
         d.selected.clone(),
         0,
     );
-    let bindings = vec![None; compiled.slots];
     let frame = Frame::Body {
         instructions: Vec::new().into(),
         index: 0,
     };
+    let bindings = job_bindings(compiled, values);
     let mut script = Script::new(env, limits, &mut view, frame, bindings);
     for id in entries {
         let this = if compiled.scope == parser::Scope::Block {
@@ -620,7 +621,7 @@ fn dispatch(
         }
     };
     let worker = || loop {
-        let at = {
+        let (at, reserved) = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if s.next >= items.len() {
@@ -631,11 +632,10 @@ fn dispatch(
                 let stopped = item.bytes > memory || plan.cancel.load(Ordering::Relaxed);
                 let fits = s.used == 0 || s.used.saturating_add(item.bytes) <= memory;
                 if stopped || (fits && s.next - s.oldest < window) {
-                    if !stopped {
-                        s.used += item.bytes;
-                    }
+                    let reserved = if stopped { 0 } else { item.bytes };
+                    s.used += reserved;
                     s.next += 1;
-                    break s.next - 1;
+                    break (s.next - 1, reserved);
                 }
                 let (next, _) = changed
                     .wait_timeout(s, Duration::from_millis(50))
@@ -645,10 +645,7 @@ fn dispatch(
         };
         let result = run_item(at);
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-        let item = items[at];
-        if item.bytes <= memory {
-            s.used = s.used.saturating_sub(item.bytes);
-        }
+        s.used -= reserved;
         s.done[at] = Some(result);
         while s.oldest < items.len() && s.done[s.oldest].is_some() {
             s.oldest += 1;
@@ -710,13 +707,19 @@ fn told(plan: &Plan) {
     }
 }
 
+/// A job's variables: `this` left to its caller, then the inputs.
+fn job_bindings(compiled: &Compiled, values: &[RuntimeValue]) -> Vec<Option<RuntimeValue>> {
+    let mut bindings = vec![None; compiled.slots];
+    for (index, value) in values.iter().enumerate() {
+        bindings[index + 1] = Some(value.clone());
+    }
+    bindings
+}
+
 /// One job on `doc`: its own VM state, its share of the budgets.
 fn run_job(d: &Captured, id: &str, doc: &mut Document, plan: &Plan) -> Finished {
     let compiled = &plan.compiled;
-    let mut bindings = vec![None; compiled.slots];
-    for (index, value) in plan.values.iter().enumerate() {
-        bindings[index + 1] = Some(value.clone());
-    }
+    let mut bindings = job_bindings(compiled, &plan.values);
     bindings[0] = Some(if compiled.scope == parser::Scope::Block {
         RuntimeValue::Block(id.to_owned())
     } else {

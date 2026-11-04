@@ -905,12 +905,6 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         options,
         structural,
     );
-    scripts::record_console(
-        ctx.workspace,
-        text(a, "script").unwrap_or_default(),
-        &batch,
-        ctx.cwd,
-    );
     let mut documents = vec![];
     let mut outputs = vec![];
     let mut outcome = batch.outcome;
@@ -955,6 +949,13 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         }
         documents.push(doc);
     }
+    batch.outcome = outcome;
+    scripts::record_console(
+        ctx.workspace,
+        text(a, "script").unwrap_or_default(),
+        &batch,
+        ctx.cwd,
+    );
     Ok(json!({
         "script": text(a, "script"), "scope": scope, "outcome": outcome,
         "schedule": batch.schedule, "documents": documents, "outputs": outputs,

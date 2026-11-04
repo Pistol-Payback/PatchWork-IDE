@@ -487,6 +487,15 @@ fn where_filters_the_capture_so_a_skipped_block_is_no_job() {
 }
 
 #[test]
+fn where_reads_the_scripts_inputs() {
+    let source = "Input string Kind = \"code.function\"\nScope Block where this.Is(Kind)\nreport(this.Id)\nend";
+    let target = vec![common::blocks(&["m0", "f1", "u2"])];
+    let b = Fixture::new().batch(source, target, &Limits::default(), 2, false);
+    assert_eq!(b.documents[0].error, None);
+    assert_eq!(b.documents[0].reports(), ["f1"]);
+}
+
+#[test]
 fn an_empty_scope_is_never_a_pass() {
     let f = Fixture::new();
     let empty = vec![common::blocks(&[])];
