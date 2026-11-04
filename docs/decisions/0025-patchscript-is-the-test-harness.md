@@ -36,34 +36,45 @@ register functions. The registry exposes every function to both PatchScript and 
    others: nothing about it needs to be in PatchWork.
 
 4. **A Work Space is the unit of a run, and a run's home is where it starts.** A run spans the roots its selection
-   reaches, under one snapshot of all of them. No repository is special: the "main" repository is whichever one the
-   test starts from. The Work Space resolves those roots for the build as well as for reading, so sibling paths stop
-   being a layout rule.
+   reaches. No repository is special: the "main" repository is whichever one the test starts from. **A run executes
+   a captured copy of those roots, laid out as the Work Space defines them**, so what's tested is what's recorded, and
+   sibling paths resolve to the selected checkouts wherever they really are.
 
 5. **Scripts gain execution through declared consent, not authority.** A `Scope Run` action declares
-   `execute: true`, and the user grants it. It then calls admitted `execute` functions; it still has no
-   process, file or network authority of its own. Preview runs nothing.
+   `execute: true`, and the user grants it, by the exact bytes of the script and every function source it loads. It
+   then calls admitted `execute` functions; it still has no process, file or network authority of its own. Preview
+   runs nothing.
 
-6. **`pw-run` keeps orchestration.** Selection, snapshots, sandboxing, attribution to Systems, statistics and
-   stored evidence stay there. Evidence stays honest however a function was reached.
+6. **The script owns the policy; the runtime owns the facts.** A script decides what must run, checks coverage and
+   results, reports errors and warnings on its console, and declares the verdict. `pw-run` owns capture, supervised
+   execution, attribution, statistics and evidence. A script can decide what a result means, and can't change what
+   was recorded.
 
 7. **The gate covers the whole Work Space.** There's one gate, and it's the same from any repository: it builds the
    default plugins, loads their real libraries and programs, and runs their tests with PatchWork's own. A change
    that breaks a plugin fails where the change is made. It becomes a script; `check` shrinks to building a CLI and
    running it. **PatchWork's production code still never links a plugin.** Its tests and gate run them.
 
-8. **A selection comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space, so
+8. **A run has one outcome, and the exit status follows it.** Console messages are structured, and an error has an
+   explicit relationship to the outcome. A run passes only if the script finished, reported no error it left
+   unhandled, waited for everything it started, and declared a pass. Nothing searches log text, and a script that
+   crashes after printing something positive hasn't passed.
+
+9. **Execution is supervised.** An `execute` function that a run starts is a worker process with a deadline, so a
+   hanging tool can be killed along with everything it started.
+
+10. **A selection comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space, so
    what a script tests is a selection of blocks in one: a whole Work Space, or isolated Systems from any repository.
 
-9. **A test goes where it starts.** An internal interaction between two repositories, which no user reaches, is an
+11. **A test goes where it starts.** An internal interaction between two repositories, which no user reaches, is an
    ordinary test in the repository that starts it, or in a Work Space root. It may load the other repository as a
    library and read the result: nothing registers. Registering is only for what a script drives across
    repositories.
 
-10. **A test plugin holds the API to its contract.** It uses every surface a plugin can reach on purpose, so a broken
+12. **A test plugin holds the API to its contract.** It uses every surface a plugin can reach on purpose, so a broken
     API fails by name, not as a side effect in a default plugin.
 
-11. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
+13. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
     they're marked as development, left out of what's installed, and not loaded outside a test run.
 
 ## Consequences
@@ -72,7 +83,11 @@ register functions. The registry exposes every function to both PatchScript and 
 - ZAP moving out with no core change is the proof that this works.
 - A plugin needs a stable contract for suite functions: what it receives and what it returns.
 - `execute` in a script is a new way to run code. It stays narrower than the CLI: an action declares it, the user
-  grants it by the script's exact bytes, and it's never available in preview.
+  grants it by the bytes of its whole source, and it's never available in preview.
+- The verdict is the script's, so a gate is only as strict as its script. A script that declares a pass after doing
+  less work passes. That's accepted: the gate script is reviewed and approved by its bytes, what ran is recorded
+  beside the verdict, and the script itself compares what ran with what the Work Space holds.
+- Capturing costs a copy of each root's sources per run. It's reused between runs, so a build stays incremental.
 - Registered test functions are a new thing a plugin can carry by mistake, so shipping one has to fail a build,
   not rely on care.
 - A gate needs the Work Space's roots. A root it can't reach fails the gate; it's never a smaller pass.
@@ -80,9 +95,10 @@ register functions. The registry exposes every function to both PatchScript and 
   the script.
 - The `tool` component (ADR 0005) stops being a second path into runs. It may stay as a data-only way to
   declare a function.
+- Review (Astra, 2026-11-04) found these in today's code, which this replaces: `patchwork:script_run` returns success
+  when a script failed, and a Run computes its snapshot after its suites, reading an unreadable file as empty.
 
 ## Not decided here
 
-- Whether an action's `execute` grant is by exact bytes per script, as the design proposes, or per plugin.
 - Whether `Block` and `File` scopes may ever execute. The design allows only `Run`.
 - Whether a Work Space may pin the commit of each root for a reproducible run, or only record it.

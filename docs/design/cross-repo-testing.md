@@ -17,8 +17,8 @@ registered function ──┤
 | Layer | Owns | Example |
 |---|---|---|
 | Plugin | What a tool does: running it and reading its output | `zap:scan`, `rust:test`, `lean:proofs` |
-| `pw-run` | What a run is: selection, snapshot, sandbox, attribution, statistics, evidence | `run:start` |
-| PatchScript | What to run, in what order, how many times | `scripts/gate.pws` |
+| `pw-run` | The facts of a run: capture, supervised execution, attribution, statistics, evidence, its outcome | `run:start` |
+| PatchScript | The policy: what must run, what counts, what's wrong, the verdict | `scripts/gate.pws` |
 | Work Space | Which repositories belong together, and where they are | `patchwork.workspace.json` |
 
 ## Where a test lives
@@ -49,12 +49,15 @@ A script reads the same ACF whichever repository started it.
 | Code facts | Span every primary root | `pw_index::workspace_facts` |
 | Tests | One root: a crate's `plugins:…` folder is joined onto `Options.root`, which isn't a path | [tests.rs](../../crates/pw-run/src/tests.rs), `manifest` |
 | Suites | A closed enum of five, with their tools' code in `pw-run` | `pw_run::Suite` |
-| Snapshot | One root | `pw_run::snapshot` |
+| Snapshot | One root, computed after the suites ran, reading an unreadable file as empty | `pw_run::snapshot` |
 | Build layout | Plugins reach PatchWork by the path `../PatchWork/crates/…`, which `--root-path` can't move | `PatchWork-Plugins/Cargo.toml` |
 | Scripts | Call `read` and `derive` functions only (`script.write-function`) | [patchscript](../contracts/patchscript.md#registered-functions) |
 | Language packs | Fixed methods, one pack per process, reached through `pw_index::pack` | [language-packs](language-packs.md) |
 | Long runs | `island:run` and `island:status`, registered from the CLI because `pw-run` is there | `apps/cli/src/islands.rs` |
 | Gates | `check.ps1` and `check.sh` in each repository | |
+| Script failure | `patchwork:script_run` puts a script's error in its result and returns success, so the CLI exits 0 | `pw_host::builtin` |
+| Script output | `print`, `report` and `fail`: plain text lines, capped per run | `pw_script::vm::RunResult` |
+| Native functions | Called synchronously in the host process, so a hang can't be interrupted | `pw_host::native` |
 
 ## 1. A run spans roots
 
@@ -62,42 +65,73 @@ A script reads the same ACF whichever repository started it.
 
 - **A unit** is what a suite function runs: a qualified location (`plugins:acf/native`), resolved to its root by
   the Work Space, never joined onto one.
-- **The snapshot** is one digest over every root the selection reaches, with each root's commit and dirty state.
-  Evidence is stale when any input differs, as it is today per file.
+- **The snapshot** is the capture of §2: one digest over every root the run reaches, with each root's commit and
+  dirty state. Evidence is stale when any input differs, as it is today per file.
 - **Attribution** maps qualified locations to Systems. `Context::system_of_location` takes the qualified form.
 - **A root missing from the Work Space** is a stated limit on the run, never a silently smaller run.
 
-## 2. The Work Space resolves builds
+## 2. A run executes a capture
 
-A Work Space already says where its roots are, and `--root-path` moves them for reading. A build needs the same
-answer. For each run, the language plugin writes a build overlay from the Work Space's resolved roots, so
-PatchWork-Plugins builds against whichever PatchWork the Work Space names.
+A run doesn't execute the checkouts. It copies each root it reaches into the run's capture folder, and runs there.
+This answers two questions with one mechanism: which checkout is under test, and whether the bytes recorded are the
+bytes that ran.
 
-For Rust that's a generated cargo config with `[patch]` entries, in the run's own folder, leaving the repositories
-untouched. The manifests can keep their sibling paths as the default for someone building by hand.
+- **Layout comes from the Work Space definition, not the disk.** A root the definition places at `../PatchWork-Plugins`
+  is captured at that relative place, whatever its real folder is called. So `../PatchWork/crates/…` resolves to the
+  selected PatchWork from any clone, branch or worktree, with no manifest changed and no overlay. (Cargo's `[patch]`
+  can't do this: it doesn't rewrite explicit path dependencies.)
+- **What's captured:** each root's tracked files and untracked files that aren't ignored, dirty edits included, plus
+  lock files. Edits made while a run executes don't reach it, so a tool sees one state throughout.
+- **The snapshot is computed from the capture.** A file that can't be read fails the capture; it's never empty bytes.
+- **What can't be captured is recorded by identity:** the toolchain, the package cache, the generated build
+  configuration, and every program and library the run executes.
+- **Reuse:** the capture folder stays between runs and only changed files are rewritten, with their times kept, so a
+  build stays incremental. A capture is development data under the build folder, never committed.
+- **Proof, not assumption.** After capture, the language plugin reports the resolved package paths (`cargo metadata`
+  for Rust), and any path outside the capture refuses the run. A fixture holds a valid but wrong sibling checkout
+  beside the selected one: building it is a failure.
 
-This makes any clone, branch or worktree testable without arranging folders.
+A single `patchwork call` runs in place. It stores no evidence (§3), so it doesn't need a capture.
 
 ## 3. A suite function
 
-A suite is a registered function with `effects: execute` and a declared contract:
+A suite is a registered function with `effects: execute` and a declared contract. Its result keeps four things apart,
+because each can be fine while another isn't:
 
 ```text
-input   { units, policies, budget, seed, out }
-result  { results: List<Result>, limits, tool: { name, version } }
-Result  { id, status, location?, stitch?, durationMs?, detail? }
+input    { unit, policies, budget, seed, out, attempt }
+result   {
+  execution: { outcome, exitCode?, detail? },        did the tool run to the end?
+  coverage:  { expected?, discovered, executed, omitted, truncated },   how much of the work?
+  results:   List<{ id, status, location?, stitch?, durationMs?, detail? }>,   what did it find?
+  tool:      { name, version }
+}
 ```
 
+- `execution.outcome` is `completed`, `failed-to-start`, `crashed`, `timed-out` or `cancelled`. Passing tests followed by
+  a crash are a crash, and the passes stay visible.
 - `status` is `passed`, `failed`, `skipped` or `unknown`. A tool that couldn't tell says `unknown`.
+- `coverage` makes "ran and found no tests" different from "ran the tests". A function that can't count says so.
 - `location` is qualified, so a cargo failure and a ZAP alert land on a System the same way.
-- `out` is the run's folder. The function never chooses its own scope: `units` is what it was given.
+- `out` is the run's folder, and `attempt` numbers repeats. The function never chooses its own scope: `unit` is what it
+  was given.
 - A function declares `suite: { kinds: ["security"], accepts: [...] }`, so the IDE can list suites from the registry
   and a run can say which applied.
 - Called on its own, with no run, it answers the same way and stores nothing: that's `patchwork call`.
 
-`pw-run` wraps it: `run:start` takes a selection and a suite function, sets up the sandbox and snapshot, calls it,
-attributes the results and stores the evidence. A script's repeats are separate calls in one `run:session`, so
-flakiness and statistics read across them as today's `repeat` does.
+`pw-run` wraps it. `run:start` takes a unit and a suite function, starts a supervised worker (below), attributes the
+results and stores the evidence. A script's repeats are separate attempts in one `run:session`, so flakiness and
+statistics read across them as today's `repeat` does.
+
+**What passing means is the script's.** The contract states facts, and the gate's verdict reads them (§5). So a
+negative test can run a suite that returns `unknown`, and pass because `unknown` was preserved.
+
+**Workers.** A function a run starts executes in a child process, not in the host: a native function called in
+process can't be interrupted. The worker runs under a process tree the host owns (a job object on Windows, a process
+group on Linux), with a deadline. Past it, or on cancel, the whole tree is killed and the attempt ends `timed-out` or
+`cancelled`. Each attempt is a console session ([console](../contracts/console.md)), so its output is bounded, kept and
+readable with `console:read`. A session has limits of its own: concurrent attempts and total wall clock, since a limit
+per function doesn't bound a matrix.
 
 `Suite`, `tests.rs`, `fuzz.rs`, `zap.rs`, `faults.rs` and `proofs.rs` leave `pw-run`. Fault injection is a policy on
 Stitches, so it stays in the core and takes a suite to drive it.
@@ -127,30 +161,72 @@ A `Scope Run` action declares it, in the manifest:
 { "id": "gate", "title": "Gate", "source": "scripts/gate.pws", "scope": "run", "blockTypes": ["All"], "execute": true }
 ```
 
-- **Consent:** the user allows the script's exact bytes, as for native code, and the store records it. A changed
-  script is undecided again. An agent never decides. A test copy's Rebuild allows its own, as it does for libraries.
+- **Consent:** the user allows the action's execution, bound to its declaration and the exact bytes of the script and
+  every function source it loads, so changing a helper is undecided again. Native code and programs keep their own
+  admission. An agent never decides. A test copy's Rebuild allows its own, as it does for libraries.
 - **Calling:** only with `execute: true` may a script call `execute` functions. Others still get
   `script.write-function`. `Block` and `File` scopes never do.
-- **Preview** calls no `execute` function, and reports which it would have called.
+- **Preview** calls no `execute` function. It reports the calls it reached, and says those after one are conditional:
+  it can't know what a script would do with a result it didn't get.
 - **Waiting:** `run:start` returns a handle, and `run:wait` suspends the script without spending VM steps, as a
-  tool's run isn't the script's work. Budgets cover steps, and a run's wall clock is its own bound.
-- **Cancelling** stops the script between slices and cancels its running function.
+  tool's run isn't the script's work. Budgets cover steps; a session's limits (§3) cover the wall clock.
+- **Cancelling** stops the script between slices and kills its running workers.
 - **Refused or failed:** a function that isn't admitted is a result the script can read, so a gate can say what it
-  couldn't run. A script can't turn an `unknown` into a pass: the run stores what the function returned.
+  couldn't run, and a negative test can check the refusal.
+
+### The console and the verdict
+
+Scripts already have a console. What a gate needs is for its messages to mean something, so `print`, `report` and `fail`
+gain a severity and structure, with their readable text unchanged underneath:
+
+| Statement | Effect |
+|---|---|
+| `print`, `report` | Information |
+| `warn(message)` | A warning. Doesn't affect the outcome |
+| `error(message)` | An error, and the script carries on. The outcome can't be `passed` |
+| `fail(message)` | An error, and the script stops |
+| `run:expect(handle, outcome)` | A result the script wanted to go wrong: it's recorded as expected, and reports no error |
+| `pass()` | The script's verdict: it declares that what it set out to establish holds |
+
+Each message carries its source line, and the root, unit and attempt in scope. **Counts aren't subject to the line
+cap**: a dropped line never drops an error.
+
+A run ends in one outcome, set by the runtime from facts, never from text:
+
+| Outcome | When | Exit |
+|---|---|---|
+| `passed` | The script finished, declared `pass()`, reported no error, and every handle was waited for | 0 |
+| `failed` | It reported an error, or called `fail` | 1 |
+| `inconclusive` | It finished with no verdict, or left a handle unwaited | 1 |
+| `crashed` | The VM, a budget or the host stopped it | 1 |
+| `cancelled` | It was cancelled | 1 |
+
+So returning early can't pass, and a last line saying "all good" means nothing. `patchwork:script_run` reports the
+outcome as the function's own failure, so the CLI exits nonzero, and `check` needs no parsing.
+
+The script is the policy, so it does the coverage check itself: it asks the Work Space and ACF what units exist, compares
+them with what ran across every `coverage`, and reports what's missing. A skipped or `unknown` required suite is an
+`error` because the gate script says so. The evidence stays what the function returned whatever the script decides.
 
 ```text
 Scope Run
 
-let Roots = patchwork:roots()
-foreach Root in Roots
-    let Lint = run:start("rust:lint", Root)
-    let Tests = run:start("rust:test", Root, repeat: 3)
-    run:wait(Lint)
-    run:wait(Tests)
+foreach Root in patchwork:roots()
+    foreach Unit in rust:units(Root)
+        let Tests = run:start("rust:test", Unit)
+        let Result = run:wait(Tests)
+        if Result.execution.outcome != "completed"
+            error(Unit + ": " + Result.execution.outcome)
+        end
+        if Result.coverage.executed == 0
+            error(Unit + ": no tests ran")
+        end
+    end
 end
-run:start("lean:proofs", "patchwork")
-run:require(run:session())
+pass()
 ```
+
+Illustrative: the names are settled when this is built.
 
 ## 6. A run's plugins, and what ships
 
@@ -167,8 +243,10 @@ production user gets them. Three layers hold that, so no single mistake exposes 
 | **Not shipped** | Rebuild's plugin output leaves development components out, and builds without the feature. This covers `New` and `Base`, since a test copy should match what users get |
 | **Not loaded** | The host registers development material only inside an execution base. Anywhere else it's absent: not listed by `patchwork functions`, the Scripts tab or MCP, and a call says it doesn't exist |
 
-A test holds the output to it: `make.development-excluded` fails a build whose output contains a development
-component or function.
+A test holds the output to it: `make.development-excluded` reads the packaged artifact itself, since a normal host
+hides development material by design, and fails a build that contains a development component or function.
+Leaving out a test feature changes the binary, so the gate also runs ordinary load and surface checks on the production
+build, not only on the development one.
 
 ## 7. The gate
 
@@ -186,15 +264,19 @@ This replaces the rule that PatchWork "neither compiles nor tests" its default p
 **PatchWork's production code never links a plugin.** A test may run one, by loading it as a user's PatchWork would.
 PatchWork's own tests of generic behaviour keep a stub pack, so they say what they're testing.
 
-Each repository's `check.ps1` and `check.sh` shrink to:
+**Bootstrap.** Each repository's `check.ps1` and `check.sh` shrink to:
 
-1. Build the CLI, with the toolchain's own steps.
-2. Run `patchwork call patchwork:script_run` on the Work Space's gate script, in a fresh execution base.
+1. Build the CLI, with the toolchain's own steps. Nothing else: it's the only thing built outside a run.
+2. Run the Work Space's gate script in a fresh execution base, and return its outcome (§5).
+
+The script's first step needs no plugin: `patchwork:rebuild` is built in, and runs each root's `build` recipe from the
+capture into the base, which is how a Rust pack exists before `rust:test` can be called. The base then admits those
+exact builds for this run, which is the consent a Rebuild click already gives. The **bootstrap CLI** and the **candidate
+builds** are recorded separately. A clean checkout works, since nothing depends on an installed plugin or a previous
+gate's leftovers.
 
 The script lives once, in the Work Space, and works from whichever repository it starts. Lean, Bend, the warm-open
-budget and the reference index become functions or script steps. If the script can't run, step 1 has already said
-why, so a broken harness can't pass a gate by running nothing: the script must report the run complete, with every
-root covered, for the gate to pass. A root it can't reach fails the gate.
+budget and the reference index become functions or script steps. A root it can't reach fails the gate.
 
 ## 8. The API test plugin
 
@@ -215,6 +297,25 @@ It grows out of `crates/pw-native-probe`, which proves a native plugin loads end
 API it tests. It's development material (§6), so it never ships. A third-party plugin can run the same checks
 against its own build of PatchWork.
 
+**The harness is tested the same way, with each case observed from outside what it exercises:**
+
+| Case | Required |
+|---|---|
+| A script returns before starting anything | `inconclusive`, nonzero exit |
+| A script prints success, then crashes | `crashed`, nonzero exit |
+| A script reports an error past the line cap | `failed`: the count survives |
+| A handle is never waited for | `inconclusive` |
+| A suite returns no results, or omits a unit | The gate script reports it from `coverage` |
+| Tests pass, then the process crashes | The crash stays visible with the passes |
+| A required suite is denied, missing, skipped or `unknown` | The gate script fails it |
+| A fixture suite returns `unknown` on purpose | `run:expect` records it, and the test passes |
+| A source file changes during a run | The run isn't affected, and the evidence names the captured bytes |
+| A wrong sibling checkout exists | Refused, or the selected root is proved |
+| A native function hangs, or leaves a child running | The deadline kills the tree, and the attempt ends `timed-out` |
+| A helper changes under an approved script | Undecided again |
+| The development build passes | The production artifact still gets its own checks |
+| The gate starts from either repository | The same work and inputs; only the run's home differs |
+
 ## Order
 
 Each step leaves the system working.
@@ -223,13 +324,14 @@ Each step leaves the system working.
    PatchWork's generic tests take a stub pack.
 2. **One gate.** PatchWork's gate builds the default plugins and runs their tests, still in its shell scripts, so
    their code is covered from here on. The API test plugin starts here (§8).
-3. **Runs span roots** (§1, §2), with the existing `tests` suite. This proves `patchwork session run` on a System in
-   PatchWork-Plugins.
-4. **The suite contract** (§3), with `tests` moved onto it inside `pw-run`, and `run:*` registered in the host
-   instead of the CLI.
+3. **Runs span roots and execute a capture** (§1, §2), with the existing `tests` suite. This proves `patchwork session
+   run` on a System in PatchWork-Plugins, and ends the snapshot taken after the fact.
+4. **The suite contract and workers** (§3), with `tests` moved onto them inside `pw-run`, and `run:*` registered in
+   the host instead of the CLI.
 5. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`.
-6. **Scripts execute** (§5), with execution bases and the development audience (§6). No test script ships before
-   this step's checks exist.
+6. **Scripts execute** (§5), with the structured console, outcomes and exit status, execution bases and the
+   development audience (§6). `patchwork:script_run` stops exiting 0 on a failed script here at the latest. No test
+   script ships before this step's checks exist.
 7. **The gate is a script** (§7).
 8. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
 
@@ -238,5 +340,5 @@ Each step leaves the system working.
 [evidence](../contracts/evidence.md), [plugins](../contracts/plugins.md), [patchscript](../contracts/patchscript.md),
 [cli](../contracts/cli.md), [workspace-store](../contracts/workspace-store.md) and
 [language-packs](language-packs.md), each in the step that builds it. Rules to add then: `run.root-covered` (a
-selection's roots are all covered, or a stated limit), `script.execute-declared`, `script.execute-allowed` and
-`make.development-excluded`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).
+selection's roots are all covered, or a stated limit), `run.capture-resolved` (no resolved package outside the capture),
+`script.execute-declared`, `script.execute-allowed`, `script.outcome` and `make.development-excluded`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).
