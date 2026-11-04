@@ -1,19 +1,19 @@
 # Island branches
 
 **Status: design for [ADR 0026](../decisions/0026-island-branches.md), accepted direction (owner, 2026-11-04). Not built.**
-How a branch comes to hold one System and what it needs, with only that System's files open to change.
+How a branch comes to hold one System and what it needs, with only what's been granted open to change.
 
 ## The shape
 
 ```text
 Select a System → plan → create the island → work inside it → land
-                  closure    tree + whitelist    locked deps     gate over the Work Space, then merge
+                  closure    tree + grant        locked deps     gate over the Work Space, then merge
 ```
 
 | | Ordinary branch or worktree | Island branch |
 |---|---|---|
 | Holds | The whole repository | The selected System and its closure |
-| Can change | Anything | Its whitelist |
+| Can change | Anything | Its grant |
 | Overlap with other work | Found at merge | Reported before work starts |
 | Compiles and tests | Yes | Yes, inside the branch |
 | Merged by | Merge | Merge, after a gate over the Work Space |
@@ -32,8 +32,8 @@ plugin's `closure` (ADR 0020), and it's the **least** closure, with named relati
 Inbound callers stay out: they're what landing checks (below).
 
 **The closure crosses repositories.** A System in PatchWork-Plugins depends on PatchWork crates, so its island holds parts of
-both, laid out as the Work Space defines them, exactly as a run's capture is. One island has one branch per repository it
-writes to, landed together.
+both, laid out as the Work Space defines them, exactly as a run's capture is. It reads across repositories and writes to one
+(ADR 0026 decision 7).
 
 **Size is shown first.** A plan lists the files, Systems and repositories it would bring, and what it can't cut (macros,
 build scripts, generated code) as unknowns. `sys.core` gives a small island, and `sys.ui` most of the repository.
@@ -50,37 +50,55 @@ So an island is ADR 0018's Clone materialise step: a new folder and a new histor
 file's origin path and exact identity. It's made through the same capture as a run ([cross-repo-testing](cross-repo-testing.md)),
 so sibling paths resolve. It's a branch in how it's used: it names its base, and it merges back.
 
-## The whitelist
+## The grant
 
-`island.json` beside the clone record:
+**System claims describe ownership. A grant says what this agent may modify.** They stay separate, or an agent could give
+itself permission by editing a claim.
+
+- **Derived once.** At creation, the selected Systems' claimed paths become the default grant, shown in the plan for a person
+  to accept. After that, changing a claim changes nothing about the grant.
+- **Held outside the island.** The authoritative record is in the origin Work Space, `.patchwork/islands/<id>.json`, written
+  only through `island:branch` and `island:widen`. A copy sits in the tree for the hook to read. Landing reads the origin's,
+  never the island's.
+- **Changed only by a person** established by the desktop (`island.person-grants`), as Apply is.
 
 ```json
 { "island": "sys.store", "base": { "patchwork": "3f2a…" },
-  "writable": ["crates/pw-store/**", "docs/contracts/workspace-store.md"],
-  "locked": "everything else in the island" }
+  "paths": ["crates/pw-store/**", "docs/contracts/workspace-store.md"],
+  "blocks": ["sys.store", "sys.store.*"],
+  "approvedBy": "user:…" }
 ```
 
-- **Default:** the selected Systems' claimed paths. Their ACF blocks are writable too, so a boundary change can be recorded.
-- **Derived, not hand-kept:** globs come from the Systems' `paths`, so a change to the claim changes the default.
-- **New files** inside a writable glob are fine. Elsewhere they're locked.
-- **Generated output** (build folders, lock file updates a build makes) isn't an edit.
+**Tracked files are always subject to it.** Disposable build output isn't an edit. A tracked lock file or generated source is,
+so it's granted or it stays as it was: tests never pass against a lock file that won't land. A dependency change means
+granting the lock file, or a person doing it.
+
+**New files** inside a granted path are fine; elsewhere they're locked.
+
+**The shared ACF is checked by block.** `architecture/workspace.acf` is one file holding every System, so the file isn't the
+grant: `blocks` names what may change, and landing compares changed keys (`pw_store::influence::changed_keys` does this
+for proposals). A change to the System's own `paths` is reported as a claim change, for a person to read, and grants nothing.
+
+**Shared files.** Some Systems claim items, not files: Render Window and Code Editor own different methods of `session.rs`. File
+permissions can't express that, and item-level grants aren't built. So selecting such a System is refused, unless a person
+grants the whole file, which reports the overlap with the file's other owners.
 
 ### Three layers, each stated as what it is
 
 | Layer | What it does | What it stops |
 |---|---|---|
-| **The edit hook** | The influence hook refuses a write to a locked path, and says how to ask | An agent's edit tools, immediately, with a reason |
+| **The edit hook** | The influence hook refuses a write outside the grant, and says how to ask | An agent's edit tools, immediately, with a reason |
 | **Read-only files** | Locked files are marked read-only in the tree | Most tools and scripts, including a formatter sweeping too widely |
-| **The landing check** | A change outside the whitelist is refused at merge | Anything that got past the first two, whatever wrote it |
+| **The landing check** | A change outside the origin's grant is refused at merge | Anything that got past the first two, whatever wrote it |
 
-The first two are soft: a shell can clear a read-only flag. They protect against mistakes, which is what they're for. The third
-always holds, so a locked file can't land changed.
+The first two are soft: a shell can clear a read-only flag, and edit the tree's copy of the grant. They protect against mistakes,
+which is what they're for. The third always holds, because the record it reads isn't in the island.
 
-**Widening.** An agent asks with an influence proposal naming the path and why, and a person decides, as for any other
-proposal (ADR 0022). The owner says when a whitelist is wrong for a job. An agent never widens its own.
+**Widening.** An agent asks with an influence proposal naming the path and why, and a person decides, as for any other proposal
+(ADR 0022). An agent never widens its own.
 
-**A bug in a dependency.** The agent can read it and can't change it, so it reports it. That means a widened whitelist, or an
-island for that dependency, and either way the change is visible.
+**A bug in a dependency.** The agent can read it and can't change it, so it reports it. That means a widened grant, or an island
+for that dependency, and either way the change is visible.
 
 ## Hard isolation is a separate layer
 
@@ -91,22 +109,36 @@ described as more than that.
 
 ## Overlap between islands
 
-Each island declares its writes, so the Work Space knows them all:
+Each active island's grant is registered in the origin Work Space, so all of them are known:
 
 | Two islands | Result |
 |---|---|
 | Share dependencies only | Fine: reads never conflict |
-| Whitelists overlap | Reported before the second starts, and a person decides |
+| Grants overlap | Refused, unless a person accepts it |
 | One writes what another reads | Allowed. The reader is told it's built on an older base, and a landing shows what changed |
+
+**The plan is advisory; creating is the check.** Two sessions can both plan against an empty list, so `island:branch` and
+`island:widen` check against the registry and register under one lock. Grants compare as path sets, so `crates/pw-store/**`
+overlaps a future file in it. When two globs can't be proved apart, they overlap. A landed or abandoned island leaves the
+registry.
 
 ## Landing
 
-1. **The whitelist holds:** nothing outside it changed.
+Landings take a Work Space lease, one at a time.
+
+1. **The grant holds:** read from the origin, every changed path and ACF key is inside it.
 2. **The merge preview** from ADR 0018: per-item conflicts, stale evidence, the architecture layer.
 3. **Endpoint changes are flagged** for the Systems on the other side of each Stitch.
 4. **The gate runs over the merged result**, callers included, in a capture of the whole Work Space. The island's own tests ran
-   inside it; this is what they couldn't see.
-5. **It merges**, never rebases, on every repository it wrote to, or none of them.
+   inside it; this is what they couldn't see. It records the exact revision of **every** repository it read.
+5. **Publish, if those are still current.** The merge names the revisions it was tested against, including repositories it
+   doesn't change. If one moved, nothing lands: it merges the new revision and goes back to step 4. For example, island A's gate
+   tests against Plugins P0, B lands P1 meanwhile, and A's result says nothing about P1.
+6. **It merges**, never rebases, on the one repository it writes to.
+
+**Crossing repositories.** A change needing both repositories lands as two islands, in an order where each is safe alone. Landing
+both at once is future work, and needs a defined owner, prepared commits, expected revisions, a durable recovery record, and
+one point where the new combination becomes visible.
 
 ## Commands
 
@@ -114,9 +146,9 @@ Registered functions, so scripts and the CLI share them:
 
 | Function | Does |
 |---|---|
-| `island:branch_plan` | The closure, size, unknowns, default whitelist, and overlaps with other islands |
-| `island:branch` | Creates the island: tree, history, whitelist |
-| `island:widen` | A person widens a whitelist |
+| `island:branch_plan` | The closure, size, unknowns, default grant, and overlaps with other islands (advisory) |
+| `island:branch` | Checks and registers the grant, then creates the tree and history |
+| `island:widen` | A person widens a grant, with the same check |
 | `island:land` | Runs the landing steps |
 
 In the IDE, it's a right-click on a System: **Branch island**, with the plan as a preview.
@@ -135,13 +167,14 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 
 1. **`closure`** in the language plugin, with its least-closure law (ADR 0020), and the plan.
 2. **The tree and history**, on ADR 0025's capture and ADR 0018's C2.
-3. **The whitelist:** `island.json`, read-only files, the hook.
-4. **Overlap reporting** across islands.
-5. **Landing,** which needs the one gate from ADR 0025 and ADR 0018's merge preview.
+3. **The grant:** the origin's record and registry, atomic creation, read-only files, the hook.
+4. **Shared files:** refusing or granting them, and block-level checks on the shared ACF.
+5. **Landing,** with its lease and input binding, which needs the one gate from ADR 0025 and ADR 0018's merge preview.
 6. **Branch island in the IDE.**
 
 ## Contracts these change
 
 [workspace-store](../contracts/workspace-store.md), [ui-workspace](../contracts/ui-workspace.md), [cli](../contracts/cli.md) and
 [agent-workflow](../contracts/agent-workflow.md), each in the step that builds it. Rules to add then: `island.closure-complete`,
-`island.write-whitelisted`, `island.overlap-reported` and `island.landed-whole`.
+`island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current` and
+`island.one-writable-repository`.

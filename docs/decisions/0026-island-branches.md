@@ -22,19 +22,26 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 2. **It's a branch, not a fork.** It's merged like any other branch. It keeps its link to where it came from, and ADR 0018's
    provenance applies to every file.
 
-3. **A whitelist says what may change.** The selected System's files are writable. The dependencies brought along are
-   readable and locked: an agent reads them, and doesn't modify them. A person can widen the whitelist, and an agent can
-   ask them to.
+3. **A grant says what may change, and claims don't.** System claims describe ownership; a separately approved grant says
+   what this agent may modify. It's derived from the selected System once, when the island is created, and held outside
+   the island, so editing a claim inside the island changes nothing. The dependencies brought along are readable and
+   locked. Only a person established by the desktop can widen a grant, and an agent can ask them to.
 
 4. **The whitelist is a soft layer, on purpose.** It protects against mistakes and keeps work where it belongs. Isolation
    that must hold against the agent itself comes from the branch containing nothing else, and a session sandbox. Each is
    stated as what it is.
 
-5. **Overlap is compared on writes.** Two islands may share any dependency. Two islands whose whitelists overlap are
-   reported before work starts.
+5. **Overlap is compared on writes, and checked when it's granted.** Two islands may share any dependency. Creating or
+   widening an island checks its grant against every active one and registers it in one step, over what it permits, not
+   only the files that exist today.
 
-6. **The whole Work Space is checked at the door.** An island can't see what depends on it, so a change can pass inside the
-   branch and break a caller. Landing runs the gate over the result, with those callers, before it merges.
+6. **The whole Work Space is checked at the door, and the check has to still be true.** An island can't see what depends on
+   it, so a change can pass inside the branch and break a caller. Landing runs the gate over the result, and binds it to the
+   exact revision of every repository it read, including ones the island didn't change. If any moved, it merges and tests
+   again. Landings go one at a time.
+
+7. **One writable repository per landing, to start.** A closure can read any repository. Until there's a recovery protocol
+   for a partly finished landing, an island writes to one.
 
 ## Consequences
 
@@ -43,12 +50,16 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 - Parallel sessions stop colliding by default: their writes are declared up front and compared.
 - A worktree can't deliver decision 1, since it shares the repository's whole object store. An island has a history of its
   own, tied back by provenance, as a Clone does.
-- A dependency bug found in an island is a request to widen the whitelist, or work for that dependency's own island. It's
+- A dependency bug found in an island is a request to widen the grant, or work for that dependency's own island. It's
   visible either way.
-- Decision 6 means a merge costs a gate.
+- Decision 6 means a merge costs a gate, and a busy Work Space may run it twice.
+- A System claiming items of a shared file can't be islanded by file permissions alone. The first version refuses, or needs
+  a person to grant the whole file.
+- Work spanning both repositories lands in two steps until decision 7 is lifted, so the first must be safe alone.
 
 ## Not decided here
 
-- Whether a whitelist can name items, not only files, once a language plugin can cut them.
+- Item-level grants, once a language plugin can cut items and a landing can check them.
+- The protocol that would lift decision 7: prepared commits, expected revisions and a durable recovery record.
 - Whether an island can stay alive across several merges, taking upstream changes in.
 - How this reaches Modfolio's Source system, which owns history in the end (ADR 0018).
