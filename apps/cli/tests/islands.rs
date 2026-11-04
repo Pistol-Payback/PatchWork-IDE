@@ -62,21 +62,7 @@ fn a_search_reads_the_primary_roots_unless_asked_and_tags_need_no_file() {
 
 #[test]
 fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
-    let v = call(&[
-        "patchwork:entities",
-        "--arg",
-        "name=planned",
-        "--arg",
-        "kind=method",
-    ]);
-    let v = if v["data"]["result"]["rows"]
-        .as_array()
-        .is_some_and(|r| !r.is_empty())
-    {
-        v
-    } else {
-        call(&["patchwork:entities", "--arg", "name=planned"])
-    };
+    let v = call(&["patchwork:entities", "--arg", "name=planned"]);
     let r = &v["data"]["result"];
     let row = r["rows"]
         .as_array()
