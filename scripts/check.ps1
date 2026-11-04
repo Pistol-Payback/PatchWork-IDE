@@ -16,21 +16,21 @@ function Step([string]$name, [scriptblock]$body) {
 Step 'cargo fmt' { cargo fmt --all -- --check }
 Step 'cargo clippy' { cargo clippy --all-targets --locked -- -D warnings }
 Step 'cargo test' { cargo test --locked }
-# The default plugins are plugins like any other (ADR 0017): they live in ../PatchWork-Plugins,
-# which has its own gate (its check.ps1 tests them against this checkout). Native code runs here
-# only once allowed, in the gate's own store (target/.../gate-data): the one plugin program that
-# runs in this gate is the Rust pack, built from that root by the Work Space's recipe. A root the
-# gate can't reach fails it (ADR 0025), and the user's own decisions are never read.
+# The default plugins are plugins like any other (ADR 0017): each is a repository of its own beside
+# this one (ADR 0027), with its own gate (scripts/plugins-gate.ps1 runs them all). Native code runs
+# here only once allowed, in the gate's own store (target/.../gate-data): the one plugin program
+# that runs in this gate is the Rust pack, built from its root by the Work Space's recipe. A root
+# the gate can't reach fails it (ADR 0025), and the user's own decisions are never read.
 $target = if (-not $env:CARGO_TARGET_DIR) { Join-Path $root 'target' } elseif ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR)) }
 $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
-Step 'build the default plugins from their root' {
-    $plugins = (Get-Content -Raw patchwork.workspace.json | ConvertFrom-Json).groups.roots | Where-Object { $_.id -eq 'plugins' }
-    $dir = Join-Path $root $plugins.path
-    if (-not (Test-Path (Join-Path $dir 'patchwork-rust/plugin.json'))) { Write-Host "the plugins root isn't here: $dir"; $global:LASTEXITCODE = 1; return }
+Step 'build the Rust pack from its root' {
+    $pack = (Get-Content -Raw patchwork.workspace.json | ConvertFrom-Json).groups.roots | Where-Object { $_.id -eq 'patchwork-rust' }
+    $dir = Join-Path $root $pack.path
+    if (-not (Test-Path (Join-Path $dir 'plugin.json'))) { Write-Host "the patchwork-rust root isn't here: $dir"; $global:LASTEXITCODE = 1; return }
     $env:PW_PLUGINS_TARGET = $target
     Push-Location $dir
-    foreach ($s in $plugins.build.steps) {
+    foreach ($s in $pack.build.steps) {
         $run = $s.windows
         & $run[0] $run[1..($run.Count - 1)]
         if ($LASTEXITCODE -ne 0) { break }

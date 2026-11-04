@@ -862,9 +862,9 @@ mod tests {
                 name: "Plugins".into(),
                 description: String::new(),
                 roots: vec![RootView {
-                    id: "plugins".into(),
-                    name: "PatchWork-Plugins".into(),
-                    path: "J:/PatchWork-Plugins".into(),
+                    id: "acf".into(),
+                    name: "ACF".into(),
+                    path: "J:/PatchWork-Root/acf".into(),
                     role: "primary".into(),
                     exists: true,
                     vcs: Some("jj".into()),
@@ -883,7 +883,7 @@ mod tests {
             "Edit the Work Space definition",
             "J:/PatchWork-Tests",
             "build recipe",
-            "<b>plugins</b></td><td>jj",
+            "<b>acf</b></td><td>jj",
             "edit them in the Work Space definition",
         ] {
             assert!(html.contains(want), "{want}: {html}");

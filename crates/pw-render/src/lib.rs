@@ -3,7 +3,7 @@
 //! The IDE's half of rendering (design `ide-canvas-and-acf-plugin.md`, phase C2): the canvas a
 //! renderer draws into and the conversation with it. What a view draws — scene projection,
 //! layouts, simulation, the picture itself — is its renderer's own code (the graph engine is the
-//! `acf` plugin's, in the PatchWork-Plugins repository, ADR 0017).
+//! `acf` plugin's, in its own repository, ADR 0017).
 //!
 //! - [`canvas`]: the canvas protocol: the display list a renderer retains in the IDE (anchors,
 //!   groups of world-anchored items, deltas, binary position frames), the IDE's camera, picking

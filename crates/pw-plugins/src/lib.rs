@@ -213,6 +213,21 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
     load_ordered(dirs, &[])
 }
 
+/// The plugins in `dir`, sorted: `dir` itself when it is a plugin (a plugin's own repository), else
+/// its direct sub-folders with a `plugin.json`.
+pub fn plugin_folders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if dir.join("plugin.json").is_file() {
+        return Ok(vec![dir.to_path_buf()]);
+    }
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("plugin.json").is_file())
+        .collect();
+    folders.sort();
+    Ok(folders)
+}
+
 /// [`load`] in a load order (plugin ids): plugins it lists come first, in its order; the rest
 /// follow in discovery order. A plugin later in the order wins: its render profiles are tried
 /// first.
@@ -226,12 +241,8 @@ pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
         if !dirs_seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
             continue;
         }
-        let mut folders: Vec<PathBuf> = match std::fs::read_dir(dir) {
-            Ok(rd) => rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.join("plugin.json").is_file())
-                .collect(),
+        let mut folders = match plugin_folders(dir) {
+            Ok(folders) => folders,
             Err(e) => {
                 diagnostics.push(diag(
                     "plugins.dir-readable",
@@ -241,7 +252,6 @@ pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
                 continue;
             }
         };
-        folders.sort();
         if folders.len() > MAX_PLUGINS_PER_DIR {
             diagnostics.push(diag(
                 "plugins.dir-limit",
@@ -521,6 +531,22 @@ mod tests {
             "{:?}",
             loaded.diagnostics
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_itself_a_plugin_loads_as_that_plugin() {
+        let dir = std::env::temp_dir().join(format!("pw-plugin-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("native")).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"manifestVersion": 1, "id": "alone", "title": "Alone", "version": "1.0.0", "components": []}"#,
+        )
+        .unwrap();
+        let loaded = load(std::slice::from_ref(&dir));
+        let ids: Vec<_> = loaded.plugins.iter().map(|p| &p.manifest.id).collect();
+        assert_eq!(ids, ["alone"], "{:?}", loaded.diagnostics);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,24 +11,24 @@ step() { echo "==> $1"; }
 step "cargo fmt";       cargo fmt --all -- --check
 step "cargo clippy";    cargo clippy --all-targets --locked -- -D warnings
 step "cargo test";      cargo test --locked
-# The default plugins are plugins like any other (ADR 0017): they live in ../PatchWork-Plugins,
-# which has its own gate (its check.sh tests them against this checkout). The one plugin program
-# that runs in this gate is the Rust pack, built from that root by the Work Space's recipe and
-# allowed in the gate's own store. A root the gate can't reach fails it (ADR 0025), and the user's
-# own decisions are never read.
+# The default plugins are plugins like any other (ADR 0017): each is a repository of its own beside
+# this one (ADR 0027), with its own gate (scripts/plugins-gate.sh runs them all). The one plugin
+# program that runs in this gate is the Rust pack, built from its root by the Work Space's recipe
+# and allowed in the gate's own store. A root the gate can't reach fails it (ADR 0025), and the
+# user's own decisions are never read.
 case "${CARGO_TARGET_DIR:-}" in /*) target="$CARGO_TARGET_DIR" ;; "") target="$PWD/target" ;; *) target="$PWD/$CARGO_TARGET_DIR" ;; esac
 export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
-step "build the default plugins from their root"
-plugins="$(python3 -I -c '
+step "build the Rust pack from its root"
+pack="$(python3 -I -c '
 import json, shlex
-root = next(r for g in json.load(open("patchwork.workspace.json"))["groups"] for r in g.get("roots", []) if r["id"] == "plugins")
+root = next(r for g in json.load(open("patchwork.workspace.json"))["groups"] for r in g.get("roots", []) if r["id"] == "patchwork-rust")
 print(root["path"])
 for s in root["build"]["steps"]: print(shlex.join(s["run"]))
 ')"
-dir="$(echo "$plugins" | head -n 1)"
-[ -f "$dir/patchwork-rust/plugin.json" ] || { echo "the plugins root isn't here: $dir"; exit 1; }
-echo "$plugins" | tail -n +2 | while read -r run; do (cd "$dir" && PW_PLUGINS_TARGET="$target" sh -c "$run"); done
+dir="$(echo "$pack" | head -n 1)"
+[ -f "$dir/plugin.json" ] || { echo "the patchwork-rust root isn't here: $dir"; exit 1; }
+echo "$pack" | tail -n +2 | while read -r run; do (cd "$dir" && PW_PLUGINS_TARGET="$target" sh -c "$run"); done
 cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-rust > /dev/null
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).

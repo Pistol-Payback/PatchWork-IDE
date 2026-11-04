@@ -5596,13 +5596,13 @@ mod tests {
         v
     }
 
-    /// The Rust pack, built from the sibling PatchWork-Plugins repository: these tests read
+    /// The Rust pack, built from the sibling patchwork-rust repository: these tests read
     /// PatchWork's own code. A sibling that can't be reached fails them (ADR 0025).
     fn rust_pack() -> &'static Path {
         static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         PROGRAM.get_or_init(|| {
             let manifest =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../PatchWork-Plugins/Cargo.toml");
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../patchwork-rust/Cargo.toml");
             assert!(manifest.is_file(), "{}", manifest.display());
             let exe = std::env::current_exe().unwrap();
             let debug = exe.parent().and_then(Path::parent).unwrap();

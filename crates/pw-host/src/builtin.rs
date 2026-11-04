@@ -1,7 +1,7 @@
 //! PatchWork's own plugin, `patchwork`, registering through the same [`Registrar`] calls as any
 //! plugin (ADR 0017): the text viewer every file has, and functions over any ACF. Every other
 //! capability — block-graph, knowledge-graph, the architecture functions — is plugins' own
-//! code in their plugin folders (the PatchWork-Plugins repository), loaded with the user's
+//! code in their plugin folders (each plugin's own repository), loaded with the user's
 //! consent.
 
 use serde_json::{json, Value};

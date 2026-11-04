@@ -2,7 +2,7 @@
   "workspaceVersion": 1,
   "name": "PatchWork",
   "description": "PatchWork, its default plugins and the reference library it is built from (ADR 0018).",
-  "tests": "../PatchWork-Test",
+  "tests": "../../PatchWork-Test",
   "acf": "architecture/workspace.acf",
   "edits": "architecture/workspace.edits.acf",
   "groups": [
@@ -66,14 +66,14 @@
     },
     {
       "name": "Plugins",
-      "description": "PatchWork's default plugins, a repository of their own (J:\\PatchWork-Plugins).",
+      "description": "PatchWork's default plugins, each a repository of its own beside this one.",
       "roots": [
         {
-          "id": "plugins",
-          "name": "PatchWork Plugins",
-          "path": "../PatchWork-Plugins",
+          "id": "acf",
+          "name": "ACF",
+          "path": "../acf",
           "role": "primary",
-          "description": "Default plugins: block-graph, architecture, code, distributed, evidence, flow, testing.",
+          "description": "The ACF system: its graph engine, renderers, generic and Work Space profiles, panels and view functions.",
           "vcs": "git",
           "build": {
             "outputs": [
@@ -92,6 +92,138 @@
                   "build.ps1"
                 ]
               }
+            ]
+          }
+        },
+        {
+          "id": "patchwork-architecture",
+          "name": "Architecture",
+          "path": "../patchwork-architecture",
+          "role": "primary",
+          "description": "Systems, Endpoints, Stitches and Groups, and the patchwork-architecture functions.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ],
+            "steps": [
+              {
+                "env": {"PW_PLUGINS_TARGET": "{target}"},
+                "run": ["sh", "build.sh"],
+                "windows": [
+                  "powershell",
+                  "-NoProfile",
+                  "-ExecutionPolicy",
+                  "Bypass",
+                  "-File",
+                  "build.ps1"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "patchwork-code",
+          "name": "Code",
+          "path": "../patchwork-code",
+          "role": "primary",
+          "description": "The fact shapes language packs write.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ]
+          }
+        },
+        {
+          "id": "patchwork-default-scripts",
+          "name": "Default scripts",
+          "path": "../patchwork-default-scripts",
+          "role": "primary",
+          "description": "PatchWork's default PatchScript scripts.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ]
+          }
+        },
+        {
+          "id": "patchwork-distributed",
+          "name": "Distributed",
+          "path": "../patchwork-distributed",
+          "role": "primary",
+          "description": "Services and infrastructure.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ]
+          }
+        },
+        {
+          "id": "patchwork-evidence",
+          "name": "Evidence",
+          "path": "../patchwork-evidence",
+          "role": "primary",
+          "description": "Evidence records: runs, proofs, contracts.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ]
+          }
+        },
+        {
+          "id": "patchwork-flow",
+          "name": "Flow",
+          "path": "../patchwork-flow",
+          "role": "primary",
+          "description": "Control and data flow.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ]
+          }
+        },
+        {
+          "id": "patchwork-rust",
+          "name": "Rust",
+          "path": "../patchwork-rust",
+          "role": "primary",
+          "description": "Rust's language pack: templates over the code plugin's shapes and the pw-pack-rust program.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
+            ],
+            "steps": [
+              {
+                "env": {"PW_PLUGINS_TARGET": "{target}"},
+                "run": ["sh", "build.sh"],
+                "windows": [
+                  "powershell",
+                  "-NoProfile",
+                  "-ExecutionPolicy",
+                  "Bypass",
+                  "-File",
+                  "build.ps1"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "patchwork-testing",
+          "name": "Testing",
+          "path": "../patchwork-testing",
+          "role": "primary",
+          "description": "Isolation sessions and Stitch policies.",
+          "vcs": "git",
+          "build": {
+            "outputs": [
+              {"plugins": true}
             ]
           }
         }

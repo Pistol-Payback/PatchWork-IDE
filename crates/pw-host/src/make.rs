@@ -219,19 +219,6 @@ fn step_command(step: &Value) -> Option<Vec<String>> {
 }
 
 /// Plugin folders directly inside `root` (a plugins repository).
-fn plugin_folders(root: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(root)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.join("plugin.json").is_file())
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out
-}
-
 /// Progress on stderr (the CLI's log stream, which the desktop's console shows live).
 fn progress(line: &str) {
     eprintln!("{line}");
@@ -330,7 +317,9 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
     let mut count = 0;
     for o in recipe["outputs"].as_array().into_iter().flatten() {
         if o["plugins"] == json!(true) {
-            for folder in plugin_folders(&root.path) {
+            let folders = pw_plugins::plugin_folders(&root.path)
+                .map_err(|e| format!("`{}`: {e}", root.id))?;
+            for folder in folders {
                 let name = folder.file_name().unwrap_or_default();
                 let dest = build.join("plugins").join(name);
                 if dest.exists() {
@@ -338,10 +327,23 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
                         .map_err(|e| format!("{}: {e}", dest.display()))?;
                 }
                 // The plugin as it is installed: its manifest, data and built libraries; not its
-                // sources.
+                // sources, nor its repository's own files.
                 let skip = |p: &Path| {
                     let n = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                    matches!(n, "native" | "target" | ".git") || n.ends_with(".rs")
+                    matches!(n, "native" | "target" | ".git")
+                        || n.ends_with(".rs")
+                        || p.parent() == Some(folder.as_path())
+                            && matches!(
+                                n,
+                                "Cargo.toml"
+                                    | "Cargo.lock"
+                                    | "build.ps1"
+                                    | "build.sh"
+                                    | "check.ps1"
+                                    | "check.sh"
+                                    | ".gitignore"
+                                    | ".gitattributes"
+                            )
                 };
                 copy_dir(&folder, &dest, &skip, &mut count)?;
                 collected.push(json!(format!("plugins/{}", name.to_string_lossy())));

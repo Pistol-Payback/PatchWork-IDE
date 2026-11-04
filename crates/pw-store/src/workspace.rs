@@ -27,7 +27,7 @@ pub const RETIRED_ACF_NAME: &str = "patchwork.workspace.acf";
 /// Where `--migrate` puts the Stitches between repositories, relative to the definition.
 pub const STITCHES_FILE: &str = "architecture/workspace.acf";
 /// Separates a root id from a root-relative path in a Work Space ACF's `paths`
-/// (`plugins:acf/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
+/// (`acf:native/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
 pub const ROOT_SEP: char = ':';
 /// Prefixes of language packs' item selectors in `paths` (`rust:a::b::c`): never root ids, so
 /// a claim reads the same whatever the roots are called.
@@ -155,7 +155,7 @@ pub struct Definition {
     pub stitches: Option<String>,
     /// The **Work Space ACF** (ADR 0018 amendment 2), relative to the definition: one authored
     /// ACF holding the architecture of every primary root, whose Systems claim other roots'
-    /// files by root-qualified paths (`plugins:acf/**`). With it, roots list no `architecture`
+    /// files by root-qualified paths (`acf:native/**`). With it, roots list no `architecture`
     /// and there is no `stitches` file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acf: Option<String>,
@@ -640,8 +640,8 @@ impl Workspace {
             .max_by_key(|r| r.path.components().count())
     }
 
-    /// Plugin folders: a **primary** root that directly holds plugin folders (a plugins
-    /// repository), else every directory named `plugins` within two levels of it
+    /// Plugin folders: a **primary** root that is a plugin (a plugin's own repository) or directly
+    /// holds plugin folders, else every directory named `plugins` within two levels of it
     /// (excluded paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
     /// replaces all of it; so do the plugin folders the preferences name (a test copy's own,
     /// `pw_store::prefs`).
@@ -657,8 +657,8 @@ impl Workspace {
         }
         let mut out = Vec::new();
         for root in self.primary() {
-            // A root that is itself a folder of plugin folders (a plugins repository).
-            if holds_plugins(&root.path) {
+            // A root that is itself a plugin, or a folder of plugin folders.
+            if root.path.join("plugin.json").is_file() || holds_plugins(&root.path) {
                 out.push(root.path.clone());
                 continue;
             }
@@ -1802,8 +1802,8 @@ mod tests {
     #[test]
     fn root_qualified_paths_split_at_a_root_id() {
         assert_eq!(
-            split_qualified("plugins:acf/**"),
-            (Some("plugins"), "acf/**")
+            split_qualified("acf:native/**"),
+            (Some("acf"), "native/**")
         );
         assert_eq!(split_qualified("crates/**"), (None, "crates/**"));
         // Not a root id before the `:`.
