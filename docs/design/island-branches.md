@@ -96,7 +96,17 @@ grants the whole file, which reports the overlap with the file's other owners.
 | **The landing check** | A change outside the origin's grant is refused at merge | Anything that got past the first two, whatever wrote it |
 
 The first two are soft: a shell can clear a read-only flag, and edit the tree's copy of the grant. They protect against mistakes,
-which is what they're for. The third always holds, because the record it reads isn't in the island.
+which is what they're for.
+
+The third depends on the mode:
+
+| Mode | Landing's check |
+|---|---|
+| **Sandboxed** | It holds against the agent: the session can't reach the origin's record |
+| **Unsandboxed** | It's soft protection: an agent with the user's filesystem permissions could reach `.patchwork` in the origin. It catches every mistake, and it isn't a security boundary |
+
+An island states its mode, and so does anything reporting on it. A separately protected authority, such as the host's, would give
+the same guarantee as a sandbox.
 
 **Widening.** An agent asks with an influence proposal naming the path and why, and a person decides, as for any other proposal
 (ADR 0022). An agent never widens its own.
@@ -142,14 +152,35 @@ Landings take a Work Space lease, one at a time.
 
 **One change across repositories.** Git can't commit to two repositories as one step, so a landing makes it one:
 
-1. **Prepare every merge first**, without moving any `main`, and run steps 4 and 5 on that exact set.
-2. **Write the landing record**, durable, in the origin Work Space: each repository's merge commit and the revision it replaces.
+1. **Prepare every merge first**, without moving any `main`, and run steps 4 and 5 on that exact set. Prepared commits are held by
+   refs until the landing is finished, so nothing can collect them.
+2. **Write the landing record**, durable, in the origin Work Space: every repository the gate read and its revision, including
+   ones receiving no commit; the gate receipt; and each intended ref transition, from and to.
 3. **Move each `main`.** It's quick, and it's where a failure could fall.
-4. **Finish from the record.** After a failure or a crash, the next PatchWork to open the Work Space sees the record and rolls
-   forward. It never rolls back, because that exact set already passed the gate together. A repository whose `main` moved
-   meanwhile stops it and says so, for a person to resolve.
+4. **Publish the Work Space revision.** This is the publication boundary: the new combination is visible to PatchWork from here.
 
-Anything reading the Work Space while a record is open knows a landing is in progress.
+**Recovery.** After a failure or a crash, the next PatchWork to open the Work Space reads the record, and classifies each repository:
+
+| State | Meaning |
+|---|---|
+| Still old | Not moved yet |
+| Advanced by this landing | At the record's target |
+| Unexpected | At anything else |
+
+- All tested inputs unchanged: finish moving what's still old, and publish.
+- A read-only dependency moved: the tested set is no longer the set, so it doesn't finish on the old result. It tests the prepared
+  merges against the new revision, and finishes only on a pass.
+- Anything unexpected, or a failed retest: it stops, and a person resolves it, with the record saying exactly what stands where.
+
+It never rolls back a `main`.
+
+**Who sees what.** PatchWork's readers resolve a committed Work Space revision, or refuse an incomplete landing, so they never act on
+a mixed set. Direct Git readers don't consult any of this: between steps 3 and 4, `git log` in a repository can show it
+ahead of its partner. Visibility across repositories is a guarantee for PatchWork's readers and revision-based pulls, and only
+those.
+
+**Writers across Work Spaces.** A Work Space's lease isn't enough, since one repository can be in two Work Spaces on a machine. Landing
+locks by actual repository and ref identity, so two Work Spaces can't land into the same repository at once.
 
 **History.** An island's commits aren't ancestors of `main`, so a landing is a three-way merge from the recorded base, not an
 ordinary Git merge. It makes **one landing commit per repository**, naming the island and its grant, and the commits share a
@@ -165,13 +196,21 @@ different is how they're handled locally, and that its CLI can push a whole Work
 in one. Grants, the island registry and landing records are local metadata.
 
 **A Work Space revision** is what a push publishes: the exact revision of every repository in the set, a lock file for the Work
-Space. The landing record already holds what's needed.
+Space. It's the complete set, with the identity of the Work Space definition.
 
 ```json
-{ "workspaceRevision": 1, "repositories": { "patchwork": "3f2a…", "plugins": "9c1e…" } }
+{ "workspaceRevision": 1, "definition": "sha256:…",
+  "repositories": { "patchwork": "3f2a…", "plugins": "9c1e…" },
+  "validated": { "gate": "sha256:…", "configuration": "…" } }
 ```
 
-- **Pull** gets that set, or any part of it, and can always ask for the latest of each knowingly.
+Exact revisions make a set reproducible. They don't make it tested. **`validated`** is present only when a passing gate receipt binds
+that exact set and configuration, and it's shown: an untested snapshot is a useful thing to publish, and never reads as a
+validated one.
+
+- **Pull** gets that set, or any part of it, and can always ask for the latest of each knowingly. Each repository's access is
+  checked on its own: holding a Work Space doesn't grant its repositories.
+- **Retention:** a published revision's commits stay available as long as the revision does.
 - **Push** checks every repository first, updates them, and publishes the revision last, so a reader never sees a half-pushed
   set. One that's refused, or that the person can't write, stops the Work Space push and says which. Reference roots aren't pushed.
 - **Hosted, roots are named by remote and revision.** `patchwork.workspace.json` holds relative paths today, and pulling lays them
@@ -184,8 +223,27 @@ callers. Host-side checks across the Work Spaces it knows, or versioned APIs, co
 **Local means local.** An island isn't on the host and can't move between machines. Handing one over would need its grant and
 record to sync, which nothing needs yet.
 
-**Shared build cache.** An island per task multiplies builds, so a Work Space keeps one cache all its islands use, keyed so a capture's
-stable layout gets incremental builds. Without it, parallel islands run a disk out.
+**Shared build artifacts.** An island per task multiplies builds, and parallel islands run a disk out. So islands share, with a
+contract:
+
+- **Mutable build state stays private** to each island: a common writable build folder lets one island affect another's output.
+- **What's shared is verified and immutable:** artifacts keyed by every declared input, meaning source, features, toolchain and
+  build environment. A stable layout alone doesn't make reuse safe.
+- **With hard isolation,** a session reaches only admitted artifacts, and the cache is listed in its allowed external access.
+
+## Qualifying landing
+
+Landing isn't called qualified until these pass, each from outside what it exercises:
+
+| Case | Required |
+|---|---|
+| A crash after every ref update, one at a time | Recovery classifies each repository and ends consistent, or stops and says why |
+| A read-only dependency moves during recovery | It retests, and never finishes on the old result |
+| Two Work Spaces land into one repository | One waits |
+| A grant is tampered with, sandboxed and not | Sandboxed: not reachable. Unsandboxed: reported as soft, never as protected |
+| A remote publish fails part way | No Work Space revision is published |
+| Two islands reuse a cached artifact at once | Neither sees the other's mutable state, and a mismatched input misses the cache |
+| A prepared commit during a long recovery | It's still there |
 
 ## Commands
 

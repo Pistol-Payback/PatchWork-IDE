@@ -29,8 +29,8 @@ PatchWork already knows what a System is and what it depends on. So a branch can
    its branch: it's never tracked, never merges, and ends with the branch.
 
 4. **The whitelist is a soft layer, on purpose.** It protects against mistakes and keeps work where it belongs. Isolation
-   that must hold against the agent itself comes from the branch containing nothing else, and a session sandbox. Each is
-   stated as what it is.
+   that must hold against the agent itself comes from the branch containing nothing else, and a session sandbox. Without a
+   sandbox, an agent can reach the grant too, so even landing's check is soft protection. Each is stated as what it is.
 
 5. **Overlap is compared on writes, and checked when it's granted.** Two islands may share any dependency. Creating or
    widening an island checks its grant against every active one and registers it in one step, over what it permits, not
@@ -44,7 +44,9 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 7. **An island operates at the Work Space level.** It can read and write any repository of the Work Space, and it lands as
    one change across all of them. Modfolio's version control will carry that natively: a push sends a whole Work Space, its
    smaller repositories going to their own places on the platform. Until then, PatchWork holds it together with a durable
-   landing record, so a failure part way through is finished, never left half landed.
+   landing record, so a failure part way through is resolved, never left half landed. That's consistency for PatchWork's
+   readers, which resolve a committed Work Space revision or refuse an incomplete landing. Plain Git tools can see a
+   repository that has advanced before its partner, and the design says so.
 
 8. **Islanding is local; repositories stay plain Git.** This is a local version control layer, on top of Git and JJ, not storage
    of its own. Every repository can always be cloned and built with no PatchWork. Islands, grants and landing records are
@@ -52,8 +54,9 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 
 9. **A Work Space can be pushed and pulled, as a Work Space revision.** Modfolio hosts repositories that stay separate on the
    backend, and hosts the Work Space alongside them. A push publishes a **Work Space revision**: the exact revision of every
-   repository in the set. Pulling gets a set known to work together, never just the latest of each. The revision is published
-   last, so a reader never sees a half-pushed set.
+   repository in the set. It's a reproducible snapshot, and it's **validated** only when a passing gate receipt binds that
+   exact set and configuration. The two are told apart. The revision is published last, so a reader of revisions never sees
+   a half-pushed set.
 
 10. **One landing commit per repository.** An island has a history of its own, so its commits aren't ancestors of `main`: a
     landing is a three-way merge from the recorded base, and it makes one commit in each repository it wrote to, naming the
@@ -78,8 +81,9 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 - A repository can be in several Work Spaces, and a landing's gate only sees callers in its own. Someone else's Work Space can
   still break. This needs host-side checks or versioned APIs, and only Modfolio can see those dependents.
 - Pulling a Work Space brings build recipes, which run code, so building a pulled one needs consent, as plugins do.
-- If islands become the normal way to work, one build per island is the real limit: they need a shared build cache from the
-  start. Five parallel sessions took J: to 0.3 GB free on 2026-11-04.
+- If islands become the normal way to work, one build per island is the real limit: they need to share verified build
+  artifacts from the start, keeping their mutable build state private. Five parallel sessions took J: to 0.3 GB free on
+  2026-11-04.
 
 ## Not decided here
 
