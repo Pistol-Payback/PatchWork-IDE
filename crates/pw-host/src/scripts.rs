@@ -629,6 +629,36 @@ pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failur
     }
 }
 
+/// Record the user's decision on an action's execution, as it is now. Only the user's own
+/// command calls this; an agent never decides.
+pub fn decide(loaded: &Loaded, host: &Host, action: &str, allow: bool) -> Result<String, String> {
+    let s = load(loaded, host, Some(&pw_store::prefs::data_dir().join("scripts")));
+    let a = s
+        .catalogue
+        .get(action)
+        .ok_or_else(|| format!("no script `{action}`"))?;
+    if !a.execute {
+        return Err(format!("`{action}` doesn't declare `execute: true`"));
+    }
+    let functions = HostFunctions { host, ctx: None };
+    let env = Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &s.namespace,
+        execute: true,
+    };
+    let digest = execution_digest(a, &env)?;
+    let mut store = crate::admission::Store::load();
+    let decision = if allow {
+        crate::admission::Decision::Allow
+    } else {
+        crate::admission::Decision::Deny
+    };
+    store.decide_script(action, &digest, decision);
+    store.save()?;
+    Ok(digest)
+}
+
 /// The blocks a run changed, for a preview: what each was and is, by key, bounded.
 pub fn changes(before: &ConceptFile, after: &ConceptFile, max: usize) -> Value {
     const MAX_BLOCK_BYTES: usize = 16 * 1024;

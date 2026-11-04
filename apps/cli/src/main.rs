@@ -207,6 +207,15 @@ fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, St
 }
 
 #[derive(Subcommand)]
+enum ScriptsAction {
+    /// Allow this action's execution, as its script and every function it loads are now
+    /// (ADR 0025). Yours to run: an agent never decides.
+    Allow { action: String },
+    /// Refuse this action's execution, as it is now.
+    Deny { action: String },
+}
+
+#[derive(Subcommand)]
 enum PluginsAction {
     /// Allow this plugin's native libraries, as their bytes are now, to load.
     Allow { plugin: String },
@@ -249,6 +258,12 @@ enum Command {
     /// (with its admission state) and any diagnostics. `allow <plugin>` / `deny <plugin>`
     /// record YOUR decision on a plugin's native libraries as their bytes are now (ADR 0017):
     /// run them yourself — an agent never decides for you.
+    /// Decide whether an action that declares `execute: true` may run: `allow <action>`,
+    /// `deny <action>`.
+    Scripts {
+        #[command(subcommand)]
+        action: ScriptsAction,
+    },
     Plugins {
         #[command(subcommand)]
         action: Option<PluginsAction>,
@@ -1467,6 +1482,16 @@ fn run(
             };
             let entries = pw_host::Host::decide(&plugin, allow, plugin_dirs)?;
             Ok((true, json!({ "plugin": plugin, "decisions": entries })))
+        }
+        Command::Scripts { action } => {
+            let (id, allow) = match action {
+                ScriptsAction::Allow { action } => (action, true),
+                ScriptsAction::Deny { action } => (action, false),
+            };
+            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let loaded = host.load_plugins(plugin_dirs);
+            let digest = pw_host::scripts::decide(&loaded, &host, &id, allow)?;
+            Ok((true, json!({ "action": id, "allow": allow, "sha256": digest })))
         }
         Command::Plugins { action: None } => {
             let host = pw_host::Host::with_plugins(plugin_dirs);

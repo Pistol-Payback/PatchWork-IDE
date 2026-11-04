@@ -292,5 +292,6 @@ fn trigonometry_gives_the_same_bits_everywhere() {
         json!({}),
         file(),
     );
+    assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(r.reports(), ["0.8414709848078965", "0.4636476090008061"]);
 }

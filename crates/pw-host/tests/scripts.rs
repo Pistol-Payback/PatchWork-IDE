@@ -1,0 +1,311 @@
+//! Scripts through the host: the registered functions a CLI, an agent and a gate call, on a real
+//! Work Space with a plugin. Consent is in the data folder, so this binary has its own.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
+
+use pw_host::scripts::{self, RunOn};
+use pw_host::{Args, Context, Failure, Host};
+use pw_store::workspace::Workspace;
+use serde_json::{json, Value};
+
+const ACF: &str = r#"{"schemaVersion":1,"roots":["a"],"blocks":[{"id":"a","type":"core.abstract","name":"A"},{"id":"b","type":"core.abstract","name":"B"}]}"#;
+
+fn data() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("pw-host-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Set once, before anything reads it; this binary's tests share one data folder.
+        std::env::set_var("PW_DATA_DIR", &d);
+        d
+    })
+}
+
+/// A Work Space in its own folder, with a plugin whose actions are `(id, scope, execute, source)`
+/// beside a function library.
+struct Space {
+    dir: PathBuf,
+    plugins: Vec<PathBuf>,
+    ws: Workspace,
+}
+
+impl Space {
+    fn new(name: &str, actions: &[(&str, &str, bool, &str)], lib: &str) -> Space {
+        let dir = data().join(name);
+        let folder = dir.join("plugins/test-scripts");
+        std::fs::create_dir_all(folder.join("scripts")).unwrap();
+        std::fs::write(folder.join("scripts/lib.pws"), lib).unwrap();
+        let declared: Vec<Value> = actions
+            .iter()
+            .map(|(id, scope, execute, source)| {
+                let file = format!("scripts/{id}.pws");
+                std::fs::write(folder.join(&file), source).unwrap();
+                json!({ "id": id, "title": id, "source": file, "scope": scope,
+                        "blockTypes": ["All"], "execute": execute })
+            })
+            .collect();
+        let manifest = json!({
+            "manifestVersion": 1, "id": "test-scripts", "title": "Test", "version": "0.1.0",
+            "description": "Scripts for this test.",
+            "components": [{ "kind": "scripts", "id": "core", "title": "Core",
+                             "functions": ["scripts/lib.pws"], "actions": declared }]
+        });
+        std::fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("doc.acf"), ACF).unwrap();
+        std::fs::write(dir.join("other.acf"), ACF).unwrap();
+        Space {
+            plugins: vec![dir.join("plugins")],
+            ws: Workspace::implicit(&dir),
+            dir,
+        }
+    }
+
+    fn call(&self, function: &str, args: Value) -> Result<Value, Failure> {
+        let host = Host::with_plugins(&self.plugins);
+        let loaded = host.load_plugins(&self.plugins);
+        assert!(
+            loaded.diagnostics.is_empty() || !self.plugins.is_empty(),
+            "{:?}",
+            loaded.diagnostics
+        );
+        let ctx = Context {
+            workspace: &self.ws,
+            plugins: &loaded,
+            plugin_dirs: &self.plugins,
+            cwd: &self.dir,
+        };
+        let args: Args = args.as_object().cloned().unwrap();
+        host.attempt(function, &args, &ctx)
+    }
+
+    /// Records the user's decision, as `patchwork scripts allow` does.
+    fn allow(&self, action: &str) {
+        let host = Host::with_plugins(&self.plugins);
+        let loaded = host.load_plugins(&self.plugins);
+        pw_host::scripts::decide(&loaded, &host, action, true).unwrap();
+    }
+}
+
+#[test]
+fn only_a_declared_pass_exits_zero_and_the_run_stays_readable() {
+    let s = Space::new(
+        "outcome",
+        &[
+            ("good", "file", false, "Scope File\nreport(\"ok\")\npass()\nend"),
+            ("none", "file", false, "Scope File\nreport(\"all good\")\nend"),
+            ("bad", "file", false, "Scope File\nerror(\"broken\")\npass()\nend"),
+            ("stop", "file", false, "Scope File\nfail(\"stop\")\nend"),
+        ],
+        "Scope Function nothing\nend",
+    );
+    let run = |id: &str| {
+        s.call(
+            "patchwork:script_run",
+            json!({ "script": format!("test-scripts:{id}"), "files": ["doc.acf"] }),
+        )
+    };
+    let v = run("good").unwrap();
+    assert_eq!(v["outcome"], "passed");
+    assert_eq!(v["documents"][0]["reports"][0], "ok");
+    for (id, word) in [("none", "inconclusive"), ("bad", "failed"), ("stop", "failed")] {
+        let f = run(id).unwrap_err();
+        assert_eq!(f.code, "script.outcome");
+        let result = f.result.expect("the run's result stays readable");
+        assert_eq!(result["outcome"], word, "{id}");
+    }
+}
+
+#[test]
+fn a_runs_path_reaches_a_function_as_its_candidate() {
+    let source = concat!(
+        "Scope File\n",
+        "block b = this.NewBlock(\"core.abstract\", \"added\")\n",
+        "json info = acf:info(this.Path)\n",
+        "report(info.GetInt(\"/blocks\"))\n",
+        "pass()\n",
+        "end"
+    );
+    let s = Space::new("path", &[("info", "file", false, source)], "Scope Function n\nend");
+    let v = s
+        .call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:info", "files": ["doc.acf"] }),
+        )
+        .unwrap();
+    assert_eq!(v["documents"][0]["reports"][0], "3", "{v}");
+}
+
+#[test]
+fn execution_is_allowed_by_the_bytes_of_the_whole_source() {
+    let script = "Scope Run\nhelper()\npass()\nend";
+    let s = Space::new(
+        "consent",
+        &[("gate", "run", true, script)],
+        "Scope Function helper\nend",
+    );
+    let run = || s.call("patchwork:script_run", json!({ "script": "test-scripts:gate" }));
+    assert_eq!(run().unwrap_err().code, "script.execute-undecided");
+    // A preview runs nothing, so it needs nobody's consent.
+    let preview = s.call("patchwork:script_preview", json!({ "script": "test-scripts:gate" }));
+    assert_eq!(preview.unwrap()["outcome"], "passed");
+    s.allow("test-scripts:gate");
+    assert_eq!(run().unwrap()["outcome"], "passed");
+    // Changing a helper is undecided again, though the script's own bytes didn't change.
+    let lib = s.dir.join("plugins/test-scripts/scripts/lib.pws");
+    std::fs::write(lib, "Scope Function helper\nint x = 1\nend").unwrap();
+    assert_eq!(run().unwrap_err().code, "script.execute-undecided");
+}
+
+#[test]
+fn a_form_fills_a_configure_scripts_inputs_so_a_headless_run_must() {
+    let source = concat!(
+        "Input string Name = \"\"\n",
+        "Scope Configure\n",
+        "set(Name, \"x\")\n",
+        "end\n",
+        "Scope File\n",
+        "pass()\n",
+        "end"
+    );
+    let s = Space::new("form", &[("c", "file", false, source)], "Scope Function n\nend");
+    let f = s
+        .call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:c", "files": ["doc.acf"] }),
+        )
+        .unwrap_err();
+    assert_eq!(f.code, "script.form-required");
+    let given = s.call(
+        "patchwork:script_run",
+        json!({ "script": "test-scripts:c", "files": ["doc.acf"], "args": "{\"Name\":\"y\"}" }),
+    );
+    assert_eq!(given.unwrap()["outcome"], "passed");
+}
+
+#[test]
+fn a_preview_says_what_would_change_and_writes_nothing() {
+    let source = "Scope File\nthis.Block(\"a\").Name = \"renamed\"\npass()\nend";
+    let s = Space::new("preview", &[("r", "file", false, source)], "Scope Function n\nend");
+    let before = std::fs::read(s.dir.join("doc.acf")).unwrap();
+    let v = s
+        .call(
+            "patchwork:script_preview",
+            json!({ "script": "test-scripts:r", "files": ["doc.acf"] }),
+        )
+        .unwrap();
+    let change = &v["documents"][0]["changes"]["blocks"][0];
+    assert_eq!(change["key"], "a");
+    assert_eq!(change["before"]["name"], "A");
+    assert_eq!(change["after"]["name"], "renamed");
+    assert_eq!(std::fs::read(s.dir.join("doc.acf")).unwrap(), before);
+}
+
+#[test]
+fn a_run_is_a_console_session_an_agent_can_read() {
+    let source = "Scope File\nwarn(\"careful\")\nerror(\"broken\")\nend";
+    let s = Space::new("console", &[("c", "file", false, source)], "Scope Function n\nend");
+    let _ = s.call(
+        "patchwork:script_run",
+        json!({ "script": "test-scripts:c", "files": ["doc.acf"] }),
+    );
+    let list = s.call("console:list", json!({})).unwrap();
+    let id = list["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let read = s.call("console:read", json!({ "id": id })).unwrap();
+    let text = read.to_string();
+    assert!(text.contains("careful") && text.contains("broken"), "{text}");
+    assert!(text.contains("outcome: failed"), "{text}");
+}
+
+#[test]
+fn file_jobs_run_on_the_real_host_in_captured_order_and_apply_stops_at_cancel() {
+    let source = "Scope File\nthis.Block(\"b\").Name = \"edited\"\nreport(this.Path)\npass()\nend";
+    let s = Space::new("apply", &[("e", "file", false, source)], "Scope Function n\nend");
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let found = scripts::load(&loaded, &host, None);
+    let ctx = Context {
+        workspace: &s.ws,
+        plugins: &loaded,
+        plugin_dirs: &s.plugins,
+        cwd: &s.dir,
+    };
+    let functions = scripts::HostFunctions {
+        host: &host,
+        ctx: Some(&ctx),
+    };
+    let env = pw_script::Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &found.namespace,
+        execute: false,
+    };
+    let args = pw_script::bind_arguments(source, "{}", &env).unwrap();
+    let limits = pw_script::Limits::default();
+    let cancel = AtomicBool::new(false);
+    let (doc, other) = (s.dir.join("doc.acf"), s.dir.join("other.acf"));
+    let mut options = pw_script::Options::new(&limits, &cancel);
+    options.jobs = 2;
+    let batch = scripts::run_documents(
+        source,
+        &args,
+        vec![
+            RunOn::File {
+                path: &doc,
+                selected: &[],
+            },
+            RunOn::File {
+                path: &other,
+                selected: &[],
+            },
+        ],
+        &env,
+        &loaded,
+        &s.ws,
+        options,
+        false,
+    );
+    assert_eq!(batch.outcome, pw_script::Outcome::Passed);
+    let mut runs: Vec<_> = batch.documents.into_iter().map(Result::unwrap).collect();
+    assert!(runs[0].result.reports()[0].ends_with("doc.acf"));
+    assert!(runs[1].result.reports()[0].ends_with("other.acf"));
+    // Cancelled once the first document committed: it stays, and the second isn't touched.
+    let (first, rest) = runs.split_at_mut(1);
+    assert!(scripts::apply_all(first, &s.ws, &loaded, &cancel)[0].is_ok());
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let later = scripts::apply_all(rest, &s.ws, &loaded, &cancel);
+    assert!(later[0].as_ref().unwrap_err().contains("cancelled"));
+    assert!(std::fs::read_to_string(&doc).unwrap().contains("edited"));
+    assert!(!std::fs::read_to_string(&other).unwrap().contains("edited"));
+}
+
+#[test]
+fn an_output_never_replaces_a_file() {
+    let dir = data().join("outputs");
+    let doc = pw_script::EmittedDocument {
+        name: "a.acf".into(),
+        acf: pw_script::vm::scratch(),
+    };
+    let first = scripts::keep_outputs(std::slice::from_ref(&doc), &dir).unwrap();
+    let second = scripts::keep_outputs(std::slice::from_ref(&doc), &dir).unwrap();
+    assert_ne!(first, second);
+    assert!(second[0].ends_with("a-1.acf"));
+}
+
+#[test]
+fn a_saved_function_joins_the_namespace() {
+    let s = Space::new(
+        "saved",
+        &[("uses", "file", false, "Scope File\nsavedhelper()\npass()\nend")],
+        "Scope Function n\nend",
+    );
+    let saved = pw_store::prefs::data_dir().join("scripts");
+    pw_script::catalogue::save_copy(&saved, None, "Helper", "Scope Function savedhelper\nend", None)
+        .unwrap();
+    let v = s.call(
+        "patchwork:script_run",
+        json!({ "script": "test-scripts:uses", "files": ["doc.acf"] }),
+    );
+    assert_eq!(v.unwrap()["outcome"], "passed");
+}
