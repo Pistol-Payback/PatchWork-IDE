@@ -60,6 +60,9 @@ pub struct NodeRule {
     /// group's layers). None draws no type icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<NodeIcon>,
+    /// Why a `hidden` rule hides its type (`renderer.hidden-reason`): nothing vanishes unexplained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The type icons a render plugin can draw inside a node: Lucide shapes (ISC,
@@ -157,6 +160,12 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 ),
                 _ => {}
             }
+        }
+        if n.shape == NodeShape::Hidden && n.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+            err(
+                "renderer.hidden-reason",
+                format!("`{}` is hidden, and its rule doesn't say why", n.ty),
+            );
         }
         if let Some(field) = &n.open {
             if !reg.fields(&n.ty).iter().any(|f| &f.name == field) {

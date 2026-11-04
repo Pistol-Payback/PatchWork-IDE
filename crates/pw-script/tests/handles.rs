@@ -9,7 +9,7 @@ fn reports(body: &str) -> Vec<String> {
     let f = Fixture::new();
     let result = f.run(&format!("Scope File\n{body}\nend"), json!({}), file());
     assert!(result.error.is_none(), "{body}: {:?}", result.error);
-    result.reports
+    result.reports()
 }
 fn fails(body: &str) -> String {
     Fixture::new()
@@ -99,7 +99,7 @@ fn rename_moves_every_link_and_handle_to_the_new_id() {
     let source = "Scope Block where this.Is(\"code.unit\") && this.Id == \"u2\"\nblock before = this\narray<block> all = [this]\nthis.Rename(\"unit-2\")\nreport(this.Id + \" \" + before.Id + \" \" + all[0].Id)\nreport(this.Incoming(\"calls\")[0].Id)\nend";
     let result = f.run(source, json!({}), file());
     assert!(result.error.is_none(), "{:?}", result.error);
-    assert_eq!(result.reports, ["unit-2 unit-2 unit-2", "f1"]);
+    assert_eq!(result.reports(), ["unit-2 unit-2 unit-2", "f1"]);
     let c = &result.candidate;
     assert_eq!(block(c, "f1").links["calls"], ["unit-2"]);
     assert_eq!(block(c, "m0").links["members"], ["f1", "unit-2"]);
@@ -129,7 +129,7 @@ fn new_and_removed_blocks() {
     let source = "Scope File\nblock n = this.NewBlock(\"code.function\", \"f3\")\nn.Name = \"gamma\"\nthis.Block(\"m0\").AddLink(\"members\", n)\nthis.Remove(this.Block(\"u2\"))\nreport(length(this.Blocks))\nreport(this.Has(\"u2\"))\nend";
     let result = f.run(source, json!({}), file());
     assert!(result.error.is_none(), "{:?}", result.error);
-    assert_eq!(result.reports, ["3", "false"]);
+    assert_eq!(result.reports(), ["3", "false"]);
     let c = &result.candidate;
     assert_eq!(block(c, "f3").ty, "code.function");
     assert_eq!(block(c, "m0").links["members"], ["f1", "f3"]);
@@ -151,7 +151,7 @@ fn new_and_removed_blocks() {
 fn selected_blocks_follow_the_target() {
     let f = Fixture::new();
     let source = format!("Scope File\n{}\nend", ids("this.SelectedBlocks"));
-    let run = |target| f.run(&source, json!({}), target).reports;
+    let run = |target| f.run(&source, json!({}), target).reports();
     assert_eq!(run(file()), ["m0 f1 u2 "]);
     // In document order, each once, missing ids left out.
     assert_eq!(run(common::blocks(&["u2", "m0", "u2", "zz"])), ["m0 u2 "]);
@@ -217,7 +217,8 @@ fn walks_are_bounded() {
         ..Limits::default()
     };
     assert_eq!(
-        f.run_limited(source, json!({}), target(), &limits).reports,
+        f.run_limited(source, json!({}), target(), &limits)
+            .reports(),
         ["300"]
     );
     let limits = Limits {

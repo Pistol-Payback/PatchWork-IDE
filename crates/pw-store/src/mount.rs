@@ -652,6 +652,17 @@ impl Mount {
         token: SaveToken,
         reg: &Registry,
     ) -> Result<(), String> {
+        self.publish(ws, token, reg).map(|_| ())
+    }
+
+    /// [`Mount::complete_save`], saying exactly what it replaced and wrote, as seen under the
+    /// save's lock: rereading the file afterwards could read another writer's save.
+    fn publish(
+        &mut self,
+        ws: &Workspace,
+        token: SaveToken,
+        reg: &Registry,
+    ) -> Result<SaveReceipt, String> {
         let path = &self.path;
         if let Some(root) = ws
             .owner_of(path)
@@ -700,7 +711,21 @@ impl Mount {
             }
         }
         self.saved_revision = token.revision;
-        Ok(())
+        Ok(SaveReceipt {
+            prior: current,
+            written: token.bytes,
+        })
+    }
+
+    /// Prepare and complete in one step, with the save's receipt.
+    pub fn save_receipted(
+        &mut self,
+        ws: &Workspace,
+        reg: &Registry,
+        packs: &BTreeMap<String, PackIdentity>,
+    ) -> Result<SaveReceipt, String> {
+        let token = self.prepare_save(reg, packs)?;
+        self.publish(ws, token, reg)
     }
 
     /// Prepare and complete in one step.
@@ -729,6 +754,13 @@ impl Mount {
     pub fn stale(&self) -> bool {
         read_bounded(&self.path).map_or(true, |b| fingerprint(&b) != self.baseline)
     }
+}
+
+/// What one save did to its file, read inside its lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveReceipt {
+    pub prior: Vec<u8>,
+    pub written: Vec<u8>,
 }
 
 /// How long a save waits for another process's save of the same file.

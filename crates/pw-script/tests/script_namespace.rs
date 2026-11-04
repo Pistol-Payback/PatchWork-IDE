@@ -6,11 +6,11 @@ use pw_script::Namespace;
 use serde_json::json;
 
 /// Runs `source` in the fixture's namespace; its reports and steps, or the first error.
-fn run(f: &Fixture, source: &str) -> Result<(Vec<String>, u32), String> {
+fn run(f: &Fixture, source: &str) -> Result<(Vec<String>, u64), String> {
     let result = f.run(source, json!({}), file());
     match result.error {
         Some(d) => Err(d.message),
-        None => Ok((result.reports, result.steps)),
+        None => Ok((result.reports(), result.steps)),
     }
 }
 

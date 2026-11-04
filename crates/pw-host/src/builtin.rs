@@ -33,6 +33,8 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         returns: returns.to_owned(),
         effects: Effects::Read,
         actions: vec![],
+        shares: None,
+        handle: None,
         highlights: vec![],
         output: None,
     }
@@ -611,6 +613,65 @@ impl Plugin for Patchwork {
             ),
             Box::new(|_: &Context, a: &Args| script_categories(a)),
         )?;
+        // Events (ADR 0017, master-registry §4b): the core's first, and what's listening.
+        r.event(crate::events::EventDecl {
+            name: "core:selection.changed".into(),
+            description: "The open ACF's selection changed.".into(),
+            params: vec![
+                Param::required("file", ParamType::Path, "The open ACF."),
+                Param::required("blocks", ParamType::List, "The selected blocks."),
+                Param::required("types", ParamType::List, "Their block types."),
+            ],
+            allow_script_dispatch: false,
+            flush_on_reload: true,
+        })?;
+        r.event(crate::events::EventDecl {
+            name: "core:script.finished".into(),
+            description: "A script run ended.".into(),
+            params: vec![
+                Param::required("script", ParamType::Text, "What ran."),
+                Param::required("outcome", ParamType::Text, "Its outcome."),
+            ],
+            allow_script_dispatch: false,
+            flush_on_reload: true,
+        })?;
+        r.function(
+            decl(
+                "patchwork:events",
+                "Every declared event and the handlers listening to it, with their priorities and filters.",
+                vec![],
+                "{ events: List<{ name, description, params, allowScriptDispatch, flushOnReload }>, handlers: List<{ event, function, priority, filters, plugin }> }",
+            ),
+            Box::new(|ctx: &Context, _: &Args| {
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                Ok(crate::events::list(&host, &s))
+            }),
+        )?;
+        r.function(
+            decl(
+                "patchwork:event_dispatch",
+                "Raise an event that allows it (`allowScriptDispatch`), calling its handlers in priority order. Handlers read and change nothing.",
+                vec![
+                    Param::required("event", ParamType::Text, "The event."),
+                    Param::optional("args", ParamType::Text, "Its parameters, as a JSON object."),
+                ],
+                "{ handlers: List<{ function, plugin, result, error }>, stopped }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| {
+                let event = text(a, "event").unwrap_or_default();
+                let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                let allowed = host.event(event).is_some_and(|e| e.allow_script_dispatch);
+                if !allowed {
+                    return Err(format!("`{event}` can't be raised from here"));
+                }
+                let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+                let args: Args = serde_json::from_str(text(a, "args").unwrap_or("{}"))
+                    .map_err(|e| format!("args: {e}"))?;
+                let d = crate::events::dispatch(&host, &s, event, &args, ctx)?;
+                Ok(json!(d))
+            }),
+        )?;
         // PatchScript (docs/contracts/patchscript.md): the scripts plugins ship and the user's
         // saved copies, validated and run like the desktop's Scripts tab does.
         r.function(
@@ -667,9 +728,9 @@ impl Plugin for Patchwork {
             Box::new(|ctx: &Context, a: &Args| {
                 let host = crate::Host::with_plugins(ctx.plugin_dirs);
                 let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
-                let (source, _) = crate::scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+                let (source, action) = crate::scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
                 let functions = crate::scripts::HostFunctions { host: &host, ctx: None };
-                let env = pw_script::Env { registry: &ctx.plugins.registry, functions: &functions, namespace: &s.namespace };
+                let env = pw_script::Env { registry: &ctx.plugins.registry, functions: &functions, namespace: &s.namespace, execute: action.is_some_and(|x| x.execute) };
                 let v = match text(a, "args") {
                     Some(args) => pw_script::check_inputs(&source, args, None, &env),
                     None => pw_script::validate(&source, &env),
@@ -688,8 +749,9 @@ impl Plugin for Patchwork {
                     Param::optional("args", ParamType::Text, "Input values as a JSON object (strings or booleans)."),
                     Param::optional("apply", ParamType::Bool, "Admit and save each changed file."),
                     Param::optional("structural", ParamType::Bool, "For a .pws file: let it add, remove or rekey blocks and change links and roots (an action's own `structural` is used otherwise)."),
+                    Param::optional("jobs", ParamType::Int, "Jobs at once, within the run's limit; the default is min(cores, 4). The result doesn't depend on it."),
                 ],
-                "{ script, scope, documents: List<{ path, changed, summary, reports, reportsDropped, error, refused, applied }> }",
+                "{ script, scope, outcome, schedule, outputs, documents: List<{ path, changed, summary, messages, reports, reportsDropped, counts, outcome, error, refused, applied, calls }> }; anything but `passed` fails with `script.outcome`, its `result` holding the same",
             ),
             Box::new(|ctx: &Context, a: &Args| script_run(ctx, a)),
         )?;
@@ -697,18 +759,21 @@ impl Plugin for Patchwork {
     }
 }
 
+/// Files one run takes. More is refused before anything runs: a bound must not silently narrow
+/// what `passed` covers.
+const MAX_RUN_FILES: usize = 10_000;
+
 /// The data folder's saved scripts (Edit copy).
 fn saved_dir() -> std::path::PathBuf {
     pw_store::prefs::data_dir().join("scripts")
 }
 
-/// `patchwork:script_run`: validate and bind once, then each file on its own candidate.
-/// A run with nothing written, naming what it depends on, so a reviewed preview can be told from
-/// the Apply that follows it.
+/// A run with nothing written and no `execute` function called, naming what it depends on, so a
+/// reviewed preview can be told from the Apply that follows it.
 fn script_preview(ctx: &Context, a: &Args) -> Result<Value, String> {
     let mut args = a.clone();
     args.remove("apply");
-    let mut v = script_run(ctx, &args)?;
+    let mut v = script_batch(ctx, &args, true)?;
     let host = crate::Host::with_plugins(ctx.plugin_dirs);
     let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
     let (source, _) =
@@ -737,7 +802,25 @@ fn script_preview(ctx: &Context, a: &Args) -> Result<Value, String> {
     Ok(v)
 }
 
+/// `patchwork:script_run`: anything but `passed` is the function's own failure, with the run's
+/// result beside it, so the CLI exits nonzero and nothing needs to read the text.
 fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
+    let v = script_batch(ctx, a, false)?;
+    let outcome = v["outcome"].as_str().unwrap_or("crashed").to_owned();
+    if outcome == "passed" {
+        return Ok(v);
+    }
+    let script = text(a, "script").unwrap_or_default();
+    let applied = v["applied"].as_u64().unwrap_or(0);
+    let message = format!("`{script}` ended {outcome}, with {applied} document(s) applied");
+    Err(crate::Failure::new("script.outcome", message)
+        .result(v)
+        .text())
+}
+
+/// Validates and binds once, captures the scope once, runs its jobs, and applies in captured
+/// order. A `Scope Configure` script's inputs come from its form: headless, they must be given.
+fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String> {
     use crate::scripts::{self, RunOn};
     let host = crate::Host::with_plugins(ctx.plugin_dirs);
     let s = scripts::load(ctx.plugins, &host, Some(&saved_dir()));
@@ -758,25 +841,66 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
         registry: &ctx.plugins.registry,
         functions: &functions,
         namespace: &s.namespace,
+        execute: action.as_ref().is_some_and(|x| x.execute),
     };
     let v = pw_script::validate(&source, &env);
     let meta = v
         .metadata
         .filter(|_| v.valid)
         .ok_or_else(|| scripts::first_error(&v.diagnostics))?;
-    let args = pw_script::bind_arguments(&source, text(a, "args").unwrap_or("{}"), &env)
-        .map_err(|d| scripts::first_error(&d))?;
+    let raw = text(a, "args").unwrap_or("{}");
+    if meta.configure {
+        let given: crate::Args = serde_json::from_str(raw).unwrap_or_default();
+        if let Some(i) = meta.inputs.iter().find(|i| !given.contains_key(&i.name)) {
+            return Err(crate::Failure::new(
+                "script.form-required",
+                format!(
+                    "this script's form fills `{}` from the selection, so a run from here must give it",
+                    i.name
+                ),
+            )
+            .text());
+        }
+    }
+    let args =
+        pw_script::bind_arguments(&source, raw, &env).map_err(|d| scripts::first_error(&d))?;
+    if !preview {
+        if let Some(action) = &action {
+            scripts::execution_allowed(action, &env, Some(ctx.workspace)).map_err(|f| f.text())?;
+            // An action the user allowed still needs a caller that may run things.
+            if action.execute && !ctx.invocation.allows(crate::Capability::Execute) {
+                let message = format!(
+                    "`{}` runs programs: it needs the `execute` capability",
+                    action.id
+                );
+                return Err(crate::Failure::new("capability.missing", message).text());
+            }
+        }
+    }
     let files: Vec<std::path::PathBuf> = crate::list(a, "files")
         .iter()
         .map(|f| ctx.path(f))
         .collect();
+    if files.len() > MAX_RUN_FILES {
+        let message = format!("{} files, and a run takes {MAX_RUN_FILES}", files.len());
+        return Err(crate::Failure::new("script.too-many-files", message).text());
+    }
     let select = crate::list(a, "select");
     if !select.is_empty() && files.len() != 1 {
         return Err("`select` needs exactly one file".into());
     }
-    let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false);
-    let limits = pw_script::Limits::default();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false) && !preview;
+    let mut limits = action
+        .as_ref()
+        .map_or_else(pw_script::Limits::default, scripts::action_limits);
+    if let Some(left) = ctx.invocation.time_left() {
+        let wall = limits.run.wall_clock.map_or(left, |w| w.min(left));
+        limits.run.wall_clock = Some(wall);
+    }
+    let required = action
+        .as_ref()
+        .map_or_else(Vec::new, |x| scripts::required(x, ctx.workspace));
+    let cancel = ctx.invocation.cancel.clone();
     let scope = match meta.scope {
         pw_script::ScopeKind::Block => "block",
         pw_script::ScopeKind::File => "file",
@@ -785,40 +909,56 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
             return Err("a `Scope Function` script is called, never run".into())
         }
     };
-    let targets: Vec<Option<&std::path::Path>> = if scope == "run" {
-        vec![None]
+    let targets: Vec<RunOn> = if scope == "run" {
+        vec![RunOn::Scratch]
     } else if files.is_empty() {
         return Err("name the ACF `files` to run on".into());
     } else {
-        files.iter().map(|f| Some(f.as_path())).collect()
+        files
+            .iter()
+            .map(|p| match scope {
+                // No selection asks for every block, explicitly (the host never widens one).
+                "block" if select.is_empty() => RunOn::AllBlocks { path: p },
+                "block" => RunOn::Blocks {
+                    path: p,
+                    selected: &select,
+                },
+                _ => RunOn::File {
+                    path: p,
+                    selected: &select,
+                },
+            })
+            .collect()
     };
+    let paths: Vec<String> = if scope == "run" {
+        vec![String::new()]
+    } else {
+        files.iter().map(|f| f.display().to_string()).collect()
+    };
+    let mut options = pw_script::Options::new(&limits, &cancel);
+    options.preview = preview;
+    options.jobs = a.get("jobs").and_then(Value::as_u64).unwrap_or(0) as usize;
+    options.requires = &required;
+    options.block_types = action
+        .as_ref()
+        .filter(|x| x.execute)
+        .map(|x| x.block_types.as_slice());
+    let mut batch = scripts::run_documents(
+        &source,
+        &args,
+        targets,
+        &env,
+        ctx.plugins,
+        ctx.workspace,
+        options,
+        structural,
+    );
     let mut documents = vec![];
-    for t in targets.into_iter().take(10_000) {
-        let on = match t {
-            None => RunOn::Scratch,
-            // No selection asks for every block, explicitly (the host never widens one).
-            Some(p) if scope == "block" && select.is_empty() => RunOn::AllBlocks { path: p },
-            Some(p) if scope == "block" => RunOn::Blocks {
-                path: p,
-                selected: &select,
-            },
-            Some(p) => RunOn::File {
-                path: p,
-                selected: &select,
-            },
-        };
-        let path = t.map(|p| p.display().to_string()).unwrap_or_default();
-        let mut run = match scripts::run_document(
-            &source,
-            &args,
-            on,
-            &env,
-            ctx.plugins,
-            ctx.workspace,
-            &limits,
-            &cancel,
-            structural,
-        ) {
+    let mut outputs = vec![];
+    let mut applied = 0u64;
+    let mut outcome = batch.outcome;
+    for (path, run) in paths.iter().zip(&mut batch.documents) {
+        let run = match run {
             Ok(r) => r,
             Err(e) => {
                 documents.push(json!({ "path": path, "error": e }));
@@ -827,20 +967,66 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
         };
         let r = &run.result;
         let mut doc = json!({
-            "path": path, "changed": r.changed, "summary": run.summary(), "reports": r.reports,
-            "reportsDropped": r.reports_dropped, "error": r.error.as_ref().map(scripts::describe),
-            "refused": run.refused, "applied": false,
+            "path": path, "changed": r.changed, "summary": run.summary(), "messages": r.messages,
+            "reports": r.reports(), "reportsDropped": r.reports_dropped, "counts": r.counts,
+            "outcome": r.outcome, "error": r.error.as_ref().map(scripts::describe),
+            "refused": run.refused, "applied": false, "calls": r.reads,
         });
-        if apply && r.changed && r.error.is_none() {
-            run.label = text(a, "script").unwrap_or_default().to_owned();
-            match scripts::apply(&mut run, ctx.workspace, ctx.plugins) {
-                Ok(_) => doc["applied"] = json!(true),
-                Err(e) => doc["error"] = json!(e),
+        if preview {
+            // At block scope, what the current selection would reach.
+            let reaches: Vec<&str> = r.jobs.iter().take(1000).map(|j| j.id.as_str()).collect();
+            doc["reaches"] = json!(reaches);
+            doc["jobs"] = json!(r.jobs.len());
+            if let Some(m) = &run.mount {
+                doc["changes"] = scripts::changes(&m.acf, &r.candidate, 50);
+            }
+        }
+        if !r.outcome.stops_publication() {
+            if !preview && !r.outputs.is_empty() {
+                let dir = pw_store::prefs::data_dir().join("outputs");
+                let (kept, failed) = scripts::keep_outputs(&r.outputs, &dir);
+                outputs.extend(kept.iter().map(|p| p.display().to_string()));
+                if let Some(e) = failed {
+                    doc["error"] = json!(e);
+                    outcome = outcome.worst(pw_script::Outcome::Crashed);
+                }
+            }
+            if apply && r.changed {
+                // The one linearization point: what's committed stays, and nothing follows.
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    doc["error"] = json!("cancelled before it was applied");
+                    outcome = outcome.worst(pw_script::Outcome::Cancelled);
+                    documents.push(doc);
+                    continue;
+                }
+                run.label = text(a, "script").unwrap_or_default().to_owned();
+                match scripts::apply(run, ctx.workspace, ctx.plugins) {
+                    Ok(_) => {
+                        doc["applied"] = json!(true);
+                        applied += 1;
+                    }
+                    Err(e) => {
+                        doc["error"] = json!(e);
+                        outcome = outcome.worst(pw_script::Outcome::Failed);
+                    }
+                }
             }
         }
         documents.push(doc);
     }
-    Ok(json!({ "script": text(a, "script"), "scope": scope, "documents": documents }))
+    batch.outcome = outcome;
+    scripts::record_console(
+        ctx.workspace,
+        text(a, "script").unwrap_or_default(),
+        &batch,
+        ctx.cwd,
+    );
+    Ok(json!({
+        "script": text(a, "script"), "scope": scope, "outcome": outcome,
+        "applied": applied,
+        "schedule": batch.schedule, "documents": documents, "outputs": outputs,
+        "missing": batch.missing,
+    }))
 }
 
 /// `patchwork:preferences`: read, or change and save (all checked first; nothing is written

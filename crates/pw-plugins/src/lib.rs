@@ -83,6 +83,9 @@ pub enum Component {
         functions: Vec<String>,
         #[serde(default)]
         actions: Vec<serde_json::Value>,
+        /// Event handlers (ADR 0017): `{ event, function, priority, filters }`.
+        #[serde(default)]
+        handlers: Vec<serde_json::Value>,
     },
 }
 

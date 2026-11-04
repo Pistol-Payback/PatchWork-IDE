@@ -7,23 +7,29 @@
 //! - [`inputs`]: inputs, structs, argument binding, form descriptors.
 //! - [`form_html`]: the script HTML form sanitizer.
 //! - [`compiler`], [`vm`], [`functions`]: type checking, the bounded VM, pure built-ins.
+//! - [`access`]: what a compiled script can read, write and call.
+//! - [`schedule`]: scopes as jobs, on one bounded scheduler.
+//! - [`console`]: messages, counts and a run's one outcome.
 //! - [`document`]: block and file handles over the candidate.
 //! - [`configure`]: `Scope Configure` handlers.
 //! - [`catalogue`]: plugins' script actions and functions, and saved copies.
 //!
 //! Entry points: [`validate`], [`check_inputs`] and [`check_inputs_html`] (never run),
-//! [`form_html::render`], [`bind_arguments`], [`run`]
-//! (returns the candidate; the caller admits it) and [`configure`]. Nothing here touches disk
+//! [`form_html::render`], [`bind_arguments`], [`run`] and [`run_batch`]
+//! (return candidates; the caller admits them) and [`configure`]. Nothing here touches disk
 //! except [`catalogue`], and nothing names a concept type: types are plugin data.
 
+pub mod access;
 pub mod catalogue;
 pub mod compiler;
 pub mod configure;
+pub mod console;
 pub mod document;
 pub mod form_html;
 pub mod functions;
 pub mod inputs;
 pub mod parser;
+pub mod schedule;
 mod value;
 pub mod vm;
 
@@ -31,12 +37,17 @@ use serde::Serialize;
 
 pub use compiler::Namespace;
 pub use configure::{configure, Choice, ChoiceOption, Configuration, FileInfo};
+pub use console::{Counts, JobRecord, Message, Outcome, Severity};
 pub use inputs::{
     Arguments, FieldMetadata, FormDescriptor, FormEntry, FormField, FormOption,
     FunctionInputMetadata, FunctionMetadata, InputMetadata, ScriptArgument, ScriptMetadata,
     StructMetadata,
 };
-pub use vm::{run, Limits, ReadRecord, RunResult, Target};
+pub use schedule::{
+    loaded_functions, run, run_batch, run_function, Aggregate, Batch, FunctionRun, Options,
+    Progress, Schedule,
+};
+pub use vm::{EmittedDocument, Limits, ReadRecord, RunResult, Target};
 
 /// A problem with a script, its arguments or its run. Codes are `script.*`; parse errors carry
 /// their line (column 1, as Nif Kit's), and binding errors the input they concern.
@@ -75,13 +86,49 @@ pub enum ParamKind {
     List,
 }
 
+/// What calling a registered function does, as a script sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Effect {
+    /// Reads (and may write local derived data).
+    Read,
+    /// Writes on its own, so a script never calls it: it changes documents through its handles.
+    Write,
+    /// Runs something. Only an action declaring `execute: true` may call it, and preview never
+    /// does.
+    Execute,
+}
+
+/// A function's part in a handle's life (ADR 0025, `docs/design/cross-repo-testing.md` §5). The
+/// engine tracks what a function declares here; workers belong to `pw-run`, which registers
+/// `run:start`, `run:wait` and `run:expect` with these roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HandleRole {
+    /// Its result's `handle` names something started, which must be waited for; its `suite` and
+    /// `root`, when it gives them, count towards what the action requires.
+    Start,
+    /// Waits for its `handle` argument, blocking inside the call and spending no steps. Its
+    /// result's `lifecycle` says what happened: only `terminal` closes the handle; `pending` and
+    /// `cancelled` leave it open; anything else is an error, and leaves it open too.
+    Wait,
+    /// As `Wait`, wanting its `outcome` argument: on `terminal`, `matched: true` is recorded as
+    /// expected, and anything else is an error.
+    Expect,
+}
+
 /// A registered function's signature: its parameters in declaration order (name, type,
-/// required) and whether it writes. Scripts may call only read functions.
+/// required), what a call does, what it shares with other jobs (ADR 0025 decision 14), and its
+/// part in a handle's life.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionSig {
     pub params: Vec<(String, ParamKind, bool)>,
-    pub write: bool,
+    pub effect: Effect,
+    /// Resources two jobs calling it would share (a port, a database, a file). `None` declares
+    /// nothing, so a job calling it can't be shown isolated; `Some([])` shares nothing.
+    pub shares: Option<Vec<String>>,
+    pub handle: Option<HandleRole>,
 }
 
 /// The run's document as a registered function may read it (S0): its Work Space path, the
@@ -92,11 +139,15 @@ pub struct DocView<'a> {
     pub path: &'a str,
     pub acf: &'a pw_core::acf::ConceptFile,
     pub generation: u64,
+    /// The run's Cancel. A call that blocks, as `run:wait` does, watches it: the VM can't suspend,
+    /// so cancelling kills the job's workers and the blocked call returns `cancelled`.
+    pub cancel: &'a std::sync::atomic::AtomicBool,
 }
 
 /// The registered functions a script may call (ADR 0017), supplied by the host. Names are
-/// qualified (`acf:info`); arguments arrive by parameter name, results are JSON.
-pub trait Functions {
+/// qualified (`acf:info`); arguments arrive by parameter name, results are JSON. Jobs of one run
+/// call it from several threads, when the functions they call are shown isolated.
+pub trait Functions: Sync {
     fn signature(&self, name: &str) -> Option<FunctionSig>;
     fn call(
         &self,
@@ -114,6 +165,11 @@ pub trait Functions {
     ) -> Result<serde_json::Value, String> {
         let _ = doc;
         self.call(name, args)
+    }
+    /// Stops what a cancelled job started and never waited for: the seam `pw-run` fills to kill
+    /// a job's workers. Called with the handles still open.
+    fn cancel_handles(&self, handles: &[String]) {
+        let _ = handles;
     }
 }
 
@@ -138,6 +194,9 @@ pub struct Env<'a> {
     pub registry: &'a pw_core::registry::Registry,
     pub functions: &'a dyn Functions,
     pub namespace: &'a Namespace,
+    /// Whether this script may call `execute` functions: its action declared `execute: true`.
+    /// A `Scope Function` compiles in its caller's job, so it has what its caller has.
+    pub execute: bool,
 }
 
 /// A script's scope: what `this` is and how often the body runs.

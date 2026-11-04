@@ -184,7 +184,15 @@ pub fn handle(
                 )
             } else {
                 let t = std::time::Instant::now();
-                let r = match host.attempt(&name, &args, ctx) {
+                // What this client was given goes with the call, through anything it starts.
+                let scoped = pw_host::Context {
+                    workspace: ctx.workspace,
+                    plugins: ctx.plugins,
+                    plugin_dirs: ctx.plugin_dirs,
+                    cwd: ctx.cwd,
+                    invocation: ctx.invocation.with_capabilities(caps),
+                };
+                let r = match host.attempt(&name, &args, &scoped) {
                     Ok(mut v) => {
                         // Only the server knows its own profile.
                         if name == "patchwork:context" {
@@ -318,6 +326,7 @@ mod tests {
             plugins: &loaded,
             plugin_dirs: &[],
             cwd: &dir,
+            invocation: pw_host::Invocation::top(),
         };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),

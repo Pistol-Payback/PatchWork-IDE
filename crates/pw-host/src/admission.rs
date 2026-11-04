@@ -34,10 +34,24 @@ pub struct Entry {
     pub at: u64,
 }
 
+/// One decision on an action's execution (ADR 0025 decision 5): by the digest of its
+/// declaration and of the bytes of the script and every function source it loads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptEntry {
+    pub action: String,
+    pub sha256: String,
+    pub decision: Decision,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
     pub entries: Vec<Entry>,
+    #[serde(default)]
+    pub scripts: Vec<ScriptEntry>,
 }
 
 /// PatchWork's data folder (`pw_store::prefs::data_dir`): `PW_DATA_DIR`, else the portable
@@ -100,6 +114,31 @@ impl Store {
             .rev()
             .find(|e| e.plugin == plugin && e.sha256 == sha256)
             .map(|e| e.decision)
+    }
+
+    /// The decision for this action's execution with exactly this digest, if any.
+    pub fn script_decision(&self, action: &str, sha256: &str) -> Option<Decision> {
+        self.scripts
+            .iter()
+            .rev()
+            .find(|e| e.action == action && e.sha256 == sha256)
+            .map(|e| e.decision)
+    }
+
+    /// Record a decision for an action's execution (replacing one for the same digest).
+    pub fn decide_script(&mut self, action: &str, sha256: &str, decision: Decision) {
+        self.scripts
+            .retain(|e| !(e.action == action && e.sha256 == sha256));
+        self.scripts.push(ScriptEntry {
+            action: action.to_owned(),
+            sha256: sha256.to_owned(),
+            decision,
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        });
+        let extra = self.scripts.len().saturating_sub(MAX_ENTRIES);
+        self.scripts.drain(..extra);
     }
 
     /// Record a decision for a library as it is now (replacing one for the same bytes).

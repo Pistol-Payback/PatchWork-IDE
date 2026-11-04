@@ -154,6 +154,8 @@ impl Plugin for SymbolsPlugin {
                 })),
                 effects: Effects::Execute,
                 actions: vec![],
+                shares: None,
+                handle: None,
                 highlights: vec![],
             },
             Box::new(report),

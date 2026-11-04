@@ -286,6 +286,7 @@ pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut P
                 plugins: &plugins,
                 plugin_dirs: &dirs,
                 cwd: &cwd,
+                invocation: pw_host::Invocation::top(),
             },
         )?;
         serde_json::to_vec(&result).map_err(|e| e.to_string())

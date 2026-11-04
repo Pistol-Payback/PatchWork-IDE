@@ -402,13 +402,6 @@
     },
     {
       "consumer": "sys.plugins",
-      "caller": "pw_host::console::root",
-      "provider": "sys.workspace",
-      "target": "pw_store::console::dir_for",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.plugins",
       "caller": "pw_host::native::NativeRender::canvas_bytes",
       "provider": "sys.render",
       "target": "pw_render::canvas::Update::decode",
@@ -562,104 +555,6 @@
       "kind": "call"
     },
     {
-      "consumer": "sys.script",
-      "caller": "handles::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "registered::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_array_inputs::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_configure::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_form_html::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_form_render::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_inputs::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_json::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_library::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_namespace::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_structs::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "script_validation::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "scripts::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.script",
-      "caller": "scripts_typed::common::registry",
-      "provider": "sys.core",
-      "target": "pw_core::registry::Registry::build",
-      "kind": "call"
-    },
-    {
       "consumer": "sys.serve",
       "caller": "pw_serve::route",
       "provider": "sys.isolate",
@@ -776,20 +671,6 @@
       "caller": "patchwork_desktop::scripts::Session::script_validate",
       "provider": "sys.script",
       "target": "pw_script::check_inputs_html",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::scripts::Session::scripts_organization",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::scripts::saved_dir",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
       "kind": "call"
     },
     {
@@ -1259,20 +1140,6 @@
       "caller": "patchwork_desktop::settings::Session::autosave_write",
       "provider": "sys.workspace",
       "target": "pw_store::backups::write",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::autosave_write",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.ui",
-      "caller": "patchwork_desktop::settings::Session::general_view",
-      "provider": "sys.workspace",
-      "target": "pw_store::prefs::data_dir",
       "kind": "call"
     },
     {

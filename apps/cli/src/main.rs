@@ -207,6 +207,18 @@ fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, St
 }
 
 #[derive(Subcommand)]
+enum ScriptsAction {
+    /// Allow this action's execution, as its script and every function it loads are now
+    /// (ADR 0025). Yours to run: an agent never decides.
+    Allow { action: String },
+    /// Refuse this action's execution, as it is now.
+    Deny { action: String },
+    /// Add this action, as it is now, to the Work Space's approval record for you to review and
+    /// commit, which a headless host honours. PW_CALLER must be `user:<name>`.
+    Approve { action: String },
+}
+
+#[derive(Subcommand)]
 enum PluginsAction {
     /// Allow this plugin's native libraries, as their bytes are now, to load.
     Allow { plugin: String },
@@ -245,6 +257,12 @@ enum Command {
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
+    /// Decide whether an action that declares `execute: true` may run: `allow <action>`,
+    /// `deny <action>`.
+    Scripts {
+        #[command(subcommand)]
+        action: ScriptsAction,
+    },
     /// Load plugins and report each one with its block types, render profiles and native code
     /// (with its admission state) and any diagnostics. `allow <plugin>` / `deny <plugin>`
     /// record YOUR decision on a plugin's native libraries as their bytes are now (ADR 0017):
@@ -566,6 +584,7 @@ fn acf_edit(
         plugins: &loaded,
         plugin_dirs,
         cwd: &cwd,
+        invocation: pw_host::Invocation::top(),
     };
     pw_host::acf::edit(
         &ctx,
@@ -804,6 +823,7 @@ fn main() -> ExitCode {
                 plugins: &loaded,
                 plugin_dirs: &plugin_dirs,
                 cwd: &cwd,
+                invocation: pw_host::Invocation::top(),
             };
             eprintln!(
                 "[mcp] serving {} tool(s) on stdio",
@@ -938,6 +958,7 @@ fn convert_acf(
         plugins: &loaded,
         plugin_dirs,
         cwd: &cwd,
+        invocation: pw_host::Invocation::top(),
     };
     let (to, bytes) = pw_host::acf::convert(&ctx, file, out, to)?;
     Ok((
@@ -1263,6 +1284,7 @@ fn run(
                 plugins: &loaded,
                 plugin_dirs,
                 cwd: &cwd,
+                invocation: pw_host::Invocation::top(),
             };
             let result = host.attempt(&name, &a, &ctx).map_err(|f| f.text())?;
             Ok((true, json!({ "function": name, "result": result })))
@@ -1467,6 +1489,31 @@ fn run(
             };
             let entries = pw_host::Host::decide(&plugin, allow, plugin_dirs)?;
             Ok((true, json!({ "plugin": plugin, "decisions": entries })))
+        }
+        Command::Scripts { action } => {
+            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let loaded = host.load_plugins(plugin_dirs);
+            let (id, allow) = match action {
+                ScriptsAction::Allow { action } => (action, true),
+                ScriptsAction::Deny { action } => (action, false),
+                ScriptsAction::Approve { action } => {
+                    let by = pw_host::influence::author().name;
+                    let path = pw_host::scripts::record_approval(
+                        &loaded,
+                        &host,
+                        &workspace(ws_arg)?,
+                        &action,
+                        &by,
+                    )?;
+                    return Ok((true, json!({ "action": action, "record": path, "by": by })));
+                }
+            };
+            let by = pw_host::influence::caller();
+            let digest = pw_host::scripts::decide(&loaded, &host, &id, allow, &by)?;
+            Ok((
+                true,
+                json!({ "action": id, "allow": allow, "sha256": digest }),
+            ))
         }
         Command::Plugins { action: None } => {
             let host = pw_host::Host::with_plugins(plugin_dirs);

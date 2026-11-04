@@ -7,11 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use pw_host::scripts::{self as host, DocumentRun, HostFunctions, RunOn, Scripts};
+use pw_plugins::Loaded;
 use pw_script::catalogue::{self, Action, ActionScope};
 use pw_store::script_categories::{self as cats, Categories};
+use pw_store::workspace::Workspace;
 use pw_ui::console::Level;
 use pw_ui::scripts::{self as ui, InputKind, Pane, Part};
 use pw_ui::Patch;
@@ -55,9 +58,106 @@ pub struct ScriptsUi {
     pub failed: Vec<(String, String)>,
     /// The last applied run: (file, bytes before, bytes written), for Undo.
     pub undo: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
+    /// The run in progress, off the UI thread; one at a time.
+    pub running: Option<Running>,
+    /// The reference clipboard: a script, and the category a cut takes it out of.
+    pub clip: Option<(String, Option<String>)>,
     /// Editor documents this tab opened, and the ones with unsaved edits.
     pub open_docs: BTreeSet<String>,
     pub dirty: BTreeSet<String>,
+}
+
+/// A run in progress: its Cancel flag and how far it got.
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub cancel: Arc<AtomicBool>,
+    pub finished: usize,
+    pub total: usize,
+}
+
+/// Everything a run needs off the UI thread. Taken from the session by the command that starts
+/// it; [`ScriptJob::run`] gives back a [`ScriptDone`] for [`Session::script_finished`].
+pub struct ScriptJob {
+    host: Arc<pw_host::Host>,
+    loaded: Arc<Loaded>,
+    ws: Workspace,
+    plugin_dirs: Vec<PathBuf>,
+    root: PathBuf,
+    namespace: pw_script::Namespace,
+    source: String,
+    arguments: pw_script::Arguments,
+    scope: ActionScope,
+    structural: bool,
+    execute: bool,
+    label: String,
+    limits: pw_script::Limits,
+    requires: Vec<(String, String)>,
+    block_types: Option<Vec<String>>,
+    /// `(document, selected blocks)`, as Run captured them; `None` is the scratch document.
+    targets: Vec<(Option<PathBuf>, Vec<String>)>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// A run's result on its way back to the session.
+pub struct ScriptDone {
+    batch: pw_host::scripts::BatchRun,
+    targets: Vec<Option<PathBuf>>,
+    label: String,
+}
+
+impl ScriptJob {
+    /// The run, on the calling thread. Nothing is written.
+    pub fn run(self, progress: &(dyn Fn(&pw_script::Progress) + Sync)) -> ScriptDone {
+        let ctx = pw_host::Context {
+            workspace: &self.ws,
+            plugins: &self.loaded,
+            plugin_dirs: &self.plugin_dirs,
+            cwd: &self.root,
+            invocation: pw_host::Invocation::top().with_cancel(self.cancel.clone()),
+        };
+        let functions = HostFunctions {
+            host: &self.host,
+            ctx: Some(&ctx),
+        };
+        let env = pw_script::Env {
+            registry: &self.loaded.registry,
+            functions: &functions,
+            namespace: &self.namespace,
+            execute: self.execute,
+        };
+        let mut options = pw_script::Options::new(&self.limits, &self.cancel);
+        options.progress = Some(progress);
+        options.requires = &self.requires;
+        options.block_types = self.block_types.as_deref();
+        let targets: Vec<RunOn> = self
+            .targets
+            .iter()
+            .map(|(path, selected)| match (path, self.scope) {
+                (None, _) => RunOn::Scratch,
+                (Some(p), ActionScope::Block) if selected.is_empty() => {
+                    RunOn::AllBlocks { path: p }
+                }
+                (Some(p), ActionScope::Block) => RunOn::Blocks { path: p, selected },
+                (Some(p), _) => RunOn::File { path: p, selected },
+            })
+            .collect();
+        let batch = host::run_documents(
+            &self.source,
+            &self.arguments,
+            targets,
+            &env,
+            &self.loaded,
+            &self.ws,
+            options,
+            self.structural,
+        );
+        host::record_console(&self.ws, &self.label, &batch, &self.root);
+        ScriptDone {
+            batch,
+            targets: self.targets.iter().map(|(p, _)| p.clone()).collect(),
+            label: self.label.clone(),
+        }
+    }
 }
 
 /// The data folder's saved scripts.
@@ -452,6 +552,8 @@ impl Session {
             target,
             run_label,
             can_run: meta.is_some() && st.pending.is_empty(),
+            running: st.running.as_ref().map(|r| (r.finished, r.total)),
+            undecided: self.script_undecided(a),
             pending: (!st.pending.is_empty() || !st.failed.is_empty()).then(|| ui::PendingView {
                 documents: st
                     .pending
@@ -489,6 +591,7 @@ impl Session {
             registry: &self.loaded.registry,
             functions: &functions,
             namespace: &s.namespace,
+            execute: false,
         };
         let args = wire(&self.settings.scripts.values, meta).to_string();
         let checked = pw_script::check_inputs_html(&a.source, &args, form, &env);
@@ -645,6 +748,13 @@ impl Session {
         self.repatch(true)
     }
 
+    /// Block Details' Configure: the action in the Scripts tab, with nothing run.
+    pub fn script_open(&mut self, reference: &str) -> Patch {
+        let mut p = self.set_tab(MainTab::Scripts);
+        p.extend(self.script_select(reference));
+        p
+    }
+
     /// Inputs from their defaults; then the Configure handler, if the script has one.
     fn reset_values(&mut self) {
         let st = &mut self.settings.scripts;
@@ -715,6 +825,7 @@ impl Session {
             registry: &self.loaded.registry,
             functions: &functions,
             namespace: &s.namespace,
+            execute: false,
         };
         let args = wire(&self.settings.scripts.values, &meta).to_string();
         let c = pw_script::configure(&a.source, &args, &files, &env);
@@ -960,6 +1071,7 @@ impl Session {
             registry: &self.loaded.registry,
             functions: &functions,
             namespace: &s.namespace,
+            execute: false,
         };
         let args = self
             .meta(&id)
@@ -998,31 +1110,41 @@ impl Session {
         p
     }
 
-    /// Run the chosen script over the scope captured now: each document on its own candidate,
-    /// one at a time; a failure is reported and the run continues. Nothing is written: changed
-    /// documents wait for Apply. Output goes to the console.
-    pub fn script_run(&mut self) -> Patch {
-        let Some(id) = self.settings.scripts.selected.clone() else {
-            return self.patch_scripts();
-        };
-        let (Some(a), Some(meta)) = (self.action(&id).cloned(), self.meta(&id).cloned()) else {
-            self.last_error = Some("this script does not validate".into());
-            return self.patch_scripts();
-        };
-        if !self.settings.scripts.pending.is_empty() {
-            self.last_error = Some("apply or discard the last run's changes first".into());
-            return self.patch_scripts();
+    /// Why this action can't run yet: it runs programs, and the user hasn't allowed it as it is.
+    fn script_undecided(&self, a: &Action) -> Option<String> {
+        if !a.execute {
+            return None;
         }
-        let root = self.roots.first().cloned().unwrap_or_default();
-        let ctx = pw_host::Context {
-            workspace: &self.ws,
-            plugins: &self.loaded,
-            plugin_dirs: &self.plugin_dirs,
-            cwd: &root,
+        let functions = HostFunctions {
+            host: &self.host,
+            ctx: None,
+        };
+        let s = self.settings.scripts.scripts.as_ref()?;
+        let env = pw_script::Env {
+            registry: &self.loaded.registry,
+            functions: &functions,
+            namespace: &s.namespace,
+            execute: true,
+        };
+        host::execution_allowed(a, &env, None)
+            .err()
+            .map(|f| f.message)
+    }
+
+    /// The chosen action's execution allowed, as it is now: the user's button, never an agent's.
+    pub fn script_allow(&mut self) -> Patch {
+        let Some(a) = self
+            .settings
+            .scripts
+            .selected
+            .clone()
+            .and_then(|id| self.action(&id).cloned())
+        else {
+            return self.patch_scripts();
         };
         let functions = HostFunctions {
             host: &self.host,
-            ctx: Some(&ctx),
+            ctx: None,
         };
         let Some(s) = self.settings.scripts.scripts.as_ref() else {
             return self.patch_scripts();
@@ -1031,9 +1153,105 @@ impl Session {
             registry: &self.loaded.registry,
             functions: &functions,
             namespace: &s.namespace,
+            execute: true,
+        };
+        let saved = host::execution_digest(&a, &env).and_then(|digest| {
+            let mut store = pw_host::admission::Store::load();
+            store.decide_script(&a.id, &digest, pw_host::admission::Decision::Allow);
+            store.save()
+        });
+        if let Err(e) = saved {
+            self.last_error = Some(e);
+        }
+        self.patch_scripts()
+    }
+
+    /// Run the chosen script over the scope captured now. The run happens off the UI thread:
+    /// this captures it and leaves a [`ScriptJob`] for the command to start, so progress, the
+    /// console and Cancel stay reachable. Nothing is written: changed documents wait for Apply.
+    pub fn script_run(&mut self) -> Patch {
+        let Some(id) = self.settings.scripts.selected.clone() else {
+            return self.patch_scripts();
+        };
+        // The scope, captured once.
+        let selection: Vec<String> = self
+            .doc
+            .as_ref()
+            .map(|d| d.selection.clone())
+            .unwrap_or_default();
+        let targets: Option<Vec<(Option<PathBuf>, Vec<String>)>> =
+            self.action(&id)
+                .map(|a| match (a.scope, self.doc.as_ref()) {
+                    (ActionScope::Run, _) => vec![(None, vec![])],
+                    (_, Some(d)) => vec![(Some(d.path.clone()), selection)],
+                    (_, None) => self
+                        .files
+                        .iter()
+                        .map(|f| (Some(f.abs.clone()), vec![]))
+                        .collect(),
+                });
+        // A bound must not silently narrow what the run covers.
+        if self.doc.is_none() && (self.files_truncated || self.files.len() > 1000) {
+            self.last_error = Some(
+                "this Work Space has too many files for one run: open a document or select blocks"
+                    .into(),
+            );
+            return self.patch_scripts();
+        }
+        let Some(targets) = targets else {
+            self.last_error = Some("this script does not validate".into());
+            return self.patch_scripts();
+        };
+        self.script_start(&id, targets)
+    }
+
+    /// Run an action on exactly one block: Block Details' Run. A stale target refuses; it never
+    /// falls back to another selection (Nif Kit, "Scripts within Block Details").
+    pub fn script_run_block(&mut self, id: &str, block: &str) -> Patch {
+        let Some(d) = self.doc.as_ref() else {
+            return self.patch_scripts();
+        };
+        if !d.acf.blocks.iter().any(|b| b.id == block) {
+            self.last_error = Some(format!("{block} is not in this document any more"));
+            return self.patch_scripts();
+        }
+        let targets = vec![(Some(d.path.clone()), vec![block.to_owned()])];
+        self.script_start(id, targets)
+    }
+
+    fn script_start(&mut self, id: &str, targets: Vec<(Option<PathBuf>, Vec<String>)>) -> Patch {
+        let (Some(a), Some(meta)) = (self.action(id).cloned(), self.meta(id).cloned()) else {
+            self.last_error = Some("this script does not validate".into());
+            return self.patch_scripts();
+        };
+        if self.settings.scripts.running.is_some() {
+            self.last_error = Some("a script is running: wait for it, or cancel it".into());
+            return self.patch_scripts();
+        }
+        if !self.settings.scripts.pending.is_empty() {
+            self.last_error = Some("apply or discard the last run's changes first".into());
+            return self.patch_scripts();
+        }
+        if let Some(why) = self.script_undecided(&a) {
+            self.last_error = Some(why);
+            return self.patch_scripts();
+        }
+        let root = self.roots.first().cloned().unwrap_or_default();
+        let functions = HostFunctions {
+            host: &self.host,
+            ctx: None,
+        };
+        let Some(s) = self.settings.scripts.scripts.as_ref() else {
+            return self.patch_scripts();
+        };
+        let env = pw_script::Env {
+            registry: &self.loaded.registry,
+            functions: &functions,
+            namespace: &s.namespace,
+            execute: a.execute,
         };
         let args_json = wire(&self.settings.scripts.values, &meta).to_string();
-        let args = match pw_script::bind_arguments(&a.source, &args_json, &env) {
+        let arguments = match pw_script::bind_arguments(&a.source, &args_json, &env) {
             Ok(x) => x,
             Err(d) => {
                 let lines: Vec<String> = d.iter().map(host::describe).collect();
@@ -1046,106 +1264,184 @@ impl Session {
                 return p;
             }
         };
-        // The scope, captured once.
-        let selection: Vec<String> = self
-            .doc
-            .as_ref()
-            .map(|d| d.selection.clone())
-            .unwrap_or_default();
-        let targets: Vec<(Option<PathBuf>, Vec<String>)> = match (a.scope, self.doc.as_ref()) {
-            (ActionScope::Run, _) => vec![(None, vec![])],
-            (_, Some(d)) => vec![(Some(d.path.clone()), selection)],
-            (_, None) => self
-                .files
-                .iter()
-                .take(1000)
-                .map(|f| (Some(f.abs.clone()), vec![]))
-                .collect(),
-        };
-        let limits = pw_script::Limits::default();
-        let cancel = AtomicBool::new(false);
-        let mut pending = vec![];
-        let mut failed = vec![];
-        let mut lines: Vec<(Level, String)> = vec![(
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.console.push(
             Level::Command,
-            format!(
+            "script",
+            &format!(
                 "Run {} ({} document{})",
                 a.title,
                 targets.len(),
                 if targets.len() == 1 { "" } else { "s" }
             ),
-        )];
-        for (path, selected) in &targets {
-            let on = match (path, a.scope) {
-                (None, _) => RunOn::Scratch,
-                (Some(p), ActionScope::Block) if selected.is_empty() => {
-                    RunOn::AllBlocks { path: p }
+        );
+        self.script_request = Some(ScriptJob {
+            host: self.host.clone(),
+            loaded: self.loaded.clone(),
+            ws: self.ws.clone(),
+            plugin_dirs: self.plugin_dirs.clone(),
+            root,
+            namespace: s.namespace.clone(),
+            source: a.source.clone(),
+            arguments,
+            scope: a.scope,
+            structural: a.structural,
+            execute: a.execute,
+            label: a.id.clone(),
+            limits: host::action_limits(&a),
+            requires: host::required(&a, &self.ws),
+            block_types: a.execute.then(|| a.block_types.clone()),
+            targets,
+            cancel: cancel.clone(),
+        });
+        self.settings.scripts.running = Some(Running {
+            cancel,
+            finished: 0,
+            total: 0,
+        });
+        let mut p = self.patch_scripts();
+        p.extend(self.patch_console());
+        p
+    }
+
+    /// Cancel stops dispatch and the running jobs at their next step; nothing unfinished is
+    /// offered for Apply.
+    pub fn script_cancel(&mut self) -> Patch {
+        if let Some(r) = &self.settings.scripts.running {
+            r.cancel.store(true, Ordering::Relaxed);
+            self.console
+                .push(Level::Info, "script", "Cancelling the run");
+        }
+        let mut p = self.patch_scripts();
+        p.extend(self.patch_console());
+        p
+    }
+
+    /// How far the run got.
+    pub fn script_progress(&mut self, progress: &pw_script::Progress) -> Patch {
+        if let Some(r) = &mut self.settings.scripts.running {
+            r.finished = progress.finished;
+            r.total = progress.total;
+        }
+        self.patch_scripts()
+    }
+
+    /// A run came back: each document in captured order, messages by severity, its outcome last.
+    /// Changed documents wait for Apply.
+    pub fn script_finished(&mut self, done: ScriptDone) -> Patch {
+        self.settings.scripts.running = None;
+        let ScriptDone {
+            batch,
+            targets,
+            label,
+        } = done;
+        let mut pending = vec![];
+        let mut failed = vec![];
+        let mut lines: Vec<(Level, String)> = vec![];
+        let mut outcome = batch.outcome;
+        for (path, run) in targets.iter().zip(batch.documents) {
+            if let Ok(r) = &run {
+                if !r.result.outcome.stops_publication() && !r.result.outputs.is_empty() {
+                    let dir = pw_store::prefs::data_dir().join("outputs");
+                    let (kept, failed) = host::keep_outputs(&r.result.outputs, &dir);
+                    lines.extend(
+                        kept.iter()
+                            .map(|p| (Level::Success, format!("Kept {}", p.display()))),
+                    );
+                    if let Some(e) = failed {
+                        lines.push((Level::Error, e));
+                        outcome = outcome.worst(pw_script::Outcome::Crashed);
+                    }
                 }
-                (Some(p), ActionScope::Block) => RunOn::Blocks { path: p, selected },
-                (Some(p), _) => RunOn::File { path: p, selected },
-            };
+            }
             let name = path
                 .as_ref()
                 .map(|p| self.display_path(p))
                 .unwrap_or_else(|| "scratch".into());
-            match host::run_document(
-                &a.source,
-                &args,
-                on,
-                &env,
-                &self.loaded,
-                &self.ws,
-                &limits,
-                &cancel,
-                a.structural,
-            ) {
+            let run = match run {
+                Ok(run) => run,
                 Err(e) => {
                     lines.push((Level::Error, format!("{name}: {e}")));
                     failed.push((name, e));
+                    continue;
                 }
-                Ok(run) => {
-                    for r in &run.result.reports {
-                        lines.push((Level::Output, format!("{name}: {r}")));
-                    }
-                    if run.result.reports_dropped > 0 {
-                        lines.push((
-                            Level::Warning,
-                            format!(
-                                "{name}: {} more lines not shown",
-                                run.result.reports_dropped
-                            ),
-                        ));
-                    }
-                    match &run.result.error {
-                        Some(e) => {
-                            let e = host::describe(e);
-                            lines.push((Level::Error, format!("{name}: {e} (left unchanged)")));
-                            failed.push((name, e));
-                        }
-                        None if run.result.changed && !run.refused.is_empty() => {
-                            let why = run
-                                .refused
-                                .iter()
-                                .take(3)
-                                .map(|x| x.message.clone())
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                            lines.push((Level::Error, format!("{name}: refused: {why}")));
-                            failed.push((name, why));
-                        }
-                        None if run.result.changed && run.mount.is_some() => {
-                            lines.push((
-                                Level::Info,
-                                format!("{name}: {} (not applied yet)", run.summary()),
-                            ));
-                            let mut run = run;
-                            run.label = a.id.clone();
-                            pending.push(run);
-                        }
-                        None => lines.push((Level::Success, format!("{name}: unchanged"))),
-                    }
-                }
+            };
+            for m in &run.result.messages {
+                let level = match m.severity {
+                    pw_script::Severity::Info => Level::Output,
+                    pw_script::Severity::Warning => Level::Warning,
+                    pw_script::Severity::Error => Level::Error,
+                };
+                lines.push((level, format!("{name}: {}", m.text)));
             }
+            if run.result.reports_dropped > 0 {
+                lines.push((
+                    Level::Warning,
+                    format!(
+                        "{name}: {} more lines not shown ({} errors, {} warnings in all)",
+                        run.result.reports_dropped,
+                        run.result.counts.errors,
+                        run.result.counts.warnings
+                    ),
+                ));
+            }
+            match &run.result.error {
+                Some(e) => {
+                    let e = host::describe(e);
+                    lines.push((Level::Error, format!("{name}: {e} (left unchanged)")));
+                    failed.push((name, e));
+                }
+                None if run.result.outcome.stops_publication() && run.refused.is_empty() => {
+                    let e = format!(
+                        "{} error(s) reported (left unchanged)",
+                        run.result.counts.errors
+                    );
+                    lines.push((Level::Error, format!("{name}: {e}")));
+                    failed.push((name, e));
+                }
+                None if run.result.changed && !run.refused.is_empty() => {
+                    let why = run
+                        .refused
+                        .iter()
+                        .take(3)
+                        .map(|x| x.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    lines.push((Level::Error, format!("{name}: refused: {why}")));
+                    failed.push((name, why));
+                }
+                None if run.result.changed && run.mount.is_some() => {
+                    lines.push((
+                        Level::Info,
+                        format!("{name}: {} (not applied yet)", run.summary()),
+                    ));
+                    let mut run = run;
+                    run.label.clone_from(&label);
+                    pending.push(run);
+                }
+                None => lines.push((Level::Success, format!("{name}: unchanged"))),
+            }
+        }
+        let mut event = Map::new();
+        event.insert("script".into(), json!(label));
+        event.insert("outcome".into(), json!(outcome.word()));
+        self.dispatch_event("core:script.finished", event);
+        lines.push((
+            if outcome == pw_script::Outcome::Passed {
+                Level::Success
+            } else {
+                Level::Info
+            },
+            format!(
+                "{label}: {} ({} job{}, {} at once)",
+                outcome.word(),
+                batch.schedule.jobs,
+                if batch.schedule.jobs == 1 { "" } else { "s" },
+                batch.schedule.workers,
+            ),
+        ));
+        if let Some(why) = &batch.schedule.sequential_because {
+            lines.push((Level::Info, format!("{label}: in sequence: {why}")));
         }
         for (level, l) in lines {
             self.console.push(level, "script", &l);
@@ -1157,20 +1453,111 @@ impl Session {
         p
     }
 
+    /// Dispatches an event on the UI thread (master-registry §4b), when something listens: a
+    /// handler that fails says so on the console and the others still run.
+    pub fn dispatch_event(&mut self, event: &str, args: Map<String, Value>) {
+        // Nothing declares a handler: a selection needs no catalogue.
+        let listening = self.loaded.plugins.iter().any(|p| {
+            p.manifest.components.iter().any(
+                |c| matches!(c, pw_plugins::Component::Scripts { handlers, .. } if !handlers.is_empty()),
+            )
+        });
+        if !listening {
+            return;
+        }
+        self.ensure_scripts();
+        let Some(s) = self.settings.scripts.scripts.as_ref() else {
+            return;
+        };
+        if !s.catalogue.handlers.iter().any(|h| h.event == event) {
+            return;
+        }
+        let root = self.roots.first().cloned().unwrap_or_default();
+        let ctx = pw_host::Context {
+            workspace: &self.ws,
+            plugins: &self.loaded,
+            plugin_dirs: &self.plugin_dirs,
+            cwd: &root,
+            invocation: pw_host::Invocation::top(),
+        };
+        let mut lines: Vec<(Level, String)> = Vec::new();
+        match pw_host::events::dispatch(&self.host, s, event, &args, &ctx) {
+            Ok(d) => {
+                for h in &d.handlers {
+                    for m in &h.messages {
+                        let level = match m.severity {
+                            pw_script::Severity::Info => Level::Output,
+                            pw_script::Severity::Warning => Level::Warning,
+                            pw_script::Severity::Error => Level::Error,
+                        };
+                        lines.push((level, format!("{}: {}", h.function, m.text)));
+                    }
+                    if let Some(e) = &h.error {
+                        lines.push((Level::Error, format!("{} ({event}): {e}", h.function)));
+                    }
+                }
+            }
+            Err(e) => lines.push((Level::Warning, e)),
+        }
+        for (level, line) in lines {
+            self.console.push(level, "event", &line);
+        }
+    }
+
+    /// Block Details' Scripts subtab for the selected block: the actions tagged for its type
+    /// (`All` alone never lists one here), read from the catalogue.
+    pub fn block_scripts_html(&self) -> String {
+        let Some(d) = self.doc.as_ref() else {
+            return String::new();
+        };
+        let Some(block) = d
+            .selected
+            .as_deref()
+            .and_then(|id| d.acf.blocks.iter().find(|b| b.id == id))
+        else {
+            return String::new();
+        };
+        let scripts = self.settings.scripts.scripts.as_ref();
+        let actions: Vec<ui::BlockAction> = scripts
+            .map(|s| s.catalogue.actions.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a.scope == ActionScope::Block)
+            .filter(|a| {
+                a.block_types.iter().any(|t| {
+                    t != catalogue::ALL
+                        && (block.ty == *t || self.loaded.registry.is_a(&block.ty, t))
+                })
+            })
+            .map(|a| ui::BlockAction {
+                id: a.id.clone(),
+                title: a.title.clone(),
+                pack: a.pack.clone(),
+                description: a.description.clone(),
+                inputs: self
+                    .meta(&a.id)
+                    .is_some_and(|m| m.inputs.iter().any(|i| i.required)),
+            })
+            .collect();
+        ui::block_actions(&block.id, &actions, self.settings.scripts.running.is_some())
+    }
+
     /// Apply the last run: each changed document admitted through its mount and saved, all or
-    /// nothing per document. Applied documents can be undone while unchanged since.
+    /// nothing per document, in captured order. Applied documents can be undone while unchanged
+    /// since.
     pub fn script_apply(&mut self) -> Patch {
-        let runs = std::mem::take(&mut self.settings.scripts.pending);
+        let mut runs = std::mem::take(&mut self.settings.scripts.pending);
         self.settings.scripts.failed.clear();
         let mut undo = vec![];
-        for mut run in runs {
+        let cancel = AtomicBool::new(false);
+        let applied = host::apply_all(&mut runs, &self.ws, &self.loaded, &cancel);
+        for (run, result) in runs.iter().zip(applied) {
             let name = self.display_path(&run.path);
-            match host::apply(&mut run, &self.ws, &self.loaded) {
-                Ok(prior) => {
-                    let written = std::fs::read(&run.path).unwrap_or_default();
+            match result {
+                Ok(receipt) => {
                     self.console
                         .push(Level::Success, "script", &format!("{name}: applied"));
-                    undo.push((run.path.clone(), prior, written));
+                    undo.push((receipt.path, receipt.prior, receipt.written));
                 }
                 Err(e) => {
                     self.console
@@ -1508,6 +1895,31 @@ impl Session {
         })
     }
 
+    /// Moves a script's occurrence to another category: every other membership survives (Nif
+    /// Kit `transferReferences`). No `from` adds it.
+    pub fn script_transfer(
+        &mut self,
+        reference: &str,
+        from: Option<&str>,
+        category: &str,
+    ) -> Patch {
+        self.edit_categories(|c| c.transfer(&[reference], from, category, from.is_some()))
+    }
+
+    /// The reference clipboard: a script cut or copied from a category's row.
+    pub fn script_clip(&mut self, reference: &str, from: Option<&str>) -> Patch {
+        self.settings.scripts.clip = Some((reference.to_owned(), from.map(str::to_owned)));
+        self.patch_scripts()
+    }
+
+    /// Pastes the clipboard's script into `category`: a cut moves it, a copy adds it.
+    pub fn script_paste(&mut self, category: &str) -> Patch {
+        match self.settings.scripts.clip.take() {
+            Some((reference, from)) => self.script_transfer(&reference, from.as_deref(), category),
+            None => self.patch_scripts(),
+        }
+    }
+
     /// One category per plugin script pack, unless one already holds its scripts.
     pub fn script_seed(&mut self) -> Patch {
         self.ensure_scripts();
@@ -1555,7 +1967,17 @@ impl Session {
                     ),
                 ));
             }
+            items.push(MenuItem::new(
+                "Copy reference",
+                Icon::Copy,
+                cmd("script_clip", json!({ "reference": r })),
+            ));
             if let Some(c) = category {
+                items.push(MenuItem::new(
+                    "Cut reference",
+                    Icon::Copy,
+                    cmd("script_clip", json!({ "reference": r, "from": c })),
+                ));
                 items.push(
                     MenuItem::new(
                         "Remove from this category",
@@ -1581,6 +2003,13 @@ impl Session {
                 Icon::Code,
                 cmd("script_name_start", json!({ "rename": c })),
             ));
+            if self.settings.scripts.clip.is_some() {
+                items.push(MenuItem::new(
+                    "Paste reference",
+                    Icon::Copy,
+                    cmd("script_paste", json!({ "category": c })),
+                ));
+            }
             items.push(MenuItem::new(
                 "Move up",
                 Icon::Back,
@@ -1697,6 +2126,9 @@ mod tests {
     #[test]
     fn packs_group_plugin_scripts_and_leave_saved_copies_out() {
         let a = |id: &str, pack: &str, read_only: bool| Action {
+            execute: false,
+            requires: Vec::new(),
+            limits: Default::default(),
             id: id.into(),
             plugin: id.split(':').next().unwrap().into(),
             pack: pack.into(),

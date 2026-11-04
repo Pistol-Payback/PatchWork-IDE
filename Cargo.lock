@@ -3398,6 +3398,7 @@ dependencies = [
 name = "pw-script"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "pw-core",
  "serde",
  "serde_json",

@@ -30,8 +30,8 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 | Type | Purpose |
 |---|---|
 | `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
-| `core.note`, `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link (`core.abstract`): `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`. |
-| `core.tag` | A label a repository declares in its ACF (`description`, `color`, `root`, `lifecycle`), applied by a block's `tags` link (`core.abstract`, a direct reference link). PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
+| `core.note`, `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link (`core.abstract`): `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`, and says how they read ([Presentation](#presentation)). |
+| `core.tag` | A label a repository declares in its ACF (`description`, `color` as `#rgb` or `#rrggbb`, `root`, `lifecycle`), applied by a block's `tags` link (`core.abstract`, a direct reference link). PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
 | Tag roles | `lifecycle: planned` on a tag means blocks carrying it aren't built yet, so their code isn't expected, **whatever the tag is called**: the role decides, never the name. `check` lists each role-bearing tag and how many blocks it suppresses. Because such a tag changes checks and islands, applying it, or changing a shared tag's role, is an influence, not a direct edit. `deprecated` and `legacy` roles are specified in §14b and stay deferred. |
 | `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
 | `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
@@ -77,6 +77,32 @@ remain explicitly unresolved. Any plugin declares them in its block type pack:
 | Classification | `Unresolved`: never read as the base type, and never "not a struct". Every missing template counts, since one that's gone can't say whether it carried semantics |
 | The stored block | Keeps its type and template through every read and save, binary included |
 | `check` | `unresolvedTemplates` lists them with counts, the claims file's and the facts' together. Not a violation |
+
+### Presentation
+
+How a block reads comes from the registry and from nothing else: `pw_core::present` is the one answer the render
+plugins, `acf:get` (`presentation`), the CLI, MCP and scripts all read, so a render plugin owns drawing and never
+meaning (ADR 0024). Nothing in it names a plugin's type.
+
+- `show` on a **note kind** says how the kind reads on its block; inherited, a subtype may declare its own, and with
+  none it's `row`.
+
+| `show` | Reads | Built-in or shipped |
+|---|---|---|
+| `glance` | First, at the top of its block; its text is the block's tooltip and what a hovered node says | `core.summary`, `core.intent`, `core.reason` |
+| `work` | Open work: counted on its block and once on everything holding that block through forward links | `architecture.todo` |
+| `pointer` | Points elsewhere: what it opens is the row | `architecture.spec` |
+| `row` | Listed on its block | `core.note`, `architecture.assessment` |
+
+- `present` on a **field** says how it reads on a note's row: `text` (what the row says), `chip` (a short state),
+  `locators` (selectors of where to look: `root:path#item`, `path#item`, `rust:path`), `doc` (a document it opens,
+  `root:path#anchor` or `path#anchor`), `hidden` (bookkeeping, only in the note's own details). A field with none shows
+  as a labelled line, so a kind that declares nothing still says everything it holds.
+- Neither is part of the effective descriptor: both are presentation, not interpretation.
+- **Tags:** a role (`lifecycle`) reads apart from a plain tag, because it changes what checks do; a template's tags are
+  classification and read apart from both. A tag's `color` that isn't `#rgb` or `#rrggbb` shows no colour.
+- **Open work** is `Presenter::open` (on the block) and `open_within` (on it and what it holds). Lifting it is bounded
+  (`MAX_LIFT`), and past the bound `Presenter::cut` says the counts are a lower bound.
 
 ## Block type packs
 
@@ -167,6 +193,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
 | `block.notes-bound` | At most 256 notes of one kind on a block, on every write path. |
 | `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
+| `type.show-note`, `field.present-type` | Only a note kind declares `show`; `present` is `text`, `chip` or `doc` on a `string`, `locators` on a `string` or `stringList`, `hidden` on anything. |
 | `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
 | `template.id-valid`, `template.unique-id` | A template's local id is well formed, and unique among the pack's types and templates. |
 | `template.label-member` | A template labels only members its base has: it adds none. |

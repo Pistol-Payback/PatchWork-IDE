@@ -171,7 +171,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
             y: y as f32,
         });
     }
-    let _ = window.eval("document.querySelector('.nt-trigger').click()");
+    let _ = window.eval("document.querySelector('[data-toggle=\"problems\"]').click()");
     wait(700);
     step("03c-overlays", &mut steps);
     let _ = window.eval("closeMenu(); closeWarnings();");
@@ -257,6 +257,60 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     }
     wait(1500);
     step("07-runs", &mut steps);
+
+    // 8. Reviewing a System: what's said about it, its to-dos and specs in Block Details, its tags
+    //    and open work on the node; a tag filters the graph and the tree; far out they're dots.
+    {
+        let mut s = session.lock().unwrap();
+        let mut p = s.select_with("sys.ui", false);
+        p.extend(s.set_details_tab(pw_ui::details::Tab::Details));
+        p.extend(s.set_left(crate::session::LeftPanel::Explorer));
+        let _ = app.emit("patch", p);
+    }
+    wait(1000);
+    step("08-review", &mut steps);
+    let _ = window.eval(
+        "document.getElementById('details').scrollTop = 420; document.getElementById('tree').scrollTop = 0;",
+    );
+    wait(300);
+    step("08a-todos", &mut steps);
+    let tag = {
+        let s = session.lock().unwrap();
+        s.doc.as_ref().and_then(|d| {
+            let reg = &s.loaded.registry;
+            pw_core::present::Presenter::new(reg, &d.acf)
+                .tags()
+                .into_iter()
+                .find(|(t, n)| t.role.is_some() && *n > 0)
+                .map(|(t, _)| t.id)
+        })
+    };
+    if let Some(tag) = &tag {
+        let p = session.lock().unwrap().tag_filter(tag);
+        let _ = app.emit("patch", p);
+    }
+    wait(800);
+    step("08b-tag-filter", &mut steps);
+    if let Some(tag) = &tag {
+        let p = session.lock().unwrap().tag_filter(tag);
+        let _ = app.emit("patch", p);
+    }
+    let r = session.lock().unwrap().region;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    render::push(Input::Wheel {
+        x,
+        y,
+        notches: -5.0,
+    });
+    wait(800);
+    step("08c-near", &mut steps);
+    render::push(Input::Wheel {
+        x,
+        y,
+        notches: -7.0,
+    });
+    wait(800);
+    step("08c-far", &mut steps);
 
     let _ = std::fs::write(
         out.join("report.json"),

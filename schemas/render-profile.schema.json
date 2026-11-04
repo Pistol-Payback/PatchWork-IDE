@@ -52,6 +52,25 @@
       ],
       "description": "An edge drawn for each block of a type (`from`/`to` are its single-target links), for each target of a link on a node type, or for each direction of a crossing type (ADR 0013: a Stitch, from the System that calls to the System whose Endpoints it calls)."
     },
+    "NodeIcon": {
+      "description": "The type icons a render plugin can draw inside a node: Lucide shapes (ISC, `docs/references/lucide-license.txt`), the same set as the app's HTML icons.",
+      "oneOf": [
+        {
+          "description": "Lucide `box`: a unit with code of its own (a System).",
+          "enum": [
+            "box"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Lucide `layers`: a gathering of other nodes (a group).",
+          "enum": [
+            "layers"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "NodeRule": {
       "additionalProperties": false,
       "description": "Blocks of `type` (and subtypes) are drawn as nodes.",
@@ -73,6 +92,20 @@
             }
           ],
           "description": "Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a group's layers). None draws no type icon."
+        },
+        "open": {
+          "description": "A field naming a file: entering the node opens that file instead (a `core.acf` reference opens the ACF it names; Back returns here). Relative to the root the block belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why a `hidden` rule hides its type (`renderer.hidden-reason`): nothing vanishes unexplained.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "related": {
           "description": "Links listed first in Block Details' Connections (e.g. a System's owned Stitches).",
@@ -100,21 +133,6 @@
         "type"
       ],
       "type": "object"
-    },
-    "NodeIcon": {
-      "description": "The type icons a render plugin can draw inside a node: Lucide shapes (ISC, `docs/references/lucide-license.txt`), the same set as the app's HTML icons.",
-      "oneOf": [
-        {
-          "const": "box",
-          "description": "Lucide `box`: a unit with code of its own (a System).",
-          "type": "string"
-        },
-        {
-          "const": "layers",
-          "description": "Lucide `layers`: a gathering of other nodes (a group).",
-          "type": "string"
-        }
-      ]
     },
     "NodeShape": {
       "enum": [
@@ -157,7 +175,7 @@
       "type": "array"
     },
     "plugin": {
-      "description": "Built-in render plugin that draws this profile, e.g. `knowledge-graph@1`.",
+      "description": "The registered render plugin that draws this profile, e.g. `knowledge-graph@1`.",
       "type": "string"
     }
   },
@@ -167,6 +185,5 @@
     "plugin"
   ],
   "title": "RenderProfile",
-  "type": "object",
-  "$id": "https://patchwork.local/schemas/render-profile.schema.json"
+  "type": "object"
 }

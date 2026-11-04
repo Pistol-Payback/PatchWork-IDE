@@ -40,6 +40,7 @@ fn a_pack_proposal_is_checked_against_its_plugin() {
         plugins: &loaded,
         plugin_dirs: std::slice::from_ref(&plugins),
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     pw_host::influence::set_caller("user:pat");
     let file = "plugins/fixture-testing/blocks.json";
