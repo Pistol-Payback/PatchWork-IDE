@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)/target/debug/patchwork\" influence-hook"
+            "command": "bin=\"$(git rev-parse --show-toplevel)/target/debug/patchwork\"; if \"$bin\" influence-hook --help </dev/null >/dev/null 2>&1; then exec \"$bin\" influence-hook; else echo \"patchwork influence-hook is unavailable (no binary, or an older one): pending proposals were not checked. Build patchwork-cli.\" >&2; fi"
           }
         ]
       }
