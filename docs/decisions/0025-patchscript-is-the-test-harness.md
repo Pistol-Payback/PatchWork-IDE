@@ -29,9 +29,10 @@ register functions. The registry exposes every function to both PatchScript and 
    `rust:build`, `rust:test`), forwarded to its process over the pack protocol. The IDE calls them as it calls
    any plugin's. So the Rust pack can live in PatchWork-Plugins, and `pw-run` loses its cargo knowledge.
 
-4. **A Work Space is the unit of a run.** A run spans the roots its selection reaches, under one snapshot of all
-   of them. The Work Space resolves those roots for the build as well as for reading, so sibling paths stop being
-   a layout rule.
+4. **A Work Space is the unit of a run, and a run's home is where it starts.** A run spans the roots its selection
+   reaches, under one snapshot of all of them. No repository is special: the "main" repository is whichever one the
+   test starts from. The Work Space resolves those roots for the build as well as for reading, so sibling paths stop
+   being a layout rule.
 
 5. **Scripts gain execution through declared consent, not authority.** A `Scope Run` action declares
    `execute: true`, and the user grants it. It then calls admitted `execute` functions; it still has no
@@ -42,6 +43,17 @@ register functions. The registry exposes every function to both PatchScript and 
 
 7. **The gates become a script.** Each repository's `check` shrinks to building a CLI and running one.
 
+8. **A selection comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space, so
+   what a script tests is a selection of blocks in one: a whole Work Space, or isolated Systems from any repository.
+
+9. **A test goes where it starts.** An internal interaction between two repositories, which no user reaches, is an
+   ordinary test in the repository that starts it, or in a Work Space root. It may load the other repository as a
+   library and read the result: nothing registers. Registering is only for what a script drives across
+   repositories.
+
+10. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
+    they're marked as development, left out of what's installed, and not loaded outside a test run.
+
 ## Consequences
 
 - `Suite` and its per-tool modules go. Rule 10 allows the direct change.
@@ -49,6 +61,8 @@ register functions. The registry exposes every function to both PatchScript and 
 - A plugin needs a stable contract for suite functions: what it receives and what it returns.
 - `execute` in a script is a new way to run code. It stays narrower than the CLI: an action declares it, the user
   grants it by the script's exact bytes, and it's never available in preview.
+- Registered test functions are a new thing a plugin can carry by mistake, so shipping one has to fail a build,
+  not rely on care.
 - The gate depends on PatchScript working, so the bootstrap step stays outside it: building the CLI that runs
   the script.
 - The `tool` component (ADR 0005) stops being a second path into runs. It may stay as a data-only way to

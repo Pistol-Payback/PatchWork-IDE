@@ -21,6 +21,27 @@ registered function ──┤
 | PatchScript | What to run, in what order, how many times | `scripts/gate.pws` |
 | Work Space | Which repositories belong together, and where they are | `patchwork.workspace.json` |
 
+## Where a test lives
+
+The "main" repository is wherever a test starts. There are two kinds of test across repositories, and only the
+second touches the registry.
+
+| | An internal interaction | Tests across repositories |
+|---|---|---|
+| **For** | Something between repositories no user reaches: repository A with B loaded as a library | Running many tests, or the same tests on several Systems |
+| **Lives in** | The repository that starts it, or a Work Space root of tests | Each test stays in its repository; a script drives them |
+| **Runs as** | An ordinary test of that repository: `rust:test` on its unit | Registered functions, called from a script |
+| **Registers** | Nothing | A development function (§6) |
+| **Needs from the Work Space** | Where B's build is (§2), and consent for B's library (§6) | The same, for every root |
+
+A test of the first kind starts in A, loads B and sees the results, as PatchWork-Plugins' tests do with its plugin
+libraries today. It stays a plain test, and it's reported on A's System and on the Stitch to B when one applies.
+
+**What's under test comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space: the
+Work Space ACF maps every primary root, and `Workspace::view` builds a view of the roots themselves. So a selection is
+blocks: every root, one repository's Systems, or isolated Systems with their Stitches stubbed by a `testing.session`.
+A script reads the same ACF whichever repository started it.
+
 ## What runs today
 
 | | Today | Where |
@@ -132,11 +153,23 @@ run:start("lean:proofs", "patchwork")
 run:require(run:session())
 ```
 
-## 6. A run's plugins
+## 6. A run's plugins, and what ships
 
 A test of PatchWork with its plugins needs exactly the plugins it built, not whatever the user has. A run can name
 an **execution base**: a store of its own under the run's folder, holding the plugin builds it made, allowed by their
 exact bytes. The user's store is never read. This is what both gates and the Rebuild's install step do by hand.
+
+**Development material stays out of production.** A plugin can carry test scripts and test functions, as long as no
+production user gets them. Three layers hold that, so no single mistake exposes one:
+
+| Layer | Rule |
+|---|---|
+| **Marked** | A `scripts` component or a native function declares `"audience": "development"`. Native test functions sit behind a cargo feature the release build leaves off, so the shipped library has different bytes |
+| **Not shipped** | Rebuild's plugin output leaves development components out, and builds without the feature. This covers `New` and `Base`, since a test copy should match what users get |
+| **Not loaded** | The host registers development material only inside an execution base. Anywhere else it's absent: not listed by `patchwork functions`, the Scripts tab or MCP, and a call says it doesn't exist |
+
+A test holds the output to it: `make.development-excluded` fails a build whose output contains a development
+component or function.
 
 ## 7. The gate
 
@@ -160,7 +193,8 @@ Each step leaves the system working.
    instead of the CLI.
 3. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`, and the Rust pack moves to
    PatchWork-Plugins.
-4. **Scripts execute** (§5), with execution bases (§6).
+4. **Scripts execute** (§5), with execution bases and the development audience (§6). No test script ships before
+   this step's checks exist.
 5. **The gate is a script** (§7).
 6. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
 
@@ -169,4 +203,5 @@ Each step leaves the system working.
 [evidence](../contracts/evidence.md), [plugins](../contracts/plugins.md), [patchscript](../contracts/patchscript.md),
 [cli](../contracts/cli.md), [workspace-store](../contracts/workspace-store.md) and
 [language-packs](language-packs.md), each in the step that builds it. Rules to add then: `run.root-covered` (a
-selection's roots are all covered, or a stated limit), `script.execute-declared` and `script.execute-allowed`.
+selection's roots are all covered, or a stated limit), `script.execute-declared`, `script.execute-allowed` and
+`make.development-excluded`.
