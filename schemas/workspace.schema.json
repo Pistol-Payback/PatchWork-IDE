@@ -137,7 +137,7 @@
   "description": "`patchwork.workspace.json` (`schemas/workspace.schema.json`).",
   "properties": {
     "acf": {
-      "description": "The **Work Space ACF** (ADR 0018 amendment 2), relative to the definition: one authored ACF holding the architecture of every primary root, whose Systems claim other roots' files by root-qualified paths (`plugins:acf/**`). With it, roots list no `architecture` and there is no `stitches` file.",
+      "description": "The **Work Space ACF** (ADR 0018 amendment 2), relative to the definition: one authored ACF holding the architecture of every primary root, whose Systems claim other roots' files by root-qualified paths (`acf:**`). With it, roots list no `architecture` and there is no `stitches` file.",
       "type": [
         "string",
         "null"

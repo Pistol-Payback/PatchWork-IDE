@@ -1,7 +1,7 @@
 # Contract: PatchScript (`.pws`)
 
 Normative for `sys.script` (`crates/pw-script`, built; the first scripts plugin is
-`patchwork-default-scripts` in the plugins repository). PatchScript is Nif Script
+`patchwork-default-scripts`, in its own repository). PatchScript is Nif Script
 (Nif Kit `docs/specs/builtin-scripts.md`, syntax revision 2) over ACF block trees: NIF blocks
 become ACF blocks whose types are plugin data. Grammar, typing and VM rules carry over unchanged
 unless listed here.

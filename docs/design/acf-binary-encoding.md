@@ -214,7 +214,7 @@ a hand-written subcommand; today's subcommands move onto registered functions ov
 `acf:*` names; the `acf` plugin keeps the tree view and the renderer
 ([patchscript-acf-runtime §1](patchscript-acf-runtime.md)).*
 
-**ACF files are the `acf` plugin's** (a first-party plugin in PatchWork-Plugins, with a native
+**ACF files are the `acf` plugin's** (a first-party plugin, with a native
 crate like the others):
 
 - **Functions** it registers, each typed and marked read or mutating (`Effects`), bounded, one

@@ -1801,10 +1801,7 @@ mod tests {
 
     #[test]
     fn root_qualified_paths_split_at_a_root_id() {
-        assert_eq!(
-            split_qualified("acf:native/**"),
-            (Some("acf"), "native/**")
-        );
+        assert_eq!(split_qualified("acf:native/**"), (Some("acf"), "native/**"));
         assert_eq!(split_qualified("crates/**"), (None, "crates/**"));
         // Not a root id before the `:`.
         assert_eq!(split_qualified("a b:c"), (None, "a b:c"));

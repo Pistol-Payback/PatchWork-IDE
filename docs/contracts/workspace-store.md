@@ -155,7 +155,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 - **One Work Space ACF** (ADR 0018 amendment 2; PatchWork's is `architecture/workspace.acf`):
   with `acf`, one authored ACF holds the architecture of **every primary root**; roots list no
   `architecture` and there is no `stitches` file (either is reported as `workspace.definition`).
-  Its Systems claim another primary root's files by a **root-qualified path** (`plugins:acf/**`,
+  Its Systems claim another primary root's files by a **root-qualified path** (`acf:**`,
   `pw_store::workspace::split_qualified`; a bare path is the file's own, *home*, root). Its code
   (`pw_store::search::code_files_for`) is every primary root's files, other roots' qualified by
   their id (any other ACF: its home root plus every primary root its claims name,
@@ -183,8 +183,8 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   reference roots go to `References`.
 
 - **Roles:** `primary` — the code being built; ACF files and plugins are discovered only here.
-  A primary root that directly holds plugin folders (a plugins repository) is itself a plugin
-  folder; otherwise folders named `plugins` within two levels are. Tools and tests find
+  A primary root that is a plugin (a plugin's own repository, ADR 0027) or directly holds plugin
+  folders is a plugin folder; otherwise folders named `plugins` within two levels are. Tools and tests find
   plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
   `reference` — read-only material; shown and searched, never discovered, built or written.
 - `referenceManifest` adds one reference root per manifest entry (clones folder overridable with

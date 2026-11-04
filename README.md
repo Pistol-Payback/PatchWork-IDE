@@ -22,7 +22,7 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | `crates/pw-render` | Render core: scene projection, layout, view/hit-testing, wgpu drawing (`gpu` feature) |
 | `crates/pw-ui` | Panels as Rust-generated HTML: Concept Tree, Block Details, explorer, panes |
 | `apps/desktop` | The PatchWork desktop app (Tauri 2 + native wgpu render window) |
-| `../PatchWork-Plugins` | Default plugins (own repository, the Work Space's **Plugins** group): core, architecture, code, flow, evidence, distributed, testing |
+| `../acf`, `../patchwork-*` | Default plugins, each its own repository (ADR 0027), together the Work Space's **Plugins** group: ACF, architecture, code, default scripts, distributed, evidence, flow, Rust, testing |
 | `examples/` | Example user plugin (AWS) and ACF (Abstract Concept File) |
 | `apps/cli` | `patchwork` CLI — JSON envelope on stdout |
 | `architecture/` | PatchWork's own System tree and architecture contracts (dogfooded) |

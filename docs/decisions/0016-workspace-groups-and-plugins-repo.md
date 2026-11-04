@@ -4,7 +4,8 @@
 - **Date:** 2026-11-01
 - **Refines:** ADR 0007 (Work Spaces), ADR 0003 (ACF and render profiles), ADR 0004 (render
   plugins as a closed registry).
-- **Amended by:** ADR 0019 — from the cutover to binary ACF, an ACF no profile admits opens as a
+- **Amended by:** ADR 0027 — decision 2 is replaced: each default plugin is a repository of its
+  own, and Plugins is only a Work Space group. ADR 0019 — from the cutover to binary ACF, an ACF no profile admits opens as a
   bounded text projection PatchWork's core produces, not as its raw bytes.
 
 ## Context

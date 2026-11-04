@@ -6,7 +6,7 @@ Test data for PatchWork's own tests. A plugin in the shape of a language plugin:
 
 It knows no language. A test of what the host does with facts writes the facts it wants, and these tests
 never depend on what a real language's pack can see. Real languages are tested with their own plugins: Rust's
-in PatchWork-Plugins, `patchwork-rust`.
+in its own repository, `patchwork-rust`.
 
 It lives here rather than among `tests/fixtures/plugins` because its templates extend the code plugin's shapes,
 which those fixtures don't have.

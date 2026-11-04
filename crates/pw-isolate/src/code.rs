@@ -506,6 +506,18 @@ fn wildcard<P, T>(
     next[0]
 }
 
+/// A path's segments; a root qualifier (`acf:`) is a segment of its own, so `acf:**` is that root.
+fn segments(path: &str) -> Vec<&str> {
+    let (root, rest) = match path.split_once(':') {
+        Some((q, _)) if !q.contains('/') => path.split_at(q.len() + 1),
+        _ => ("", path),
+    };
+    std::iter::once(root)
+        .chain(rest.split('/'))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// `*` and `?` within a segment, `**` across segments.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     let seg = |p: &str, s: &str| {
@@ -516,9 +528,12 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
             |a, b| *a == b'?' || a == b,
         )
     };
-    let p: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    let s: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    wildcard(&p, &s, |x| *x == "**", |a, b| seg(a, b))
+    wildcard(
+        &segments(pattern),
+        &segments(path),
+        |x| *x == "**",
+        |a, b| seg(a, b),
+    )
 }
 
 /// Literal characters in a glob: the more, the more specific.
@@ -4216,6 +4231,11 @@ mod tests {
         assert!(glob_match("proofs/**/*.lean", "proofs/A/B.lean"));
         assert!(glob_match("src/*.rs", "src/a.rs") && !glob_match("src/*.rs", "src/a/b.rs"));
         assert!(specificity("proofs/PatchWorkProofs/Isolation.lean") > specificity("proofs/**"));
+        // A root-qualified glob: the qualifier is a segment, so `acf:**` is the whole root.
+        assert!(glob_match("acf:**", "acf:native/src/lib.rs"));
+        assert!(glob_match("acf:native/**", "acf:native/src/lib.rs"));
+        assert!(!glob_match("acf:**", "acf-x:native/src/lib.rs"));
+        assert!(!glob_match("acf:**", "native/src/lib.rs"));
     }
 
     #[test]

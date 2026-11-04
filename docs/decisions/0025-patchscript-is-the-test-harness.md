@@ -5,7 +5,8 @@
   [evidence](../contracts/evidence.md#runs-adr-0008) describes what runs today.
 - **Refines:** ADR 0005 (isolated verification), ADR 0008 (Runs), ADR 0017 (the master registry), ADR 0018
   (Work Spaces). **Replaces** the rule that PatchWork "neither compiles nor tests" its default plugins (ADR 0016,
-  [plugins](../contracts/plugins.md#default-plugins-the-patchwork-plugins-repository)).
+  [plugins](../contracts/plugins.md#default-plugins)).
+- **Amended by:** ADR 0027 (decision 7: each plugin tests itself; PatchWork's gate never runs a plugin's own tests).
 - **Design:** [cross-repo-testing](../design/cross-repo-testing.md).
 
 ## Context
@@ -33,7 +34,7 @@ register functions. The registry exposes every function to both PatchScript and 
 
 3. **Language plugins are no different.** A language pack's methods register as functions too (`rust:cut`,
    `rust:build`, `rust:test`), forwarded to its process over the pack protocol. The IDE calls them as it calls
-   any plugin's, and `pw-run` loses its cargo knowledge. The Rust pack lives in PatchWork-Plugins, a plugin like the
+   any plugin's, and `pw-run` loses its cargo knowledge. The Rust pack lives in its own repository, a plugin like the
    others: nothing about it needs to be in PatchWork.
 
 4. **A Work Space is the unit of a run, and a run's home is where it starts.** A run spans the roots its selection
@@ -52,10 +53,11 @@ register functions. The registry exposes every function to both PatchScript and 
    was recorded. **One fact is outside the script:** an action declares the suites it requires, per root, and a
    required suite that was never started leaves the run `inconclusive`, whatever the script said.
 
-7. **The gate covers the whole Work Space.** There's one gate, and it's the same from any repository: it builds the
-   default plugins, loads their real libraries and programs, and runs their tests with PatchWork's own. A change
-   that breaks a plugin fails where the change is made. It becomes a script; `check` shrinks to building a CLI and
-   running it. **PatchWork's production code still never links a plugin.** Its tests and gate run them.
+7. **A Work Space gate covers the whole Work Space** (amended by ADR 0027). Each plugin tests itself in its own
+   repository, and PatchWork's gate never runs a plugin's own tests. The Work Space's gate script builds the default
+   plugins, loads their real libraries and programs, and runs every root's tests, so a change that breaks a plugin
+   fails before it lands. Until it's a script, `scripts/plugins-gate` holds it. **PatchWork's production code still
+   never links a plugin.** Its tests and gate may run one.
 
 8. **A run has one outcome, and the exit status follows it.** Console messages are structured, and an error has an
    explicit relationship to the outcome. A run passes only if the script finished, reported no error it left

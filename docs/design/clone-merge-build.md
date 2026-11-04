@@ -94,9 +94,8 @@ It is read before any plugin is found, so it is plain serde, never block data.
                   "vcs": "git", "exclude": ["references", "target", "node_modules", "tests/fixtures", ".claude"],
                   "architecture": ["architecture/patchwork.acf"],
                   "build": { "steps": [], "outputs": [], "run": {}, "keep": ["data"], "install": [] } }] },
-    { "name": "Plugins", "roots": [{ "id": "plugins", "name": "PatchWork Plugins", "path": "../PatchWork-Plugins",
-                                     "role": "primary", "vcs": "git", "architecture": ["architecture/plugins.acf"],
-                                     "build": {} }] },
+    { "name": "Plugins", "roots": [{ "id": "acf", "name": "ACF", "path": "../acf", "role": "primary", "vcs": "git", "build": {} },
+                                   { "id": "patchwork-rust", "name": "Rust", "path": "../patchwork-rust", "role": "primary", "vcs": "git", "build": {} }] },
     { "name": "References", "description": "Read-only reference material.",
       "referenceManifest": { "path": "references/manifest.json", "clones": "references" } }
   ]

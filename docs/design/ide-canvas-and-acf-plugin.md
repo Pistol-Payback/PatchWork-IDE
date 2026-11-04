@@ -63,7 +63,7 @@ bursts, shocks, fades) so that neither zoom nor time needs the plugin. The IDE (
 the renderer only while it is live. Everything is bounded and refused whole past a bound
 (reported in Warnings); `pw-render` no longer depends on the block model at all.
 
-**What moved into the `acf` plugin** (`acf/native/src/graph` in PatchWork-Plugins):
+**What moved into the `acf` plugin** (`native/src/graph` in its repository):
 `pw_render::scene` (projection, lifting, outside neighbours, explode, breadcrumb; its tests),
 `pw_render::sim` (the d3-force port; its tests), the drawing half of `pw_render::view` (node and
 edge styling, halos and badges, missing rings, activity bursts and streams, inside/under labels,
