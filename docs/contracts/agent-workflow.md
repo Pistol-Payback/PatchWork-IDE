@@ -48,7 +48,9 @@ them; `initialize`'s instructions lead with what it lacks. A worktree has no sib
 windows. `PW_SESSION` and `PW_MODEL` tell windows apart, as metadata. Never declare a person.
 
 **Hooks** stop a write to a file with undecided proposals and refuse direct edits of ACF files. They
-need the built binary: a missing binary is a hook error, which clients don't treat as a refusal.
+need a built binary that has `influence-hook`. Without one, or with an older one, the hook passes and
+says on stderr that nothing was checked: a stale binary must never stop every edit in the repository,
+and a clap usage error exits 2, which clients read as a refusal.
 
 **Resident cost.** One server peaks near 150 MB on PatchWork itself, with a cold start of about 3
 seconds, 2 of them the first facts open (2026-11-03); its decoded-segment cache is capped at 128 MiB.
