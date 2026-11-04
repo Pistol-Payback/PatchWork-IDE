@@ -37,12 +37,12 @@ use serde::Serialize;
 
 pub use compiler::Namespace;
 pub use configure::{configure, Choice, ChoiceOption, Configuration, FileInfo};
+pub use console::{Counts, JobRecord, Message, Outcome, Severity};
 pub use inputs::{
     Arguments, FieldMetadata, FormDescriptor, FormEntry, FormField, FormOption,
     FunctionInputMetadata, FunctionMetadata, InputMetadata, ScriptArgument, ScriptMetadata,
     StructMetadata,
 };
-pub use console::{Counts, JobRecord, Message, Outcome, Severity};
 pub use schedule::{
     loaded_functions, run, run_batch, run_function, Aggregate, Batch, Options, Progress, Schedule,
 };

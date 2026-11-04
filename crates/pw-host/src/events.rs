@@ -84,7 +84,11 @@ pub fn dispatch(
     let decl = host
         .event(event)
         .ok_or_else(|| format!("no event `{event}` (see `patchwork events`)"))?;
-    if let Some(p) = decl.params.iter().find(|p| p.required && !args.contains_key(&p.name)) {
+    if let Some(p) = decl
+        .params
+        .iter()
+        .find(|p| p.required && !args.contains_key(&p.name))
+    {
         return Err(format!("`{event}` needs `{}`", p.name));
     }
     let functions = HostFunctions {

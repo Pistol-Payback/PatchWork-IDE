@@ -644,7 +644,11 @@ pub(crate) fn call(name: &str, args: Vec<RuntimeValue>) -> Result<RuntimeValue, 
             if !(-1.0..=1.0).contains(&x) {
                 return Err(runtime(format!("{name} needs a value between -1 and 1")));
             }
-            float_value(if name == "asin" { libm::asin(x) } else { libm::acos(x) })
+            float_value(if name == "asin" {
+                libm::asin(x)
+            } else {
+                libm::acos(x)
+            })
         }
         "atan" => float_value(libm::atan(number(&a[0])?)),
         "atan2" => float_value(libm::atan2(number(&a[0])?, number(&a[1])?)),

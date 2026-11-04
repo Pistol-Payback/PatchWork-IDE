@@ -1491,7 +1491,10 @@ fn run(
             let host = pw_host::Host::with_plugins(plugin_dirs);
             let loaded = host.load_plugins(plugin_dirs);
             let digest = pw_host::scripts::decide(&loaded, &host, &id, allow)?;
-            Ok((true, json!({ "action": id, "allow": allow, "sha256": digest })))
+            Ok((
+                true,
+                json!({ "action": id, "allow": allow, "sha256": digest }),
+            ))
         }
         Command::Plugins { action: None } => {
             let host = pw_host::Host::with_plugins(plugin_dirs);

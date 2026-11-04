@@ -57,9 +57,11 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Nif Script's parser, compiler and VM ported to `.pws` (`crates/pw-script`) with registry-driven
   types (`this.Is`, `Incoming`), read-only registered-function calls, Configure handlers and HTML
   forms; ✅ plugin `scripts` components validated and run (the Scripts tab, `patchwork:script_run`);
-  the first scripts plugin, `patchwork-default-scripts`, in the plugins repository. Next: Cancel
-  during desktop runs
-  (a run thread), the Block Details Scripts subtab, events with script handlers, `MoveTo` /
+  the first scripts plugin, `patchwork-default-scripts`, in the plugins repository. ✅ Scopes as
+  jobs on one bounded scheduler, `execute: true` with consent by bytes, the structured console and
+  one outcome (ADR 0025), desktop runs off the UI thread with Cancel, the Block Details Scripts
+  subtab, events with script handlers (`core:selection.changed`, `core:script.finished`). What's left
+  against Nif Script is [the parity audit](design/patchscript-parity-audit.md). Next: `MoveTo` /
   `Source` / `Patch` / `impact()` once code blocks exist (Phase 3).
 - Proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
   the scope check and candidate-consistent reads first (S0), trait-style indexed field accessors
@@ -245,7 +247,6 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 - A person's own overlapping proposals are not composed in a tab; they are counted.
 
 **Notes (N1) and tags (T1).** Built for what ADR 0022 needs, not in full.
-- Scripts' `this.Notes`, `this.Note`, `SetNote`, `this.Tagged`, `HasTag`.
 - `basis`, and setting a note `stale` when its basis no longer matches (needs I1).
 - Rekeying notes with their owner (`acf:rekey`, with D1).
 - Tag `deprecated` and `legacy` roles, which §14b gives meaning in `check`: only `planned` has one.
@@ -302,7 +303,9 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   its own.
 - PatchScript write authority and admission (S0) have no Lean model: the scope check on a
   candidate's delta (`pw_host::scripts::scope_violations`), problem identity
-  (`pw_script::vm::problem_identities`) and `Mount::admit` are checked by Rust tests only. Read
+  (`pw_script::vm::problem_identities`) and `Mount::admit` are checked by Rust tests only.
+  `proofs/PatchWorkProofs/Script.lean` models job isolation and outcome merging, not the scheduler's dispatch: that
+  results don't depend on timing is checked by Rust tests across worker counts. Read
   dependencies record registered calls and their completeness, not yet the mounts, registry,
   indexes or shared acceptances a run consulted; native plugin functions read files themselves
   and do not see the candidate.

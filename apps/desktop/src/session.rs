@@ -6868,10 +6868,10 @@ e
             .expect("no run holds it")
             .diagnostics
             .push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "bad".into(),
-            message: "namespace".into(),
-        });
+                rule: "pack.namespace-valid",
+                subject: "bad".into(),
+                message: "namespace".into(),
+            });
         s.last_error = Some("run failed: no cargo".into());
         assert!(s.problem_count().contains(r#"data-sev="error""#));
         let html = s.problems_html();
@@ -6888,10 +6888,10 @@ e
             .expect("no run holds it")
             .diagnostics
             .push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "worse".into(),
-            message: "namespace".into(),
-        });
+                rule: "pack.namespace-valid",
+                subject: "worse".into(),
+                message: "namespace".into(),
+            });
         assert!(s.problems_html().contains("<b>worse</b>"));
     }
 

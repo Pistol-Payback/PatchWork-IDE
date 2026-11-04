@@ -122,7 +122,12 @@ mod tests {
             fields: Default::default(),
             links: links
                 .iter()
-                .map(|(l, ts)| ((*l).to_owned(), ts.iter().map(|t| (*t).to_owned()).collect()))
+                .map(|(l, ts)| {
+                    (
+                        (*l).to_owned(),
+                        ts.iter().map(|t| (*t).to_owned()).collect(),
+                    )
+                })
                 .collect(),
         }
     }

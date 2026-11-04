@@ -13,7 +13,10 @@ fn reports(body: &str) -> Vec<String> {
 }
 fn code(body: &str) -> String {
     let report = Fixture::new().validate(body);
-    report.diagnostics.first().map_or_else(String::new, |d| d.code.clone())
+    report
+        .diagnostics
+        .first()
+        .map_or_else(String::new, |d| d.code.clone())
 }
 
 #[test]
@@ -91,10 +94,19 @@ fn the_registry_types_a_set_at_run_time() {
 #[test]
 fn a_known_type_is_checked_when_it_compiles() {
     let f = "Scope Block where this.Is(\"code.function\")\n";
-    assert_eq!(code(&format!("{f}string s = this.GetString(\"nope\")\nend")), "script.unknown-field");
-    assert_eq!(code(&format!("{f}this.Set(\"threshold\", \"text\")\nend")), "script.field-type");
+    assert_eq!(
+        code(&format!("{f}string s = this.GetString(\"nope\")\nend")),
+        "script.unknown-field"
+    );
+    assert_eq!(
+        code(&format!("{f}this.Set(\"threshold\", \"text\")\nend")),
+        "script.field-type"
+    );
     // `Get` has the field's type, so this assigns without a conversion.
-    assert_eq!(code(&format!("{f}int n = this.Get(\"threshold\")\nend")), "");
+    assert_eq!(
+        code(&format!("{f}int n = this.Get(\"threshold\")\nend")),
+        ""
+    );
     let narrowed = concat!(
         "Scope File\n",
         "block b = this.Block(\"f1\")\n",
@@ -221,7 +233,15 @@ fn notes_and_tags_read_by_kind_and_name() {
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(
         r.reports(),
-        ["What it is.", "", "2", "What it's for.", "true", "true", "false"]
+        [
+            "What it is.",
+            "",
+            "2",
+            "What it's for.",
+            "true",
+            "true",
+            "false"
+        ]
     );
 }
 

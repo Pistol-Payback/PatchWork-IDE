@@ -1051,7 +1051,10 @@ pub fn block_actions(block: &str, actions: &[BlockAction], running: bool) -> Str
                 format!(
                     r#"<button type="button" class="btn"{} {}>Run</button>"#,
                     if running { " disabled" } else { "" },
-                    cmd("script_run_block", json!({ "reference": a.id, "block": block }))
+                    cmd(
+                        "script_run_block",
+                        json!({ "reference": a.id, "block": block })
+                    )
                 )
             };
             format!(

@@ -217,7 +217,8 @@ fn walks_are_bounded() {
         ..Limits::default()
     };
     assert_eq!(
-        f.run_limited(source, json!({}), target(), &limits).reports(),
+        f.run_limited(source, json!({}), target(), &limits)
+            .reports(),
         ["300"]
     );
     let limits = Limits {

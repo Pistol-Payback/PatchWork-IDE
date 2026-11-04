@@ -446,7 +446,9 @@ pub fn run_batch(
         .zip(work)
         .map(|(d, w)| compose(d, w, env, &plan.limits))
         .collect();
-    let ran = documents.iter().filter(|d| !d.jobs.is_empty() || d.error.is_some());
+    let ran = documents
+        .iter()
+        .filter(|d| !d.jobs.is_empty() || d.error.is_some());
     Batch {
         outcome: Outcome::merge(ran.map(|d| d.outcome)),
         schedule: Schedule {
@@ -606,7 +608,11 @@ fn dispatch(
             return not_started(d, item, e);
         }
         if plan.context.deadline.is_some_and(|t| Instant::now() > t) {
-            return not_started(d, item, error("script.limit", "The run's wall clock ran out"));
+            return not_started(
+                d,
+                item,
+                error("script.limit", "The run's wall clock ran out"),
+            );
         }
         match item.job {
             Some(job) => Done::One(guarded(&d.jobs[job], || run_isolated(d, job, plan))),
@@ -687,7 +693,10 @@ fn guarded(id: &str, job: impl FnOnce() -> Finished) -> Finished {
             .map(|s| (*s).to_owned())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic".to_owned());
-        Finished::stopped(id, error("script.crashed", format!("The job crashed: {text}")))
+        Finished::stopped(
+            id,
+            error("script.crashed", format!("The job crashed: {text}")),
+        )
     })
 }
 
@@ -794,10 +803,10 @@ fn run_sequence(d: &Captured, plan: &Plan) -> Done {
         if finished.outcome.stops_publication() {
             doc.rollback();
         } else {
-            for (from, to) in doc.renames[renames..].to_vec() {
+            for (from, to) in doc.renames[renames..].iter() {
                 for later in &mut ids[i + 1..] {
-                    if *later == from {
-                        later.clone_from(&to);
+                    if later == from {
+                        later.clone_from(to);
                     }
                 }
             }
@@ -980,4 +989,3 @@ pub fn loaded_functions(
         })
         .collect())
 }
-

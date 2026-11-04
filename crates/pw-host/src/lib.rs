@@ -23,11 +23,11 @@ pub mod builtin;
 pub mod console;
 pub mod context;
 pub mod docs;
+pub mod events;
 pub mod facts;
 pub mod influence;
 pub mod make;
 pub mod native;
-pub mod events;
 pub mod scripts;
 pub mod trail;
 

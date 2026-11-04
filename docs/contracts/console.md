@@ -58,8 +58,10 @@ backs the desktop console, so the user and the agent see one record.
 | **K3 Interactive terminal** | a pseudo-terminal per session (input, Ctrl+C, colours), a Terminal tab beside Console; the log stays the line record |
 | **K4 Attribution** | log lines linked to the files and Systems they name (paths, `file:line`), and dev-server errors to the evidence of the Systems they hit |
 
-K1 records the desktop's jobs (typed lines and context-menu actions); a CLI invocation run
-outside the console is not recorded until K2. A session whose window died stays `running` until
+K1 records the desktop's jobs (typed lines and context-menu actions), and every PatchScript run,
+from the desktop or `patchwork:script_run`, with its messages' levels, their source lines and its
+outcome (`pw_host::scripts::record_console`); a run's session exits 0 only when it passed. Any other
+CLI invocation run outside the console is not recorded until K2. A session whose window died stays `running` until
 K2 checks its process.
 
 ## Rules (when built)

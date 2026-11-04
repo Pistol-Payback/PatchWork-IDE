@@ -15,7 +15,8 @@ unless listed here.
 - Edits run against an isolated **candidate** and are admitted only if the base revision is
   still current (maps directly onto `workspace.optimistic-concurrency`).
 - Bounded execution: step, call, storage, walk, report and edit budgets.
-- `report()` and `print()` for output; an optional sibling `*.form.html` binds inputs with
+- `report()` and `print()` for output, with `warn`, `error`, `fail` and `pass()` ([Console and
+  outcome](#console-and-outcome)); an optional sibling `*.form.html` binds inputs with
   `data-pw-input`.
 
 ## Changes for ACF block trees
@@ -25,8 +26,9 @@ unless listed here.
 | `Scope Block` / `File` / `Run` / `Function` | same; `Scope Block where this.Is("architecture.system")` replaces per-type scopes |
 | NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.callable")` (subtype-aware) |
 | `walk(root, "sceneChildren" \| "allReferences")` | `walk(root, "tree" \| "allReferences" \| <link label>)`; `tree` follows forward links, the ones the Concept Tree is built from |
-| typed NIF field access, `rawJSON` | `Field(name)` (`json`), `SetField(name, value)`, link members, `Rename(id)` ([Handles](#handles-blocks-and-files-over-a-candidate)) |
-| engine commands | registered functions (ADR 0017), read-only, by qualified name |
+| typed NIF field access, `rawJSON` | `Field(name)` (`json`), `SetField(name, value)`, registry-typed accessors (`Has`, `Size`, `Get`, `Set`, …), link members, `Rename(id)` ([Handles](#handles-blocks-and-files-over-a-candidate)) |
+| engine commands | registered functions (ADR 0017), by qualified name: `read` always, `execute` when the action declares it |
+| `emit(transfer, name)` | `emit(this, name)`: a `Scope Run` script's document |
 | `Resource`, math values, Havok, MOPP, Jev | not carried over (diagnosed) |
 
 Not yet: moving code between Systems (`MoveTo`), source text and spans (`Source`, `Patch`)
@@ -73,8 +75,11 @@ metadata, argument binding, form descriptors, schema fingerprint), `compiler` (t
 lowering), `vm` (the bounded VM, runs), `functions` (pure built-ins: strings, numbers,
 conversion, arrays, `json`), `document` (block and file handles over a candidate ACF),
 `form_html` (the script HTML form sanitizer), `configure` (`Scope Configure`), `catalogue`
-(plugins' `scripts` components and saved copies). It depends on `pw-core` only; the host
-supplies registered functions through a trait.
+(plugins' `scripts` components and saved copies), `access` (what a compiled script can read,
+write and call), `schedule` (scopes as jobs), `console` (messages, counts and the outcome). It
+depends on `pw-core` only; the host supplies registered functions through a trait.
+
+The parity list against Nif Script is [patchscript-parity-audit](../design/patchscript-parity-audit.md).
 
 ### Handles: blocks and files over a candidate
 
@@ -97,6 +102,20 @@ other access to the document and no JSON write-back.
 | block | `AddLink(label, b)` | — | appends unless present |
 | block | `Incoming(label)` | array<block> | blocks linking here with `label` (`""`: any label) |
 | block | `Rename(id)` | — | changes the id and every link to it in this ACF |
+| block | `Has(f)` | bool | present (an empty list is present) |
+| block | `Size(f)` | int | 0 when absent, 1 for a set scalar |
+| block | `TypeOf(f [, i])` | string | `string`, `int`, `float`, `bool`, `json`, or `none` when missing or out of range |
+| block | `Get(f [, i])` | the field's type, or `json` | index 0 by default; fails the job when missing, so test with `Has` or `Size` |
+| block | `GetString`, `GetInt`, `GetFloat`, `GetBool(f [, i])` | that type | for fields the compiler can't type |
+| block | `Set(f, v [, i])` | — | checked against the field's declared type; `i == Size` appends to a list; `script.unknown-field`, `script.field-type` |
+| block | `Append(f, v)`, `RemoveAt(f, i)`, `Clear(f)` | — | lists; `Clear` removes the field |
+| block | `LinkCount(l)`, `Link(l, i)` | int, block | targets in this ACF |
+| block | `Notes(kind)`, `Note(kind)` | array<string>, string | a note kind's texts (`summary` or a qualified type; `""` is every note); `""` when none |
+| block | `SetNote(kind, text)` | — | one note per kind, `<owner>.<kind>`; needs `structural` when it's new; the host stamps it at Apply |
+| block | `Tagged(tag)`, `HasTag(tag)` | bool | a tag's key or name |
+| block | `GetIndex()` | int | its position in the file |
+| block | `IsEquivalent(b)` | bool | exact equality, identity aside |
+| block | `ReplaceEquivalent(b)` | — | points every link at `b` and removes this block; needs the whole document in scope, and `structural` |
 | file | `Path` | string | the ACF's Work Space path (`""` for the scratch document) |
 | file | `Blocks` | array<block> | every block, in document order |
 | file | `SelectedBlocks` | array<block> | the captured scope's blocks in this file |
@@ -104,11 +123,20 @@ other access to the document and no JSON write-back.
 | file | `Has(id)` | bool | |
 | file | `NewBlock(type, id)` | block | a known type, a new id |
 | file | `Remove(b)` | — | removes the block, its root entry and links to it |
+| file | `GetDiagnostics()` | array<string> | the candidate's block-model problems, as `rule subject: message` |
+| file | `GetScopeKind()` | string | `document` or `blocks`: what the run captured |
+| file | `GetBlock(i)` | block | by position |
 
 `walk(root, kind)` returns `array<block>` breadth-first from a block: `"tree"` follows the
 links the registry marks as ownership (placement), `"allReferences"` every link, any other
-string that link label; bounded by the run's walk budget. Types are plugin data: nothing in
-the engine names a concept type.
+string that link label; bounded by the run's walk budget, on `pw_core::traversal`, as `acf:walk`
+is. Types are plugin data: nothing in the engine names a concept type.
+
+With a literal field and a known block type (from `where this.Is("t")` or inside `if b.Is("t")`),
+the compiler checks the accessor against the registry: an unknown name is
+`script.unknown-field`, a value of the wrong type `script.field-type`, and `Get` has the field's
+own type. Otherwise the same checks run at run time. `Field` and `SetField` stay the explicit JSON
+form.
 
 ### Registered functions
 
@@ -116,14 +144,38 @@ A script calls the functions plugins register (ADR 0017) by their qualified name
 line: `json r = acf:info(Path)`. Arguments are positional in the declaration's order,
 checked at compile time against its parameter types (`text`/`path`/`block` → `string`,
 `int`, `bool`, `list` → `array<string>`); missing trailing optional ones are left out; the
-result is `json`. Only **read** functions may be called (`effects: read`, or `derive`: a read
-that may also write local derived data, such as the fact catalogue; `intent`, which writes
-influence proposals, comments and decisions, counts as a write): a script changes
+result is `json`. A script may call **read** functions (`effects: read`, or `derive`: a read
+that may also write local derived data, such as the fact catalogue). `intent`, which writes
+influence proposals, comments and decisions, counts as a write: a script changes
 documents through its handles and candidate, never through a function that writes on its own
 (`script.write-function`). An Apply or Undo touching blocks a pending influence proposal anchors
-is refused until the proposal is decided (ADR 0022 D10). A call is one VM step; its time and output size count against the
-run's budgets. The host supplies signatures and calls through a trait; the CLI and agents call
-the same functions with `patchwork call`.
+is refused until the proposal is decided (ADR 0022 D10). A call is one VM step; its input and
+output count against the job's `io_bytes` (64 MiB each way). The host supplies signatures and
+calls through a trait; the CLI and agents call the same functions with `patchwork call`.
+
+**Execution (ADR 0025 decision 5).** An action with `execute: true`, at any scope, may also call
+`execute` functions; a plain `.pws` file and any other action get `script.write-function`. A
+`Scope Function` compiles in its caller's job, so it has what its caller has. It grants no process,
+file or network authority of its own.
+
+- **Consent** is by a digest of the action's declaration and the exact bytes of the script and
+  every function source it loads, so changing a helper is undecided again
+  (`script.execute-undecided`, `script.execute-denied`). It's the user's: `patchwork scripts allow
+  <action>` or the Scripts tab's button. An agent never decides. Native code and programs keep
+  their own admission.
+- **Preview** calls no `execute` function: `patchwork:script_preview` lists it with `skipped`, the
+  calls after it with `conditional`, and can't end better than `inconclusive`.
+- **A failed `execute` call is a result:** `{ ok: false, error }`, so a gate can say what it couldn't
+  run and a negative test can check the refusal. A failed read still stops its job.
+
+**Handles.** A function may declare a `handle` role, which the engine tracks and nothing else: `start`
+(its result's `handle` names something started), `wait` (waits on its `handle` argument, spending
+no steps, and its time isn't the job's) and `expect` (waits, wanting its `outcome` argument; a
+result with `matched: false` is an error, anything else counts as expected). A handle never waited
+for is `inconclusive`, and a cancelled job's open handles go to `Functions::cancel_handles`. This is
+the seam `pw-run` fills: it registers `run:start`, `run:wait` and `run:expect` with these roles and
+owns the workers ([cross-repo-testing](../design/cross-repo-testing.md) §3). `CallHandle` is an
+`execute` function like any other.
 
 During a run, a function reading the run's own document reads the **candidate**, never the saved
 file (`Functions::call_on` gets a `DocView`: the document's path, the candidate and its **edit
@@ -134,8 +186,7 @@ a **read** (`reads`: function, generation, `complete`); an answer saying `trunca
 is refused (`script.incomplete-read`).
 
 Proposed next (not normative until accepted): [patchscript-acf-runtime](../design/patchscript-acf-runtime.md)
-— indexed, registry-typed field accessors (`Has`, `Size`, `TypeOf`, `Get`, `Set`, …) and
-islands as a run step.
+— slot access over compact blocks and islands as a run step.
 
 ### Not carried over (yet)
 
@@ -148,10 +199,56 @@ ignored.
 The scope is captured once when Run starts: the selected blocks of the open ACF, else the open
 ACF, else every ACF of the Work Space's primary roots (the Concepts list); `Scope Run` runs once
 on a scratch document. Source and arguments are validated first; an invalid run loads nothing.
-Each document runs as one candidate and is validated against the block model; documents run one
-at a time, a failure is reported and the run continues. A candidate must have no block-model
-problem its document did not have, compared **by identity** (rule, subject, message, with the
-run's renames applied), so trading one problem for another of the same rule is refused
+`where` filters the capture: a block it leaves out is no job, and later edits can't change what
+was captured. A `Scope Configure` script whose inputs aren't all given is refused headless, since
+its form would fill them (`script.form-required`).
+
+### Scopes are jobs
+
+**A run's result doesn't depend on timing.** The law (Nif Kit `script-scope-scheduling`, ADR 0025
+decision 14):
+
+| Scope | Scheduling |
+|---|---|
+| `Scope File` | Each captured file is a job with a private candidate, run concurrently |
+| `Scope Block` | Each captured block is a job, concurrently where isolation is shown; otherwise in sequence, in captured order, on one candidate |
+| `Scope Run` | One job |
+| `Scope Function` | Runs inside its caller's job, and never schedules anything |
+| `Scope Configure` | One handler; no job |
+
+- **A job is private:** its own VM state, budgets and candidate. Statements, loops and calls stay
+  sequential inside it.
+- **Isolation is shown, never assumed** (`pw_script::access`). The compiler walks the whole program,
+  called functions included. Block jobs hold `W(A) ∩ (R(B) ∪ W(B)) = ∅` when they write nothing, or
+  write only `this` and read only `this` and call nothing, since a function reads the candidate. An
+  alias, a parameter or a loop variable could be any block, so it counts as elsewhere. Unknown work
+  runs in sequence, and the result's `schedule.sequentialBecause` says why.
+- **No document per block.** An isolated job shares the captured document and copies the block it
+  changes. Those changes compose once into one candidate, in captured order, and are validated once.
+- **In sequence**, each job sees the ones before it, handles a job renames follow into later jobs,
+  and a job that fails or panics is taken back out, so later jobs read as if it never ran.
+- **A function declares what it shares** (`shares`: a port, a database, a file). `None` declares
+  nothing. A script calling a function with no declaration, or one sharing a resource, runs all its
+  jobs in sequence. A read in this process shares nothing; a `derive` shares the fact catalogue;
+  a native function declares nothing until the ABI carries it.
+- **Limits are reserved before work starts** (`Limits::run`): steps, calls and kept console bytes are
+  divided by the number of jobs up front, so a job's budget is `min(its own, share)` and which job
+  runs out can't depend on what finished first. Each item reserves its memory (candidate, VM storage,
+  kept output) before it starts, in captured order; a job that doesn't fit waits, and one that
+  couldn't fit alone fails alone. Dispatch runs at most twice the workers past the oldest unfinished
+  job. A run has a wall clock, an hour by default; a job, five minutes of its own time. A call in this
+  process can't be interrupted, so its time is seen when it returns: a worker's deadline is `pw-run`'s.
+- **Results come back in captured order**, each job's messages in statement order, with progress
+  reporting finished and total only. A document keeps its first 200 lines; counts cover them all.
+- **One job's failure stops only that job,** a panic included. A document with a failed, crashed or
+  cancelled job publishes nothing, and its other jobs still run, so their findings are seen.
+- **Workers:** `min(cores, 4)` by default, narrowed by `jobs`. One worker gives the same result.
+
+### Admission
+
+Each document's candidate is validated against the block model. A candidate must have no
+block-model problem its document did not have, compared **by identity** (rule, subject, message,
+with the run's renames applied), so trading one problem for another of the same rule is refused
 (`script.invalid-candidate`).
 
 **Write authority (S0).** A run holds either `AllBlocks` (a file run with no selection) or
@@ -172,11 +269,58 @@ A changed document is **admitted** in **one step** through its `pw_store::mount:
 (`Mount::admit`: the revision it was read at must be current, frozen blocks unchanged, the
 graph rules checked on the final candidate, then published as one revision) and saved with the
 two-phase save (the file on disk must still be the one read), all or nothing per document; a
-refused run (`refused` on the result) is never admitted. The desktop asks before applying
-(Apply / Discard), and Undo restores a document's
-prior bytes while the file is unchanged since. Each document lists at most 200
-`print`/`report` lines. Output goes to the console. One run at a time; Cancel stops at the next
-VM step and admits nothing further.
+refused run (`refused` on the result) is never admitted. Documents apply in captured order, and the
+check of Cancel before each commit is the one linearization point: a document committed before it's
+seen stays committed and undoable, and a later one isn't touched. The desktop asks before applying
+(Apply / Discard), and Undo restores a document's prior bytes while the file is unchanged since.
+One desktop run at a time, off the UI thread; Cancel stops dispatch and running jobs at their next
+VM step, and nothing unfinished is offered. Block Details' Scripts subtab lists actions tagged for
+the block's type (`All` alone never does); its Run captures exactly that block, and a stale target
+refuses rather than falling back. A preview names each changed block's before and after, bounded.
+
+A `Scope Run` script's documents leave by `emit(this, name)`: validated, at most 16 and 64 MiB,
+kept in the data folder's `outputs/` under a name nothing else took. An output never replaces a file.
+
+### Console and outcome
+
+| Statement | Effect |
+|---|---|
+| `print`, `report` | Information |
+| `warn(message)` | A warning. Doesn't affect the outcome |
+| `error(message)` | An error, and the job carries on. The outcome can't be `passed` |
+| `fail(message)` | An error, and the job stops |
+| `pass()` | The job's verdict: what it set out to establish holds |
+
+A message has a severity, its text, its source line and its job. Runtime errors say their line too.
+**Counts aren't subject to the line cap:** a dropped line never drops an error. A job writes at most
+10,000 lines, 16 KiB each, 1 MiB in all; past that it stops with `script.limit`.
+
+One outcome, set from facts, never from text:
+
+| Outcome | When | Exit |
+|---|---|---|
+| `passed` | Every job finished, declared `pass()`, reported no error, and waited for every handle | 0 |
+| `failed` | A job reported an error or called `fail`, or a candidate was refused | 1 |
+| `inconclusive` | A job finished with no verdict or left a handle unwaited, or nothing ran | 1 |
+| `crashed` | The VM, a budget or the host stopped a job | 1 |
+| `cancelled` | It was cancelled | 1 |
+
+Jobs merge to the worst of these, so a run passes only if every job does, and a run with no job
+doesn't pass. `inconclusive` publishes its candidate, since the work finished; only the verdict is
+missing. `patchwork:script_run` fails with `script.outcome` on anything but `passed`, the run's
+whole result in the failure's `result`, so the CLI exits nonzero and nothing reads text. Each run is
+a console session ([console](console.md)), so `console:read` gives an agent its messages.
+
+### Events
+
+A plugin's `scripts` component may declare `handlers` for events (ADR 0017,
+[master-registry](../design/master-registry.md) §4b): `{ event, function, priority, filters }`. An
+event is declared before it's dispatched (`Registrar::event`); `patchwork:events` lists them. A
+handler is a `Scope Function`, whose inputs take the event's parameters by name, or a registered
+function. Dispatch calls the matching handlers, highest priority first, each within 100,000 steps and
+two seconds; a handler that fails is reported and the others run, and one returning `true` stops it.
+A script handler runs on a scratch document: it reads, and changes nothing. The core's first events
+are `core:selection.changed` and `core:script.finished`, dispatched on the UI thread.
 
 ### Storage and forms
 

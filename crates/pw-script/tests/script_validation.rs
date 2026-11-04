@@ -81,10 +81,7 @@ fn nif_script_features_not_carried_over_are_diagnosed() {
             report.diagnostics
         );
     }
-    for call in [
-        "float d = dot(1, 2)",
-        "json j = jev(\"x\")",
-    ] {
+    for call in ["float d = dot(1, 2)", "json j = jev(\"x\")"] {
         let report = f.validate(&format!("Scope File\n{call}\nend"));
         assert_eq!(report.diagnostics[0].code, "script.unsupported", "{call}");
     }

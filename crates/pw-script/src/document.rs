@@ -248,12 +248,36 @@ pub const MEMBERS: &[Member] = &[
     member(B, "Rename", Op::Rename, &[K::String], None),
     member(B, "Has", Op::HasField, &[K::String], Some(K::Bool)),
     member(B, "Size", Op::Size, &[K::String], Some(K::Int)),
-    indexed(B, "TypeOf", Op::TypeOf, &[K::String, K::Int], Some(K::String)),
+    indexed(
+        B,
+        "TypeOf",
+        Op::TypeOf,
+        &[K::String, K::Int],
+        Some(K::String),
+    ),
     indexed(B, "Get", Op::Get, &[K::String, K::Int], Some(K::Json)),
-    indexed(B, "GetString", Op::GetString, &[K::String, K::Int], Some(K::String)),
+    indexed(
+        B,
+        "GetString",
+        Op::GetString,
+        &[K::String, K::Int],
+        Some(K::String),
+    ),
     indexed(B, "GetInt", Op::GetInt, &[K::String, K::Int], Some(K::Int)),
-    indexed(B, "GetFloat", Op::GetFloat, &[K::String, K::Int], Some(K::Float)),
-    indexed(B, "GetBool", Op::GetBool, &[K::String, K::Int], Some(K::Bool)),
+    indexed(
+        B,
+        "GetFloat",
+        Op::GetFloat,
+        &[K::String, K::Int],
+        Some(K::Float),
+    ),
+    indexed(
+        B,
+        "GetBool",
+        Op::GetBool,
+        &[K::String, K::Int],
+        Some(K::Bool),
+    ),
     indexed(B, "Set", Op::Set, &[K::String, K::Value, K::Int], None),
     member(B, "Append", Op::Append, &[K::String, K::Value], None),
     member(B, "RemoveAt", Op::RemoveAt, &[K::String, K::Int], None),
@@ -266,8 +290,20 @@ pub const MEMBERS: &[Member] = &[
     member(B, "Tagged", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "HasTag", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "GetIndex", Op::GetIndex, &[], Some(K::Int)),
-    member(B, "IsEquivalent", Op::IsEquivalent, &[K::Block], Some(K::Bool)),
-    member(B, "ReplaceEquivalent", Op::ReplaceEquivalent, &[K::Block], None),
+    member(
+        B,
+        "IsEquivalent",
+        Op::IsEquivalent,
+        &[K::Block],
+        Some(K::Bool),
+    ),
+    member(
+        B,
+        "ReplaceEquivalent",
+        Op::ReplaceEquivalent,
+        &[K::Block],
+        None,
+    ),
     property(F, "Path", Op::Path, K::String),
     property(F, "Blocks", Op::Blocks, K::Blocks),
     property(F, "SelectedBlocks", Op::SelectedBlocks, K::Blocks),
@@ -284,7 +320,13 @@ pub const MEMBERS: &[Member] = &[
         )
     },
     member(F, "Remove", Op::Remove, &[K::Block], None),
-    member(F, "GetDiagnostics", Op::GetDiagnostics, &[], Some(K::Strings)),
+    member(
+        F,
+        "GetDiagnostics",
+        Op::GetDiagnostics,
+        &[],
+        Some(K::Strings),
+    ),
     member(F, "GetScopeKind", Op::GetScopeKind, &[], Some(K::String)),
     member(F, "GetBlock", Op::GetBlock, &[K::Int], Some(K::Block)),
 ];
@@ -400,7 +442,12 @@ pub(crate) fn in_document_order(acf: &ConceptFile, selected: Vec<String>) -> Vec
 
 impl Document {
     /// A candidate that owns its copy of `acf`.
-    pub fn owned(acf: ConceptFile, path: String, selected: Vec<String>, max_written: usize) -> Self {
+    pub fn owned(
+        acf: ConceptFile,
+        path: String,
+        selected: Vec<String>,
+        max_written: usize,
+    ) -> Self {
         let index = Arc::new(index_of(&acf));
         let selected = Arc::new(in_document_order(&acf, selected));
         Document {
@@ -494,11 +541,19 @@ impl Document {
                 }
                 Undo::Removed(i, block) => acf.blocks.insert(i, block),
                 Undo::Entry(roots, i, id) => {
-                    let list = if roots { &mut acf.roots } else { &mut *selected };
+                    let list = if roots {
+                        &mut acf.roots
+                    } else {
+                        &mut *selected
+                    };
                     list[i] = id;
                 }
                 Undo::EntryRemoved(roots, i, id) => {
-                    let list = if roots { &mut acf.roots } else { &mut *selected };
+                    let list = if roots {
+                        &mut acf.roots
+                    } else {
+                        &mut *selected
+                    };
                     list.insert(i, id);
                 }
                 Undo::Forget(id) => {
@@ -555,9 +610,9 @@ impl Document {
                 }
                 &mut acf.blocks[i]
             }
-            Store::Shared { base, changed } => changed
-                .entry(i)
-                .or_insert_with(|| base.blocks[i].clone()),
+            Store::Shared { base, changed } => {
+                changed.entry(i).or_insert_with(|| base.blocks[i].clone())
+            }
         }
     }
     /// The whole candidate, for an edit of its structure. Positions may shift: the journal's
@@ -565,11 +620,10 @@ impl Document {
     fn structure(&mut self) -> Result<(&mut ConceptFile, Option<&mut Journal>), Diagnostic> {
         match &mut self.store {
             Store::Owned { acf, journal } => {
-                let journal = journal.as_mut();
-                let journal = journal.map(|j| {
+                let mut journal = journal.as_mut();
+                if let Some(j) = &mut journal {
                     j.structure = true;
-                    j
-                });
+                }
                 Ok((acf, journal))
             }
             Store::Shared { .. } => Err(Self::not_shared()),
@@ -775,10 +829,7 @@ impl Document {
                 let ty = self.block(this)?.ty.clone();
                 let declared = declared_field(registry, &ty, &field)?;
                 if !matches!(declared, Some(FieldType::StringList) | None) {
-                    return Err(error(
-                        "script.field-type",
-                        format!("{field} is not a list"),
-                    ));
+                    return Err(error("script.field-type", format!("{field} is not a list")));
                 }
                 check_value(declared, &value, &field)?;
                 self.charge(field.len() + value.to_string().len())?;
@@ -860,9 +911,10 @@ impl Document {
                 let block = self.block(this)?;
                 let found = block.links.get(TAGS).into_iter().flatten().any(|t| {
                     t == &tag
-                        || self.index.get(t).is_some_and(|i| {
-                            self.at(*i).name.as_deref() == Some(tag.as_str())
-                        })
+                        || self
+                            .index
+                            .get(t)
+                            .is_some_and(|i| self.at(*i).name.as_deref() == Some(tag.as_str()))
                 });
                 RuntimeValue::Bool(found)
             }
@@ -893,7 +945,9 @@ impl Document {
             Op::ReplaceEquivalent => {
                 let retained = args[0].block()?.to_owned();
                 if !self.whole {
-                    return Err(failure("ReplaceEquivalent needs the whole document in scope"));
+                    return Err(failure(
+                        "ReplaceEquivalent needs the whole document in scope",
+                    ));
                 }
                 if this == retained {
                     return Err(failure("A block can't replace itself"));
@@ -907,9 +961,7 @@ impl Document {
                 RuntimeValue::Null
             }
             Op::Path => RuntimeValue::Str(self.path.clone()),
-            Op::Blocks => {
-                Self::handles((0..self.len()).map(|i| self.at(i).id.clone()).collect())?
-            }
+            Op::Blocks => Self::handles((0..self.len()).map(|i| self.at(i).id.clone()).collect())?,
             Op::SelectedBlocks => Self::handles(self.selected.to_vec())?,
             Op::Block => {
                 let id = text(0)?;
@@ -1063,7 +1115,11 @@ impl Document {
                     j.undo.push(Undo::Added);
                 }
                 Arc::make_mut(&mut self.index).insert(key.clone(), at);
-                let notes = self.block_mut(owner)?.links.entry(NOTES.into()).or_default();
+                let notes = self
+                    .block_mut(owner)?
+                    .links
+                    .entry(NOTES.into())
+                    .or_default();
                 notes.push(key.clone());
                 key
             }
@@ -1208,9 +1264,7 @@ fn tag(value: Option<&serde_json::Value>) -> &'static str {
 fn index_of_arg(args: &[RuntimeValue], at: usize) -> Result<usize, Diagnostic> {
     match args.get(at) {
         None => Ok(0),
-        Some(v) => {
-            usize::try_from(v.integer()?).map_err(|_| failure("An index can't be negative"))
-        }
+        Some(v) => usize::try_from(v.integer()?).map_err(|_| failure("An index can't be negative")),
     }
 }
 
@@ -1223,12 +1277,9 @@ fn typed(op: Op, value: serde_json::Value, field: &str) -> Result<RuntimeValue, 
         )
     };
     Ok(match op {
-        Op::GetString => RuntimeValue::Str(
-            value
-                .as_str()
-                .ok_or_else(|| wrong("string"))?
-                .to_owned(),
-        ),
+        Op::GetString => {
+            RuntimeValue::Str(value.as_str().ok_or_else(|| wrong("string"))?.to_owned())
+        }
         Op::GetInt => RuntimeValue::Int(value.as_i64().ok_or_else(|| wrong("int"))?),
         Op::GetFloat => RuntimeValue::Float(value.as_f64().ok_or_else(|| wrong("float"))?),
         Op::GetBool => RuntimeValue::Bool(value.as_bool().ok_or_else(|| wrong("bool"))?),

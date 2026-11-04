@@ -51,12 +51,12 @@ A script reads the same ACF whichever repository started it.
 | Suites | A closed enum of five, with their tools' code in `pw-run` | `pw_run::Suite` |
 | Snapshot | One root, computed after the suites ran, reading an unreadable file as empty | `pw_run::snapshot` |
 | Build layout | Plugins reach PatchWork by the path `../PatchWork/crates/…`, which `--root-path` can't move | `PatchWork-Plugins/Cargo.toml` |
-| Scripts | Call `read` and `derive` functions only (`script.write-function`) | [patchscript](../contracts/patchscript.md#registered-functions) |
+| Scripts | ✅ Call `read` and `derive` functions, and `execute` ones when an action declares it and the user allowed its bytes; workers and `run:*` wait for `pw-run` | [patchscript](../contracts/patchscript.md#registered-functions) |
 | Language packs | Fixed methods, one pack per process, reached through `pw_index::pack` | [language-packs](language-packs.md) |
 | Long runs | `island:run` and `island:status`, registered from the CLI because `pw-run` is there | `apps/cli/src/islands.rs` |
 | Gates | `check.ps1` and `check.sh` in each repository | |
-| Script failure | `patchwork:script_run` puts a script's error in its result and returns success, so the CLI exits 0 | `pw_host::builtin` |
-| Script output | `print`, `report` and `fail`: plain text lines, capped per run | `pw_script::vm::RunResult` |
+| Script failure | ✅ `patchwork:script_run` fails with `script.outcome` on anything but `passed` | `pw_host::builtin` |
+| Script output | ✅ Structured messages with counts, and one outcome | `pw_script::console` |
 | Native functions | Called synchronously in the host process, so a hang can't be interrupted | `pw_host::native` |
 
 ## 1. A run spans roots
@@ -177,7 +177,7 @@ An action declares it, in the manifest, at any scope that has a job to do:
 ### Scopes are the parallel boundary
 
 This is Nif Kit's law (`docs/specs/script-scope-scheduling.md` there), and PatchScript takes it
-as it stands. Today PatchScript runs documents one at a time, which is a gap against its base, not a rule of its own.
+as it stands: ✅ built ([patchscript](../contracts/patchscript.md#scopes-are-jobs)).
 
 | Scope | Scheduling |
 |---|---|

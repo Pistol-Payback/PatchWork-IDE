@@ -1,6 +1,7 @@
 # ADR 0025: PatchScript is the test harness
 
-- **Status:** accepted direction (owner, 2026-11-04). Not built: until each step lands,
+- **Status:** accepted direction (owner, 2026-11-04). The script's side is built (decisions 5, 8 and
+  14: [patchscript](../contracts/patchscript.md)); until the rest lands,
   [evidence](../contracts/evidence.md#runs-adr-0008) describes what runs today.
 - **Refines:** ADR 0005 (isolated verification), ADR 0008 (Runs), ADR 0017 (the master registry), ADR 0018
   (Work Spaces). **Replaces** the rule that PatchWork "neither compiles nor tests" its default plugins (ADR 0016,

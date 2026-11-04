@@ -1173,16 +1173,17 @@ impl Session {
             .map(|d| d.selection.clone())
             .unwrap_or_default();
         let targets: Option<Vec<(Option<PathBuf>, Vec<String>)>> =
-            self.action(&id).map(|a| match (a.scope, self.doc.as_ref()) {
-                (ActionScope::Run, _) => vec![(None, vec![])],
-                (_, Some(d)) => vec![(Some(d.path.clone()), selection)],
-                (_, None) => self
-                    .files
-                    .iter()
-                    .take(1000)
-                    .map(|f| (Some(f.abs.clone()), vec![]))
-                    .collect(),
-            });
+            self.action(&id)
+                .map(|a| match (a.scope, self.doc.as_ref()) {
+                    (ActionScope::Run, _) => vec![(None, vec![])],
+                    (_, Some(d)) => vec![(Some(d.path.clone()), selection)],
+                    (_, None) => self
+                        .files
+                        .iter()
+                        .take(1000)
+                        .map(|f| (Some(f.abs.clone()), vec![]))
+                        .collect(),
+                });
         let Some(targets) = targets else {
             self.last_error = Some("this script does not validate".into());
             return self.patch_scripts();
@@ -1204,11 +1205,7 @@ impl Session {
         self.script_start(id, targets)
     }
 
-    fn script_start(
-        &mut self,
-        id: &str,
-        targets: Vec<(Option<PathBuf>, Vec<String>)>,
-    ) -> Patch {
+    fn script_start(&mut self, id: &str, targets: Vec<(Option<PathBuf>, Vec<String>)>) -> Patch {
         let (Some(a), Some(meta)) = (self.action(id).cloned(), self.meta(id).cloned()) else {
             self.last_error = Some("this script does not validate".into());
             return self.patch_scripts();
@@ -1329,9 +1326,10 @@ impl Session {
                 if !r.result.outcome.stops_publication() && !r.result.outputs.is_empty() {
                     let dir = pw_store::prefs::data_dir().join("outputs");
                     match host::keep_outputs(&r.result.outputs, &dir) {
-                        Ok(kept) => lines.extend(kept.iter().map(|p| {
-                            (Level::Success, format!("Kept {}", p.display()))
-                        })),
+                        Ok(kept) => lines.extend(
+                            kept.iter()
+                                .map(|p| (Level::Success, format!("Kept {}", p.display()))),
+                        ),
                         Err(e) => lines.push((Level::Error, e)),
                     }
                 }
@@ -1491,7 +1489,8 @@ impl Session {
             .filter(|a| a.scope == ActionScope::Block)
             .filter(|a| {
                 a.block_types.iter().any(|t| {
-                    t != catalogue::ALL && (block.ty == *t || self.loaded.registry.is_a(&block.ty, t))
+                    t != catalogue::ALL
+                        && (block.ty == *t || self.loaded.registry.is_a(&block.ty, t))
                 })
             })
             .map(|a| ui::BlockAction {

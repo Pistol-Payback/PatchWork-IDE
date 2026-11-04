@@ -83,8 +83,7 @@ impl Space {
     /// Gives the plugin's component these event handlers.
     fn listen(&self, handlers: Value) {
         let path = self.dir.join("plugins/test-scripts/plugin.json");
-        let mut manifest: Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         manifest["components"][0]["handlers"] = handlers;
         std::fs::write(path, manifest.to_string()).unwrap();
     }
@@ -94,7 +93,11 @@ impl Space {
         let host = Host::with_plugins(&self.plugins);
         let loaded = host.load_plugins(&self.plugins);
         let scripts = scripts::load(&loaded, &host, None);
-        assert!(scripts.catalogue.problems.is_empty(), "{:?}", scripts.catalogue.problems);
+        assert!(
+            scripts.catalogue.problems.is_empty(),
+            "{:?}",
+            scripts.catalogue.problems
+        );
         let ctx = Context {
             workspace: &self.ws,
             plugins: &loaded,
@@ -119,9 +122,24 @@ fn only_a_declared_pass_exits_zero_and_the_run_stays_readable() {
     let s = Space::new(
         "outcome",
         &[
-            ("good", "file", false, "Scope File\nreport(\"ok\")\npass()\nend"),
-            ("none", "file", false, "Scope File\nreport(\"all good\")\nend"),
-            ("bad", "file", false, "Scope File\nerror(\"broken\")\npass()\nend"),
+            (
+                "good",
+                "file",
+                false,
+                "Scope File\nreport(\"ok\")\npass()\nend",
+            ),
+            (
+                "none",
+                "file",
+                false,
+                "Scope File\nreport(\"all good\")\nend",
+            ),
+            (
+                "bad",
+                "file",
+                false,
+                "Scope File\nerror(\"broken\")\npass()\nend",
+            ),
             ("stop", "file", false, "Scope File\nfail(\"stop\")\nend"),
         ],
         "Scope Function nothing\nend",
@@ -135,7 +153,11 @@ fn only_a_declared_pass_exits_zero_and_the_run_stays_readable() {
     let v = run("good").unwrap();
     assert_eq!(v["outcome"], "passed");
     assert_eq!(v["documents"][0]["reports"][0], "ok");
-    for (id, word) in [("none", "inconclusive"), ("bad", "failed"), ("stop", "failed")] {
+    for (id, word) in [
+        ("none", "inconclusive"),
+        ("bad", "failed"),
+        ("stop", "failed"),
+    ] {
         let f = run(id).unwrap_err();
         assert_eq!(f.code, "script.outcome");
         let result = f.result.expect("the run's result stays readable");
@@ -153,7 +175,11 @@ fn a_runs_path_reaches_a_function_as_its_candidate() {
         "pass()\n",
         "end"
     );
-    let s = Space::new("path", &[("info", "file", false, source)], "Scope Function n\nend");
+    let s = Space::new(
+        "path",
+        &[("info", "file", false, source)],
+        "Scope Function n\nend",
+    );
     // Adding a block needs `structural`, so the run fails after the read this test is about.
     let v = s
         .call(
@@ -174,10 +200,18 @@ fn execution_is_allowed_by_the_bytes_of_the_whole_source() {
         &[("gate", "run", true, script)],
         "Scope Function helper\nend",
     );
-    let run = || s.call("patchwork:script_run", json!({ "script": "test-scripts:gate" }));
+    let run = || {
+        s.call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:gate" }),
+        )
+    };
     assert_eq!(run().unwrap_err().code, "script.execute-undecided");
     // A preview runs nothing, so it needs nobody's consent.
-    let preview = s.call("patchwork:script_preview", json!({ "script": "test-scripts:gate" }));
+    let preview = s.call(
+        "patchwork:script_preview",
+        json!({ "script": "test-scripts:gate" }),
+    );
     assert_eq!(preview.unwrap()["outcome"], "passed");
     s.allow("test-scripts:gate");
     assert_eq!(run().unwrap()["outcome"], "passed");
@@ -198,7 +232,11 @@ fn a_form_fills_a_configure_scripts_inputs_so_a_headless_run_must() {
         "pass()\n",
         "end"
     );
-    let s = Space::new("form", &[("c", "file", false, source)], "Scope Function n\nend");
+    let s = Space::new(
+        "form",
+        &[("c", "file", false, source)],
+        "Scope Function n\nend",
+    );
     let f = s
         .call(
             "patchwork:script_run",
@@ -216,7 +254,11 @@ fn a_form_fills_a_configure_scripts_inputs_so_a_headless_run_must() {
 #[test]
 fn a_preview_says_what_would_change_and_writes_nothing() {
     let source = "Scope File\nthis.Block(\"a\").Name = \"renamed\"\npass()\nend";
-    let s = Space::new("preview", &[("r", "file", false, source)], "Scope Function n\nend");
+    let s = Space::new(
+        "preview",
+        &[("r", "file", false, source)],
+        "Scope Function n\nend",
+    );
     let before = std::fs::read(s.dir.join("doc.acf")).unwrap();
     let v = s
         .call(
@@ -234,7 +276,11 @@ fn a_preview_says_what_would_change_and_writes_nothing() {
 #[test]
 fn a_run_is_a_console_session_an_agent_can_read() {
     let source = "Scope File\nwarn(\"careful\")\nerror(\"broken\")\nend";
-    let s = Space::new("console", &[("c", "file", false, source)], "Scope Function n\nend");
+    let s = Space::new(
+        "console",
+        &[("c", "file", false, source)],
+        "Scope Function n\nend",
+    );
     let _ = s.call(
         "patchwork:script_run",
         json!({ "script": "test-scripts:c", "files": ["doc.acf"] }),
@@ -243,14 +289,21 @@ fn a_run_is_a_console_session_an_agent_can_read() {
     let id = list["sessions"][0]["id"].as_str().unwrap().to_owned();
     let read = s.call("console:read", json!({ "id": id })).unwrap();
     let text = read.to_string();
-    assert!(text.contains("careful") && text.contains("broken"), "{text}");
+    assert!(
+        text.contains("careful") && text.contains("broken"),
+        "{text}"
+    );
     assert!(text.contains("outcome: failed"), "{text}");
 }
 
 #[test]
 fn file_jobs_run_on_the_real_host_in_captured_order_and_apply_stops_at_cancel() {
     let source = "Scope File\nthis.Block(\"b\").Name = \"edited\"\nreport(this.Path)\npass()\nend";
-    let s = Space::new("apply", &[("e", "file", false, source)], "Scope Function n\nend");
+    let s = Space::new(
+        "apply",
+        &[("e", "file", false, source)],
+        "Scope Function n\nend",
+    );
     let host = Host::with_plugins(&s.plugins);
     let loaded = host.load_plugins(&s.plugins);
     let found = scripts::load(&loaded, &host, None);
@@ -326,7 +379,12 @@ fn an_output_never_replaces_a_file() {
 fn a_saved_function_joins_the_namespace() {
     let s = Space::new(
         "saved",
-        &[("uses", "file", false, "Scope File\nsavedhelper()\npass()\nend")],
+        &[(
+            "uses",
+            "file",
+            false,
+            "Scope File\nsavedhelper()\npass()\nend",
+        )],
         "Scope Function n\nend",
     );
     let saved = pw_store::prefs::data_dir().join("scripts");
@@ -355,18 +413,34 @@ fn events_call_their_handlers_by_priority_filter_and_stop_when_asked() {
     );
     let s = Space::new("events", &[], lib);
     let plugin = s.dir.join("plugins/test-scripts/scripts");
-    std::fs::write(plugin.join("stop.pws"), "Scope Function stop returns bool
+    std::fs::write(
+        plugin.join("stop.pws"),
+        "Scope Function stop returns bool
 return true
-end").unwrap();
-    std::fs::write(plugin.join("boom.pws"), "Scope Function boom
+end",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("boom.pws"),
+        "Scope Function boom
 fail(\"no\")
-end").unwrap();
-    std::fs::write(plugin.join("never.pws"), "Scope Function never
-end").unwrap();
+end",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("never.pws"),
+        "Scope Function never
+end",
+    )
+    .unwrap();
     let path = s.dir.join("plugins/test-scripts/plugin.json");
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    manifest["components"][0]["functions"] =
-        json!(["scripts/lib.pws", "scripts/stop.pws", "scripts/boom.pws", "scripts/never.pws"]);
+    manifest["components"][0]["functions"] = json!([
+        "scripts/lib.pws",
+        "scripts/stop.pws",
+        "scripts/boom.pws",
+        "scripts/never.pws"
+    ]);
     std::fs::write(&path, manifest.to_string()).unwrap();
     s.listen(json!([
         { "event": "core:script.finished", "function": "never", "priority": 1 },

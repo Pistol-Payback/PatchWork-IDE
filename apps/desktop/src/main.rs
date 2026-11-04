@@ -747,7 +747,10 @@ fn script_run(app: Cmd, handle: tauri::AppHandle) -> Out {
 #[tauri::command]
 fn script_run_block(app: Cmd, handle: tauri::AppHandle, reference: String, block: String) -> Out {
     let (p, job) = with(&app, |s| {
-        (s.script_run_block(&reference, &block), s.script_request.take())
+        (
+            s.script_run_block(&reference, &block),
+            s.script_request.take(),
+        )
     });
     start_script(&app, handle, job);
     Ok(p)

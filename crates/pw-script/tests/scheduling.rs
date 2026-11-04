@@ -136,9 +136,8 @@ fn an_alias_of_this_is_unknown_so_it_runs_in_sequence() {
 
 #[test]
 fn a_function_writing_a_block_counts_as_the_caller_writing_elsewhere() {
-    let f = Fixture::with(&[
-        "Input block B\nScope Function touch\nB.SetField(\"label\", \"x\")\nend",
-    ]);
+    let f =
+        Fixture::with(&["Input block B\nScope Function touch\nB.SetField(\"label\", \"x\")\nend"]);
     let source = "Scope Block\ntouch(this)\nend";
     let b = f.batch(source, vec![many_blocks(4)], &Limits::default(), 8, false);
     assert!(b.schedule.sequential_because.is_some());
@@ -150,7 +149,11 @@ fn structural_jobs_are_never_isolated() {
     let source = "Scope Block\nthis.Rename(this.Id + \"x\")\nend";
     let b = Fixture::new().batch(source, vec![many_blocks(4)], &Limits::default(), 8, false);
     assert!(b.schedule.sequential_because.is_some());
-    assert!(b.documents[0].candidate.blocks.iter().any(|x| x.id == "f3x"));
+    assert!(b.documents[0]
+        .candidate
+        .blocks
+        .iter()
+        .any(|x| x.id == "f3x"));
     same_at_every_width(source, || vec![many_blocks(4)], &Limits::default());
 }
 
@@ -487,7 +490,13 @@ fn where_filters_the_capture_so_a_skipped_block_is_no_job() {
 fn an_empty_scope_is_never_a_pass() {
     let f = Fixture::new();
     let empty = vec![common::blocks(&[])];
-    let b = f.batch("Scope Block\npass()\nend", empty, &Limits::default(), 2, false);
+    let b = f.batch(
+        "Scope Block\npass()\nend",
+        empty,
+        &Limits::default(),
+        2,
+        false,
+    );
     assert_eq!(b.outcome, Outcome::Inconclusive);
     let never = "Scope File where this.Path == \"nothing\"\npass()\nend";
     let b = f.batch(never, vec![file()], &Limits::default(), 2, false);

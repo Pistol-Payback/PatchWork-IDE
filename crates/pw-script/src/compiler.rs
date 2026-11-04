@@ -253,6 +253,8 @@ pub(crate) const FILE_INFO_FIELDS: [(&str, Type); 5] = [
     ("blocks", Type::Int),
     ("selected", Type::Bool),
 ];
+/// A registered call's arguments, by parameter name.
+type NamedArgs = Vec<(String, Expression)>;
 /// What a registered function declares, compiled into each call to it.
 #[derive(Debug)]
 pub(crate) struct CallFacts {
@@ -304,7 +306,12 @@ impl<'a> Linker<'a> {
         name: &str,
     ) -> Result<(Arc<Function>, Vec<Option<Expression>>), Diagnostic> {
         let function = self.function(name)?;
-        let defaults = self.defaults.borrow().get(name).cloned().unwrap_or_default();
+        let defaults = self
+            .defaults
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
         Ok((function, defaults))
     }
     /// The namespace functions compiled so far: everything a script loads, for its consent.
@@ -746,10 +753,9 @@ impl Compiler<'_, '_> {
         ) {
             return Ok(plain);
         }
-        let (Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) = (
-            self.static_type(receiver),
-            args.first().map(|a| &a.node),
-        ) else {
+        let (Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) =
+            (self.static_type(receiver), args.first().map(|a| &a.node))
+        else {
             return Ok(plain);
         };
         let declared = document::declared_field(self.namespace.registry, &ty, field)?;
@@ -875,7 +881,7 @@ impl Compiler<'_, '_> {
         &self,
         name: &str,
         args: Vec<Expr>,
-    ) -> Result<(Vec<(String, Expression)>, Arc<CallFacts>), Diagnostic> {
+    ) -> Result<(NamedArgs, Arc<CallFacts>), Diagnostic> {
         let signature = self.namespace.functions.signature(name).ok_or_else(|| {
             error(
                 "script.unknown-function",

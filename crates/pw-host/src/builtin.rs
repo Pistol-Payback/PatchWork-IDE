@@ -839,7 +839,8 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
             .text());
         }
     }
-    let args = pw_script::bind_arguments(&source, raw, &env).map_err(|d| scripts::first_error(&d))?;
+    let args =
+        pw_script::bind_arguments(&source, raw, &env).map_err(|d| scripts::first_error(&d))?;
     if !preview {
         if let Some(action) = &action {
             scripts::execution_allowed(action, &env).map_err(|f| f.text())?;
@@ -895,7 +896,14 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     options.preview = preview;
     options.jobs = a.get("jobs").and_then(Value::as_u64).unwrap_or(0) as usize;
     let mut batch = scripts::run_documents(
-        &source, &args, targets, &env, ctx.plugins, ctx.workspace, options, structural,
+        &source,
+        &args,
+        targets,
+        &env,
+        ctx.plugins,
+        ctx.workspace,
+        options,
+        structural,
     );
     scripts::record_console(
         ctx.workspace,

@@ -390,10 +390,19 @@ pub fn run_document(
     structural: bool,
 ) -> Result<DocumentRun, String> {
     let options = pw_script::Options::new(limits, cancel);
-    run_documents(source, arguments, vec![on], env, loaded, ws, options, structural)
-        .documents
-        .pop()
-        .expect("one result per target")
+    run_documents(
+        source,
+        arguments,
+        vec![on],
+        env,
+        loaded,
+        ws,
+        options,
+        structural,
+    )
+    .documents
+    .pop()
+    .expect("one result per target")
 }
 
 /// Run `source` on the captured `targets`: each read once from the process's session for its
@@ -484,8 +493,7 @@ pub fn run_documents(
                         path: rel(path),
                         selected: selected.to_vec(),
                     };
-                    let scope =
-                        (!selected.is_empty()).then(|| selected.iter().cloned().collect());
+                    let scope = (!selected.is_empty()).then(|| selected.iter().cloned().collect());
                     (
                         Read {
                             path: path.to_path_buf(),
@@ -586,8 +594,7 @@ pub fn apply_all(
 /// undecided again.
 pub fn execution_digest(action: &Action, env: &Env) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let functions =
-        pw_script::loaded_functions(&action.source, env).map_err(|d| describe(&d))?;
+    let functions = pw_script::loaded_functions(&action.source, env).map_err(|d| describe(&d))?;
     let declaration = serde_json::json!({
         "id": action.id, "scope": action.scope, "blockTypes": action.block_types,
         "structural": action.structural, "execute": action.execute,
@@ -607,8 +614,8 @@ pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failur
     if !action.execute {
         return Ok(());
     }
-    let digest = execution_digest(action, env)
-        .map_err(|e| crate::Failure::new("script.invalid", e))?;
+    let digest =
+        execution_digest(action, env).map_err(|e| crate::Failure::new("script.invalid", e))?;
     let how = format!(
         "allow it in the Scripts tab, or run `patchwork scripts allow {}` yourself",
         action.id
@@ -634,7 +641,11 @@ pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failur
 /// Record the user's decision on an action's execution, as it is now. Only the user's own
 /// command calls this; an agent never decides.
 pub fn decide(loaded: &Loaded, host: &Host, action: &str, allow: bool) -> Result<String, String> {
-    let s = load(loaded, host, Some(&pw_store::prefs::data_dir().join("scripts")));
+    let s = load(
+        loaded,
+        host,
+        Some(&pw_store::prefs::data_dir().join("scripts")),
+    );
     let a = s
         .catalogue
         .get(action)
@@ -762,11 +773,7 @@ pub fn record_console(ws: &Workspace, script: &str, run: &BatchRun, cwd: &Path) 
             Err(e) => rec.line(true, "error", e),
         }
     }
-    rec.line(
-        false,
-        "output",
-        &format!("outcome: {}", run.outcome.word()),
-    );
+    rec.line(false, "output", &format!("outcome: {}", run.outcome.word()));
     let passed = run.outcome == Outcome::Passed;
     rec.finish("exited", Some(i32::from(!passed)));
 }
