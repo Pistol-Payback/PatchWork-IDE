@@ -145,6 +145,36 @@ redirection, scripts) without checking `influence:list` for it first.
   "hooks": [ { "type": "command", "command": "patchwork influence-hook" } ] } ] } }
 ```
 
+## Waiting for Ready
+
+A person's Ready button sends their finished edits for review (ADR 0023 decision 9). It's a durable request, so nothing is
+lost if no session is listening, and a session that starts later finds it. Nothing tells you unless you look, because
+an MCP notification doesn't start a turn:
+
+- **Now:** `patchwork call influence:wait --arg seconds=0` gives any request waiting. `influence:list` shows each one's
+  `reviews` state.
+- **While the person works:** in Claude Code, run a `Monitor` over a loop that prints only when something arrives, so
+  their click starts your turn:
+
+  ```bash
+  while :; do
+    r=$(patchwork call influence:wait --arg seconds=600) || { echo "influence:wait failed"; break; }
+    case "$r" in *'"timedOut":false'*) echo "$r"; break ;; esac
+  done
+  ```
+
+  Without `since`, each call finds what's waiting, and a request someone took is left out, so this is safe to restart.
+  Scope it with `--arg file=<root:path>` or `--arg system=<id>`; `--arg kinds=proposal.saved,proposal.revised` watches
+  saves instead.
+- **When one arrives:**
+  1. `influence:take --arg request=<id>`. If it's refused (`influence.request-taken`), another session has it: stop.
+  2. Read its note and each proposal in `covers` (`proposal@revision`) with `influence:get`.
+  3. Answer on the proposals, as in *Influence proposals*: `influence:comment`, or `influence:decide`. Only the person
+     Applies.
+  4. `influence:answer --arg request=<id> --arg text=<short summary>`, which they see on the button.
+- A request with no `covers` is just their note: answer it the way they'd want, then `influence:answer`.
+- You can't send a request (`influence.request-person`): only a person at the desktop does.
+
 ## Who you are
 
 `PW_CALLER` is your stable agent identity (the client files set it): it owns your proposals across

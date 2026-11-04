@@ -1,8 +1,8 @@
 # ADR 0023: Opt-in event-driven review
 
-- **Status:** decision 9, the Ready button, is accepted (owner, 2026-11-04), and it's how this starts. The other
-  decisions stay proposed for the owner's review (2026-11-03), and won't be built until they're accepted and the task
-  evaluations ([agent-evaluation](../design/agent-evaluation.md)) pass. Nothing here is built yet.
+- **Status:** decision 9, the Ready button, is accepted (owner, 2026-11-04) and built. The other decisions stay
+  proposed for the owner's review (2026-11-03), and won't be built until they're accepted and the task evaluations
+  ([agent-evaluation](../design/agent-evaluation.md)) pass.
 - **Builds on:** ADR 0022 (influence edits), ADR 0017 (the master registry's events), the workflow in
   [agent-workflow](../contracts/agent-workflow.md).
 
@@ -13,9 +13,8 @@ clarification, and recognise a genuine improvement. The hard part is not deliver
 knowing when to speak, not saying the same thing twice, and never treating a person's edit as
 something an agent gets to overrule.
 
-Today a window learns about a proposal only by polling `influence:list`. That cursor is causal and
-reports gaps, which is a good base, but its file and author filters scope the proposal rows and not
-its `changes`, so a watcher can't rely on them (`crates/pw-host/src/influence.rs`).
+A window learns about a proposal by polling `influence:list`, whose cursor is causal and reports gaps,
+or by waiting on `influence:wait` (decision 9).
 
 ## Decisions (proposed)
 
@@ -94,23 +93,15 @@ that.
 A manual request also does most of decision 5's and 7's work: a person's click is the debounce, and nothing reacts to
 half-finished edits. Automatic per-save events can follow if they're wanted.
 
-## Order
-
-1. **Fix the filter gap.** `influence:list` passes every proposal to `changes`, whatever its `file` and `author` say, so a
-   scoped watcher sees other files' changes (`pw_host::influence`). Its `changes` must honour its filters, and a test
-   holds that, with a cursor taken under one filter staying valid.
-2. **`review.requested`, `review.taken` and `review.answered`** in the edits ACF and `pw_store::influence`, with their
-   rules, and the desktop caller's establishment checked for a request.
-3. **`influence:wait`,** registered with the other `influence:*` functions, so scripts, the CLI and MCP all reach it.
-4. **The Ready button** in the top bar, with its states and note.
-5. **The agent's side:** the `acf` skill and agent-workflow say how a session waits and answers, with the `Monitor` loop.
-
-Contracts move with each step: [workspace-store](../contracts/workspace-store.md#influence-proposals-adr-0022-built-pw_storeinfluence),
-[ui-workspace](../contracts/ui-workspace.md) and [cli](../contracts/cli.md).
+As built: `influence:list`'s `changes` honour its `file` and `author`, with a cursor valid under any filter;
+`core.influence-review` holds the three steps; `influence:request`, `influence:wait`, `influence:take` and
+`influence:answer` are registered; the Ready button is in the top bar. Contracts:
+[workspace-store](../contracts/workspace-store.md#influence-proposals-adr-0022-built-pw_storeinfluence),
+[ui-workspace](../contracts/ui-workspace.md), [cli](../contracts/cli.md).
 
 ## Before the rest is built
 
-- Steps 1 to 5 above are in, and in use.
+- Decision 9 is in use, and shows what a person actually wants told to them.
 - The evaluations in agent-evaluation pass, and measure whether a quiet agent misses real problems.
 - Add to them: restart after a comment is published but before it is acknowledged, two watchers on one
   save, a revision arriving during analysis.

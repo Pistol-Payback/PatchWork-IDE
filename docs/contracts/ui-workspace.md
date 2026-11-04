@@ -263,6 +263,14 @@ a reopen whose inputs' bytes are unchanged runs no pack, only roots whose files 
   panel opens, every folder above the file expands, and the row is selected and scrolled into
   view.
 
+## The Ready button (ADR 0023 decision 9, built)
+
+A person's edits are how they talk to the AI, and only they know when a batch is finished. The header's **Ready** shows
+how many pending proposals haven't been sent, and otherwise where the last request stands: Sent, Taken or Answered. Its
+panel says what would go and who has the last request, and takes an optional note; **Send to the AI** records a durable
+request. With a note, nothing need be pending. It follows the edits ACF, whichever process wrote it, on the window's
+poll, and a poll never clears a note being typed. A failed send keeps the note and says why in the status bar.
+
 ## Influence editing (ADR 0022, built)
 
 With influence editing on (a global preference, default on; Settings, `patchwork:preferences

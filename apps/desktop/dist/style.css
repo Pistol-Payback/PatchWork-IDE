@@ -123,6 +123,15 @@ body[data-busy] .activity-pending { display: block; }
 /* Warnings dropdown (Nif Kit notifications.css): a menubar trigger with a count pill and a
    floating panel of source groups, each item a card with its severity. */
 .nt { position: relative; flex: none; }
+.ready-trigger { color: var(--text-dim); font-size: 0.75rem; gap: 0.25rem; }
+.ready-panel { padding: 0.625rem; width: 18rem; }
+.ready-status { margin: 0 0 0.5rem; color: var(--text-dim); font-size: 0.75rem; }
+.ready-note { width: 100%; resize: vertical; box-sizing: border-box; }
+.ready-send {
+  margin-top: 0.5rem; min-height: 1.75rem; padding: 0 0.75rem; border: 0; border-radius: 4px;
+  background: var(--surface-raised); color: var(--color-cream); cursor: pointer;
+}
+.ready-send:hover { filter: brightness(1.15); }
 .nt-trigger {
   display: inline-flex; align-items: center; min-height: 1.75rem; padding: 0 0.625rem;
   border: 0; border-radius: 4px; background: transparent; cursor: pointer;

@@ -49,6 +49,7 @@ use crate::workspace::Workspace;
 pub const PROPOSAL: &str = "core.influence";
 pub const REVISION: &str = "core.influence-revision";
 pub const EVENT: &str = "core.influence-event";
+pub const REVIEW: &str = "core.influence-review";
 
 /// Bytes of one revision's change.
 pub const MAX_CHANGE_BYTES: usize = 256 << 10;
@@ -383,6 +384,82 @@ pub struct Event {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_by: Option<String>,
+}
+
+/// A person asking for review (ADR 0023 decision 9), and an agent taking and answering it.
+pub const REVIEW_REQUESTED: &str = "review.requested";
+pub const REVIEW_TAKEN: &str = "review.taken";
+pub const REVIEW_ANSWERED: &str = "review.answered";
+
+/// One immutable step of a review: not about one proposal, so a block of its own in the same
+/// causal stream as revisions and events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub id: String,
+    /// [`REVIEW_REQUESTED`], [`REVIEW_TAKEN`] or [`REVIEW_ANSWERED`].
+    pub kind: String,
+    pub author: String,
+    pub established: String,
+    pub at: String,
+    /// The request a taken or answered step belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// What the review is of: `proposal@revision`, exactly.
+    pub covers: Vec<String>,
+    pub parents: Vec<String>,
+    /// The request's note, or the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The file or System it was sent from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// A request and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewState {
+    pub request: Review,
+    /// `sent`, `taken` or `answered`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// Every request of `reviews` with its state, oldest first (by its id's place in the file).
+pub fn review_states(reviews: &[Review]) -> Vec<ReviewState> {
+    reviews
+        .iter()
+        .filter(|r| r.kind == REVIEW_REQUESTED)
+        .map(|r| {
+            let step = |kind: &str| {
+                reviews
+                    .iter()
+                    .find(|x| x.kind == kind && x.request.as_deref() == Some(r.id.as_str()))
+            };
+            let (taken, answered) = (step(REVIEW_TAKEN), step(REVIEW_ANSWERED));
+            ReviewState {
+                request: r.clone(),
+                state: match (taken, answered) {
+                    (_, Some(_)) => "answered",
+                    (Some(_), None) => "taken",
+                    (None, None) => "sent",
+                },
+                taken_by: taken.map(|t| t.author.clone()),
+                taken_in: taken.and_then(|t| t.session.clone()),
+                answer: answered.and_then(|a| a.text.clone()),
+            }
+        })
+        .collect()
 }
 
 /// One proposal as read from the edits ACF.
@@ -735,6 +812,39 @@ pub fn read(acf: &ConceptFile) -> Result<Vec<Proposal>, String> {
     Ok(list)
 }
 
+/// The review steps in an edits ACF, in file order.
+pub fn read_reviews(acf: &ConceptFile) -> Vec<Review> {
+    let list = |b: &Block, k: &str| -> Vec<String> {
+        b.fields
+            .get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    acf.blocks
+        .iter()
+        .filter(|b| b.ty == REVIEW)
+        .map(|b| Review {
+            id: b.id.clone(),
+            kind: str_field(b, "kind"),
+            author: str_field(b, "author"),
+            established: str_field(b, "established"),
+            at: str_field(b, "at"),
+            request: opt_field(b, "request"),
+            covers: list(b, "covers"),
+            parents: list(b, "parents"),
+            text: opt_field(b, "text"),
+            scope: opt_field(b, "scope"),
+            session: opt_field(b, "session"),
+            model: opt_field(b, "model"),
+        })
+        .collect()
+}
+
 /// The edits ACF of `ws`, or why there is none. `Ok(None)`: the Work Space names none (no
 /// influence state). A named one that is missing is **unavailable**, an error: never empty.
 pub fn edits_path(ws: &Workspace) -> Result<Option<PathBuf>, String> {
@@ -748,7 +858,9 @@ pub fn edits_path(ws: &Workspace) -> Result<Option<PathBuf>, String> {
     }
 }
 
-type Cached = Option<(String, Arc<Vec<Proposal>>)>;
+/// What the edits ACF holds, parsed.
+type Parsed = (Arc<Vec<Proposal>>, Arc<Vec<Review>>);
+type Cached = Option<(String, Parsed)>;
 
 /// Parsed proposals by the edits ACF's content digest (admission and the desktop read it on every
 /// save).
@@ -759,6 +871,10 @@ fn cache() -> &'static Mutex<Cached> {
 
 /// The proposals in the edits ACF at `path` as on disk, bounded.
 pub fn read_file(path: &Path) -> Result<Arc<Vec<Proposal>>, String> {
+    Ok(read_parsed(path)?.0)
+}
+
+fn read_parsed(path: &Path) -> Result<Parsed, String> {
     let len = std::fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .len();
@@ -779,7 +895,7 @@ pub fn read_file(path: &Path) -> Result<Arc<Vec<Proposal>>, String> {
     }
     let acf =
         pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let v = Arc::new(read(&acf)?);
+    let v = (Arc::new(read(&acf)?), Arc::new(read_reviews(&acf)));
     if let Ok(mut c) = cache().lock() {
         *c = Some((d, v.clone()));
     }
@@ -794,6 +910,14 @@ pub fn proposals(ws: &Workspace) -> Result<Arc<Vec<Proposal>>, String> {
     }
 }
 
+/// Every proposal and review step of `ws` as on disk.
+pub fn stream(ws: &Workspace) -> Result<Parsed, String> {
+    match edits_path(ws)? {
+        Some(p) => read_parsed(&p),
+        None => Ok((Arc::new(Vec::new()), Arc::new(Vec::new()))),
+    }
+}
+
 /// One write to the edits ACF: `f` reads the proposals as the session holds them (inside the
 /// session's edit, so under the edits lock) and returns the blocks to add.
 fn transact<R>(
@@ -803,12 +927,24 @@ fn transact<R>(
     note: &str,
     f: impl FnOnce(&[Proposal]) -> Result<(Vec<Block>, Vec<String>, R), String>,
 ) -> Result<R, String> {
+    transact_reviews(sessions, ws, actor, note, |all, _| f(all))
+}
+
+/// [`transact`], with the review steps as the session holds them.
+fn transact_reviews<R>(
+    sessions: &Sessions,
+    ws: &Workspace,
+    actor: Actor,
+    note: &str,
+    f: impl FnOnce(&[Proposal], &[Review]) -> Result<(Vec<Block>, Vec<String>, R), String>,
+) -> Result<R, String> {
     let path = edits_path(ws)?.ok_or("the Work Space names no edits ACF (`edits`)")?;
     let reg = Registry::with_core();
     let packs = BTreeMap::new();
     let (r, log) = sessions.edit(&path, &reg, &packs, actor, Some(note), |m: &mut Mount| {
         let all = read(&m.acf)?;
-        let (blocks, roots, r) = f(&all)?;
+        let reviews = read_reviews(&m.acf);
+        let (blocks, roots, r) = f(&all, &reviews)?;
         let bytes: usize = blocks
             .iter()
             .map(|b| serde_json::to_string(b).map_or(0, |t| t.len()))
@@ -1071,6 +1207,180 @@ pub fn record(
     })
 }
 
+fn review_block(r: &Review, who: &Author) -> Block {
+    let mut f = json!({ "kind": r.kind, "author": r.author, "established": r.established, "at": r.at,
+        "covers": r.covers, "parents": r.parents });
+    who.stamp(&mut f);
+    for (k, v) in [
+        ("request", &r.request),
+        ("text", &r.text),
+        ("scope", &r.scope),
+    ] {
+        if let Some(v) = v {
+            f[k] = json!(v);
+        }
+    }
+    block(r.id.clone(), REVIEW, f, BTreeMap::new())
+}
+
+fn review_step(kind: &str, who: &Author, parents: Vec<String>, covers: Vec<String>) -> Review {
+    let at = now();
+    let id = format!(
+        "review.{}",
+        &digest(format!("{kind}/{}/{parents:?}/{}", who.name, unique()).as_bytes())[..16]
+    );
+    Review {
+        id,
+        kind: kind.to_owned(),
+        author: who.name.clone(),
+        established: who.established.clone(),
+        at,
+        request: None,
+        covers,
+        parents,
+        text: None,
+        scope: None,
+        session: who.session.clone(),
+        model: who.model.clone(),
+    }
+}
+
+/// A person sends their finished edits for review (ADR 0023 decision 9): a durable request naming
+/// every pending proposal of a person's that no earlier request covers at its current revision,
+/// narrowed by `wanted`. Only a person at the desktop can: an agent can't ask itself.
+pub fn request_review(
+    sessions: &Sessions,
+    ws: &Workspace,
+    actor: Actor,
+    who: &Author,
+    note: Option<&str>,
+    scope: Option<&str>,
+    wanted: &dyn Fn(&Proposal) -> bool,
+) -> Result<Review, String> {
+    if !who.is_person() || who.established != "desktop" {
+        return Err(format!(
+            "influence.request-person: `{}` ({}) can't send a review request: a person at the desktop does",
+            who.name, who.established
+        ));
+    }
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    if note.is_some_and(|t| t.len() > MAX_TEXT_BYTES) {
+        return Err(format!("the note is over the {MAX_TEXT_BYTES}-byte bound"));
+    }
+    transact_reviews(sessions, ws, actor, "review requested", |all, reviews| {
+        let sent: BTreeSet<&str> = reviews
+            .iter()
+            .filter(|r| r.kind == REVIEW_REQUESTED)
+            .flat_map(|r| r.covers.iter().map(String::as_str))
+            .collect();
+        let mut covers = Vec::new();
+        let mut parents = BTreeSet::new();
+        for p in unsent(all, &sent).into_iter().filter(|p| wanted(p)) {
+            covers.push(format!("{}@{}", p.id, p.current().digest));
+            parents.extend(p.heads());
+        }
+        if covers.is_empty() && note.is_none() {
+            return Err(
+                "influence.request-empty: nothing is pending that a request hasn't covered, and there's no note".to_owned(),
+            );
+        }
+        let mut r = review_step(REVIEW_REQUESTED, who, parents.into_iter().collect(), covers);
+        r.text = note.map(str::to_owned);
+        r.scope = scope.map(str::to_owned);
+        Ok((vec![review_block(&r, who)], vec![], r))
+    })
+}
+
+/// Pending proposals of a person's that `sent` doesn't cover at their current revision.
+fn unsent<'a>(all: &'a [Proposal], sent: &BTreeSet<&str>) -> Vec<&'a Proposal> {
+    all.iter()
+        .filter(|p| p.state().lifecycle == "pending" && p.author.starts_with("user:"))
+        .filter(|p| !sent.contains(format!("{}@{}", p.id, p.current().digest).as_str()))
+        .collect()
+}
+
+/// How many proposals the next request would cover.
+pub fn ready_count(all: &[Proposal], reviews: &[Review]) -> usize {
+    let sent: BTreeSet<&str> = reviews
+        .iter()
+        .filter(|r| r.kind == REVIEW_REQUESTED)
+        .flat_map(|r| r.covers.iter().map(String::as_str))
+        .collect();
+    unsent(all, &sent).len()
+}
+
+/// An agent takes a request. The first one holds it: a second window sees that and stays quiet.
+pub fn take_review(
+    sessions: &Sessions,
+    ws: &Workspace,
+    actor: Actor,
+    who: &Author,
+    request: &str,
+) -> Result<Review, String> {
+    transact_reviews(sessions, ws, actor, "review taken", |_, reviews| {
+        let states = review_states(reviews);
+        let s = states
+            .iter()
+            .find(|s| s.request.id == request)
+            .ok_or_else(|| format!("no review request `{request}`"))?;
+        if s.state != "sent" {
+            return Err(format!(
+                "influence.request-taken: `{request}` is already {} by {}",
+                s.state,
+                s.taken_by.as_deref().unwrap_or("someone")
+            ));
+        }
+        let mut r = review_step(
+            REVIEW_TAKEN,
+            who,
+            vec![request.to_owned()],
+            s.request.covers.clone(),
+        );
+        r.request = Some(request.to_owned());
+        Ok((vec![review_block(&r, who)], vec![], r))
+    })
+}
+
+/// The agent that took a request ends it, its comments on the proposals being the real answer.
+pub fn answer_review(
+    sessions: &Sessions,
+    ws: &Workspace,
+    actor: Actor,
+    who: &Author,
+    request: &str,
+    text: Option<&str>,
+) -> Result<Review, String> {
+    if text.is_some_and(|t| t.len() > MAX_TEXT_BYTES) {
+        return Err(format!("the text is over the {MAX_TEXT_BYTES}-byte bound"));
+    }
+    transact_reviews(sessions, ws, actor, "review answered", |_, reviews| {
+        let states = review_states(reviews);
+        let s = states
+            .iter()
+            .find(|s| s.request.id == request)
+            .ok_or_else(|| format!("no review request `{request}`"))?;
+        if s.state != "taken" || s.taken_by.as_deref() != Some(who.name.as_str()) {
+            return Err(format!(
+                "influence.request-untaken: `{request}` is {}, and only who took it can answer it",
+                s.state
+            ));
+        }
+        let taken = reviews
+            .iter()
+            .find(|x| x.kind == REVIEW_TAKEN && x.request.as_deref() == Some(request))
+            .map(|t| t.id.clone());
+        let mut r = review_step(
+            REVIEW_ANSWERED,
+            who,
+            taken.into_iter().collect(),
+            s.request.covers.clone(),
+        );
+        r.request = Some(request.to_owned());
+        r.text = text.map(str::to_owned);
+        Ok((vec![review_block(&r, who)], vec![], r))
+    })
+}
+
 /// A node of the change stream: a revision (after its parent) or an event (after its parents).
 fn nodes(p: &Proposal) -> Vec<(String, Vec<String>, Value)> {
     let by_digest: BTreeMap<&str, &str> = p
@@ -1122,9 +1432,59 @@ pub struct Changes {
     pub gap: bool,
 }
 
-/// The revisions and events not yet delivered to `cursor`, at most `limit`, parents first.
-pub fn changes(all: &[Proposal], cursor: &[String], limit: usize) -> Changes {
-    let graph: Vec<(String, Vec<String>, Value)> = all.iter().flat_map(nodes).collect();
+/// What a stream item is, as a filter names it: `proposal.saved`, `proposal.revised`,
+/// `proposal.applied`, `proposal.<event kind>`, or a review step's kind.
+pub fn item_kind(item: &Value) -> String {
+    if let Some(r) = item.get("review") {
+        return r["kind"].as_str().unwrap_or("review").to_owned();
+    }
+    if let Some(r) = item.get("revision") {
+        let first = r.get("parent").is_none_or(Value::is_null);
+        return if first {
+            "proposal.saved"
+        } else {
+            "proposal.revised"
+        }
+        .to_owned();
+    }
+    match item["event"]["kind"].as_str() {
+        Some("apply") => "proposal.applied".to_owned(),
+        Some(k) => format!("proposal.{k}"),
+        None => "unknown".to_owned(),
+    }
+}
+
+/// The proposals a stream item is about.
+fn item_proposals(item: &Value) -> Vec<&str> {
+    match item.get("proposal").and_then(Value::as_str) {
+        Some(p) => vec![p],
+        None => item["review"]["covers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.as_str()?.split('@').next())
+            .collect(),
+    }
+}
+
+/// The revisions, events and review steps not yet delivered to `cursor`, at most `limit`, parents
+/// first. `keep` narrows what's delivered to those proposals; the cursor still walks everything,
+/// so `next` is valid under any filter, and an item left out is never delivered later. A review
+/// step covering nothing is dropped by a filter: it's about no file.
+pub fn changes(
+    all: &[Proposal],
+    reviews: &[Review],
+    cursor: &[String],
+    limit: usize,
+    keep: Option<&BTreeSet<String>>,
+) -> Changes {
+    let mut graph: Vec<(String, Vec<String>, Value)> = all.iter().flat_map(nodes).collect();
+    graph.extend(
+        reviews
+            .iter()
+            .map(|r| (r.id.clone(), r.parents.clone(), json!({ "review": r }))),
+    );
+    let wanted = |v: &Value| keep.is_none_or(|k| item_proposals(v).iter().any(|p| k.contains(*p)));
     let parents: BTreeMap<&str, &Vec<String>> =
         graph.iter().map(|(i, p, _)| (i.as_str(), p)).collect();
     let gap = cursor.iter().any(|c| !parents.contains_key(c.as_str()));
@@ -1144,7 +1504,6 @@ pub fn changes(all: &[Proposal], cursor: &[String], limit: usize) -> Changes {
     let mut done = seen.clone();
     let mut left: Vec<&(String, Vec<String>, Value)> =
         graph.iter().filter(|(i, _, _)| !seen.contains(i)).collect();
-    let total = left.len();
     let cap = limit.min(MAX_CHANGES);
     while !left.is_empty() && delivered.len() < cap {
         let mut progressed = false;
@@ -1156,7 +1515,9 @@ pub fn changes(all: &[Proposal], cursor: &[String], limit: usize) -> Changes {
                     .all(|p| done.contains(p) || !parents.contains_key(p.as_str()))
             {
                 done.insert(n.0.clone());
-                delivered.push(n);
+                if wanted(&n.2) {
+                    delivered.push(n);
+                }
                 progressed = true;
             } else {
                 rest.push(n);
@@ -1168,7 +1529,7 @@ pub fn changes(all: &[Proposal], cursor: &[String], limit: usize) -> Changes {
         }
     }
     // Undelivered nodes (beyond the limit, or in a cycle of a malformed file) are reported.
-    let truncated = delivered.len() < total;
+    let truncated = !left.is_empty();
     let all_known: BTreeSet<&str> = done.iter().map(String::as_str).collect();
     let followed: BTreeSet<&str> = all_known
         .iter()

@@ -40,6 +40,10 @@ pub const RESERVED: &[&str] = &[
     "acf:copy",
     // Influence proposals (ADR 0022): the IDE's own, like the ACF functions.
     "influence:list",
+    "influence:wait",
+    "influence:request",
+    "influence:take",
+    "influence:answer",
     "influence:get",
     "influence:check",
     "influence:propose",

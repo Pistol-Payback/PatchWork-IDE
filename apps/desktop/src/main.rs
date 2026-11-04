@@ -321,6 +321,16 @@ fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
 
 /// Dismiss a Warnings group (`@all`, `@reports`, or a group key) until its content changes.
 #[tauri::command]
+fn ready_note(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.set_ready_note(query)))
+}
+
+#[tauri::command]
+fn ready_send(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.ready_send()))
+}
+
+#[tauri::command]
 fn dismiss_warnings(app: Cmd, group: String) -> Out {
     Ok(with(&app, |s| s.dismiss_warnings(&group)))
 }
@@ -993,6 +1003,8 @@ fn main() {
             details_filter,
             context_menu,
             dismiss_warnings,
+            ready_note,
+            ready_send,
             show_block,
             block_callers,
             render_input,
@@ -1100,7 +1112,7 @@ fn main() {
                     let mut published: Option<transfer::WindowRecord> = None;
                     while !render::STOP.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        let (acf, moved, arrived, runs, jobs, root) = {
+                        let (acf, moved, arrived, runs, jobs, ready, root) = {
                             let mut s = s.lock().unwrap();
                             (
                                 s.poll_acf(),
@@ -1108,11 +1120,15 @@ fn main() {
                                 s.poll_inbox(),
                                 s.poll_runs(),
                                 s.poll_jobs(),
+                                s.poll_ready(),
                                 s.roots.first().map(|r| pw_run::plain(r)),
                             )
                         };
                         let came = arrived.is_some();
-                        for p in [acf, moved, arrived, runs, jobs].into_iter().flatten() {
+                        for p in [acf, moved, arrived, runs, jobs, ready]
+                            .into_iter()
+                            .flatten()
+                        {
                             let _ = handle.emit("patch", p);
                         }
                         let Some(window) = handle.get_webview_window("main") else {

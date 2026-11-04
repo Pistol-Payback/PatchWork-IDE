@@ -444,6 +444,67 @@
           "kind": "field"
         }
       ]
+    },
+    {
+      "number": 17,
+      "id": "influence-review",
+      "members": [
+        {
+          "number": 1,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "author",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "established",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "at",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "request",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "covers",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "parents",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "text",
+          "kind": "field"
+        },
+        {
+          "number": 9,
+          "name": "scope",
+          "kind": "field"
+        },
+        {
+          "number": 10,
+          "name": "session",
+          "kind": "field"
+        },
+        {
+          "number": 11,
+          "name": "model",
+          "kind": "field"
+        }
+      ]
     }
   ]
 }
