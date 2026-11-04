@@ -203,6 +203,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             })),
             effects: Effects::Derive,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
         },
         Box::new(trail),

@@ -434,6 +434,8 @@ pub struct Session {
     pub code_pending: bool,
     /// The mapping the watcher should do next.
     pub map_request: Option<MapRequest>,
+    /// A script run captured and waiting for the command to start it off the UI thread.
+    pub script_request: Option<crate::scripts::ScriptJob>,
     /// Bumped by every open, so a late mapping never lands on another document.
     pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
@@ -444,7 +446,7 @@ pub struct Session {
     pub explorer_roots: Vec<pw_ui::explorer::ExplorerRoot>,
     pub plugin_dirs: Vec<PathBuf>,
     /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
-    pub host: pw_host::Host,
+    pub host: std::sync::Arc<pw_host::Host>,
     /// The render plugin drawing the open ACF, and the text viewer for code tabs: the views
     /// the render plugin core talks to (ADR 0017 §3). The active one owns the right rail.
     pub graph_view: Option<Box<dyn pw_render::RenderPlugin>>,
@@ -458,7 +460,7 @@ pub struct Session {
     pub mount_cache: std::cell::RefCell<pw_store::mount::MountCache>,
     /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
     pushing: bool,
-    pub loaded: Loaded,
+    pub loaded: std::sync::Arc<Loaded>,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
     /// Concepts panel filter.
@@ -699,7 +701,7 @@ impl Session {
     pub fn with_host(ws: Workspace, host: pw_host::Host) -> Self {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
-        let loaded = host.load_plugins(&plugin_dirs);
+        let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
@@ -718,9 +720,10 @@ impl Session {
             map_in_background: false,
             code_pending: false,
             map_request: None,
+            script_request: None,
             open_generation: 0,
             pushing: false,
-            host,
+            host: std::sync::Arc::new(host),
             loaded,
             files,
             files_truncated,
@@ -1234,9 +1237,9 @@ impl Session {
 
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
-        self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
+        self.host = std::sync::Arc::new(pw_host::Host::with_plugins(&self.plugin_dirs));
         self.text_view = self.host.render_plugin("text@1");
-        self.loaded = self.host.load_plugins(&self.plugin_dirs);
+        self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
         // Scripts come from the plugins: read them again when next needed.
         self.settings.scripts.scripts = None;
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
@@ -4869,11 +4872,13 @@ impl Session {
                     .map(|id| self.inline_bodies(&d.acf, id))
                     .unwrap_or_default();
                 let rows = self.function_rows(&d.acf);
+                let scripts = self.block_scripts_html();
                 pw_ui::details::render(
                     panel.as_ref(),
                     self.details_tab,
                     &pw_ui::details::Extras {
                         actions: &actions,
+                        scripts: &scripts,
                         calls: calls.as_deref(),
                         changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
                         errors: errors.as_ref().map(|(n, h)| (*n, h.as_str())),
@@ -5467,6 +5472,8 @@ mod tests {
                     )],
                     returns: "{ spans }".into(),
                     effects: pw_host::Effects::Read,
+                    shares: None,
+                    handle: None,
                     actions: vec![],
                     highlights: vec![],
                     output: None,
@@ -6833,7 +6840,10 @@ e
     #[test]
     fn warnings_dismiss_until_their_content_changes_and_keep_recent_errors() {
         let mut s = session();
-        s.loaded.diagnostics.push(Diagnostic {
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
             rule: "pack.namespace-valid",
             subject: "bad".into(),
             message: "namespace".into(),
@@ -6850,7 +6860,10 @@ e
         );
         assert!(s.problems_html().contains("No warnings."));
         // New content shows again.
-        s.loaded.diagnostics.push(Diagnostic {
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
             rule: "pack.namespace-valid",
             subject: "worse".into(),
             message: "namespace".into(),

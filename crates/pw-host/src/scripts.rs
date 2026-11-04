@@ -12,12 +12,12 @@ use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
 use pw_plugins::{Component, Loaded};
 use pw_script::catalogue::{self, Action, ActionScope, Catalogue, Problem};
-use pw_script::{Env, FunctionSig, Namespace, ParamKind, ScriptMetadata};
+use pw_script::{Effect, Env, FunctionSig, Namespace, Outcome, ParamKind, ScriptMetadata};
 use pw_store::mount::{Edit, Mount};
 use pw_store::workspace::Workspace;
 use serde_json::{Map, Value};
 
-use crate::{Context, Host, ParamType};
+use crate::{Capability, Context, Effects, Host, ParamType};
 
 /// The registry's functions as a script sees them: signatures for compiling, and calls through
 /// [`Host::call`] when a context is given (runs); without one (validation) a call is refused.
@@ -49,7 +49,20 @@ impl pw_script::Functions for HostFunctions<'_> {
                     (p.name.clone(), kind, p.required)
                 })
                 .collect(),
-            write: f.decl.effects.capability() != crate::Capability::Navigation,
+            effect: match f.decl.effects.capability() {
+                Capability::Navigation => Effect::Read,
+                Capability::Execute => Effect::Execute,
+                _ => Effect::Write,
+            },
+            shares: f.decl.shares.clone().or_else(|| match f.decl.effects {
+                // A read in this process is a `Send + Sync` handler over files; native code
+                // says nothing about its threads until it declares so.
+                Effects::Read if !self.native(&f.plugin) => Some(Vec::new()),
+                // Writes the fact catalogue beside its readers.
+                Effects::Derive => Some(vec!["fact-catalogue".to_owned()]),
+                _ => None,
+            }),
+            handle: f.decl.handle,
         })
     }
 
@@ -78,6 +91,12 @@ impl pw_script::Functions for HostFunctions<'_> {
         crate::candidate::with(path, doc.generation, doc.acf, || {
             self.host.call(name, &args, ctx)
         })
+    }
+}
+
+impl HostFunctions<'_> {
+    fn native(&self, plugin: &str) -> bool {
+        self.host.natives().iter().any(|n| n.plugin == plugin)
     }
 }
 
@@ -128,23 +147,43 @@ fn components(loaded: &Loaded) -> Vec<catalogue::Component<'_>> {
 }
 
 /// Read and validate every script: the plugins' (the namespace from their `Scope Function`
-/// sources) and, when `saved` names the data folder's `scripts/`, the user's copies. A script
-/// that does not validate is left out of the catalogue with a problem, except a saved copy,
-/// which stays so it can be fixed (its metadata is missing then).
+/// sources) and, when `saved` names the data folder's `scripts/`, the user's copies, whose
+/// `Scope Function` copies join the namespace. A script that does not validate is left out of
+/// the catalogue with a problem, except a saved copy, which stays so it can be fixed (its
+/// metadata is missing then).
 pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
     let mut catalogue = catalogue::read(&components(loaded));
-    let (namespace, diags) = Namespace::new(&catalogue.functions);
+    let (mut namespace, diags) = Namespace::new(&catalogue.functions);
     catalogue
         .problems
         .extend(diags.into_iter().map(|d| Problem {
             plugin: "namespace".into(),
             message: d.message,
         }));
+    let mut copies = Vec::new();
+    if let Some(dir) = saved {
+        let (read, problems) = catalogue::saved(dir);
+        catalogue.problems.extend(problems);
+        copies = read;
+        for a in &copies {
+            let is_function = pw_script::parser::parse(&a.source)
+                .is_ok_and(|p| p.scope == pw_script::parser::Scope::Function);
+            if is_function {
+                if let Err(d) = namespace.insert_saved(&a.id, &a.source) {
+                    catalogue.problems.push(Problem {
+                        plugin: a.plugin.clone(),
+                        message: format!("`{}`: {}", a.id, d.message),
+                    });
+                }
+            }
+        }
+    }
     let functions = HostFunctions { host, ctx: None };
-    let env = Env {
+    let env = |execute: bool| Env {
         registry: &loaded.registry,
         functions: &functions,
         namespace: &namespace,
+        execute,
     };
     let mut metadata = BTreeMap::new();
     let scope_word = |m: &ScriptMetadata| match m.scope {
@@ -155,7 +194,7 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
     };
     catalogue.check(
         |a| {
-            let v = pw_script::validate(&a.source, &env);
+            let v = pw_script::validate(&a.source, &env(a.execute));
             match v.metadata {
                 Some(m) if v.valid => Ok(scope_word(&m).to_owned()),
                 _ => Err(first_error(&v.diagnostics)),
@@ -164,7 +203,7 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
         |t| loaded.registry.get(t).is_some(),
     );
     for a in &catalogue.actions {
-        if let Some(m) = pw_script::validate(&a.source, &env).metadata {
+        if let Some(m) = pw_script::validate(&a.source, &env(a.execute)).metadata {
             metadata.insert(a.id.clone(), m);
         }
     }
@@ -184,21 +223,17 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
         }
     }
     catalogue.actions = kept;
-    if let Some(dir) = saved {
-        let (copies, problems) = catalogue::saved(dir);
-        catalogue.problems.extend(problems);
-        for mut a in copies {
-            let v = pw_script::validate(&a.source, &env);
-            if let Some(m) = v.metadata.filter(|_| v.valid) {
-                a.scope = match m.scope {
-                    pw_script::ScopeKind::Block => ActionScope::Block,
-                    pw_script::ScopeKind::Run => ActionScope::Run,
-                    _ => ActionScope::File,
-                };
-                metadata.insert(a.id.clone(), m);
-            }
-            catalogue.actions.push(a);
+    for mut a in copies {
+        let v = pw_script::validate(&a.source, &env(false));
+        if let Some(m) = v.metadata.filter(|_| v.valid) {
+            a.scope = match m.scope {
+                pw_script::ScopeKind::Block => ActionScope::Block,
+                pw_script::ScopeKind::Run => ActionScope::Run,
+                _ => ActionScope::File,
+            };
+            metadata.insert(a.id.clone(), m);
         }
+        catalogue.actions.push(a);
     }
     Scripts {
         catalogue,
@@ -330,6 +365,14 @@ pub enum RunOn<'a> {
     Scratch,
 }
 
+/// One run over its captured scope: a result per target, in captured order (`Err` for a
+/// document that couldn't be read), one outcome over them all and how it was scheduled.
+pub struct BatchRun {
+    pub documents: Vec<Result<DocumentRun, String>>,
+    pub outcome: Outcome,
+    pub schedule: pw_script::Schedule,
+}
+
 /// Run `source` (already bound to `arguments`) on one document: mount it, run on a copy, and
 /// keep the mount for [`apply`]. Nothing is written.
 #[allow(clippy::too_many_arguments)]
@@ -344,6 +387,28 @@ pub fn run_document(
     cancel: &AtomicBool,
     structural: bool,
 ) -> Result<DocumentRun, String> {
+    let options = pw_script::Options::new(limits, cancel);
+    run_documents(source, arguments, vec![on], env, loaded, ws, options, structural)
+        .documents
+        .pop()
+        .expect("one result per target")
+}
+
+/// Run `source` on the captured `targets`: each read once from the process's session for its
+/// file (H1), at that session's revision, so Apply admits into the same session; then the
+/// scheduler's jobs, then each candidate checked against the run's write authority. Nothing is
+/// written.
+#[allow(clippy::too_many_arguments)]
+pub fn run_documents(
+    source: &str,
+    arguments: &pw_script::Arguments,
+    targets: Vec<RunOn>,
+    env: &Env,
+    loaded: &Loaded,
+    ws: &Workspace,
+    options: pw_script::Options,
+    structural: bool,
+) -> BatchRun {
     let rel = |p: &Path| {
         ws.roots
             .iter()
@@ -354,77 +419,324 @@ pub fn run_document(
             )
     };
     let packs = loaded.pack_identities();
-    // The run reads its document from the process's session for it (H1), at that session's
-    // revision; Apply admits into the same session.
     let snapshot = |path: &Path| {
         crate::acf::sessions().with(path, &loaded.registry, &packs, |m| Ok(m.clone()))
     };
-    // The write authority: `None` = every block (`AllBlocks`).
-    let mut scope: Option<std::collections::BTreeSet<String>> = None;
-    let (path, mount, target) = match on {
-        RunOn::Scratch => (PathBuf::new(), None, pw_script::Target::Scratch),
-        RunOn::Blocks { path, selected } => {
-            let m = snapshot(path)?;
-            scope = Some(selected.iter().cloned().collect());
-            let t = pw_script::Target::Blocks {
-                acf: m.acf.clone(),
-                path: rel(path),
-                selected: selected.to_vec(),
-            };
-            (path.to_path_buf(), Some(m), t)
-        }
-        RunOn::AllBlocks { path } => {
-            let m = snapshot(path)?;
-            let t = pw_script::Target::Blocks {
-                selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
-                acf: m.acf.clone(),
-                path: rel(path),
-            };
-            (path.to_path_buf(), Some(m), t)
-        }
-        RunOn::File { path, selected } => {
-            let m = snapshot(path)?;
-            if !selected.is_empty() {
-                scope = Some(selected.iter().cloned().collect());
-            }
-            let t = pw_script::Target::File {
-                acf: m.acf.clone(),
-                path: rel(path),
-                selected: selected.to_vec(),
-            };
-            (path.to_path_buf(), Some(m), t)
-        }
-    };
-    crate::candidate::clear();
-    let result = pw_script::run(source, arguments, target, env, limits, cancel);
-    crate::candidate::clear();
-    let mut refused = Vec::new();
-    if let (Some(m), true) = (&mount, result.changed) {
-        refused = scope_violations(
-            &loaded.registry,
-            &m.acf,
-            &result,
-            scope.as_ref(),
-            structural,
-        );
-        if let Some(r) = result.reads.iter().find(|r| !r.complete) {
-            refused.push(Diagnostic {
-                rule: "script.incomplete-read",
-                subject: r.function.clone(),
-                message: format!(
-                    "`{}` answered incompletely (truncated) at edit {}; a change that may depend on it is not applied (S0, v1)",
-                    r.function, r.generation
+    /// What a target needs after its jobs: its mount and its write authority.
+    struct Read {
+        path: PathBuf,
+        mount: Option<Mount>,
+        /// `None` = every block (`AllBlocks`).
+        scope: Option<BTreeSet<String>>,
+    }
+    let mut reads = Vec::with_capacity(targets.len());
+    let mut captured = Vec::with_capacity(targets.len());
+    for on in targets {
+        let read = (|| -> Result<(Read, pw_script::Target), String> {
+            Ok(match on {
+                RunOn::Scratch => (
+                    Read {
+                        path: PathBuf::new(),
+                        mount: None,
+                        scope: None,
+                    },
+                    pw_script::Target::Scratch,
                 ),
-            });
+                RunOn::Blocks { path, selected } => {
+                    let m = snapshot(path)?;
+                    let t = pw_script::Target::Blocks {
+                        acf: m.acf.clone(),
+                        path: rel(path),
+                        selected: selected.to_vec(),
+                    };
+                    let scope = Some(selected.iter().cloned().collect());
+                    (
+                        Read {
+                            path: path.to_path_buf(),
+                            mount: Some(m),
+                            scope,
+                        },
+                        t,
+                    )
+                }
+                RunOn::AllBlocks { path } => {
+                    let m = snapshot(path)?;
+                    let t = pw_script::Target::Blocks {
+                        selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
+                        acf: m.acf.clone(),
+                        path: rel(path),
+                    };
+                    (
+                        Read {
+                            path: path.to_path_buf(),
+                            mount: Some(m),
+                            scope: None,
+                        },
+                        t,
+                    )
+                }
+                RunOn::File { path, selected } => {
+                    let m = snapshot(path)?;
+                    let t = pw_script::Target::File {
+                        acf: m.acf.clone(),
+                        path: rel(path),
+                        selected: selected.to_vec(),
+                    };
+                    let scope =
+                        (!selected.is_empty()).then(|| selected.iter().cloned().collect());
+                    (
+                        Read {
+                            path: path.to_path_buf(),
+                            mount: Some(m),
+                            scope,
+                        },
+                        t,
+                    )
+                }
+            })
+        })();
+        match read {
+            Ok((r, t)) => {
+                reads.push(Ok(r));
+                captured.push(t);
+            }
+            Err(e) => reads.push(Err(e)),
         }
     }
-    Ok(DocumentRun {
-        path,
-        mount,
-        result,
-        refused,
-        label: String::new(),
-    })
+    crate::candidate::clear();
+    let batch = pw_script::run_batch(source, arguments, captured, env, options);
+    crate::candidate::clear();
+    let mut results = batch.documents.into_iter();
+    let mut outcome = batch.outcome;
+    let documents = reads
+        .into_iter()
+        .map(|read| {
+            let Read { path, mount, scope } = match read {
+                Ok(r) => r,
+                Err(e) => {
+                    outcome = outcome.worst(Outcome::Crashed);
+                    return Err(e);
+                }
+            };
+            let mut result = results.next().expect("a result per captured target");
+            let mut refused = Vec::new();
+            if let (Some(m), true) = (&mount, result.changed) {
+                refused = scope_violations(
+                    &loaded.registry,
+                    &m.acf,
+                    &result,
+                    scope.as_ref(),
+                    structural,
+                );
+                if let Some(r) = result.reads.iter().find(|r| !r.complete) {
+                    refused.push(Diagnostic {
+                        rule: "script.incomplete-read",
+                        subject: r.function.clone(),
+                        message: format!(
+                            "`{}` answered incompletely (truncated) at edit {}; a change that may depend on it is not applied (S0, v1)",
+                            r.function, r.generation
+                        ),
+                    });
+                }
+            }
+            if !refused.is_empty() {
+                result.outcome = result.outcome.worst(Outcome::Failed);
+                outcome = outcome.worst(Outcome::Failed);
+            }
+            Ok(DocumentRun {
+                path,
+                mount,
+                result,
+                refused,
+                label: String::new(),
+            })
+        })
+        .collect();
+    BatchRun {
+        documents,
+        outcome,
+        schedule: batch.schedule,
+    }
+}
+
+/// Apply a run's documents in captured order, each all or nothing (Nif Kit's publication rule).
+/// The check of `cancel` before each commit is the one linearization point: a document
+/// committed before it's seen stays committed and undoable, and a later one isn't touched.
+/// Returns a result per document: its prior bytes, or why not.
+pub fn apply_all(
+    runs: &mut [DocumentRun],
+    ws: &Workspace,
+    loaded: &Loaded,
+    cancel: &AtomicBool,
+) -> Vec<Result<Vec<u8>, String>> {
+    runs.iter_mut()
+        .map(|run| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("cancelled before it was applied".to_owned());
+            }
+            apply(run, ws, loaded)
+        })
+        .collect()
+}
+
+/// What an action's `execute` consent is bound to (ADR 0025 decision 5): its declaration and the
+/// exact bytes of the script and every function source it loads, so changing a helper is
+/// undecided again.
+pub fn execution_digest(action: &Action, env: &Env) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let functions =
+        pw_script::loaded_functions(&action.source, env).map_err(|d| describe(&d))?;
+    let declaration = serde_json::json!({
+        "id": action.id, "scope": action.scope, "blockTypes": action.block_types,
+        "structural": action.structural, "execute": action.execute,
+        "source": action.source,
+        "functions": functions,
+    });
+    Ok(Sha256::digest(declaration.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Why this action can't run yet: `Ok` when the action doesn't execute, or the user allowed
+/// exactly this source. An agent never decides: only the user's own command or the desktop's
+/// Allow button writes an `allow`.
+pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failure> {
+    if !action.execute {
+        return Ok(());
+    }
+    let digest = execution_digest(action, env)
+        .map_err(|e| crate::Failure::new("script.invalid", e))?;
+    let how = format!(
+        "allow it in the Scripts tab, or run `patchwork scripts allow {}` yourself",
+        action.id
+    );
+    match crate::admission::Store::load().script_decision(&action.id, &digest) {
+        Some(crate::admission::Decision::Allow) => Ok(()),
+        Some(crate::admission::Decision::Deny) => Err(crate::Failure::new(
+            "script.execute-denied",
+            format!("you denied `{}`'s execution as it is now", action.id),
+        )
+        .recovery(how)),
+        None => Err(crate::Failure::new(
+            "script.execute-undecided",
+            format!(
+                "`{}` runs programs, and was never allowed as it is now (or a script or function it loads changed since)",
+                action.id
+            ),
+        )
+        .recovery(how)),
+    }
+}
+
+/// The blocks a run changed, for a preview: what each was and is, by key, bounded.
+pub fn changes(before: &ConceptFile, after: &ConceptFile, max: usize) -> Value {
+    const MAX_BLOCK_BYTES: usize = 16 * 1024;
+    let old: BTreeMap<&str, _> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let new: BTreeMap<&str, _> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    let keys: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
+    let show = |b: Option<&&pw_core::acf::Block>| -> Value {
+        let Some(b) = b else { return Value::Null };
+        let v = serde_json::to_value(b).unwrap_or(Value::Null);
+        if v.to_string().len() > MAX_BLOCK_BYTES {
+            serde_json::json!({ "id": b.id, "truncated": true })
+        } else {
+            v
+        }
+    };
+    let mut list = Vec::new();
+    let mut total = 0usize;
+    for k in keys {
+        let (a, b) = (old.get(k), new.get(k));
+        if a == b {
+            continue;
+        }
+        total += 1;
+        if list.len() < max {
+            list.push(serde_json::json!({ "key": k, "before": show(a), "after": show(b) }));
+        }
+    }
+    serde_json::json!({ "blocks": list, "total": total, "truncated": total > list.len() })
+}
+
+/// Keeps a run's emitted documents as new files in `dir`, each under a name no earlier output
+/// took: an output never replaces a file. Returns their paths.
+pub fn keep_outputs(
+    outputs: &[pw_script::EmittedDocument],
+    dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let mut kept = Vec::with_capacity(outputs.len());
+    for o in outputs {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let text = serde_json::to_string_pretty(&o.acf).map_err(|e| e.to_string())?;
+        let stem = o.name.trim_end_matches(".acf");
+        let mut n = 0u32;
+        let path = loop {
+            let name = if n == 0 {
+                o.name.clone()
+            } else {
+                format!("{stem}-{n}.acf")
+            };
+            let path = dir.join(name);
+            let created = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+            match created {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    f.write_all(text.as_bytes())
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    break path;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        };
+        kept.push(path);
+    }
+    Ok(kept)
+}
+
+/// A run's console as a session of the Work Space's log, so `console:read` reads it (contract
+/// `console.md`). Best effort: a log that can't be written never changes a run.
+pub fn record_console(ws: &Workspace, script: &str, run: &BatchRun, cwd: &Path) {
+    let Some(root) = pw_store::console::dir_for(ws) else {
+        return;
+    };
+    let Ok(mut rec) = pw_store::console::Recorder::start(&root, "script", script, cwd) else {
+        return;
+    };
+    for r in run.documents.iter() {
+        match r {
+            Ok(doc) => {
+                for m in &doc.result.messages {
+                    let level = match m.severity {
+                        pw_script::Severity::Info => "output",
+                        pw_script::Severity::Warning => "warning",
+                        pw_script::Severity::Error => "error",
+                    };
+                    let line = match (&m.job, m.line) {
+                        (Some(j), Some(l)) => format!("{j}:{l}: {}", m.text),
+                        (None, Some(l)) => format!("{l}: {}", m.text),
+                        _ => m.text.clone(),
+                    };
+                    rec.line(m.severity == pw_script::Severity::Error, level, &line);
+                }
+                if let Some(e) = &doc.result.error {
+                    rec.line(true, "error", &describe(e));
+                }
+            }
+            Err(e) => rec.line(true, "error", e),
+        }
+    }
+    rec.line(
+        false,
+        "output",
+        &format!("outcome: {}", run.outcome.word()),
+    );
+    let passed = run.outcome == Outcome::Passed;
+    rec.finish("exited", Some(i32::from(!passed)));
 }
 
 /// What a run may change (S0, design §2 decision 1). Under `Selected(keys)` (`selected` is

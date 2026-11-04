@@ -37,6 +37,8 @@ impl Plugin for Toy {
             returns: "Text".into(),
             effects: Effects::Read,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
             output: None,
         };
@@ -216,6 +218,8 @@ impl Plugin for Cut {
                 returns: "{ items, truncated }".into(),
                 effects: Effects::Read,
                 actions: vec![],
+                shares: None,
+                handle: None,
                 highlights: vec![],
                 output: None,
             },
@@ -275,6 +279,7 @@ fn s0_between(
         ctx: Some(&ctx),
     };
     let env = pw_script::Env {
+        execute: false,
         registry: &loaded.registry,
         functions: &functions,
         namespace: &s.namespace,
@@ -417,7 +422,7 @@ fn registered_reads_see_the_runs_candidate() {
     let body = "this.Block(\"a\").Name = \"Seen\"\njson r = patchwork:block(this.Path, \"a\")\nreport(r.GetString(\"/block/name\"))";
     let (run, _, _) = s0("read", body, None, false);
     assert!(run.result.error.is_none(), "{:?}", run.result.error);
-    assert_eq!(run.result.reports, ["Seen"]);
+    assert_eq!(run.result.reports(), ["Seen"]);
     assert_eq!(run.result.reads.len(), 1);
     assert!(run.result.reads[0].generation > 0 && run.result.reads[0].complete);
 }
@@ -498,6 +503,8 @@ impl Plugin for OldAcf {
             returns: "Text".into(),
             effects: Effects::Read,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
             output: None,
         };
@@ -639,7 +646,7 @@ fn a_scripts_candidate_is_what_every_acf_read_returns() {
     let body = "this.Block(\"a\").Name = \"Seen\"\njson g = acf:get(this.Path, \"a\")\nreport(g.GetString(\"/block/name\"))\njson f = acf:find(this.Path, \"Seen\")\nreport(f.Count(\"/hits\"))";
     let (run, _, after) = s0("acf-read", body, None, false);
     assert!(run.result.error.is_none(), "{:?}", run.result.error);
-    assert_eq!(run.result.reports, ["Seen", "1"]);
+    assert_eq!(run.result.reports(), ["Seen", "1"]);
     // (`s0` applies the run afterwards.)
     assert_eq!(name_of(&after, "a"), Some("Seen"));
 }

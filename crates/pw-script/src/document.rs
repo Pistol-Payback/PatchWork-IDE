@@ -3,7 +3,8 @@
 //! types against and the VM dispatches through; there is no other access to the document.
 //! Nothing here names a concept type: `Is` asks the registry, `walk(root, "tree")` follows the
 //! links the registry declares forward.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use pw_core::acf::{qualifier, Block, ConceptFile};
 use pw_core::registry::{Registry, Role};
@@ -75,6 +76,41 @@ pub enum Op {
     Has,
     NewBlock,
     Remove,
+}
+
+/// How far an operation reaches, for the scheduler ([`crate::access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Reads its receiver.
+    Read,
+    /// Reads beyond its receiver: every block's links, or another block's contents.
+    Document,
+    /// Changes its receiver.
+    Write,
+    /// Changes the document's structure: other blocks may change too.
+    Structure,
+}
+
+impl Op {
+    pub fn reach(self) -> Reach {
+        match self {
+            Op::Id
+            | Op::Name
+            | Op::Type
+            | Op::Is
+            | Op::Field
+            | Op::GetLinkFields
+            | Op::GetLinks
+            | Op::Path
+            | Op::Blocks
+            | Op::SelectedBlocks
+            | Op::Block
+            | Op::Has => Reach::Read,
+            Op::Incoming => Reach::Document,
+            Op::SetName | Op::SetField | Op::SetLinks | Op::AddLink => Reach::Write,
+            Op::Rename | Op::NewBlock | Op::Remove => Reach::Structure,
+        }
+    }
 }
 
 /// One member of a handle type.
@@ -176,15 +212,53 @@ fn failure(message: impl Into<String>) -> Diagnostic {
     error("script.document", message)
 }
 
-/// The document a run works on: a private candidate of one ACF, its Work Space path and the
+/// A candidate's blocks. A sequence of jobs owns one whole copy; a job shown isolated shares the
+/// captured document and copies only the blocks it changes, so a block job never costs a
+/// document. Structure belongs to the owner: a shared candidate refuses it.
+enum Store {
+    Owned {
+        acf: ConceptFile,
+        journal: Option<Journal>,
+    },
+    Shared {
+        base: Arc<ConceptFile>,
+        changed: BTreeMap<usize, Block>,
+    },
+}
+
+/// How to take one job's edits out of an owned candidate: what each edit replaced, newest last.
+#[derive(Default)]
+struct Journal {
+    undo: Vec<Undo>,
+    /// Blocks already saved at their positions; cleared when positions shift.
+    touched: HashSet<usize>,
+    written: usize,
+    renames: usize,
+    recreated: usize,
+    structure: bool,
+}
+
+enum Undo {
+    Block(usize, Block),
+    /// A block was pushed last.
+    Added,
+    Removed(usize, Block),
+    /// An entry of the roots (`true`) or the selection changed, or was removed.
+    Entry(bool, usize, String),
+    EntryRemoved(bool, usize, String),
+    /// An id joined `removed`.
+    Forget(String),
+}
+
+/// The document a job works on: a private candidate of one ACF, its Work Space path and the
 /// blocks of the captured scope.
 pub(crate) struct Document {
-    pub acf: ConceptFile,
+    store: Store,
     pub path: String,
     /// The captured scope's blocks, in document order.
-    pub selected: Vec<String>,
-    /// Block id to its index in `acf.blocks`.
-    index: HashMap<String, usize>,
+    pub selected: Arc<Vec<String>>,
+    /// Block id to its index in the candidate.
+    index: Arc<HashMap<String, usize>>,
     /// Bytes the run's edits wrote, against `max_written`.
     written: usize,
     max_written: usize,
@@ -206,39 +280,156 @@ pub(crate) struct WalkLimits {
     pub depth: usize,
 }
 
+/// Block id to its position in `acf`.
+pub(crate) fn index_of(acf: &ConceptFile) -> HashMap<String, usize> {
+    acf.blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id.clone(), i))
+        .collect()
+}
+
+/// `selected`'s blocks of `acf`, deduplicated, in document order.
+pub(crate) fn in_document_order(acf: &ConceptFile, selected: Vec<String>) -> Vec<String> {
+    let wanted: HashSet<String> = selected.into_iter().collect();
+    acf.blocks
+        .iter()
+        .filter(|b| wanted.contains(&b.id))
+        .map(|b| b.id.clone())
+        .collect()
+}
+
 impl Document {
-    pub fn new(acf: ConceptFile, path: String, selected: Vec<String>, max_written: usize) -> Self {
-        let mut doc = Document {
-            acf,
+    /// A candidate that owns its copy of `acf`.
+    pub fn owned(acf: ConceptFile, path: String, selected: Vec<String>, max_written: usize) -> Self {
+        let index = Arc::new(index_of(&acf));
+        let selected = Arc::new(in_document_order(&acf, selected));
+        Document {
+            store: Store::Owned { acf, journal: None },
             path,
-            selected: Vec::new(),
-            index: HashMap::new(),
+            selected,
+            index,
             written: 0,
             max_written,
             generation: 0,
             renames: Vec::new(),
             removed: HashSet::new(),
             recreated: Vec::new(),
-        };
-        doc.reindex();
-        let wanted: HashSet<String> = selected.into_iter().collect();
-        doc.selected = doc
-            .acf
-            .blocks
-            .iter()
-            .filter(|b| wanted.contains(&b.id))
-            .map(|b| b.id.clone())
-            .collect();
-        doc
+        }
     }
-    fn reindex(&mut self) {
-        self.index = self
-            .acf
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.id.clone(), i))
-            .collect();
+    /// A job's candidate over a captured document it shares with other jobs.
+    pub fn shared(
+        base: Arc<ConceptFile>,
+        index: Arc<HashMap<String, usize>>,
+        path: String,
+        selected: Arc<Vec<String>>,
+        max_written: usize,
+    ) -> Self {
+        Document {
+            store: Store::Shared {
+                base,
+                changed: BTreeMap::new(),
+            },
+            path,
+            selected,
+            index,
+            written: 0,
+            max_written,
+            generation: 0,
+            renames: Vec::new(),
+            removed: HashSet::new(),
+            recreated: Vec::new(),
+        }
+    }
+    /// The candidate as a registered function reads it. A shared job that changed a block calls
+    /// nothing ([`crate::access`]), so its candidate is the captured document.
+    pub fn view(&self) -> Result<&ConceptFile, Diagnostic> {
+        match &self.store {
+            Store::Owned { acf, .. } => Ok(acf),
+            Store::Shared { base, changed } if changed.is_empty() => Ok(base),
+            Store::Shared { .. } => Err(Self::not_shared()),
+        }
+    }
+    /// The owned candidate, once its jobs are done.
+    pub fn into_owned(self) -> Option<ConceptFile> {
+        match self.store {
+            Store::Owned { acf, .. } => Some(acf),
+            Store::Shared { .. } => None,
+        }
+    }
+    /// The blocks a shared job changed, by position.
+    pub fn take_changes(&mut self) -> BTreeMap<usize, Block> {
+        match &mut self.store {
+            Store::Owned { .. } => BTreeMap::new(),
+            Store::Shared { changed, .. } => std::mem::take(changed),
+        }
+    }
+    /// Starts recording a job's edits, so [`Document::rollback`] can take them out.
+    pub fn begin_job(&mut self) {
+        let (written, renames, recreated) =
+            (self.written, self.renames.len(), self.recreated.len());
+        if let Store::Owned { journal, .. } = &mut self.store {
+            *journal = Some(Journal {
+                written,
+                renames,
+                recreated,
+                ..Journal::default()
+            });
+        }
+    }
+    /// Takes the current job's edits out of the candidate: later jobs see it as if the job had
+    /// never run. The generation only moves on, so no read of it is taken for another's.
+    pub fn rollback(&mut self) {
+        let Store::Owned { acf, journal } = &mut self.store else {
+            return;
+        };
+        let Some(j) = journal.take() else { return };
+        let selected = Arc::make_mut(&mut self.selected);
+        for undo in j.undo.into_iter().rev() {
+            match undo {
+                Undo::Block(i, block) => acf.blocks[i] = block,
+                Undo::Added => {
+                    acf.blocks.pop();
+                }
+                Undo::Removed(i, block) => acf.blocks.insert(i, block),
+                Undo::Entry(roots, i, id) => {
+                    let list = if roots { &mut acf.roots } else { &mut *selected };
+                    list[i] = id;
+                }
+                Undo::EntryRemoved(roots, i, id) => {
+                    let list = if roots { &mut acf.roots } else { &mut *selected };
+                    list.insert(i, id);
+                }
+                Undo::Forget(id) => {
+                    self.removed.remove(&id);
+                }
+            }
+        }
+        if j.structure {
+            self.index = Arc::new(index_of(acf));
+        }
+        self.written = j.written;
+        self.renames.truncate(j.renames);
+        self.recreated.truncate(j.recreated);
+        self.generation += 1;
+    }
+    fn not_shared() -> Diagnostic {
+        error(
+            "script.isolation",
+            "A job shown isolated reached beyond its own block; this is a bug in the scheduler's proof",
+        )
+    }
+    fn len(&self) -> usize {
+        match &self.store {
+            Store::Owned { acf, .. } => acf.blocks.len(),
+            Store::Shared { base, .. } => base.blocks.len(),
+        }
+    }
+    fn at(&self, i: usize) -> &Block {
+        match &self.store {
+            Store::Owned { acf, .. } => &acf.blocks[i],
+            Store::Shared { base, changed } => changed.get(&i).unwrap_or(&base.blocks[i]),
+        }
     }
     fn position(&self, id: &str) -> Result<usize, Diagnostic> {
         self.index
@@ -247,11 +438,41 @@ impl Document {
             .ok_or_else(|| failure(format!("This file has no block {id}")))
     }
     fn block(&self, id: &str) -> Result<&Block, Diagnostic> {
-        Ok(&self.acf.blocks[self.position(id)?])
+        Ok(self.at(self.position(id)?))
     }
     fn block_mut(&mut self, id: &str) -> Result<&mut Block, Diagnostic> {
         let i = self.position(id)?;
-        Ok(&mut self.acf.blocks[i])
+        Ok(self.at_mut(i))
+    }
+    fn at_mut(&mut self, i: usize) -> &mut Block {
+        match &mut self.store {
+            Store::Owned { acf, journal } => {
+                if let Some(j) = journal {
+                    if j.touched.insert(i) {
+                        j.undo.push(Undo::Block(i, acf.blocks[i].clone()));
+                    }
+                }
+                &mut acf.blocks[i]
+            }
+            Store::Shared { base, changed } => changed
+                .entry(i)
+                .or_insert_with(|| base.blocks[i].clone()),
+        }
+    }
+    /// The whole candidate, for an edit of its structure. Positions may shift: the journal's
+    /// record of what it saved no longer applies to later edits.
+    fn structure(&mut self) -> Result<(&mut ConceptFile, Option<&mut Journal>), Diagnostic> {
+        match &mut self.store {
+            Store::Owned { acf, journal } => {
+                let journal = journal.as_mut();
+                let journal = journal.map(|j| {
+                    j.structure = true;
+                    j
+                });
+                Ok((acf, journal))
+            }
+            Store::Shared { .. } => Err(Self::not_shared()),
+        }
     }
     fn has(&self, id: &str) -> bool {
         self.index.contains_key(id)
@@ -379,10 +600,8 @@ impl Document {
             Op::Incoming => {
                 let label = text(0)?;
                 self.position(this)?;
-                let ids = self
-                    .acf
-                    .blocks
-                    .iter()
+                let ids = (0..self.len())
+                    .map(|i| self.at(i))
                     .filter(|b| {
                         b.links.iter().any(|(l, targets)| {
                             (label.is_empty() || *l == label) && targets.iter().any(|t| t == this)
@@ -398,13 +617,15 @@ impl Document {
                 self.new_id(&to)?;
                 self.charge(to.len())?;
                 let from = this.to_owned();
-                self.rename(&from, &to);
+                self.rename(&from, &to)?;
                 self.renames.push((from.clone(), to.clone()));
                 return Ok((RuntimeValue::Null, Some((from, to))));
             }
             Op::Path => RuntimeValue::Str(self.path.clone()),
-            Op::Blocks => Self::handles(self.acf.blocks.iter().map(|b| b.id.clone()).collect())?,
-            Op::SelectedBlocks => Self::handles(self.selected.clone())?,
+            Op::Blocks => {
+                Self::handles((0..self.len()).map(|i| self.at(i).id.clone()).collect())?
+            }
+            Op::SelectedBlocks => Self::handles(self.selected.to_vec())?,
             Op::Block => {
                 let id = text(0)?;
                 self.position(&id)?;
@@ -421,8 +642,9 @@ impl Document {
                 if self.removed.contains(&id) {
                     self.recreated.push(id.clone());
                 }
-                self.index.insert(id.clone(), self.acf.blocks.len());
-                self.acf.blocks.push(Block {
+                let (acf, journal) = self.structure()?;
+                let at = acf.blocks.len();
+                acf.blocks.push(Block {
                     id: id.clone(),
                     ty,
                     template: None,
@@ -430,23 +652,51 @@ impl Document {
                     fields: Default::default(),
                     links: Default::default(),
                 });
+                if let Some(j) = journal {
+                    j.undo.push(Undo::Added);
+                }
+                Arc::make_mut(&mut self.index).insert(id.clone(), at);
                 RuntimeValue::Block(id)
             }
             Op::Remove => {
                 let id = args[0].block()?.to_owned();
                 let at = self.position(&id)?;
                 self.generation += 1;
-                self.removed.insert(id.clone());
-                self.acf.blocks.remove(at);
-                self.acf.roots.retain(|r| *r != id);
-                self.selected.retain(|s| *s != id);
-                for b in &mut self.acf.blocks {
+                let selected_at = self.selected.iter().position(|s| *s == id);
+                let forget = self.removed.insert(id.clone());
+                let (acf, mut journal) = self.structure()?;
+                let block = acf.blocks.remove(at);
+                if let Some(j) = &mut journal {
+                    // Saved positions shift here: anything edited next is saved again.
+                    j.touched.clear();
+                    if forget {
+                        j.undo.push(Undo::Forget(id.clone()));
+                    }
+                }
+                let mut undo = vec![Undo::Removed(at, block)];
+                if let Some(i) = acf.roots.iter().position(|r| *r == id) {
+                    undo.push(Undo::EntryRemoved(true, i, acf.roots.remove(i)));
+                }
+                for (i, b) in acf.blocks.iter_mut().enumerate() {
+                    if !b.links.values().flatten().any(|t| *t == id) {
+                        continue;
+                    }
+                    if journal.is_some() {
+                        undo.push(Undo::Block(i, b.clone()));
+                    }
                     for targets in b.links.values_mut() {
                         targets.retain(|t| *t != id);
                     }
                     b.links.retain(|_, targets| !targets.is_empty());
                 }
-                self.reindex();
+                if let Some(j) = &mut journal {
+                    j.undo.extend(undo);
+                }
+                if let Some(i) = selected_at {
+                    let gone = Arc::make_mut(&mut self.selected).remove(i);
+                    self.journal_entry(Undo::EntryRemoved(false, i, gone));
+                }
+                self.index = Arc::new(index_of(self.view()?));
                 RuntimeValue::Null
             }
         };
@@ -471,9 +721,24 @@ impl Document {
         }
         Ok(())
     }
+    fn journal_entry(&mut self, undo: Undo) {
+        if let Store::Owned {
+            journal: Some(j), ..
+        } = &mut self.store
+        {
+            j.undo.push(undo);
+        }
+    }
     /// Changes a block's id and every link, root and selection entry naming it.
-    fn rename(&mut self, from: &str, to: &str) {
-        for b in &mut self.acf.blocks {
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Diagnostic> {
+        let (acf, mut journal) = self.structure()?;
+        for (i, b) in acf.blocks.iter_mut().enumerate() {
+            if b.id != from && !b.links.values().flatten().any(|t| t == from) {
+                continue;
+            }
+            if let Some(j) = &mut journal {
+                j.undo.push(Undo::Block(i, b.clone()));
+            }
             if b.id == from {
                 b.id = to.to_owned();
             }
@@ -483,14 +748,23 @@ impl Document {
                 }
             }
         }
-        for id in self.acf.roots.iter_mut().chain(self.selected.iter_mut()) {
+        for (i, id) in acf.roots.iter_mut().enumerate() {
             if id == from {
+                if let Some(j) = &mut journal {
+                    j.undo.push(Undo::Entry(true, i, id.clone()));
+                }
                 *id = to.to_owned();
             }
         }
-        if let Some(i) = self.index.remove(from) {
-            self.index.insert(to.to_owned(), i);
+        if let Some(i) = self.selected.iter().position(|id| id == from) {
+            self.journal_entry(Undo::Entry(false, i, from.to_owned()));
+            Arc::make_mut(&mut self.selected)[i] = to.to_owned();
         }
+        let index = Arc::make_mut(&mut self.index);
+        if let Some(i) = index.remove(from) {
+            index.insert(to.to_owned(), i);
+        }
+        Ok(())
     }
 
     /// `walk(root, kind)`: blocks breadth-first from `root` (first), each once. `"tree"`

@@ -184,6 +184,10 @@ pub struct ConfigView {
     /// The Run button's label (`Run on 2 selected blocks`, `Run`).
     pub run_label: String,
     pub can_run: bool,
+    /// A run in progress: jobs finished and in all.
+    pub running: Option<(usize, usize)>,
+    /// This action runs programs and the user hasn't allowed it as it is now: why, in words.
+    pub undecided: Option<String>,
     pub pending: Option<PendingView>,
     /// Documents whose last applied run can be undone.
     pub undo: Vec<String>,
@@ -698,7 +702,7 @@ pub fn form(c: Option<&ConfigView>, target: &str) -> String {
         r#"<header class="script-head"><h2>{title}</h2><p class="dim">{pack} · Scope {scope}{saved}</p></header><div class="script-body">{desc}{diagnostics}
 {scope_html}
 <h4>Inputs</h4>{controls}{reports_block}
-<div class="settings-actions"><button type="button" class="btn primary"{run_off} {run}>{run_label}</button><button type="button" class="btn" {validate}>Validate</button><button type="button" class="btn" {reset}>Reset inputs</button><button type="button" class="btn" {source}>View script</button></div>
+{consent}<div class="settings-actions"><button type="button" class="btn primary"{run_off} {run}>{run_label}</button>{cancel}<button type="button" class="btn" {validate}>Validate</button><button type="button" class="btn" {reset}>Reset inputs</button><button type="button" class="btn" {source}>View script</button></div>
 {pending}{undo}</div>"#,
         title = esc(&c.title),
         pack = esc(&c.pack),
@@ -715,7 +719,27 @@ pub fn form(c: Option<&ConfigView>, target: &str) -> String {
         } else {
             format!(r#"<ul class="rows dim">{reports}</ul>"#)
         },
-        run_off = if c.can_run { "" } else { " disabled" },
+        run_off = if c.can_run && c.running.is_none() && c.undecided.is_none() {
+            ""
+        } else {
+            " disabled"
+        },
+        consent = c
+            .undecided
+            .as_deref()
+            .map(|why| notice(&format!(
+                r#"<p>{}</p><div class="settings-actions"><button type="button" class="btn" {}>Allow to run programs</button></div>"#,
+                esc(why),
+                cmd("script_allow", json!({}))
+            )))
+            .unwrap_or_default(),
+        cancel = c
+            .running
+            .map(|(done, all)| format!(
+                r#"<button type="button" class="btn" {}>Cancel</button><span class="dim">{done} of {all} jobs</span>"#,
+                cmd("script_cancel", json!({}))
+            ))
+            .unwrap_or_default(),
         run = cmd("script_run", json!({})),
         run_label = esc(&c.run_label),
         validate = cmd("script_validate", json!({})),
@@ -924,6 +948,8 @@ mod tests {
             target: "2 selected blocks in patchwork.acf".into(),
             run_label: "Run on 2 selected blocks".into(),
             can_run: true,
+            running: None,
+            undecided: None,
             ..Default::default()
         };
         let html = form(Some(&c), "");
@@ -985,4 +1011,48 @@ mod tests {
             organization(3, 1, 2, "data/scripts", "c.json", None).contains("Open the Scripts tab")
         );
     }
+}
+
+/// One action in Block Details' Scripts subtab.
+#[derive(Debug, Clone)]
+pub struct BlockAction {
+    pub id: String,
+    pub title: String,
+    pub pack: String,
+    pub description: String,
+    /// Inputs to fill first, so it opens in the Scripts tab instead of running.
+    pub inputs: bool,
+}
+
+/// Block Details' Scripts subtab: the actions explicitly tagged for this block's type (`All`
+/// alone never lists one). Choosing a tab or an action runs nothing; Run is captured on exactly
+/// this block.
+pub fn block_actions(block: &str, actions: &[BlockAction], running: bool) -> String {
+    if actions.is_empty() {
+        return r#"<p class="dim">No script is tagged for this block's type.</p>"#.to_owned();
+    }
+    let rows: String = actions
+        .iter()
+        .map(|a| {
+            let button = if a.inputs {
+                format!(
+                    r#"<button type="button" class="btn" {}>Configure</button>"#,
+                    cmd("script_open", json!({ "reference": a.id }))
+                )
+            } else {
+                format!(
+                    r#"<button type="button" class="btn"{} {}>Run</button>"#,
+                    if running { " disabled" } else { "" },
+                    cmd("script_run_block", json!({ "reference": a.id, "block": block }))
+                )
+            };
+            format!(
+                r#"<li><b>{}</b> <span class="dim">{}</span><p class="hint">{}</p>{button}</li>"#,
+                esc(&a.title),
+                esc(&a.pack),
+                esc(&a.description),
+            )
+        })
+        .collect();
+    format!(r#"<ul class="rows">{rows}</ul>"#)
 }

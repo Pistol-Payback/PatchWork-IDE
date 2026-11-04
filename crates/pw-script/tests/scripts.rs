@@ -15,8 +15,8 @@ fn text_loop_edits_the_candidate_and_reports_once() {
     let result = f.run(EDIT, json!({}), file());
     assert!(result.error.is_none(), "{:?}", result.error);
     assert!(result.changed);
-    // Three blocks, each one filter step and its body's steps; only f1 is a function.
-    assert!(result.steps > 3, "{}", result.steps);
+    // Only f1 is a function, so only f1 is a job: `where` filters the capture and spends no step.
+    assert!(result.steps >= 3, "{}", result.steps);
     let f1 = block(&result.candidate, "f1");
     assert_eq!(f1.fields["threshold"], 42);
     assert_eq!(f1.name.as_deref(), Some("edited"));
@@ -69,13 +69,13 @@ fn errors_and_cancellation_do_not_publish_partial_results() {
         json!({}),
         file(),
     );
-    let error = failed.error.unwrap();
+    let error = failed.error.clone().unwrap();
     assert_eq!(
         (error.code.as_str(), error.message.as_str()),
         ("script.failed", "stop here")
     );
     // Reports up to the failure stay, for the console.
-    assert_eq!(failed.reports, ["before"]);
+    assert_eq!(failed.reports(), ["before"]);
     // A run cancelled before it starts loads nothing.
     let env = f.env();
     let args = bind_arguments(EDIT, "{}", &env).unwrap();
@@ -150,7 +150,7 @@ fn print_and_report_share_bounded_non_mutating_output() {
         "Scope File\nprint(\"hello\")\nprint(42)\nprint(true)\nreport(\"legacy report\")\nprint(this.Block(\"f1\"))\nend";
     let result = f.run(source, json!({}), file());
     assert_eq!(
-        result.reports,
+        result.reports(),
         ["hello", "42", "true", "legacy report", "f1"]
     );
     assert!(!result.changed);
@@ -166,7 +166,7 @@ fn print_and_report_share_bounded_non_mutating_output() {
     }
     let source = format!("Scope File\nprint(\"{}\")\nend", "x".repeat(16385));
     let result = f.run(&source, json!({}), file());
-    assert_eq!(result.reports[0].len(), 16384);
+    assert_eq!(result.reports()[0].len(), 16384);
     // A document keeps 200 lines and counts the rest.
     let result = f.run(
         "Scope File\nFor (int i : range(250))\nprint(i)\nloop\nend",
@@ -174,8 +174,8 @@ fn print_and_report_share_bounded_non_mutating_output() {
         file(),
     );
     assert!(result.error.is_none());
-    assert_eq!((result.reports.len(), result.reports_dropped), (200, 50));
-    assert_eq!(result.reports[199], "199");
+    assert_eq!((result.reports().len(), result.reports_dropped), (200, 50));
+    assert_eq!(result.reports()[199], "199");
     // Past 10,000 lines in all the run fails.
     let result = f.run(
         "Scope File\nFor (int i : range(10000))\nprint(i)\nprint(i)\nloop\nend",
@@ -192,7 +192,7 @@ fn contract_examples_run() {
     // that has not been declared.
     let undeclared = "Name \"Undeclared callers\"\nScope Block where this.Is(\"code.unit\")\n    For (block S : this.Incoming(\"calls\"))\n        if this.Field(\"declared\").Type(\"\") == \"bool\" && !this.Field(\"declared\").GetBool(\"\")\n            report(S.Name + \" calls \" + this.Name)\n        endif\n    loop\nend";
     let result = f.run(undeclared, json!({}), file());
-    assert_eq!(result.reports, ["alpha calls beta"], "{:?}", result.error);
+    assert_eq!(result.reports(), ["alpha calls beta"], "{:?}", result.error);
     // "Claim modules": every unit whose name starts with a prefix becomes a member of a target.
     let claim = "Name \"Claim units\"\nInput string Prefix = \"b\"\nInput string Target = \"m0\"\nScope Block where this.Is(\"code.unit\") && startsWith(this.Name, Prefix)\n    block target = this.Block(Target)\nend";
     assert!(!f.validate(claim).valid, "a block has no member Block");

@@ -258,6 +258,13 @@ pub struct FunctionDecl {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
     pub effects: Effects,
+    /// What two jobs calling it would share (a port, a database, a file: ADR 0025 decision 14):
+    /// `None` declares nothing, so a script calling it can't be shown isolated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shares: Option<Vec<String>>,
+    /// Its part in a handle's life, for `run:start`, `run:wait` and `run:expect`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<pw_script::HandleRole>,
     /// Right-click actions it offers on blocks (ADR 0018: Rebuild on a repository). Any render
     /// plugin's context menu lists the actions that apply to the clicked block.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -283,6 +290,9 @@ pub struct Failure {
     /// The values or arguments it would have accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
+    /// What it did before failing, when that's worth reading: a script's console and outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
 }
 
 impl Failure {
@@ -292,7 +302,13 @@ impl Failure {
             message: message.into(),
             recovery: None,
             allowed: vec![],
+            result: None,
         }
+    }
+
+    pub fn result(mut self, result: Value) -> Failure {
+        self.result = Some(result);
+        self
     }
 
     pub fn recovery(mut self, how: impl Into<String>) -> Failure {
@@ -365,14 +381,23 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// `rel` against the caller's folder.
+    /// `rel` against the caller's folder. A path that isn't there and starts with a root's id
+    /// is a Work Space path (`<root id>/<path in the root>`), as a script's `this.Path` is.
     pub fn path(&self, rel: &str) -> PathBuf {
         let p = Path::new(rel);
         if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.cwd.join(p)
+            return p.to_path_buf();
         }
+        let joined = self.cwd.join(p);
+        if joined.exists() {
+            return joined;
+        }
+        rel.split_once('/')
+            .and_then(|(id, rest)| {
+                let root = self.workspace.roots.iter().find(|r| r.id == id)?;
+                Some(root.path.join(rest))
+            })
+            .unwrap_or(joined)
     }
 
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered

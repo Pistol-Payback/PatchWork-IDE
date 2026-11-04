@@ -32,6 +32,8 @@ impl Plugin for Probe {
                 params: vec![Param::required("word", ParamType::Text, "A word.")],
                 returns: "{ word, cwd }".into(),
                 effects: Effects::Read,
+                shares: None,
+                handle: None,
                 actions: vec![],
                 highlights: vec![],
                 output: None,

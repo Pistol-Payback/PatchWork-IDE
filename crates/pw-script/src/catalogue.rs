@@ -60,6 +60,10 @@ struct ActionDecl {
     /// S0). Without it a run changes only fields and names.
     #[serde(default)]
     structural: bool,
+    /// Whether it may call `execute` functions (ADR 0025 decision 5): the user allows it by the
+    /// bytes of its whole source. Grants no process, file or network authority of its own.
+    #[serde(default)]
+    execute: bool,
 }
 
 /// A runnable script: a plugin's action or a saved copy.
@@ -77,6 +81,8 @@ pub struct Action {
     pub scope: ActionScope,
     /// `All` and/or qualified block types; empty means none (Batch only, never recommended).
     pub block_types: Vec<String>,
+    /// Whether it may call `execute` functions, once the user allows it.
+    pub execute: bool,
     /// Write authority (S0): `true` lets a run add, remove or rekey blocks and change links,
     /// types and roots; otherwise only fields and names change. Saved copies have none yet.
     pub structural: bool,
@@ -232,6 +238,7 @@ pub fn read(components: &[Component]) -> Catalogue {
                     scope: d.scope,
                     block_types: d.block_types,
                     structural: d.structural,
+                    execute: d.execute,
                     source_path,
                     source,
                     form_path,
@@ -423,6 +430,7 @@ pub fn read_saved(dir: &Path, id: &str) -> Result<Action, String> {
     let form_path = dir.join(format!("{id}.form.html"));
     let form = bounded(&form_path)?;
     Ok(Action {
+        execute: false,
         id: format!("saved:{id}"),
         plugin: "saved".into(),
         pack: "Saved copies".into(),
@@ -593,6 +601,7 @@ mod tests {
             scope,
             block_types: types.iter().map(|t| (*t).to_owned()).collect(),
             structural: false,
+            execute: false,
             source_path: PathBuf::new(),
             source: id.into(),
             form_path: None,

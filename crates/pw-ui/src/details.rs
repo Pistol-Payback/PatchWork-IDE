@@ -63,6 +63,8 @@ impl Tab {
 pub struct Extras<'a> {
     /// Actions on this block (HTML sections), at the top of Details.
     pub actions: &'a str,
+    /// The Scripts subtab: the actions tagged for this block's type.
+    pub scripts: &'a str,
     /// A Stitch's calls in code.
     pub calls: Option<&'a str>,
     /// `(count, html)` of recent changes attributed to the block.
@@ -178,7 +180,7 @@ pub fn render(d: Option<&DetailsPanel>, tab: Tab, x: &Extras) -> String {
         Tab::Calls => x.calls.unwrap_or_default().to_owned(),
         Tab::Changes => x.changes.map(|(_, h)| h.to_owned()).unwrap_or_default(),
         Tab::Errors => x.errors.map(|(_, h)| h.to_owned()).unwrap_or_default(),
-        Tab::Scripts => r#"<div class="panel-notice">PatchScript actions scoped to this block type appear here once <code>pw-script</code> lands.</div>"#.into(),
+        Tab::Scripts => x.scripts.to_owned(),
     };
     // The tab row is the panel's header (Nif Kit): no title bar above it.
     format!(

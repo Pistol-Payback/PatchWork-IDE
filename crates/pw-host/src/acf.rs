@@ -96,6 +96,8 @@ fn decl(
         returns: returns.to_owned(),
         effects,
         actions: vec![],
+        shares: None,
+        handle: None,
         highlights: vec![],
         output: None,
     }

@@ -83,7 +83,6 @@ fn nif_script_features_not_carried_over_are_diagnosed() {
     }
     for call in [
         "float d = dot(1, 2)",
-        "emit(1, \"x\")",
         "json j = jev(\"x\")",
     ] {
         let report = f.validate(&format!("Scope File\n{call}\nend"));
