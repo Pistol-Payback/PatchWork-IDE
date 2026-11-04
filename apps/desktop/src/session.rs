@@ -5578,6 +5578,8 @@ mod tests {
                 scope,
                 block_types: tags.iter().map(|t| (*t).to_owned()).collect(),
                 execute: false,
+                requires: Vec::new(),
+                limits: Default::default(),
                 structural: false,
                 source_path: PathBuf::new(),
                 source: source.to_owned(),

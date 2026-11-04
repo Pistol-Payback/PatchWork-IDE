@@ -13,7 +13,7 @@
 //!   The rest run in sequence on one candidate, each seeing the one before it, as Nif Kit's
 //!   sequential fallback does; a job that fails is taken back out.
 //! - One job's failure stops only that job. A document with a failed job publishes nothing.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -23,6 +23,7 @@ use pw_core::acf::{Block, ConceptFile};
 use serde::Serialize;
 
 use crate::access;
+use crate::catalogue::ALL;
 use crate::compiler::{compile, Compiled, Linker};
 use crate::console::{Counts, JobRecord, Message, Outcome};
 use crate::document::{self, Document};
@@ -43,6 +44,7 @@ pub struct Aggregate {
     pub concurrency: usize,
     pub steps: u64,
     pub calls: u64,
+    pub execute_calls: u64,
     /// Bytes of candidates, VM storage and kept output held at once.
     pub memory: usize,
     /// Console bytes the run's jobs may keep.
@@ -56,6 +58,7 @@ impl Default for Aggregate {
             concurrency: 4,
             steps: 100_000_000,
             calls: 5_000_000,
+            execute_calls: 100_000,
             memory: 1024 * 1024 * 1024,
             output_bytes: 64 * 1024 * 1024,
             wall_clock: Some(Duration::from_secs(3600)),
@@ -74,6 +77,12 @@ pub struct Options<'a> {
     pub jobs: usize,
     /// Told after each job, from whichever worker ran it.
     pub progress: Option<&'a (dyn Fn(&Progress) + Sync)>,
+    /// `(suite, root)` pairs the action requires: one never started leaves the run
+    /// `inconclusive` (`run.required-covered`).
+    pub requires: &'a [(String, String)],
+    /// An `execute` action's `blockTypes`, which are authority at block scope: a selected block
+    /// of another type refuses its document (`script.execute-scope`). `All` is any block.
+    pub block_types: Option<&'a [String]>,
 }
 
 impl<'a> Options<'a> {
@@ -84,6 +93,8 @@ impl<'a> Options<'a> {
             preview: false,
             jobs: 0,
             progress: None,
+            requires: &[],
+            block_types: None,
         }
     }
 }
@@ -110,6 +121,8 @@ pub struct Schedule {
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub documents: Vec<RunResult>,
+    /// Required `(suite, root)` pairs nothing started.
+    pub missing: Vec<(String, String)>,
     pub outcome: Outcome,
     pub schedule: Schedule,
 }
@@ -142,6 +155,7 @@ struct Finished {
     console: Console,
     reads: Vec<ReadRecord>,
     outputs: Vec<EmittedDocument>,
+    started: BTreeSet<(String, String)>,
     /// A shared job's changed blocks, by position.
     changes: BTreeMap<usize, Block>,
 }
@@ -157,6 +171,7 @@ impl Finished {
             console: Console::default(),
             reads: Vec::new(),
             outputs: Vec::new(),
+            started: BTreeSet::new(),
             changes: BTreeMap::new(),
         }
     }
@@ -257,6 +272,7 @@ fn untouched(candidate: ConceptFile, d: Diagnostic) -> RunResult {
         outcome: Outcome::of_job(Some(&d), 0, false, 0, false),
         error: Some(d),
         jobs: Vec::new(),
+        started: BTreeSet::new(),
         outputs: Vec::new(),
         steps: 0,
         calls: 0,
@@ -312,6 +328,7 @@ pub fn run_batch(
         Batch {
             outcome: Outcome::merge(documents.iter().map(|r| r.outcome)),
             documents,
+            missing: Vec::new(),
             schedule: Schedule {
                 workers: 0,
                 jobs: 0,
@@ -338,10 +355,17 @@ pub fn run_batch(
         return refuse(targets, cancelled());
     }
     let block_reason = access::block_reason(&compiled.access);
-    let captured: Vec<Captured> = targets
+    let mut captured: Vec<Captured> = targets
         .into_iter()
         .map(|t| capture(t, &compiled, &values, env, limits, block_reason.is_none()))
         .collect();
+    if let Some(types) = options.block_types.filter(|_| !is_run) {
+        if compiled.scope == parser::Scope::Block && !types.iter().any(|t| t == ALL) {
+            for d in &mut captured {
+                refuse_outside(d, types, env);
+            }
+        }
+    }
     // Shares, from the number of jobs: fixed before anything starts.
     let total: usize = captured.iter().map(|d| d.jobs.len()).sum();
     let count = total.max(1) as u64;
@@ -350,6 +374,7 @@ pub fn run_batch(
     let job_limits = Limits {
         steps: share(aggregate.steps, limits.steps),
         calls: share(aggregate.calls, limits.calls),
+        execute_calls: share(aggregate.execute_calls, limits.execute_calls),
         ..limits.clone()
     };
     let keep_bytes = aggregate.output_bytes / total.max(1);
@@ -449,14 +474,48 @@ pub fn run_batch(
     let ran = documents
         .iter()
         .filter(|d| !d.jobs.is_empty() || d.error.is_some());
+    let mut outcome = Outcome::merge(ran.map(|d| d.outcome));
+    let started: BTreeSet<&(String, String)> = documents.iter().flat_map(|d| &d.started).collect();
+    let missing: Vec<(String, String)> = options
+        .requires
+        .iter()
+        .filter(|r| !started.contains(r))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        outcome = outcome.worst(Outcome::Inconclusive);
+    }
     Batch {
-        outcome: Outcome::merge(ran.map(|d| d.outcome)),
+        outcome,
+        missing,
         schedule: Schedule {
             workers,
             jobs: total,
             sequential_because,
         },
         documents,
+    }
+}
+
+/// An `execute` action's authority at block scope: a selected block its `blockTypes` don't cover
+/// refuses the document before anything runs.
+fn refuse_outside(d: &mut Captured, types: &[String], env: &Env) {
+    let by_id = |id: &String| d.index.get(id).map(|i| &d.base.blocks[*i]);
+    let outside = d.jobs.iter().filter_map(by_id).find(|b| {
+        !types
+            .iter()
+            .any(|t| b.ty == *t || env.registry.is_a(&b.ty, t))
+    });
+    if let Some(b) = outside {
+        d.failed = Some(error(
+            "script.execute-scope",
+            format!(
+                "This action may run on {types:?}, and {} is a {}",
+                b.id, b.ty
+            ),
+        ));
+        d.jobs.clear();
+        d.isolated = false;
     }
 }
 
@@ -730,6 +789,7 @@ fn run_job(d: &Captured, id: &str, doc: &mut Document, plan: &Plan) -> Finished 
         index: 0,
     };
     let mut script = Script::new(plan.env, &plan.limits, doc, frame, bindings);
+    script.cancel = Some(plan.cancel);
     script.context = JobContext {
         scratch: d.scratch,
         ..plan.context
@@ -754,6 +814,7 @@ fn run_job(d: &Captured, id: &str, doc: &mut Document, plan: &Plan) -> Finished 
         console,
         reads: std::mem::take(&mut script.reads),
         outputs: std::mem::take(&mut script.outputs),
+        started: std::mem::take(&mut script.suites),
         changes: BTreeMap::new(),
     };
     told(plan);
@@ -851,6 +912,7 @@ fn compose(d: Captured, work: Option<Work>, env: &Env, limits: &Limits) -> RunRe
         error: None,
         outcome: Outcome::Inconclusive,
         jobs: Vec::with_capacity(finished.len()),
+        started: BTreeSet::new(),
         outputs: Vec::new(),
         steps: 0,
         calls: 0,
@@ -864,6 +926,7 @@ fn compose(d: Captured, work: Option<Work>, env: &Env, limits: &Limits) -> RunRe
         keep_messages(&mut result, job.console.messages, limits.report_lines);
         result.reads.extend(job.reads);
         result.outputs.extend(job.outputs);
+        result.started.extend(job.started);
         changes.extend(job.changes);
         if result.error.is_none() {
             result.error.clone_from(&job.stop);

@@ -67,6 +67,8 @@ pub struct TestFunctions {
     /// What `test:stop` sets: a job cancelling its own run mid-way.
     pub cancel: Arc<AtomicBool>,
     met: AtomicUsize,
+    /// Whether `test:start` reports a suite and a root, as `run:start` will.
+    pub suite: bool,
     /// Handles the run's cancellation asked to stop.
     pub stopped: Mutex<Vec<String>>,
 }
@@ -120,7 +122,7 @@ impl Functions for TestFunctions {
                 shares: None,
                 handle: None,
             },
-            "test:run" | "test:refused" => FunctionSig {
+            "test:run" | "test:refused" | "test:blocked" => FunctionSig {
                 params: vec![],
                 effect: Effect::Execute,
                 shares: Some(vec![]),
@@ -168,6 +170,9 @@ impl Functions for TestFunctions {
             "test:echo" => Ok(Value::Object(args)),
             "test:fail" | "test:refused" => Err("it failed".into()),
             "test:run" | "test:port" | "test:undeclared" => Ok(json!({ "ok": true })),
+            "test:start" if self.suite => {
+                Ok(json!({ "handle": args["text"], "suite": "rust:test", "root": args["text"] }))
+            }
             "test:start" => Ok(json!({ "handle": args["text"] })),
             "test:wait" => Ok(json!({ "outcome": "failed" })),
             "test:expect" => Ok(json!({ "matched": args["outcome"] == "failed" })),
@@ -206,6 +211,14 @@ impl Functions for TestFunctions {
                 "f1": doc.acf.blocks.iter().find(|b| b.id == "f1").and_then(|b| b.name.clone()),
             })),
             "test:cut" => Ok(json!({ "truncated": true })),
+            // Blocks until the run's Cancel fires, as `run:wait` does.
+            "test:blocked" => {
+                self.cancel.store(true, Ordering::Relaxed);
+                while !doc.cancel.load(Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+                Ok(json!({ "outcome": "cancelled" }))
+            }
             _ => self.call(name, args),
         }
     }
@@ -299,6 +312,7 @@ impl Fixture {
                     error: Some(d[0].clone()),
                     outcome: pw_script::Outcome::Crashed,
                     jobs: vec![],
+                    started: Default::default(),
                     outputs: vec![],
                     steps: 0,
                     calls: 0,

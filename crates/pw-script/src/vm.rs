@@ -61,6 +61,8 @@ pub struct Limits {
     pub edit_bytes: usize,
     /// Cumulative input, and output, of a job's registered function calls, in bytes each.
     pub io_bytes: usize,
+    /// `execute` calls per job, apart from `calls`: a tool's run isn't the script's work.
+    pub execute_calls: u32,
     /// Wall-clock time per job, checked before every step and when a call returns; the time a
     /// job waits for an `execute` function isn't the script's work and doesn't count. A call
     /// in this process can't be interrupted: a worker's deadline is `pw-run`'s.
@@ -81,6 +83,7 @@ impl Default for Limits {
             report_lines: 200,
             edit_bytes: 64 * 1024 * 1024,
             io_bytes: 64 * 1024 * 1024,
+            execute_calls: 10_000,
             time: Some(Duration::from_secs(300)),
             run: Aggregate::default(),
         }
@@ -138,6 +141,8 @@ pub struct RunResult {
     pub outcome: Outcome,
     /// Its jobs, in captured order.
     pub jobs: Vec<crate::console::JobRecord>,
+    /// `(suite, root)` of everything its jobs started.
+    pub started: BTreeSet<(String, String)>,
     pub outputs: Vec<EmittedDocument>,
     pub steps: u64,
     pub calls: u64,
@@ -154,6 +159,8 @@ impl RunResult {
 const MAX_REPORTS: usize = 10_000;
 const MAX_REPORT_LINE: usize = 16 * 1024;
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
+/// A Cancel that never fires, for a script nothing can cancel.
+static NEVER: AtomicBool = AtomicBool::new(false);
 /// Function calls a job records, and incomplete ones beyond those.
 const MAX_READS: usize = 1000;
 /// A run's emitted documents, and their encoded bytes.
@@ -238,6 +245,11 @@ pub(crate) struct Script<'a> {
     pub passed: bool,
     /// Handles started and not waited for.
     pub open: BTreeSet<String>,
+    /// `(suite, root)` of what it started.
+    pub suites: BTreeSet<(String, String)>,
+    /// The run's Cancel, for a call that blocks; `None` where nothing can cancel.
+    pub cancel: Option<&'a AtomicBool>,
+    execute_calls: u32,
     /// A preview skipped a call, so what follows is conditional.
     pub conditional: bool,
     pub outputs: Vec<EmittedDocument>,
@@ -275,6 +287,9 @@ impl<'a> Script<'a> {
             reads: Vec::new(),
             passed: false,
             open: BTreeSet::new(),
+            suites: BTreeSet::new(),
+            cancel: None,
+            execute_calls: 0,
             conditional: false,
             outputs: Vec::new(),
             output_bytes: 0,
@@ -695,8 +710,18 @@ impl<'a> Script<'a> {
         }
         let sent = serde_json::to_string(&map).map_or(0, |t| t.len());
         self.io_in = self.charge_io(self.io_in.saturating_add(sent), "input")?;
-        self.count_call()?;
         let execute = facts.effect == Effect::Execute;
+        if execute {
+            if self.execute_calls >= self.limits.execute_calls {
+                return Err(Self::limit(format!(
+                    "Script exceeds {} execute calls",
+                    self.limits.execute_calls
+                )));
+            }
+            self.execute_calls += 1;
+        } else {
+            self.count_call()?;
+        }
         if execute && self.context.preview {
             self.record(name, true, true);
             self.conditional = true;
@@ -710,6 +735,7 @@ impl<'a> Script<'a> {
             path: &self.doc.path,
             acf: self.doc.view()?,
             generation: self.doc.generation,
+            cancel: self.cancel.unwrap_or(&NEVER),
         };
         let began = Instant::now();
         let answered = self.env.functions.call_on(name, map, view);
@@ -732,6 +758,10 @@ impl<'a> Script<'a> {
             Some(HandleRole::Start) => {
                 if let Some(h) = result.get("handle").and_then(serde_json::Value::as_str) {
                     self.open.insert(h.to_owned());
+                }
+                let text = |k: &str| result.get(k).and_then(serde_json::Value::as_str);
+                if let (Some(suite), Some(root)) = (text("suite"), text("root")) {
+                    self.suites.insert((suite.to_owned(), root.to_owned()));
                 }
             }
             Some(HandleRole::Wait) => {

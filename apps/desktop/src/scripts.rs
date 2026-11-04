@@ -90,6 +90,9 @@ pub struct ScriptJob {
     structural: bool,
     execute: bool,
     label: String,
+    limits: pw_script::Limits,
+    requires: Vec<(String, String)>,
+    block_types: Option<Vec<String>>,
     /// `(document, selected blocks)`, as Run captured them; `None` is the scratch document.
     targets: Vec<(Option<PathBuf>, Vec<String>)>,
     pub cancel: Arc<AtomicBool>,
@@ -121,9 +124,10 @@ impl ScriptJob {
             namespace: &self.namespace,
             execute: self.execute,
         };
-        let limits = pw_script::Limits::default();
-        let mut options = pw_script::Options::new(&limits, &self.cancel);
+        let mut options = pw_script::Options::new(&self.limits, &self.cancel);
         options.progress = Some(progress);
+        options.requires = &self.requires;
+        options.block_types = self.block_types.as_deref();
         let targets: Vec<RunOn> = self
             .targets
             .iter()
@@ -1121,7 +1125,9 @@ impl Session {
             namespace: &s.namespace,
             execute: true,
         };
-        host::execution_allowed(a, &env).err().map(|f| f.message)
+        host::execution_allowed(a, &env, None)
+            .err()
+            .map(|f| f.message)
     }
 
     /// The chosen action's execution allowed, as it is now: the user's button, never an agent's.
@@ -1274,6 +1280,9 @@ impl Session {
             structural: a.structural,
             execute: a.execute,
             label: a.id.clone(),
+            limits: host::action_limits(&a),
+            requires: host::required(&a, &self.ws),
+            block_types: a.execute.then(|| a.block_types.clone()),
             targets,
             cancel: cancel.clone(),
         });
@@ -2101,6 +2110,8 @@ mod tests {
     fn packs_group_plugin_scripts_and_leave_saved_copies_out() {
         let a = |id: &str, pack: &str, read_only: bool| Action {
             execute: false,
+            requires: Vec::new(),
+            limits: Default::default(),
             id: id.into(),
             plugin: id.split(':').next().unwrap().into(),
             pack: pack.into(),

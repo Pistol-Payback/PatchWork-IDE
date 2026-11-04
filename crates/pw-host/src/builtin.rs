@@ -843,7 +843,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         pw_script::bind_arguments(&source, raw, &env).map_err(|d| scripts::first_error(&d))?;
     if !preview {
         if let Some(action) = &action {
-            scripts::execution_allowed(action, &env).map_err(|f| f.text())?;
+            scripts::execution_allowed(action, &env, Some(ctx.workspace)).map_err(|f| f.text())?;
         }
     }
     let files: Vec<std::path::PathBuf> = crate::list(a, "files")
@@ -855,7 +855,12 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         return Err("`select` needs exactly one file".into());
     }
     let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false) && !preview;
-    let limits = pw_script::Limits::default();
+    let limits = action
+        .as_ref()
+        .map_or_else(pw_script::Limits::default, scripts::action_limits);
+    let required = action
+        .as_ref()
+        .map_or_else(Vec::new, |x| scripts::required(x, ctx.workspace));
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let scope = match meta.scope {
         pw_script::ScopeKind::Block => "block",
@@ -895,6 +900,11 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     let mut options = pw_script::Options::new(&limits, &cancel);
     options.preview = preview;
     options.jobs = a.get("jobs").and_then(Value::as_u64).unwrap_or(0) as usize;
+    options.requires = &required;
+    options.block_types = action
+        .as_ref()
+        .filter(|x| x.execute)
+        .map(|x| x.block_types.as_slice());
     let mut batch = scripts::run_documents(
         &source,
         &args,
@@ -924,6 +934,10 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
             "refused": run.refused, "applied": false, "calls": r.reads,
         });
         if preview {
+            // At block scope, what the current selection would reach.
+            let reaches: Vec<&str> = r.jobs.iter().take(1000).map(|j| j.id.as_str()).collect();
+            doc["reaches"] = json!(reaches);
+            doc["jobs"] = json!(r.jobs.len());
             if let Some(m) = &run.mount {
                 doc["changes"] = scripts::changes(&m.acf, &r.candidate, 50);
             }
@@ -959,6 +973,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     Ok(json!({
         "script": text(a, "script"), "scope": scope, "outcome": outcome,
         "schedule": batch.schedule, "documents": documents, "outputs": outputs,
+        "missing": batch.missing,
     }))
 }
 

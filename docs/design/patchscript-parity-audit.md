@@ -96,6 +96,10 @@ into. `proposed`: a design section the owner hasn't accepted, so it isn't counte
 | Counts survive the line cap | built | | `structured-console` |
 | One outcome from facts: `passed`, `failed`, `inconclusive`, `crashed`, `cancelled` | built | | `run-outcome` |
 | `patchwork:script_run` fails on anything but `passed` | built | | `sys.plugins.todo.script-run-exits-zero` |
+| `blockTypes` as authority at block scope; a committed approval for unattended runs | built | `refuse_outside`, `committed_approvals` | Fable's review of §5 |
+| `requires`: a required suite never started is `inconclusive` | built | `Options::requires`, from what start functions report | `run.required-covered` |
+| `execute` calls and wall clock limited apart from the VM's, from the manifest | built | `Limits::execute_calls`, `action_limits` | |
+| An `execute` job has nothing to Apply; a blocked wait returns `cancelled` | built | `script.execute-edit`, `DocView::cancel` | |
 | `run:expect`, `run:wait`, an unwaited handle is `inconclusive` | built | | `handle-roles` |
 | A run's messages readable with `console:read` | built | the desktop's panel only | `console-sessions` |
 | `run:start` workers, capture, session limits | seam | `pw-run` registers functions with the handle roles `handle-roles` adds | design §2, §3 |

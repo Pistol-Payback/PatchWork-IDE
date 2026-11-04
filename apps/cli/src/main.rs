@@ -213,6 +213,9 @@ enum ScriptsAction {
     Allow { action: String },
     /// Refuse this action's execution, as it is now.
     Deny { action: String },
+    /// Add this action, as it is now, to the Work Space's approval record for you to review and
+    /// commit, which a headless host honours. PW_CALLER must be `user:<name>`.
+    Approve { action: String },
 }
 
 #[derive(Subcommand)]
@@ -1484,12 +1487,23 @@ fn run(
             Ok((true, json!({ "plugin": plugin, "decisions": entries })))
         }
         Command::Scripts { action } => {
+            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let loaded = host.load_plugins(plugin_dirs);
             let (id, allow) = match action {
                 ScriptsAction::Allow { action } => (action, true),
                 ScriptsAction::Deny { action } => (action, false),
+                ScriptsAction::Approve { action } => {
+                    let by = pw_host::influence::author().name;
+                    let path = pw_host::scripts::record_approval(
+                        &loaded,
+                        &host,
+                        &workspace(ws_arg)?,
+                        &action,
+                        &by,
+                    )?;
+                    return Ok((true, json!({ "action": action, "record": path, "by": by })));
+                }
             };
-            let host = pw_host::Host::with_plugins(plugin_dirs);
-            let loaded = host.load_plugins(plugin_dirs);
             let digest = pw_host::scripts::decide(&loaded, &host, &id, allow)?;
             Ok((
                 true,

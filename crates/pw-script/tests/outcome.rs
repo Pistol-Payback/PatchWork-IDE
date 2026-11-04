@@ -295,3 +295,77 @@ fn trigonometry_gives_the_same_bits_everywhere() {
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(r.reports(), ["0.8414709848078965", "0.4636476090008061"]);
 }
+
+#[test]
+fn execute_calls_have_their_own_limit_apart_from_calls() {
+    let f = executing();
+    let limits = Limits {
+        calls: 1,
+        ..Limits::default()
+    };
+    let source = "Scope Run\nFor (int i : range(5))\njson r = test:run()\nloop\npass()\nend";
+    let r = f.run_limited(source, json!({}), Target::Scratch, &limits);
+    assert_eq!(r.outcome, Outcome::Passed);
+    let limits = Limits {
+        execute_calls: 2,
+        ..Limits::default()
+    };
+    let r = f.run_limited(source, json!({}), Target::Scratch, &limits);
+    assert_eq!(r.error.unwrap().code, "script.limit");
+}
+
+#[test]
+fn a_required_suite_never_started_leaves_the_run_inconclusive() {
+    let mut f = executing();
+    f.functions.suite = true;
+    let required = [("rust:test".to_owned(), "a".to_owned())];
+    let run = |text: &str| {
+        let env = f.env();
+        let source = format!("Scope Run\njson h = test:start(\"{text}\")\njson r = test:wait(\"{text}\")\npass()\nend");
+        let args = pw_script::bind_arguments(&source, "{}", &env).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let limits = Limits::default();
+        let mut options = pw_script::Options::new(&limits, &cancel);
+        options.requires = &required;
+        pw_script::run_batch(&source, &args, vec![Target::Scratch], &env, options)
+    };
+    let b = run("b");
+    assert_eq!(b.outcome, Outcome::Inconclusive);
+    assert_eq!(b.missing, required);
+    let b = run("a");
+    assert_eq!(b.outcome, Outcome::Passed);
+    assert!(b.missing.is_empty());
+}
+
+#[test]
+fn block_types_are_authority_for_an_execute_action() {
+    let f = executing();
+    let env = f.env();
+    let source = "Scope Block\njson r = test:run()\npass()\nend";
+    let args = pw_script::bind_arguments(source, "{}", &env).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let limits = Limits::default();
+    let run = |types: &[String]| {
+        let mut options = pw_script::Options::new(&limits, &cancel);
+        options.block_types = Some(types);
+        let target = vec![common::blocks(&["m0", "f1"])];
+        pw_script::run_batch(source, &args, target, &env, options)
+    };
+    let b = run(&["code.function".to_owned()]);
+    assert_eq!(
+        b.documents[0].error.as_ref().unwrap().code,
+        "script.execute-scope"
+    );
+    assert_eq!(b.outcome, Outcome::Crashed);
+    assert_eq!(run(&["code.unit".to_owned()]).outcome, Outcome::Passed);
+    assert_eq!(run(&["All".to_owned()]).outcome, Outcome::Passed);
+}
+
+#[test]
+fn a_blocked_call_can_see_cancel() {
+    // `test:blocked` waits as `run:wait` will: it returns `cancelled` once the run's Cancel fires.
+    let f = executing();
+    let source = "Scope Run\njson r = test:blocked()\nreport(r)\npass()\nend";
+    let b = f.batch(source, vec![Target::Scratch], &Limits::default(), 1, false);
+    assert_eq!(b.outcome, Outcome::Cancelled);
+}

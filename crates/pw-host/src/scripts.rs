@@ -397,6 +397,8 @@ pub enum RunOn<'a> {
 /// document that couldn't be read), one outcome over them all and how it was scheduled.
 pub struct BatchRun {
     pub documents: Vec<Result<DocumentRun, String>>,
+    /// Required `(suite, root)` pairs nothing started.
+    pub missing: Vec<(String, String)>,
     pub outcome: Outcome,
     pub schedule: pw_script::Schedule,
 }
@@ -575,6 +577,15 @@ pub fn run_documents(
                     });
                 }
             }
+            // An `execute` job's results leave through evidence: it has nothing to Apply.
+            if env.execute && result.changed {
+                refused.push(Diagnostic {
+                    rule: "script.execute-edit",
+                    subject: path.display().to_string(),
+                    message: "an action that runs programs changes no document: its results are evidence"
+                        .to_owned(),
+                });
+            }
             if !refused.is_empty() {
                 result.outcome = result.outcome.worst(Outcome::Failed);
                 outcome = outcome.worst(Outcome::Failed);
@@ -590,6 +601,7 @@ pub fn run_documents(
         .collect();
     BatchRun {
         documents,
+        missing: batch.missing,
         outcome,
         schedule: batch.schedule,
     }
@@ -624,6 +636,7 @@ pub fn execution_digest(action: &Action, env: &Env) -> Result<String, String> {
     let declaration = serde_json::json!({
         "id": action.id, "scope": action.scope, "blockTypes": action.block_types,
         "structural": action.structural, "execute": action.execute,
+        "requires": action.requires, "limits": action.limits,
         "source": action.source,
         "functions": functions,
     });
@@ -633,10 +646,130 @@ pub fn execution_digest(action: &Action, env: &Env) -> Result<String, String> {
         .collect())
 }
 
-/// Why this action can't run yet: `Ok` when the action doesn't execute, or the user allowed
-/// exactly this source. An agent never decides: only the user's own command or the desktop's
+/// The most `execute` calls an action may ask for, and its longest wall clock.
+pub const MAX_EXECUTE_CALLS: u32 = 1_000_000;
+pub const MAX_WALL_CLOCK_SECONDS: u64 = 24 * 60 * 60;
+
+/// A run's limits for this action: what its manifest asks, bounded by the host's maxima.
+pub fn action_limits(action: &Action) -> pw_script::Limits {
+    let mut limits = pw_script::Limits::default();
+    if let Some(n) = action.limits.execute_calls {
+        limits.execute_calls = n.min(MAX_EXECUTE_CALLS);
+        limits.run.execute_calls = u64::from(limits.execute_calls);
+    }
+    if let Some(s) = action.limits.wall_clock_seconds {
+        let seconds = s.min(MAX_WALL_CLOCK_SECONDS);
+        limits.run.wall_clock = Some(std::time::Duration::from_secs(seconds));
+    }
+    limits
+}
+
+/// What an action requires, per root: `(suite, root id)`. `primary` is every primary root.
+pub fn required(action: &Action, ws: &Workspace) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for r in &action.requires {
+        if r.roots == "primary" {
+            out.extend(ws.primary().map(|root| (r.suite.clone(), root.id.clone())));
+        } else {
+            out.push((r.suite.clone(), r.roots.clone()));
+        }
+    }
+    out
+}
+
+/// The record of approvals an unattended host honours (ADR 0025 decision 5), beside the Work
+/// Space's definition.
+pub const APPROVALS: &str = "patchwork.approvals.json";
+
+/// One approval: an action, its digest and the person who approved it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Approval {
+    pub action: String,
+    pub sha256: String,
+    pub approved_by: String,
+}
+
+fn approvals_folder(ws: &Workspace) -> Option<PathBuf> {
+    ws.file
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| ws.primary().next().map(|r| r.path.clone()))
+}
+
+/// The approvals as committed at `HEAD`: never the working file, so an uncommitted edit grants
+/// nothing. No environment variable does either. It's only as strong as the repository's review.
+pub fn committed_approvals(ws: &Workspace) -> Vec<Approval> {
+    let Some(dir) = approvals_folder(ws) else {
+        return Vec::new();
+    };
+    let shown = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["show", &format!("HEAD:./{APPROVALS}")])
+        .output();
+    match shown {
+        Ok(out) if out.status.success() => serde_json::from_slice(&out.stdout).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Adds this action, as it is now, to the working record, for a person to review and commit.
+/// Only a person's own command calls this: `by` must be `user:<name>`.
+pub fn record_approval(
+    loaded: &Loaded,
+    host: &Host,
+    ws: &Workspace,
+    action: &str,
+    by: &str,
+) -> Result<PathBuf, String> {
+    if !by.starts_with("user:") {
+        return Err("an approval is a person's: PW_CALLER must be user:<name>".into());
+    }
+    let s = load(
+        loaded,
+        host,
+        Some(&pw_store::prefs::data_dir().join("scripts")),
+    );
+    let a = s
+        .catalogue
+        .get(action)
+        .ok_or_else(|| format!("no script `{action}`"))?;
+    let functions = HostFunctions { host, ctx: None };
+    let env = Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &s.namespace,
+        execute: true,
+    };
+    let sha256 = execution_digest(a, &env)?;
+    let dir = approvals_folder(ws).ok_or("this Work Space has no folder")?;
+    let path = dir.join(APPROVALS);
+    let mut list: Vec<Approval> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    list.retain(|x| x.action != action);
+    list.push(Approval {
+        action: action.to_owned(),
+        sha256,
+        approved_by: by.to_owned(),
+    });
+    let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Why this action can't run yet: `Ok` when the action doesn't execute, the user allowed exactly
+/// this source, or, on a headless host (`record`), a committed approval holds this digest. A
+/// user's denial wins. An agent never decides: only the user's own command or the desktop's
 /// Allow button writes an `allow`.
-pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failure> {
+pub fn execution_allowed(
+    action: &Action,
+    env: &Env,
+    record: Option<&Workspace>,
+) -> Result<(), crate::Failure> {
     if !action.execute {
         return Ok(());
     }
@@ -648,6 +781,14 @@ pub fn execution_allowed(action: &Action, env: &Env) -> Result<(), crate::Failur
     );
     match crate::admission::Store::load().script_decision(&action.id, &digest) {
         Some(crate::admission::Decision::Allow) => Ok(()),
+        None if record.is_some_and(|ws| {
+            committed_approvals(ws)
+                .iter()
+                .any(|a| a.action == action.id && a.sha256 == digest)
+        }) =>
+        {
+            Ok(())
+        }
         Some(crate::admission::Decision::Deny) => Err(crate::Failure::new(
             "script.execute-denied",
             format!("you denied `{}`'s execution as it is now", action.id),

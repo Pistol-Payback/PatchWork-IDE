@@ -64,6 +64,32 @@ struct ActionDecl {
     /// bytes of its whole source. Grants no process, file or network authority of its own.
     #[serde(default)]
     execute: bool,
+    /// Suites it must start (ADR 0025 decision 6), and its own execution limits.
+    #[serde(default)]
+    requires: Vec<RequiredSuite>,
+    #[serde(default)]
+    limits: ActionLimits,
+}
+
+/// A suite an action must start: `roots` is `primary` or one root's id. A required suite never
+/// started leaves the run `inconclusive`, whatever the script declared (`run.required-covered`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredSuite {
+    pub suite: String,
+    pub roots: String,
+}
+
+/// An action's own limits on what it runs, apart from the VM's: the host's maxima bound them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionLimits {
+    /// `execute` calls, across the run's jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execute_calls: Option<u32>,
+    /// The run's wall clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_clock_seconds: Option<u64>,
 }
 
 /// A runnable script: a plugin's action or a saved copy.
@@ -83,6 +109,8 @@ pub struct Action {
     pub block_types: Vec<String>,
     /// Whether it may call `execute` functions, once the user allows it.
     pub execute: bool,
+    pub requires: Vec<RequiredSuite>,
+    pub limits: ActionLimits,
     /// Write authority (S0): `true` lets a run add, remove or rekey blocks and change links,
     /// types and roots; otherwise only fields and names change. Saved copies have none yet.
     pub structural: bool,
@@ -271,6 +299,8 @@ pub fn read(components: &[Component]) -> Catalogue {
                     block_types: d.block_types,
                     structural: d.structural,
                     execute: d.execute,
+                    requires: d.requires,
+                    limits: d.limits,
                     source_path,
                     source,
                     form_path,
@@ -464,6 +494,8 @@ pub fn read_saved(dir: &Path, id: &str) -> Result<Action, String> {
     let form = bounded(&form_path)?;
     Ok(Action {
         execute: false,
+        requires: Vec::new(),
+        limits: ActionLimits::default(),
         id: format!("saved:{id}"),
         plugin: "saved".into(),
         pack: "Saved copies".into(),
@@ -637,6 +669,8 @@ mod tests {
             block_types: types.iter().map(|t| (*t).to_owned()).collect(),
             structural: false,
             execute: false,
+            requires: Vec::new(),
+            limits: ActionLimits::default(),
             source_path: PathBuf::new(),
             source: id.into(),
             form_path: None,

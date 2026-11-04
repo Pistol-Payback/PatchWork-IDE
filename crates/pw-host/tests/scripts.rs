@@ -469,3 +469,86 @@ end",
     );
     assert!(raised.is_err());
 }
+
+#[test]
+fn an_unattended_run_needs_a_committed_approval_and_nothing_else_grants_it() {
+    let script = "Scope Run\npass()\nend";
+    let s = Space::new(
+        "approval",
+        &[("gate", "run", true, script)],
+        "Scope Function n\nend",
+    );
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&s.dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let run = || {
+        s.call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:gate" }),
+        )
+    };
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let id = "test-scripts:gate";
+    let refused = scripts::record_approval(&loaded, &host, &s.ws, id, "claude-opus-5-5");
+    assert!(refused.unwrap_err().contains("person"));
+    let record = scripts::record_approval(&loaded, &host, &s.ws, id, "user:someone").unwrap();
+    // In the working folder only, it grants nothing.
+    assert_eq!(run().unwrap_err().code, "script.execute-undecided");
+    git(&["add", record.to_str().unwrap()]);
+    git(&["commit", "-q", "-m", "approve"]);
+    assert_eq!(run().unwrap()["outcome"], "passed");
+    // A changed script is undecided again, whatever the record says.
+    let file = s.dir.join("plugins/test-scripts/scripts/gate.pws");
+    std::fs::write(file, "Scope Run\nreport(\"x\")\npass()\nend").unwrap();
+    assert_eq!(run().unwrap_err().code, "script.execute-undecided");
+}
+
+#[test]
+fn an_execute_job_has_nothing_to_apply() {
+    let edit = "Scope File\nthis.Block(\"a\").Name = \"x\"\npass()\nend";
+    let s = Space::new(
+        "evidence",
+        &[("e", "file", true, edit)],
+        "Scope Function n\nend",
+    );
+    s.allow("test-scripts:e");
+    let f = s
+        .call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:e", "files": ["doc.acf"], "apply": true }),
+        )
+        .unwrap_err();
+    let result = f.result.unwrap();
+    assert_eq!(
+        result["documents"][0]["refused"][0]["rule"],
+        "script.execute-edit"
+    );
+    assert_eq!(result["documents"][0]["applied"], false);
+}
+
+#[test]
+fn a_preview_at_block_scope_lists_what_the_selection_reaches() {
+    let source = "Scope Block\npass()\nend";
+    let s = Space::new(
+        "reach",
+        &[("b", "block", false, source)],
+        "Scope Function n\nend",
+    );
+    let v = s
+        .call(
+            "patchwork:script_preview",
+            json!({ "script": "test-scripts:b", "files": ["doc.acf"], "select": ["b"] }),
+        )
+        .unwrap();
+    assert_eq!(v["documents"][0]["reaches"], json!(["b"]));
+}

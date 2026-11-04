@@ -104,9 +104,10 @@ pub enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HandleRole {
-    /// Its result's `handle` names something started, which must be waited for.
+    /// Its result's `handle` names something started, which must be waited for; its `suite` and
+    /// `root`, when it gives them, count towards what the action requires.
     Start,
-    /// Waits for its `handle` argument: the script is suspended and spends no steps.
+    /// Waits for its `handle` argument, blocking inside the call and spending no steps.
     Wait,
     /// Waits for its `handle` argument, wanting its `outcome` argument. A result saying
     /// `matched: false` is an error; otherwise it's recorded as expected.
@@ -135,6 +136,9 @@ pub struct DocView<'a> {
     pub path: &'a str,
     pub acf: &'a pw_core::acf::ConceptFile,
     pub generation: u64,
+    /// The run's Cancel. A call that blocks, as `run:wait` does, watches it: the VM can't suspend,
+    /// so cancelling kills the job's workers and the blocked call returns `cancelled`.
+    pub cancel: &'a std::sync::atomic::AtomicBool,
 }
 
 /// The registered functions a script may call (ADR 0017), supplied by the host. Names are

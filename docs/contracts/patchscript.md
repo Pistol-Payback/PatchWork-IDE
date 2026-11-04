@@ -158,22 +158,42 @@ calls through a trait; the CLI and agents call the same functions with `patchwor
 `Scope Function` compiles in its caller's job, so it has what its caller has. It grants no process,
 file or network authority of its own.
 
-- **Consent** is by a digest of the action's declaration and the exact bytes of the script and
-  every function source it loads, so changing a helper is undecided again
-  (`script.execute-undecided`, `script.execute-denied`). It's the user's: `patchwork scripts allow
-  <action>` or the Scripts tab's button. An agent never decides. Native code and programs keep
-  their own admission.
+- **Consent** is by a digest of the action's declaration (its `blockTypes`, `requires` and `limits`
+  included) and the exact bytes of the script and every function source it loads, so changing a
+  helper is undecided again (`script.execute-undecided`, `script.execute-denied`). It's the user's:
+  `patchwork scripts allow <action>` or the Scripts tab's button. An agent never decides. Native code
+  and programs keep their own admission.
+- **`blockTypes` are authority here.** Otherwise a discovery tag, at block scope they say what an
+  `execute` action may run on: a selected block they don't cover refuses its document before anything
+  runs (`script.execute-scope`). `All` is any block.
+- **Unattended runs** have no user to ask. `patchwork.approvals.json`, beside the Work Space's
+  definition, lists `{ action, sha256, approvedBy }`, and a headless host honours what's committed at
+  `HEAD`: never the working file, so an uncommitted edit grants nothing, and no environment variable
+  ever does. `patchwork scripts approve <action>` adds an entry for a person (`PW_CALLER=user:<name>`)
+  to review and commit. It's only as strong as that review. A user's denial wins.
+- **Limits of its own:** `execute` calls have their own budget, apart from `calls`, and an action's
+  manifest may set it and the run's wall clock (`limits: { executeCalls, wallClockSeconds }`), bounded
+  by the host's maxima.
+- **Required work:** an action's `requires` (`[{ suite, roots }]`, `roots` being `primary` or a root's
+  id) names what it must start. The runtime tracks only whether each was started for each root, from
+  the `suite` and `root` a start function reports. A miss is `inconclusive`, whatever the script
+  declared (`run.required-covered`), and the result's `missing` lists it.
+- **Results are evidence.** An `execute` job has nothing to Apply: a change to its candidate is refused
+  (`script.execute-edit`).
 - **Preview** calls no `execute` function: `patchwork:script_preview` lists it with `skipped`, the
-  calls after it with `conditional`, and can't end better than `inconclusive`.
+  calls after it with `conditional`, and can't end better than `inconclusive`. At block scope, each
+  document's `reaches` lists what the selection would reach.
 - **A failed `execute` call is a result:** `{ ok: false, error }`, so a gate can say what it couldn't
   run and a negative test can check the refusal. A failed read still stops its job.
 
 **Handles.** A function may declare a `handle` role, which the engine tracks and nothing else: `start`
-(its result's `handle` names something started), `wait` (waits on its `handle` argument, spending
-no steps, and its time isn't the job's) and `expect` (waits, wanting its `outcome` argument; a
+(its result's `handle` names something started), `wait` (blocks inside the host call on its `handle`
+argument, since the VM has no way to suspend; it spends no steps, and its time isn't the job's) and
+`expect` (waits, wanting its `outcome` argument; a
 result with `matched: false` is an error, anything else counts as expected). A handle never waited
-for is `inconclusive`, and a cancelled job's open handles go to `Functions::cancel_handles`. This is
-the seam `pw-run` fills: it registers `run:start`, `run:wait` and `run:expect` with these roles and
+for is `inconclusive`. Cancel reaches a blocked call through `DocView::cancel`: it kills the job's
+workers and the call returns `cancelled`; a cancelled job's open handles then go to
+`Functions::cancel_handles`. This is the seam `pw-run` fills: it registers `run:start`, `run:wait` and `run:expect` with these roles and
 owns the workers ([cross-repo-testing](../design/cross-repo-testing.md) §3). `CallHandle` is an
 `execute` function like any other.
 
@@ -205,7 +225,8 @@ its form would fill them (`script.form-required`).
 
 ### Scopes are jobs
 
-**A run's result doesn't depend on timing.** The law (Nif Kit `script-scope-scheduling`, ADR 0025
+PatchScript is a batch language: a run covers a whole selection. **A run's result doesn't depend on
+timing.** The law (Nif Kit `script-scope-scheduling`, ADR 0025
 decision 14):
 
 | Scope | Scheduling |
@@ -273,8 +294,8 @@ refused run (`refused` on the result) is never admitted. Documents apply in capt
 check of Cancel before each commit is the one linearization point: a document committed before it's
 seen stays committed and undoable, and a later one isn't touched. The desktop asks before applying
 (Apply / Discard), and Undo restores a document's prior bytes while the file is unchanged since.
-One desktop run at a time, off the UI thread; Cancel stops dispatch and running jobs at their next
-VM step, and nothing unfinished is offered. Block Details' Scripts subtab lists actions tagged for
+A desktop run happens off the UI thread, and a window holds one run's results for Apply at a time;
+Cancel stops dispatch and running jobs at their next VM step, and nothing unfinished is offered. Block Details' Scripts subtab lists actions tagged for
 the block's type (`All` alone never does); its Run captures exactly that block, and a stale target
 refuses rather than falling back. A preview names each changed block's before and after, bounded.
 
@@ -299,9 +320,9 @@ One outcome, set from facts, never from text:
 
 | Outcome | When | Exit |
 |---|---|---|
-| `passed` | Every job finished, declared `pass()`, reported no error, and waited for every handle | 0 |
+| `passed` | Every job finished, declared `pass()`, reported no error and waited for every handle, and the run started all it requires | 0 |
 | `failed` | A job reported an error or called `fail`, or a candidate was refused | 1 |
-| `inconclusive` | A job finished with no verdict or left a handle unwaited, or nothing ran | 1 |
+| `inconclusive` | A job finished with no verdict or left a handle unwaited, a required suite wasn't started, or nothing ran | 1 |
 | `crashed` | The VM, a budget or the host stopped a job | 1 |
 | `cancelled` | It was cancelled | 1 |
 
