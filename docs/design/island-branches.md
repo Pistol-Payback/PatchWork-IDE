@@ -61,6 +61,10 @@ itself permission by editing a claim.
   only through `island:branch` and `island:widen`. A copy sits in the tree for the hook to read. Landing reads the origin's,
   never the island's.
 - **Changed only by a person** established by the desktop (`island.person-grants`), as Apply is.
+- **It belongs to the branch, and never merges.** A grant is about one island, not about the code, so it's never a tracked file
+  or part of the merged result. It ends with its branch: landing or abandoning an island retires it. Today that's the ignored
+  `.patchwork` folder; where it lives is an implementation choice, and a version control system's own branch metadata would
+  serve as well, as long as the agent in the island can't write it.
 
 ```json
 { "island": "sys.store", "base": { "patchwork": "3f2a…" },

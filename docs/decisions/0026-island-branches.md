@@ -25,7 +25,8 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 3. **A grant says what may change, and claims don't.** System claims describe ownership; a separately approved grant says
    what this agent may modify. It's derived from the selected System once, when the island is created, and held outside
    the island, so editing a claim inside the island changes nothing. The dependencies brought along are readable and
-   locked. Only a person established by the desktop can widen a grant, and an agent can ask them to.
+   locked. Only a person established by the desktop can widen a grant, and an agent can ask them to. A grant belongs to
+   its branch: it's never tracked, never merges, and ends with the branch.
 
 4. **The whitelist is a soft layer, on purpose.** It protects against mistakes and keeps work where it belongs. Isolation
    that must hold against the agent itself comes from the branch containing nothing else, and a session sandbox. Each is
