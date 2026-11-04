@@ -66,7 +66,8 @@ A script reads the same ACF whichever repository started it.
 - **A unit** is what a suite function runs: a qualified location (`plugins:acf/native`), resolved to its root by
   the Work Space, never joined onto one.
 - **The snapshot** is the capture of §2: one digest over every root the run reaches, with each root's commit and
-  dirty state. Evidence is stale when any input differs, as it is today per file.
+  dirty state. Evidence is stale when any input differs, as it is today per file. Nothing is pinned: a gate script
+  gating a merge refuses dirty roots itself.
 - **Attribution** maps qualified locations to Systems. `Context::system_of_location` takes the qualified form.
 - **A root missing from the Work Space** is a stated limit on the run, never a silently smaller run.
 
@@ -80,8 +81,12 @@ bytes that ran.
   is captured at that relative place, whatever its real folder is called. So `../PatchWork/crates/…` resolves to the
   selected PatchWork from any clone, branch or worktree, with no manifest changed and no overlay. (Cargo's `[patch]`
   can't do this: it doesn't rewrite explicit path dependencies.)
-- **What's captured:** each root's tracked files and untracked files that aren't ignored, dirty edits included, plus
-  lock files. Edits made while a run executes don't reach it, so a tool sees one state throughout.
+- **What's captured:** each **primary** root's tracked files and untracked files that aren't ignored, dirty edits
+  included, plus lock files. Reference roots are recorded by identity, never copied: the reference library alone
+  runs to hundreds of thousands of files. Edits made while a run executes don't reach it, so a tool sees one state
+  throughout.
+- **Links:** a symlink or junction is kept as a link and never followed out of its root. One that dangles, or leaves
+  the root, is a stated limit on the run, and refuses it when the build needs it.
 - **The snapshot is computed from the capture.** A file that can't be read fails the capture; it's never empty bytes.
 - **What can't be captured is recorded by identity:** the toolchain, the package cache, the generated build
   configuration, and every program and library the run executes.
@@ -101,6 +106,7 @@ because each can be fine while another isn't:
 ```text
 input    { unit, policies, budget, seed, out, attempt }
 result   {
+  attempt, worker, inputs,                           which attempt, in which worker, over which inputs
   execution: { outcome, exitCode?, detail? },        did the tool run to the end?
   coverage:  { expected?, discovered, executed, omitted, truncated },   how much of the work?
   results:   List<{ id, status, location?, stitch?, durationMs?, detail? }>,   what did it find?
@@ -115,6 +121,10 @@ result   {
 - `location` is qualified, so a cargo failure and a ZAP alert land on a System the same way.
 - `out` is the run's folder, and `attempt` numbers repeats. The function never chooses its own scope: `unit` is what it
   was given.
+- `inputs` is a digest of what the tool read, shaped like the catalogue's input token, so evidence goes stale per suite
+  and not only per run. `worker` is its generation, so a restarted worker is never mistaken for a slow one.
+- **The shape is checked at the boundary.** The registry serves its schema, and `run:start` validates every result. A
+  malformed one fails the plugin (`suite.result-valid`), rather than leaving the script to discover it.
 - A function declares `suite: { kinds: ["security"], accepts: [...] }`, so the IDE can list suites from the registry
   and a run can say which applied.
 - Called on its own, with no run, it answers the same way and stores nothing: that's `patchwork call`.
@@ -127,11 +137,29 @@ statistics read across them as today's `repeat` does.
 negative test can run a suite that returns `unknown`, and pass because `unknown` was preserved.
 
 **Workers.** A function a run starts executes in a child process, not in the host: a native function called in
-process can't be interrupted. The worker runs under a process tree the host owns (a job object on Windows, a process
-group on Linux), with a deadline. Past it, or on cancel, the whole tree is killed and the attempt ends `timed-out` or
-`cancelled`. Each attempt is a console session ([console](../contracts/console.md)), so its output is bounded, kept and
-readable with `console:read`. A session has limits of its own: concurrent attempts and total wall clock, since a limit
-per function doesn't bound a matrix.
+process can't be interrupted. Past its deadline, or on cancel, the whole tree is killed and the attempt ends `timed-out`
+or `cancelled`. Today the runner kills only the direct child, and `cargo test` spawns more.
+
+- **Process trees stay in safe Rust.** On Linux a worker starts in its own process group (`CommandExt::process_group`),
+  and `kill -KILL -<pgid>` runs as a command. On Windows, `taskkill /T /F /PID` does. **Its limit:** a descendant that
+  outlived its parent has left the parent-child tree, so `taskkill` can miss it. The harness test leaves such a child and
+  shows what happens. A job object closes that gap, through an audited safe crate if the test shows it's needed. Rule 8
+  isn't amended.
+- **The environment is an allowlist.** A worker starts with a cleared environment and only what the run passes, which
+  evidence records. Caller identity, `PW_CALLER_TOKEN` and whatever secrets the shell holds never reach a suite.
+- **Output:** each attempt is a console session ([console](../contracts/console.md)), so its output is bounded, kept and
+  readable with `console:read`. K1 of that contract is built; anything a worker needs beyond it comes before step 4.
+- **Budgets:** a session has limits of its own, concurrent attempts and total wall clock, since a limit per function
+  doesn't bound a matrix. `execute` calls and wall clock come from the action's manifest, bounded by host maxima, apart
+  from the VM's per-document `calls` limit, so a gate neither runs out of calls nor runs forever. When a bound stops a
+  run, it reports what it never reached.
+
+**Flakiness.** Attempts give statistics, and the gate needs a rule, or it goes red at random and gets ignored. A test that
+fails any attempt fails the gate, unless it's on the Work Space's **quarantine list**: a committed entry naming the test,
+an owner and an expiry. A quarantined test still runs and reports `flaky`, and an expired entry fails the gate.
+
+**Replay.** `run:replay(attempt)` executes one attempt again from its stored input, worker build and seed, so a failure a
+gate found is reproduced by one call.
 
 `Suite`, `tests.rs`, `fuzz.rs`, `zap.rs`, `faults.rs` and `proofs.rs` leave `pw-run`. Fault injection is a policy on
 Stitches, so it stays in the core and takes a suite to drive it.
@@ -162,22 +190,29 @@ An action declares it, in the manifest, at any scope that has a job to do:
 ```
 
 - **Consent:** the user allows the action's execution, bound to its declaration and the exact bytes of the script and
-  every function source it loads, so changing a helper is undecided again. Native code and programs keep their own
-  admission. An agent never decides. A test copy's Rebuild allows its own, as it does for libraries.
+  every function source it loads, so changing a helper is undecided again. At block scope it also binds the block types
+  it may run on: `blockTypes`, otherwise a discovery tag, is authority for an `execute` action, so a script approved for
+  `architecture.endpoint` can't run on anything else. Native code and programs keep their own admission. An agent never
+  decides. A test copy's Rebuild allows its own, as it does for libraries.
+- **Unattended runs:** there's no user to ask, and today there's no CI. A committed approval record holds the action, its
+  source digest and who approved it, and a headless host honours it. **No environment variable grants execution.** The
+  record is a person's edit, held for review like any influence, and it's only as strong as that review.
 - **Calling:** only with `execute: true` may a script call `execute` functions. Others still get
   `script.write-function`. A `Scope Function` runs in its caller's job, so it has what its caller has.
 - **Preview** calls no `execute` function. It reports the calls it reached, and says those after one are conditional:
-  it can't know what a script would do with a result it didn't get.
-- **Waiting:** `run:start` returns a handle, and `run:wait` suspends the script without spending VM steps, as a
-  tool's run isn't the script's work. Budgets cover steps; a session's limits (§3) cover the wall clock.
-- **Cancelling** stops the script between slices and kills its running workers.
+  it can't know what a script would do with a result it didn't get. At block scope it lists what the current selection
+  would reach.
+- **Waiting:** the VM is a step loop with no way to suspend, so `run:wait` blocks inside the host call and spends no VM
+  steps. A session's limits (§3) cover the wall clock.
+- **Cancelling** kills the job's workers, and the blocked call returns `cancelled`.
 - **Refused or failed:** a function that isn't admitted is a result the script can read, so a gate can say what it
   couldn't run, and a negative test can check the refusal.
 
 ### Scopes are the parallel boundary
 
 This is Nif Kit's law (`docs/specs/script-scope-scheduling.md` there), and PatchScript takes it
-as it stands. Today PatchScript runs documents one at a time, which is a gap against its base, not a rule of its own.
+as it stands. PatchScript is a batch language: a run covers a whole selection. The contract's "documents run one at a
+time" describes today's sequential loop in `patchwork:script_run`, is a gap against that, and should go.
 
 | Scope | Scheduling |
 |---|---|
@@ -188,6 +223,11 @@ as it stands. Today PatchScript runs documents one at a time, which is a gap aga
 
 - **Selection is the work list.** The scope is captured once at the start, so selecting one Endpoint, a System's or a
   whole repository's decides what runs, and the script stays the same.
+- **The job is the unit of attribution; the session's worker pool is the unit of execution.** A job's calls run on
+  workers under the session's limits, and its results land on its block. Today a block-scope run is one candidate for
+  the whole selection, so private jobs are new.
+- **Results leave through evidence, not the candidate.** Findings are run evidence (ADR 0008), attributed to the block
+  and rolled up to its Stitch's Systems. A candidate stays untouched, and an `execute` job has nothing to Apply.
 - **Each job is private:** its own VM state, candidate and workers. Statements and loops stay sequential inside a job.
 - **Isolation for `execute`:** a job's workers are its own and the capture is read-only, so what a call does in its
   worker is isolated. What it reaches outside is not known, so a function declares what it shares (a port, a database,
@@ -211,6 +251,16 @@ gain a severity and structure, with their readable text unchanged underneath:
 | `run:expect(handle, outcome)` | A result the script wanted to go wrong: it's recorded as expected, and reports no error |
 | `pass()` | The script's verdict: it declares that what it set out to establish holds |
 
+**Required work is declared.** The script holds the policy, and one fact stays outside it, so a pass can't come from
+skipping work. The action's manifest declares what it must run:
+
+```json
+{ "id": "gate", "scope": "run", "execute": true, "requires": [{ "suite": "rust:test", "roots": "primary" }] }
+```
+
+The runtime tracks only whether each required suite was started for each root, and a miss is `inconclusive`
+(`run.required-covered`), whatever the script declared. What a result means stays the script's.
+
 Each message carries its source line, and the root, unit and attempt in scope. **Counts aren't subject to the line
 cap**: a dropped line never drops an error.
 
@@ -218,9 +268,9 @@ A run ends in one outcome, set by the runtime from facts, never from text:
 
 | Outcome | When | Exit |
 |---|---|---|
-| `passed` | The script finished, declared `pass()`, reported no error, and every handle was waited for | 0 |
+| `passed` | The script finished, declared `pass()`, reported no error, waited for every handle, and started all it requires | 0 |
 | `failed` | It reported an error, or called `fail` | 1 |
-| `inconclusive` | It finished with no verdict, or left a handle unwaited | 1 |
+| `inconclusive` | It finished with no verdict, left a handle unwaited, or skipped a required suite | 1 |
 | `crashed` | The VM, a budget or the host stopped it | 1 |
 | `cancelled` | It was cancelled | 1 |
 
@@ -265,6 +315,10 @@ production user gets them. Three layers hold that, so no single mistake exposes 
 | **Marked** | A `scripts` component or a native function declares `"audience": "development"`. Native test functions sit behind a cargo feature the release build leaves off, so the shipped library has different bytes |
 | **Not shipped** | Rebuild's plugin output leaves development components out, and builds without the feature. This covers `New` and `Base`, since a test copy should match what users get |
 | **Not loaded** | The host registers development material only inside an execution base. Anywhere else it's absent: not listed by `patchwork functions`, the Scripts tab or MCP, and a call says it doesn't exist |
+
+**Bases are fresh, and everything is bounded.** A gate gets a new execution base, so a lock file left by a killed worker
+can't fail its next save. Captures are reused per Work Space, and bases, consoles and evidence keep a bounded number of
+runs: a cleanup removes the oldest, with a failed run's kept longer, and a running gate's own are exempt.
 
 A test holds the output to it: `make.development-excluded` reads the packaged artifact itself, since a normal host
 hides development material by design, and fails a build that contains a development component or function.
@@ -320,6 +374,13 @@ It grows out of `crates/pw-native-probe`, which proves a native plugin loads end
 API it tests. It's development material (§6), so it never ships. A third-party plugin can run the same checks
 against its own build of PatchWork.
 
+Its findings name surfaces, and evidence needs Systems, so each surface names the System that owns it: the ABI and
+functions land on `sys.plugins`, a render surface on `sys.render`, and the pack protocol on `sys.index`.
+
+**Fixtures are data.** A run can declare fixture Work Spaces as inputs, captured and recorded like roots: a broken pack,
+a hanging pack, a wrong sibling checkout, a dirty root. So the cases below are scripts over fixtures, the harness tested
+by itself, not Rust tests that happen to spawn processes.
+
 **The harness is tested the same way, with each case observed from outside what it exercises:**
 
 | Case | Required |
@@ -336,6 +397,11 @@ against its own build of PatchWork.
 | A wrong sibling checkout exists | Refused, or the selected root is proved |
 | A native function hangs, or leaves a child running | The deadline kills the tree, and the attempt ends `timed-out` |
 | A helper changes under an approved script | Undecided again |
+| A script declares `pass()` having skipped a required suite | `inconclusive` |
+| A suite returns a malformed result | `suite.result-valid` fails the plugin |
+| A killed worker held a save lock | A fresh base isn't affected |
+| A worker leaves a child that outlives its parent | The test shows whether it's killed; this decides the job object |
+| A secret is in the host's environment | No suite sees it |
 | One block's job fails in a parallel run | The others finish, and the run doesn't pass |
 | Two block jobs share a declared resource | They run sequentially |
 | A selected Endpoint has no handle | That job reports it isn't fuzzed |
@@ -389,11 +455,12 @@ CallHandle → admitted handle id + encoded arguments → worker → plugin's ta
 
 ### Results
 
-The wrapper owns the language: its conversions, and catching its own exceptions or panics. What comes back is neutral:
+The wrapper owns the language: its conversions, and catching its own exceptions or panics. What comes back is neutral,
+as `json`, which a script can read directly or as one of its structs:
 
 ```text
-{ ok: true,  value: … }
-{ ok: false, error: { kind, message, … } }
+{ ok: true,  value: …, worker }
+{ ok: false, error: { kind, message, … }, worker }
 ```
 
 | What happened | Result | Reported by |
@@ -463,8 +530,8 @@ Illustrative: the names are settled when this is built.
 - **Batches:** `CallHandleEach` takes an array of inputs and returns one result for each, in one script step, so a long
   list doesn't spend the step budget or a process crossing per call. Results that exceed a run's bounds are truncated and
   say so.
-- **Restarts are visible:** a result says when its worker restarted, so a stateful script knows to set its objects up
-  again.
+- **Restarts are visible:** every result, single or batched, carries its worker's generation, so a stateful script
+  knows to set its objects up again.
 - **Failures can be replayed:** a failing input and its seed are stored with the evidence, not only printed, so it can
   be replayed by `patchwork call` or a one-line script.
 
@@ -482,7 +549,7 @@ Scope Block where this.Is("architecture.endpoint")
 
 string Target = this.Field("symbol")
 json Inputs = fuzz:generate(this, 1000)
-json Results = CallHandleEach(handle:covering(Target), Inputs)
+json Results = CallHandleEach(handle:for(Target), Inputs)
 // reports anything that isn't a clean value or a clean Err
 pass()
 ```
@@ -494,8 +561,10 @@ Illustrative: the names are settled when this is built.
 - **An Endpoint with no handle isn't fuzzed, and says so.** That's most of them at first. The job reports it, so "every
   Endpoint" can't quietly mean a handful.
 - **Structured data:** a `fuzz.template` ([verified-optimization](verified-optimization.md)), attached to the Endpoint's
-  Stitch, gives the input's shape, with `pw-fuzz`'s `generate` and `mutate` behind `fuzz:generate`. Without a template, a
-  handle's `describe` gives parameter types to work from. `pw-fuzz`'s `shrink` reduces a failing input before it's stored.
+  Stitch, gives the input's shape, with `pw-fuzz`'s `generate` and `mutate` behind `fuzz:generate`. Without a template,
+  the signature in the entity fact directs it: the language plugin registers that generator, as `rust:generate`. The same
+  script can pass a contract's example payloads instead of random ones. `pw-fuzz`'s `shrink` reduces a failing input
+  before it's stored. It's still black-box fuzzing, and complements the coverage-guided suite.
 - **Derived Endpoints:** ADR 0024 makes an Endpoint a label on a function fact, and `Scope Block` can't select facts,
   which aren't in a claims ACF. Before that step lands, the Work Space view has to offer derived Endpoints as selectable
   blocks, or this example stops working.
@@ -513,7 +582,9 @@ requests and responses already have explicit boundaries, followed by a `script` 
 
 ## Order
 
-Each step leaves the system working.
+Each step leaves the system working. Two known false greens come first, because they're wrong today: `patchwork:script_run`
+returning success on a failed script, and the snapshot computed after the suites ran and reading an unreadable file as
+empty.
 
 1. **The Rust pack moves to PatchWork-Plugins** as `patchwork-rust`. Its tests of Rust on real code go with it, and
    PatchWork's generic tests take a stub pack.
@@ -539,5 +610,5 @@ Each step leaves the system working.
 [cli](../contracts/cli.md), [workspace-store](../contracts/workspace-store.md) and
 [language-packs](language-packs.md), each in the step that builds it. Rules to add then: `run.root-covered` (a
 selection's roots are all covered, or a stated limit), `run.capture-resolved` (no resolved package outside the capture),
-`script.execute-declared`, `script.execute-allowed`, `script.outcome`, `make.development-excluded` and
-`handle.generation`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).
+`run.required-covered`, `suite.result-valid`, `script.execute-declared`, `script.execute-allowed`, `script.outcome`,
+`make.development-excluded` and `handle.generation`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).

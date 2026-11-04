@@ -40,14 +40,16 @@ register functions. The registry exposes every function to both PatchScript and 
    a captured copy of those roots, laid out as the Work Space defines them**, so what's tested is what's recorded, and
    sibling paths resolve to the selected checkouts wherever they really are.
 
-5. **Scripts gain execution through declared consent, not authority.** An action declares `execute: true`, and the user grants it, by the exact bytes of the script and every function source it loads. It
-   then calls admitted `execute` functions; it still has no process, file or network authority of its own. Preview
-   runs nothing.
+5. **Scripts gain execution through declared consent, not authority.** An action declares `execute: true`, and the user grants it, by the exact bytes of the script and every function source it loads, and at
+   block scope for the block types it may run on. It then calls admitted `execute` functions; it still has no
+   process, file or network authority of its own. Preview runs nothing. Unattended runs use a committed approval
+   record, and no environment variable ever grants execution.
 
 6. **The script owns the policy; the runtime owns the facts.** A script decides what must run, checks coverage and
    results, reports errors and warnings on its console, and declares the verdict. `pw-run` owns capture, supervised
    execution, attribution, statistics and evidence. A script can decide what a result means, and can't change what
-   was recorded.
+   was recorded. **One fact is outside the script:** an action declares the suites it requires, per root, and a
+   required suite that was never started leaves the run `inconclusive`, whatever the script said.
 
 7. **The gate covers the whole Work Space.** There's one gate, and it's the same from any repository: it builds the
    default plugins, loads their real libraries and programs, and runs their tests with PatchWork's own. A change
@@ -60,7 +62,8 @@ register functions. The registry exposes every function to both PatchScript and 
    crashes after printing something positive hasn't passed.
 
 9. **Execution is supervised.** An `execute` function that a run starts is a worker process with a deadline, so a
-   hanging tool can be killed along with everything it started.
+   hanging tool can be killed along with everything it started. It stays inside rule 8: process trees are
+   handled through standard, safe means, and the design states their limits.
 
 10. **A selection comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space, so
    what a script tests is a selection of blocks in one: a whole Work Space, or isolated Systems from any repository.
@@ -93,9 +96,9 @@ register functions. The registry exposes every function to both PatchScript and 
 - A plugin needs a stable contract for suite functions: what it receives and what it returns.
 - `execute` in a script is a new way to run code. It stays narrower than the CLI: an action declares it, the user
   grants it by the bytes of its whole source, and it's never available in preview.
-- The verdict is the script's, so a gate is only as strict as its script. A script that declares a pass after doing
-  less work passes. That's accepted: the gate script is reviewed and approved by its bytes, what ran is recorded
-  beside the verdict, and the script itself compares what ran with what the Work Space holds.
+- The verdict is the script's, within what the action declares it must run. A script can't pass by skipping a required
+  suite. It can still pass by treating a poor result as good: that's policy, and it's reviewed with the script.
+- A committed approval is only as strong as the repository's review, since anyone who can commit could change it.
 - Capturing costs a copy of each root's sources per run. It's reused between runs, so a build stays incremental.
 - Registered test functions are a new thing a plugin can carry by mistake, so shipping one has to fail a build,
   not rely on care.
@@ -111,4 +114,4 @@ register functions. The registry exposes every function to both PatchScript and 
 
 ## Not decided here
 
-- Whether a Work Space may pin the commit of each root for a reproducible run, or only record it.
+- Whether an unattended approval needs a signature, once there's CI to run under.
