@@ -434,6 +434,8 @@ pub struct Session {
     pub code_pending: bool,
     /// The mapping the watcher should do next.
     pub map_request: Option<MapRequest>,
+    /// A script run captured and waiting for the command to start it off the UI thread.
+    pub script_request: Option<crate::scripts::ScriptJob>,
     /// Bumped by every open, so a late mapping never lands on another document.
     pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
@@ -444,7 +446,7 @@ pub struct Session {
     pub explorer_roots: Vec<pw_ui::explorer::ExplorerRoot>,
     pub plugin_dirs: Vec<PathBuf>,
     /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
-    pub host: pw_host::Host,
+    pub host: std::sync::Arc<pw_host::Host>,
     /// The render plugin drawing the open ACF, and the text viewer for code tabs: the views
     /// the render plugin core talks to (ADR 0017 §3). The active one owns the right rail.
     pub graph_view: Option<Box<dyn pw_render::RenderPlugin>>,
@@ -458,7 +460,7 @@ pub struct Session {
     pub mount_cache: std::cell::RefCell<pw_store::mount::MountCache>,
     /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
     pushing: bool,
-    pub loaded: Loaded,
+    pub loaded: std::sync::Arc<Loaded>,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
     /// Concepts panel filter.
@@ -474,6 +476,8 @@ pub struct Session {
     pub doc_back: Vec<PathBuf>,
     /// Concept Tree search (UniQuery terms) and Simple/Full row mode.
     pub tree_query: String,
+    /// The tag the tree and the graph are filtered by.
+    pub tree_tag: Option<String>,
     pub tree_full: bool,
     pub doc: Option<Doc>,
     pub left: LeftPanel,
@@ -667,6 +671,39 @@ fn open_groups(ws: &Workspace) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|g| pw_ui::explorer::group_key(&g.name))
 }
 
+/// The line an anchor names: a document's heading by its slug, else the first line naming a code
+/// item. 1-based, as the editor reveals it.
+fn anchor_line(text: &str, anchor: &str) -> Option<u32> {
+    let slug = |h: &str| -> String {
+        h.trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect()
+    };
+    let at = |want: &dyn Fn(&str) -> bool| text.lines().position(want).map(|i| i as u32 + 1);
+    at(&|l: &str| l.starts_with('#') && slug(l.trim_start_matches('#')) == anchor)
+        .or_else(|| at(&|l: &str| l.contains(anchor)))
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::anchor_line;
+
+    #[test]
+    fn an_anchor_finds_a_heading_by_its_slug_or_an_item_by_name() {
+        let doc = "# Top\n\n## The canvas (`pw_render::canvas`, phase C2)\nfn open() {}\n";
+        assert_eq!(anchor_line(doc, "top"), Some(1));
+        assert_eq!(
+            anchor_line(doc, "the-canvas-pw_rendercanvas-phase-c2"),
+            Some(3)
+        );
+        assert_eq!(anchor_line(doc, "open"), Some(4));
+        assert_eq!(anchor_line(doc, "nothing"), None);
+    }
+}
+
 /// The Explorer's view of every Work Space root, each under its group.
 fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
     ws.roots
@@ -703,7 +740,7 @@ impl Session {
     pub fn with_host(ws: Workspace, host: pw_host::Host) -> Self {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
-        let loaded = host.load_plugins(&plugin_dirs);
+        let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
@@ -722,9 +759,10 @@ impl Session {
             map_in_background: false,
             code_pending: false,
             map_request: None,
+            script_request: None,
             open_generation: 0,
             pushing: false,
-            host,
+            host: std::sync::Arc::new(host),
             loaded,
             files,
             files_truncated,
@@ -742,6 +780,7 @@ impl Session {
             work: BTreeMap::new(),
             link_filters: BTreeMap::new(),
             tree_query: String::new(),
+            tree_tag: None,
             tree_full: false,
             region: [0.0, 0.0, 1.0, 1.0],
             region_at: [0.0, 0.0],
@@ -1240,9 +1279,9 @@ impl Session {
 
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
-        self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
+        self.host = std::sync::Arc::new(pw_host::Host::with_plugins(&self.plugin_dirs));
         self.text_view = self.host.render_plugin("text@1");
-        self.loaded = self.host.load_plugins(&self.plugin_dirs);
+        self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
         // Scripts come from the plugins: read them again when next needed.
         self.settings.scripts.scripts = None;
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
@@ -1404,6 +1443,7 @@ impl Session {
             back: Vec::new(),
         };
         self.doc = Some(doc);
+        self.tree_tag = None;
         self.active_code = None;
         let run = self.run.take();
         self.set_run(run);
@@ -1558,6 +1598,7 @@ impl Session {
                     plugins: &self.loaded,
                     plugin_dirs: &self.plugin_dirs,
                     cwd,
+                    invocation: pw_host::Invocation::top(),
                 },
             )
             .ok()?;
@@ -1965,6 +2006,30 @@ impl Session {
     /// Select `id`; with `additive` (Ctrl-click) toggle it in the multi-selection instead of
     /// replacing it (Nif Kit selection). The island is re-planned from the new selection.
     pub fn select_with(&mut self, id: &str, additive: bool) -> Patch {
+        let p = self.select_blocks(id, additive);
+        self.selection_changed();
+        p
+    }
+
+    /// `core:selection.changed`, for what listens to it.
+    fn selection_changed(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let types: BTreeSet<&str> = d
+            .acf
+            .blocks
+            .iter()
+            .filter(|b| d.selection.contains(&b.id))
+            .map(|b| b.ty.as_str())
+            .collect();
+        let args = serde_json::json!({
+            "file": d.path, "blocks": d.selection, "types": types,
+        });
+        if let Some(args) = args.as_object().cloned() {
+            self.dispatch_event("core:selection.changed", args);
+        }
+    }
+
+    fn select_blocks(&mut self, id: &str, additive: bool) -> Patch {
         // A jump, unless it selects exactly what is selected already.
         let same = self
             .doc
@@ -2773,6 +2838,48 @@ impl Session {
         let mut p = Patch::new();
         p.insert("tree", self.tree_html());
         p
+    }
+
+    /// Filter the tree and the graph by a tag; the same tag again clears it.
+    pub fn tag_filter(&mut self, id: &str) -> Patch {
+        self.tree_tag = (self.tree_tag.as_deref() != Some(id)).then(|| id.to_owned());
+        let tag = self.tree_tag.clone();
+        let mut p = self
+            .push_view(
+                ViewSlot::Graph,
+                pw_render::Push::Command {
+                    name: "tag-filter",
+                    id: tag.as_deref(),
+                },
+            )
+            .1;
+        p.insert("tree", self.tree_html());
+        p.insert("details", self.details_html());
+        p
+    }
+
+    /// Open what a selector names: `root:path#anchor`, or `path#anchor` in the root holding the
+    /// open file. One that names no file (a symbol) says so.
+    pub fn open_ref(&mut self, selector: &str) -> Patch {
+        let (place, anchor) = match selector.split_once('#') {
+            Some((p, a)) => (p, Some(a)),
+            None => (selector, None),
+        };
+        let (root, rel) = match place.split_once(':') {
+            Some((r, rel)) => (self.ws.root(r).map(|r| r.path.clone()), rel),
+            None => {
+                let home = self.doc.as_ref().and_then(|d| self.ws.owner_of(&d.path));
+                let home = home.map(|r| r.path.clone());
+                (home.or_else(|| self.roots.first().cloned()), place)
+            }
+        };
+        let file = root.map(|r| r.join(rel)).filter(|f| f.is_file());
+        let Some(file) = file else {
+            self.notice = Some(format!("`{selector}` names no file in this Work Space"));
+            return self.patch_selection();
+        };
+        let line = anchor.and_then(|a| anchor_line(&std::fs::read_to_string(&file).ok()?, a));
+        self.open_location(&file, line)
     }
 
     pub fn set_tree_full(&mut self, full: bool) -> Patch {
@@ -4839,15 +4946,23 @@ impl Session {
                 icon(Icon::Folder, 32)
             ),
             Some(d) => {
+                // A tag filter is a search term, so it narrows a search already typed.
+                let search = match &self.tree_tag {
+                    Some(tag) => format!("{} tag:={tag}", self.tree_query),
+                    None => self.tree_query.clone(),
+                };
                 let req = pw_render::panel::PanelRequest::Tree {
                     expanded: d.expanded.iter().cloned().collect(),
-                    search: self.tree_query.clone(),
+                    search,
                     full: self.tree_full,
                 };
                 match self.panel(&req) {
-                    Some(pw_render::panel::Panel::Tree(t)) => {
-                        pw_ui::tree::render(&t, d.selected.as_deref(), self.tree_full)
-                    }
+                    Some(pw_render::panel::Panel::Tree(t)) => pw_ui::tree::render(
+                        &t,
+                        d.selected.as_deref(),
+                        self.tree_full,
+                        self.tree_tag.as_deref(),
+                    ),
                     _ => r#"<div class="panel-empty">The view of this file fills no tree.</div>"#
                         .into(),
                 }
@@ -4948,11 +5063,13 @@ impl Session {
                     .map(|id| self.inline_bodies(&d.acf, id))
                     .unwrap_or_default();
                 let rows = self.function_rows(&d.acf);
+                let scripts = self.block_scripts_html();
                 pw_ui::details::render(
                     panel.as_ref(),
                     self.details_tab,
                     &pw_ui::details::Extras {
                         actions: &actions,
+                        scripts: &scripts,
                         calls: calls.as_deref(),
                         changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
                         errors: errors.as_ref().map(|(n, h)| (*n, h.as_str())),
@@ -4974,6 +5091,7 @@ impl Session {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
             d.map(|d| &d.acf),
+            &self.loaded.registry,
             d.and_then(|d| d.canvas.info.as_ref()),
             d.map_or("", |d| d.profile.as_str()),
             d.and_then(|d| d.selected.as_deref()),
@@ -5389,6 +5507,7 @@ mod tests {
                     missing: b.is_none(),
                     ends: vec![],
                     values: vec![],
+                    chips: vec![],
                 }
             };
             let row = |b: &pw_core::acf::Block| TreeRow {
@@ -5402,6 +5521,10 @@ mod tests {
                 expandable: false,
                 expanded: false,
                 cycle: false,
+                chips: vec![],
+                count: 0,
+                count_hint: String::new(),
+                hint: String::new(),
             };
             Some(match req {
                 PanelRequest::Tree { search, .. } => {
@@ -5421,6 +5544,7 @@ mod tests {
                         .map(row)
                         .collect();
                     Panel::Tree(TreePanel {
+                        legend: vec![],
                         title: "stand-in".into(),
                         count: rows.len(),
                         rows,
@@ -5486,6 +5610,11 @@ mod tests {
                         });
                     }
                     Panel::Details(Box::new(DetailsPanel {
+                        template: None,
+                        chips: vec![],
+                        count: 0,
+                        count_hint: String::new(),
+                        context: vec![],
                         id: b.id.clone(),
                         label: pw_ui::label(b).to_owned(),
                         kind: b.ty.clone(),
@@ -5546,6 +5675,8 @@ mod tests {
                     )],
                     returns: "{ spans }".into(),
                     effects: pw_host::Effects::Read,
+                    shares: None,
+                    handle: None,
                     actions: vec![],
                     highlights: vec![],
                     output: None,
@@ -5629,6 +5760,114 @@ mod tests {
         let mut host = pw_host::Host::builtin();
         host.load(&StandIns);
         Session::with_host(Workspace::discover(&root), host)
+    }
+
+    /// A session with one action tagged for `tags`, selected, and the first ACF open.
+    fn scripted(source: &str, scope: pw_script::catalogue::ActionScope, tags: &[&str]) -> Session {
+        let mut s = session();
+        s.ensure_scripts();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts
+            .catalogue
+            .actions
+            .push(pw_script::catalogue::Action {
+                id: "test:action".into(),
+                plugin: "test".into(),
+                pack: "Test".into(),
+                title: "Action".into(),
+                description: String::new(),
+                scope,
+                block_types: tags.iter().map(|t| (*t).to_owned()).collect(),
+                execute: false,
+                requires: Vec::new(),
+                limits: Default::default(),
+                structural: false,
+                source_path: PathBuf::new(),
+                source: source.to_owned(),
+                form_path: None,
+                form: None,
+                read_only: true,
+                origin: None,
+            });
+        let functions = pw_host::scripts::HostFunctions {
+            host: &s.host,
+            ctx: None,
+        };
+        let env = pw_script::Env {
+            registry: &s.loaded.registry,
+            functions: &functions,
+            namespace: &s.settings.scripts.scripts.as_ref().unwrap().namespace,
+            execute: false,
+        };
+        let metadata = pw_script::validate(source, &env).metadata.unwrap();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts.metadata.insert("test:action".into(), metadata);
+        s.script_select("test:action");
+        s
+    }
+
+    #[test]
+    fn a_script_run_leaves_the_ui_thread_and_comes_back_through_the_session() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Run\nreport(\"ran\")\npass()\nend";
+        let mut s = scripted(source, ActionScope::Run, &["All"]);
+        s.script_run();
+        assert!(s.settings.scripts.running.is_some());
+        let job = s.script_request.take().expect("a job to start");
+        // One run at a time.
+        s.script_run();
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().unwrap().contains("running"));
+        let done = std::thread::spawn(move || job.run(&|_| {})).join().unwrap();
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.running.is_none());
+        let console = p["@console"].clone();
+        assert!(
+            console.contains("ran") && console.contains("passed"),
+            "{console}"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_run_offers_nothing_for_apply() {
+        use pw_script::catalogue::ActionScope;
+        let edit = "Scope Run\nFor (int i : range(100000))\nloop\npass()\nend";
+        let mut s = scripted(edit, ActionScope::Run, &["All"]);
+        s.script_run();
+        s.script_cancel();
+        let job = s.script_request.take().unwrap();
+        let done = job.run(&|_| {});
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.pending.is_empty());
+        assert!(p["@console"].contains("cancelled"));
+    }
+
+    #[test]
+    fn block_details_lists_the_actions_tagged_for_its_type_and_runs_on_exactly_it() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Block\nreport(this.Id)\npass()\nend";
+        let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        let id = s.doc.as_ref().unwrap().acf.roots[0].clone();
+        s.select(&id);
+        let html = s.block_scripts_html();
+        assert!(
+            html.contains("script_run_block") && html.contains("Action"),
+            "{html}"
+        );
+        s.script_run_block("test:action", &id);
+        let done = s.script_request.take().unwrap().run(&|_| {});
+        let console = s.script_finished(done)["@console"].clone();
+        assert!(console.contains("1 job,"), "{console}");
+        // A stale target refuses: it never falls back to another selection.
+        s.script_run_block("test:action", "no-such-block");
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().is_some());
+        // `All` alone never lists an action here.
+        let tagged = s.settings.scripts.scripts.as_mut().unwrap();
+        tagged.catalogue.actions.last_mut().unwrap().block_types = vec!["All".into()];
+        assert!(!s.block_scripts_html().contains("test:action"));
     }
 
     #[test]
@@ -6996,11 +7235,14 @@ e
     #[test]
     fn warnings_dismiss_until_their_content_changes_and_keep_recent_errors() {
         let mut s = session();
-        s.loaded.diagnostics.push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "bad".into(),
-            message: "namespace".into(),
-        });
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
+                rule: "pack.namespace-valid",
+                subject: "bad".into(),
+                message: "namespace".into(),
+            });
         s.last_error = Some("run failed: no cargo".into());
         assert!(s.problem_count().contains(r#"data-sev="error""#));
         let html = s.problems_html();
@@ -7013,11 +7255,14 @@ e
         );
         assert!(s.problems_html().contains("No warnings."));
         // New content shows again.
-        s.loaded.diagnostics.push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "worse".into(),
-            message: "namespace".into(),
-        });
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
+                rule: "pack.namespace-valid",
+                subject: "worse".into(),
+                message: "namespace".into(),
+            });
         assert!(s.problems_html().contains("<b>worse</b>"));
     }
 
@@ -7155,6 +7400,10 @@ e
                     log.push(format!("selection {}", ids.join(",")));
                     false
                 }
+                pw_render::Push::Command { name, id } => {
+                    log.push(format!("{name} {id:?}"));
+                    false
+                }
                 pw_render::Push::Input(_) | pw_render::Push::Pointer { .. } => {
                     log.push("input".into());
                     true
@@ -7192,6 +7441,42 @@ e
             pw_render::Push::Input(pw_render::LaneInput::Leave),
         );
         assert!(taken);
+    }
+
+    #[test]
+    fn a_tag_filters_the_view_and_the_tree_and_the_same_tag_clears_it() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/workspace.acf");
+        s.open(&acf).unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        s.graph_view = Some(Box::new(Probe(log.clone())));
+        s.tag_filter("tag.partial");
+        assert_eq!(s.tree_tag.as_deref(), Some("tag.partial"));
+        s.tag_filter("tag.partial");
+        assert_eq!(s.tree_tag, None);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [r#"tag-filter Some("tag.partial")"#, "tag-filter None"]
+        );
+    }
+
+    #[test]
+    fn a_selector_opens_its_file_at_its_anchor_or_says_it_names_none() {
+        let mut s = session();
+        let acf = s.roots[0].join("architecture/workspace.acf");
+        s.open(&acf).unwrap();
+        s.open_ref("rust:pw_core::registry::Registry");
+        assert!(s
+            .notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("names no file"));
+        s.notice = None;
+        s.open_ref("no/such/file.md#x");
+        assert!(s.notice.is_some());
+        let p = s.open_ref("docs/contracts/renderer.md#the-canvas-pw_rendercanvas-phase-c2");
+        assert!(s.code_tabs.iter().any(|t| t.path.ends_with("renderer.md")));
+        assert!(p["@editor"].contains("reveal"), "at the heading");
     }
 
     #[test]

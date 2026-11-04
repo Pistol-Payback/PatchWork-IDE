@@ -151,6 +151,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             returns: "{ workspace, definition, acf, editsAcf, pendingProposals, roots, binary, packs, caller, health, inputs, changed, next }".to_owned(),
             effects: Effects::Read,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
             output: None,
         },

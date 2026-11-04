@@ -94,6 +94,10 @@ pub(crate) const NAMES: &[&str] = &[
     "sort",
     "report",
     "print",
+    "warn",
+    "error",
+    "pass",
+    "emit",
     "fail",
     "toJson",
     "jsonQuote",
@@ -144,7 +148,6 @@ pub(crate) const NOT_CARRIED: &[&str] = &[
     "rigBones",
     "rigPart",
     "rigBone",
-    "emit",
     "jev",
 ];
 
@@ -184,7 +187,7 @@ pub(crate) fn signature(name: &str, args: &[Type]) -> Result<Type, Diagnostic> {
     if NOT_CARRIED.contains(&name) {
         return Err(error(
             "script.unsupported",
-            format!("{name} is a Nif Script function PatchScript does not carry over (math, animation, outputs and Jev are not part of it)"),
+            format!("{name} is a Nif Script function PatchScript does not carry over (math, animation and Jev are not part of it)"),
         ));
     }
     let float_like = |ty: &Type| numeric(ty);
@@ -336,7 +339,10 @@ pub(crate) fn signature(name: &str, args: &[Type]) -> Result<Type, Diagnostic> {
             }
             args[0].clone()
         }
-        "report" | "print" => return Err(failure(format!("{name} is a statement: {name}(value)"))),
+        "report" | "print" | "warn" | "error" | "emit" => {
+            return Err(failure(format!("{name} is a statement: {name}(value)")))
+        }
+        "pass" => return Err(failure("pass is a statement: pass()")),
         "fail" => return Err(failure("fail is a statement: fail(message)")),
         _ => {
             return Err(error(
@@ -629,18 +635,23 @@ pub(crate) fn call(name: &str, args: Vec<RuntimeValue>) -> Result<RuntimeValue, 
             }
             float_value(x.sqrt())
         }
-        "sin" => float_value(number(&a[0])?.sin()),
-        "cos" => float_value(number(&a[0])?.cos()),
-        "tan" => float_value(number(&a[0])?.tan()),
+        // `libm`, not the platform's library: the same bits on Windows and Linux.
+        "sin" => float_value(libm::sin(number(&a[0])?)),
+        "cos" => float_value(libm::cos(number(&a[0])?)),
+        "tan" => float_value(libm::tan(number(&a[0])?)),
         "asin" | "acos" => {
             let x = number(&a[0])?;
             if !(-1.0..=1.0).contains(&x) {
                 return Err(runtime(format!("{name} needs a value between -1 and 1")));
             }
-            float_value(if name == "asin" { x.asin() } else { x.acos() })
+            float_value(if name == "asin" {
+                libm::asin(x)
+            } else {
+                libm::acos(x)
+            })
         }
-        "atan" => float_value(number(&a[0])?.atan()),
-        "atan2" => float_value(number(&a[0])?.atan2(number(&a[1])?)),
+        "atan" => float_value(libm::atan(number(&a[0])?)),
+        "atan2" => float_value(libm::atan2(number(&a[0])?, number(&a[1])?)),
         "degrees" => float_value(number(&a[0])?.to_degrees()),
         "radians" => float_value(number(&a[0])?.to_radians()),
         "toInt" => Ok(RuntimeValue::Int(match &a[0] {

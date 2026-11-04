@@ -168,7 +168,7 @@ fn bound_execution_is_atomic_and_uses_same_setter() {
     assert_eq!(block(&result.candidate, "u2"), block(&container(), "u2"));
     let source = "Input int Bound\nScope File\nif (Bound == 9223372036854775807)\n    report(\"max\")\nendif\nend";
     let result = f.run(source, json!({"Bound":"9223372036854775807"}), file());
-    assert_eq!(result.reports, ["max"]);
+    assert_eq!(result.reports(), ["max"]);
 }
 
 #[test]

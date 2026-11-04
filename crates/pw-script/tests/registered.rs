@@ -9,7 +9,7 @@ fn reports(body: &str) -> Vec<String> {
     let f = Fixture::new();
     let result = f.run(&format!("Scope File\n{body}\nend"), json!({}), file());
     assert!(result.error.is_none(), "{body}: {:?}", result.error);
-    result.reports
+    result.reports()
 }
 fn invalid(body: &str) -> (String, String) {
     let report = Fixture::new().validate(&format!("Scope File\n{body}\nend"));
@@ -66,7 +66,7 @@ fn functions_return_from_calls_on_their_own_lines() {
         json!({}),
         file(),
     );
-    assert_eq!(result.reports, ["HI"], "{:?}", result.error);
+    assert_eq!(result.reports(), ["HI"], "{:?}", result.error);
 }
 
 #[test]
@@ -133,10 +133,10 @@ fn a_failing_call_fails_the_run() {
         json!({}),
         file(),
     );
-    let error = result.error.unwrap();
+    let error = result.error.clone().unwrap();
     assert_eq!(error.code, "script.function");
     assert_eq!(error.message, "test:fail: it failed");
-    assert_eq!(result.reports, ["start"]);
+    assert_eq!(result.reports(), ["start"]);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn a_function_reads_the_runs_candidate_at_its_edit_generation() {
         file(),
     );
     assert!(result.error.is_none(), "{:?}", result.error);
-    assert_eq!(result.reports, ["0", "Renamed", "true"]);
+    assert_eq!(result.reports(), ["0", "Renamed", "true"]);
     let reads: Vec<(&str, bool)> = result
         .reads
         .iter()

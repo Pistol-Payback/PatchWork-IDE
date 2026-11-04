@@ -6,10 +6,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::console::Severity;
 use crate::document::{self, Kind, Op};
 use crate::parser::{self, Expr, Statement, Type};
 use crate::value::RuntimeValue;
-use crate::{error, functions, inputs, Diagnostic, Env, Functions, ParamKind, ScriptMetadata};
+use crate::{
+    access, error, functions, inputs, Diagnostic, Effect, Env, Functions, HandleRole, ParamKind,
+    ScriptMetadata,
+};
 
 /// The `Scope Function` scripts every script may call, by function name (Nif Kit
 /// `ScriptLibrary`): plugins' functions and the user's saved ones. A run compiles each one it
@@ -40,6 +44,11 @@ impl Namespace {
     /// Adds a `Scope Function` source; returns the function's name.
     pub fn insert(&mut self, source: &str) -> Result<String, Diagnostic> {
         self.insert_from("", source)
+    }
+    /// Adds a saved copy's `Scope Function`, from `origin`: a different function of a name the
+    /// namespace has is left out.
+    pub fn insert_saved(&mut self, origin: &str, source: &str) -> Result<String, Diagnostic> {
+        self.insert_from(origin, source)
     }
     fn insert_from(&mut self, origin: &str, source: &str) -> Result<String, Diagnostic> {
         let program = parser::parse(source)?;
@@ -93,6 +102,10 @@ impl Namespace {
     }
     fn source(&self, name: &str) -> Option<&str> {
         self.sources.get(name).map(|(_, s)| &**s)
+    }
+    /// A function's origin and source.
+    pub(crate) fn entry(&self, name: &str) -> Option<(&str, &str)> {
+        self.sources.get(name).map(|(o, s)| (o.as_str(), &**s))
     }
 }
 
@@ -179,6 +192,7 @@ pub(crate) enum Instruction {
         name: String,
         args: Vec<(String, Expression)>,
         result: usize,
+        facts: Arc<CallFacts>,
     },
     For {
         slot: usize,
@@ -196,8 +210,15 @@ pub(crate) enum Instruction {
         steps: Vec<Step>,
         value: Expression,
     },
-    Report(Expression),
-    /// Stops this file's run with the message; nothing it changed is kept.
+    /// A console message: `print`, `report`, `warn`, `error`.
+    Output(Severity, Expression),
+    /// `pass()`: the script's verdict.
+    Pass,
+    /// `emit(file, name)`: keeps a `Scope Run` document as an output.
+    Emit(Expression),
+    /// The source line of what follows; read for free, so it spends no step.
+    Line(u32),
+    /// Stops this job with the message; nothing it changed is kept.
     Fail(Expression),
     /// Calls a function of the script's namespace: `args` fill its inputs, in order (missing
     /// ones are their defaults), and its result lands in `result`.
@@ -232,6 +253,15 @@ pub(crate) const FILE_INFO_FIELDS: [(&str, Type); 5] = [
     ("blocks", Type::Int),
     ("selected", Type::Bool),
 ];
+/// A registered call's arguments, by parameter name.
+type NamedArgs = Vec<(String, Expression)>;
+/// What a registered function declares, compiled into each call to it.
+#[derive(Debug)]
+pub(crate) struct CallFacts {
+    pub effect: Effect,
+    pub handle: Option<HandleRole>,
+    pub shares: Option<Vec<String>>,
+}
 /// A compiled `Scope Function`: its inputs are slots `0..inputs.len()` of its own frame.
 pub(crate) struct Function {
     pub name: String,
@@ -250,6 +280,10 @@ pub(crate) struct Linker<'a> {
     active: RefCell<Vec<String>>,
     /// Defaults of each compiled function's inputs, filled in at call sites.
     defaults: RefCell<HashMap<String, Vec<Option<Expression>>>>,
+    /// Whether `execute` functions may be called: the caller's, for every function it loads.
+    execute: bool,
+    /// The block registry, for fields the compiler can resolve.
+    registry: &'a pw_core::registry::Registry,
 }
 /// Functions one run may compile, and how deep their calls may nest.
 const MAX_FUNCTIONS: usize = 64;
@@ -262,7 +296,29 @@ impl<'a> Linker<'a> {
             compiled: RefCell::new(HashMap::new()),
             active: RefCell::new(Vec::new()),
             defaults: RefCell::new(HashMap::new()),
+            execute: env.execute,
+            registry: env.registry,
         }
+    }
+    /// A namespace function compiled on its own, with its inputs' defaults.
+    pub(crate) fn compiled(
+        &self,
+        name: &str,
+    ) -> Result<(Arc<Function>, Vec<Option<Expression>>), Diagnostic> {
+        let function = self.function(name)?;
+        let defaults = self
+            .defaults
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        Ok((function, defaults))
+    }
+    /// The namespace functions compiled so far: everything a script loads, for its consent.
+    pub(crate) fn loaded(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.compiled.borrow().keys().cloned().collect();
+        names.sort();
+        names
     }
     /// Type-checks a `Scope Function` program itself, as a call would compile it.
     pub(crate) fn check(&self, program: parser::Program) -> Result<(), Diagnostic> {
@@ -331,8 +387,12 @@ struct Binding {
 }
 pub(crate) struct Compiled {
     pub scope: parser::Scope,
+    /// `where`: decides which of the captured scope's entries are jobs at all.
+    pub filter: Option<Expression>,
     pub body: Arc<[Instruction]>,
     pub slots: usize,
+    /// What the script can read, write and call, for the scheduler.
+    pub access: access::Access,
 }
 struct Compiler<'n, 'a> {
     bindings: Vec<Binding>,
@@ -344,6 +404,10 @@ struct Compiler<'n, 'a> {
     temporaries: usize,
     /// In `Scope Configure`: the inputs `set` and `choices` name, with their types.
     configure: Option<Vec<(String, Type)>>,
+    /// The entry script's scope, `None` in a function: `emit` belongs to `Scope Run`.
+    scope: Option<parser::Scope>,
+    /// Slots whose block type is known here.
+    narrowed: HashMap<usize, String>,
 }
 fn failure(msg: impl Into<String>) -> Diagnostic {
     error("script.type", msg)
@@ -660,6 +724,97 @@ impl Compiler<'_, '_> {
         };
         expression_result(ty, node, expected)
     }
+    /// A field accessor against the registry, where the block's type is known and the field
+    /// is a literal (design §4): an unknown name is `script.unknown-field`, a value of the wrong
+    /// type `script.field-type`, and `Get` returns the field's own type. Otherwise it's checked
+    /// at run time, by the same rules.
+    fn resolve_field(
+        &self,
+        receiver: &Expression,
+        member: &document::Member,
+        args: &[Expression],
+    ) -> Result<(Op, Option<Type>), Diagnostic> {
+        use pw_core::registry::FieldType as F;
+        let plain = (member.op, member.returns.and_then(Kind::ty));
+        if !matches!(
+            member.op,
+            Op::Get
+                | Op::Set
+                | Op::Append
+                | Op::HasField
+                | Op::Size
+                | Op::TypeOf
+                | Op::GetString
+                | Op::GetInt
+                | Op::GetFloat
+                | Op::GetBool
+                | Op::RemoveAt
+                | Op::Clear
+        ) {
+            return Ok(plain);
+        }
+        let (Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) =
+            (self.static_type(receiver), args.first().map(|a| &a.node))
+        else {
+            return Ok(plain);
+        };
+        let declared = document::declared_field(self.namespace.registry, &ty, field)?;
+        let Some(declared) = declared else {
+            return Ok(plain);
+        };
+        if matches!(member.op, Op::Set | Op::Append) {
+            let given = &args[1].ty;
+            let item = match declared {
+                F::String | F::StringList => given == &Type::String,
+                F::Int => given == &Type::Int,
+                F::Float => matches!(given, Type::Int | Type::Float),
+                F::Bool => given == &Type::Bool,
+                F::Json => true,
+            };
+            if !item && !matches!(given, Type::Json | Type::Untyped) {
+                return Err(error(
+                    "script.field-type",
+                    format!("{field} doesn't take {}", inputs::type_text(given)),
+                ));
+            }
+        }
+        if member.op == Op::Get {
+            return Ok(match declared {
+                F::String | F::StringList => (Op::GetString, Some(Type::String)),
+                F::Int => (Op::GetInt, Some(Type::Int)),
+                F::Float => (Op::GetFloat, Some(Type::Float)),
+                F::Bool => (Op::GetBool, Some(Type::Bool)),
+                F::Json => plain,
+            });
+        }
+        Ok(plain)
+    }
+    /// The block type a receiver is known to have: from `where`, `Scope Block <type>` or an
+    /// enclosing `if x.Is("t")`.
+    fn static_type(&self, receiver: &Expression) -> Option<String> {
+        let ExpressionNode::Slot(slot) = receiver.node else {
+            return None;
+        };
+        self.narrowed.get(&slot).cloned()
+    }
+    /// `x.Is("t")` as (slot, type), when a branch can narrow on it.
+    fn narrowing(&self, condition: &Expression) -> Option<(usize, String)> {
+        let ExpressionNode::Member { receiver, op, args } = &condition.node else {
+            return None;
+        };
+        let (ExpressionNode::Slot(slot), Op::Is) = (&receiver.node, *op) else {
+            return None;
+        };
+        match &args.first()?.node {
+            ExpressionNode::Literal(RuntimeValue::Str(t))
+                if self.namespace.registry.get(t).is_some() =>
+            {
+                Some((*slot, t.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// `receiver.Name(args)` against the member table: its arguments typed against the
     /// member's parameters.
     fn member_call(
@@ -674,7 +829,7 @@ impl Compiler<'_, '_> {
             )));
         }
         let member = member(&receiver.ty, name)?;
-        if args.len() != member.params.len() {
+        if args.len() > member.params.len() || args.len() + member.optional < member.params.len() {
             return Err(failure(format!(
                 "{name} takes {} argument(s)",
                 member.params.len()
@@ -711,11 +866,12 @@ impl Compiler<'_, '_> {
             };
             compiled.push(value);
         }
+        let (op, returns) = self.resolve_field(&receiver, member, &compiled)?;
         Ok(MemberCall {
             receiver,
-            op: member.op,
+            op,
             args: compiled,
-            returns: member.returns.and_then(Kind::ty),
+            returns,
             writes: member.writes,
         })
     }
@@ -725,18 +881,28 @@ impl Compiler<'_, '_> {
         &self,
         name: &str,
         args: Vec<Expr>,
-    ) -> Result<Vec<(String, Expression)>, Diagnostic> {
+    ) -> Result<(NamedArgs, Arc<CallFacts>), Diagnostic> {
         let signature = self.namespace.functions.signature(name).ok_or_else(|| {
             error(
                 "script.unknown-function",
                 format!("{name} is not a registered function"),
             )
         })?;
-        if signature.write {
-            return Err(error(
-                "script.write-function",
-                format!("{name} writes; a script changes documents through its handles and calls only read functions"),
-            ));
+        match signature.effect {
+            Effect::Read => {}
+            Effect::Write => {
+                return Err(error(
+                    "script.write-function",
+                    format!("{name} writes; a script changes documents through its handles and calls only read functions"),
+                ))
+            }
+            Effect::Execute if !self.namespace.execute => {
+                return Err(error(
+                    "script.write-function",
+                    format!("{name} runs something; only an action declaring `execute: true` may call it"),
+                ))
+            }
+            Effect::Execute => {}
         }
         if args.len() > signature.params.len() {
             return Err(failure(format!(
@@ -769,7 +935,12 @@ impl Compiler<'_, '_> {
             }
             out.push((param.clone(), value));
         }
-        Ok(out)
+        let facts = CallFacts {
+            effect: signature.effect,
+            handle: signature.handle,
+            shares: signature.shares,
+        };
+        Ok((out, Arc::new(facts)))
     }
     /// Whether `name` is a function of the namespace rather than a built-in.
     fn calls_namespace(&self, name: &str) -> bool {
@@ -851,12 +1022,13 @@ impl Compiler<'_, '_> {
                             inputs::type_text(&ty)
                         )));
                     }
-                    let args = self.registered(&function, args)?;
+                    let (args, facts) = self.registered(&function, args)?;
                     let result = self.declare(name, ty, true)?;
                     out.push(Instruction::Register {
                         name: function,
                         args,
                         result,
+                        facts,
                     });
                     return Ok(None);
                 }
@@ -906,12 +1078,13 @@ impl Compiler<'_, '_> {
         out: &mut Vec<Instruction>,
     ) -> Result<String, Diagnostic> {
         if registered(&function) {
-            let args = self.registered(&function, args)?;
+            let (args, facts) = self.registered(&function, args)?;
             let result = self.temporary(Type::Json)?;
             out.push(Instruction::Register {
                 name: function,
                 args,
                 result,
+                facts,
             });
         } else {
             let returns = self.call_returns(&function)?;
@@ -933,6 +1106,7 @@ impl Compiler<'_, '_> {
                 continue;
             };
             out.push(match statement {
+                Statement::Line(line) => Instruction::Line(line),
                 Statement::Return(value) => {
                     let Some(returns) = self.returns.clone() else {
                         return Err(failure("return belongs to a Scope Function"));
@@ -1085,7 +1259,34 @@ impl Compiler<'_, '_> {
                             "{name} expects a scalar or json value; use toString or join first",
                         )));
                     }
-                    Instruction::Report(value)
+                    Instruction::Output(Severity::Info, value)
+                }
+                Statement::Expression(Expr::Call(name, mut args)) if name == "warn" || name == "error" => {
+                    if args.len() != 1 {
+                        return Err(failure(format!("{name} takes one message")));
+                    }
+                    let severity = if name == "warn" { Severity::Warning } else { Severity::Error };
+                    Instruction::Output(severity, self.expr(args.pop().unwrap(), Some(&Type::String))?)
+                }
+                Statement::Expression(Expr::Call(name, args)) if name == "pass" => {
+                    if !args.is_empty() {
+                        return Err(failure("pass takes nothing"));
+                    }
+                    Instruction::Pass
+                }
+                Statement::Expression(Expr::Call(name, mut args)) if name == "emit" => {
+                    if !matches!(self.scope, None | Some(parser::Scope::Run)) {
+                        return Err(failure("emit belongs to Scope Run"));
+                    }
+                    if args.len() != 2 {
+                        return Err(failure("emit takes a file and a name"));
+                    }
+                    let output = self.expr(args.pop().unwrap(), Some(&Type::String))?;
+                    let file = self.expr(args.pop().unwrap(), None)?;
+                    if file.ty != Type::File {
+                        return Err(failure("emit takes a file and a name"));
+                    }
+                    Instruction::Emit(output)
                 }
                 Statement::Expression(Expr::Call(name, mut args))
                     if self.configure.is_some() && (name == "set" || name == "choices") =>
@@ -1204,7 +1405,16 @@ impl Compiler<'_, '_> {
                 } => {
                     let condition = self.expr(condition, Some(&Type::Bool))?;
                     let before: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
+                    // `if b.Is("t")` narrows `b` inside the branch, unless the branch reassigns.
+                    let narrowing = self.narrowing(&condition);
+                    let known = narrowing.as_ref().and_then(|(slot, t)| {
+                        self.narrowed.insert(*slot, t.clone()).map(|old| (*slot, old))
+                    });
                     let then_body = self.body(then_body)?;
+                    if let Some((slot, _)) = narrowing {
+                        self.narrowed.remove(&slot);
+                    }
+                    self.narrowed.extend(known);
                     let after_then: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
                     for (b, v) in self.bindings.iter_mut().zip(&before) {
                         b.initialized = *v;
@@ -1266,6 +1476,8 @@ fn compiler<'n, 'a>(
         returns: None,
         temporaries: 0,
         configure: None,
+        scope: None,
+        narrowed: HashMap::new(),
     };
     if let Some(ty) = this {
         c.bindings.push(Binding {
@@ -1326,6 +1538,7 @@ pub(crate) fn compile(
     };
     inputs::metadata(&program)?;
     let mut c = compiler(&program, Some(ty), namespace);
+    c.scope = Some(program.scope);
     // Inputs take the slots after `this`, in declaration order.
     let declared = program
         .inputs
@@ -1337,19 +1550,17 @@ pub(crate) fn compile(
         .filter
         .map(|e| c.expr(e, Some(&Type::Bool)))
         .transpose()?;
-    let mut body = c.body(program.body)?;
-    if let Some(condition) = filter {
-        body = vec![Instruction::If {
-            condition,
-            then_body: body,
-            else_body: vec![].into(),
-        }]
-        .into();
+    if let Some((slot, t)) = filter.as_ref().and_then(|f| c.narrowing(f)) {
+        c.narrowed.insert(slot, t);
     }
+    let body = c.body(program.body)?;
+    let access = access::analyze(&body, filter.as_ref(), program.scope);
     Ok(Compiled {
         scope: program.scope,
+        filter,
         body,
         slots: c.next,
+        access,
     })
 }
 
@@ -1393,10 +1604,13 @@ pub(crate) fn compile_configure(
     c.configure = Some(declared.clone());
     bind_inputs(&mut c, declared)?;
     let body = c.body(body)?;
+    let access = access::analyze(&body, None, program.scope);
     Ok(Some(Compiled {
         scope: program.scope,
+        filter: None,
         body,
         slots: c.next,
+        access,
     }))
 }
 

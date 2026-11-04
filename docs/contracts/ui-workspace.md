@@ -414,7 +414,8 @@ render window, Concept Tree and Block Details always agree (Nif Kit selection ru
 
 ## Concept Tree
 
-Nif Kit grouped-tree rules: a file row (`patchwork.acf · 34 blocks`), then one row per
+Nif Kit grouped-tree rules: a file row (`patchwork.acf · 34 blocks`), the file's **legend** (its
+tags, the ones in use first, each with how many blocks carry it), then one row per
 *occurrence* (edge path + field + slot), bounded depth (64) and rows (2000), ancestor-path cycle
 detection. **Simple** rows show type title and name (`System Block Model`); **Full** adds the id
 and qualified type. Simple mode also abstracts away block types a plugin marks `concealInSimple`
@@ -424,7 +425,20 @@ dot. Forward links build the tree — they are *placement*, for people (ADR 0014
 Group shows under the Group, not again under its owner; back links (the `owner` slot, caller,
 references) appear in Block Details. The tree scrolls to the selected row only when the
 selection changes, so it can be scrolled freely while a block is selected. Search with UniQuery terms: `type:stitch name:write
-cli` (same key ORed, different keys and free text ANDed) — results are a flat list.
+cli` (same key ORed, different keys and free text ANDed), plus `tag:` (a tag's id or name;
+`tag:=<id>` exactly) and `class:` (what a template classifies it as) — results are a flat list.
+
+A row shows what it is by `Registry::label` (its template's label, else its type's title), then its
+tags as chips (at most three, then `+n`), then a count of the open work on it and on what it holds,
+with what's here and what's inside in its tooltip, along with what it says at a glance. A template
+the registry doesn't know adds an `unresolved` chip. **Clicking a tag**, in the legend, on a row or
+in Block Details, filters by it: the tree lists what carries it (narrowing a search already
+typed), the graph rings it and dims the rest, and the same tag again clears it. A new file starts
+unfiltered.
+
+Chips read by what they are: a tag in its declared colour, a role-bearing tag (`planned`) hollow and
+dashed with its role in the text, a template's classification square and quiet, a note's state plain,
+and what can't be resolved in the warning token.
 
 ## Block Details
 
@@ -438,9 +452,16 @@ search row is likewise its header):
   Endpoint: one **Callers** list of every place it is called (the Stitches that reference it are in Connections), each line linking to the file at
   that line and tagged with the calling System. An Endpoint's definition is in its **Details**:
   the same row, which there opens the definition when clicked, and its `file:line`.
-- **Details** (default) — the block itself: *Identity* (name, type, id); the actions the app
-  offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this level* Expand /
-  Collapse); *Fields* (declared fields, `None` when unset, open fields after); *Slots* —
+- **Details** (default) — the block itself: what it says at a glance (notes of kinds that `show`
+  as `glance`: a Summary, an Intent) above everything; *Identity* (name, type, its *Template* with
+  its label and what it classifies the block as, or *Unresolved*, id, its tags, its open work); the
+  actions the app offers for it (*Isolated testing* Block / Unblock on a Stitch, *Outside this
+  level* Expand / Collapse); one section per other note kind, by how the kind reads, each row its
+  chips (a to-do's status, class and size), its text (selects the note), what it opens and where
+  to look (`open_ref`: `root:path#anchor` or `path#anchor` opens in a code tab at the heading or the
+  item; a selector naming no file, such as `rust:path`, says so), its other fields as labelled
+  lines, and its links; *Fields* (declared fields, under a template's labels where it has them,
+  `None` when unset, open fields after); *Slots* —
   single-target links that are set (unset ones are left out). Multi-target links are not listed
   here. *Isolated testing* on a Stitch is one row per direction (`CLI → Isolation`), its state
   (*Live*, *Blocked*, *External: stays real*) and its Block / Unblock button, then one note.
@@ -474,7 +495,7 @@ search row is likewise its header):
   one row; clicking anywhere on it selects the Endpoint, whose Details open the definition. Empty groups are not shown at all (no empty Callers, Members, …).
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
-- **Scripts** — PatchScript actions for the block's type (not yet).
+- **Scripts** — PatchScript actions tagged for the block's type (`All` alone never lists one). Run is captured on exactly that block, off the UI thread; an action with required inputs opens in the Scripts tab ([patchscript](patchscript.md#admission)).
 
 Nothing is stacked above the tab row: actions live in Details, changes in their tab.
 

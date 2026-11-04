@@ -106,7 +106,7 @@ fn field_access_reads_and_writes_block_values() {
     let result = f.run(source, json!({}), file());
     assert!(result.error.is_none(), "{:?}", result.error);
     assert!(result.changed);
-    assert_eq!(result.reports, ["0x0", "beta declared=false"]);
+    assert_eq!(result.reports(), ["0x0", "beta declared=false"]);
     let f1 = block(&result.candidate, "f1");
     assert_eq!(f1.fields["threshold"], 0x81);
     assert_eq!(f1.fields["tags"], json!(["a", "b"]));

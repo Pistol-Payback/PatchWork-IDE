@@ -81,12 +81,30 @@ fn nif_script_features_not_carried_over_are_diagnosed() {
             report.diagnostics
         );
     }
-    for call in [
-        "float d = dot(1, 2)",
-        "emit(1, \"x\")",
-        "json j = jev(\"x\")",
-    ] {
+    for call in ["float d = dot(1, 2)", "json j = jev(\"x\")"] {
         let report = f.validate(&format!("Scope File\n{call}\nend"));
         assert_eq!(report.diagnostics[0].code, "script.unsupported", "{call}");
     }
+}
+
+#[test]
+fn scripts_and_functions_have_no_presentation_or_headless_capabilities() {
+    // Nif Kit `script_screenshot.rs`: absent from the language, whatever calls them.
+    let f = Fixture::new();
+    for call in ["screenshot(\"x\")", "navigate(\"x\")"] {
+        assert!(
+            !f.validate(&format!("Scope File\n{call}\nend")).valid,
+            "{call}"
+        );
+    }
+    let mut namespace = pw_script::Namespace::default();
+    assert!(namespace
+        .insert("Scope Function shoot\nscreenshot(\"x\")\nend")
+        .is_ok());
+    let env = pw_script::Env {
+        namespace: &namespace,
+        ..f.env()
+    };
+    let report = pw_script::validate("Scope File\nshoot()\nend", &env);
+    assert!(!report.valid);
 }

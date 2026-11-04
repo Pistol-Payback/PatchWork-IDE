@@ -60,6 +60,36 @@ struct ActionDecl {
     /// S0). Without it a run changes only fields and names.
     #[serde(default)]
     structural: bool,
+    /// Whether it may call `execute` functions (ADR 0025 decision 5): the user allows it by the
+    /// bytes of its whole source. Grants no process, file or network authority of its own.
+    #[serde(default)]
+    execute: bool,
+    /// Suites it must start (ADR 0025 decision 6), and its own execution limits.
+    #[serde(default)]
+    requires: Vec<RequiredSuite>,
+    #[serde(default)]
+    limits: ActionLimits,
+}
+
+/// A suite an action must start: `roots` is `primary` or one root's id. A required suite never
+/// started leaves the run `inconclusive`, whatever the script declared (`run.required-covered`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredSuite {
+    pub suite: String,
+    pub roots: String,
+}
+
+/// An action's own limits on what it runs, apart from the VM's: the host's maxima bound them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionLimits {
+    /// `execute` calls, across the run's jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execute_calls: Option<u32>,
+    /// The run's wall clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_clock_seconds: Option<u64>,
 }
 
 /// A runnable script: a plugin's action or a saved copy.
@@ -77,6 +107,10 @@ pub struct Action {
     pub scope: ActionScope,
     /// `All` and/or qualified block types; empty means none (Batch only, never recommended).
     pub block_types: Vec<String>,
+    /// Whether it may call `execute` functions, once the user allows it.
+    pub execute: bool,
+    pub requires: Vec<RequiredSuite>,
+    pub limits: ActionLimits,
     /// Write authority (S0): `true` lets a run add, remove or rekey blocks and change links,
     /// types and roots; otherwise only fields and names change. Saved copies have none yet.
     pub structural: bool,
@@ -112,6 +146,7 @@ pub struct Component<'a> {
     pub title: &'a str,
     pub functions: &'a [String],
     pub actions: &'a [Value],
+    pub handlers: &'a [Value],
 }
 
 /// A problem with one plugin's scripts (shown in the Scripts tab and `patchwork plugins`).
@@ -122,6 +157,26 @@ pub struct Problem {
     pub message: String,
 }
 
+/// An event handler a `scripts` component declares (ADR 0017): a `Scope Function` of the
+/// namespace, or a registered function (`plugin:name`), called when `event` is dispatched and
+/// its `filters` match. Higher priorities run first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandlerDecl {
+    pub event: String,
+    pub function: String,
+    #[serde(default = "default_priority")]
+    pub priority: i32,
+    #[serde(default)]
+    pub filters: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub plugin: String,
+}
+
+fn default_priority() -> i32 {
+    1
+}
+
 /// Every action and function the plugins declare, and what could not be used.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +184,7 @@ pub struct Catalogue {
     pub actions: Vec<Action>,
     /// `Scope Function` sources: (origin `<plugin>/<path>`, source).
     pub functions: Vec<(String, String)>,
+    pub handlers: Vec<HandlerDecl>,
     pub problems: Vec<Problem>,
 }
 
@@ -201,7 +257,17 @@ pub fn read(components: &[Component]) -> Catalogue {
         };
         let mut actions = vec![];
         let mut functions = vec![];
+        let mut handlers = vec![];
         let result: Result<(), String> = (|| {
+            for h in c.handlers {
+                let mut d: HandlerDecl =
+                    serde_json::from_value(h.clone()).map_err(|e| format!("a handler: {e}"))?;
+                if !(-9999..=9999).contains(&d.priority) {
+                    return Err(format!("`{}`: a priority is -9999 to 9999", d.function));
+                }
+                d.plugin = c.plugin.to_owned();
+                handlers.push(d);
+            }
             for f in c.functions {
                 let (_, text) = read_file(c.folder, f, files, &mut total)?;
                 functions.push((format!("{}/{f}", c.plugin), text));
@@ -232,6 +298,9 @@ pub fn read(components: &[Component]) -> Catalogue {
                     scope: d.scope,
                     block_types: d.block_types,
                     structural: d.structural,
+                    execute: d.execute,
+                    requires: d.requires,
+                    limits: d.limits,
                     source_path,
                     source,
                     form_path,
@@ -253,6 +322,7 @@ pub fn read(components: &[Component]) -> Catalogue {
                     }
                 }
                 out.functions.extend(functions);
+                out.handlers.extend(handlers);
             }
             Err(m) => out.problems.push(problem(m)),
         }
@@ -423,6 +493,9 @@ pub fn read_saved(dir: &Path, id: &str) -> Result<Action, String> {
     let form_path = dir.join(format!("{id}.form.html"));
     let form = bounded(&form_path)?;
     Ok(Action {
+        execute: false,
+        requires: Vec::new(),
+        limits: ActionLimits::default(),
         id: format!("saved:{id}"),
         plugin: "saved".into(),
         pack: "Saved copies".into(),
@@ -550,6 +623,7 @@ mod tests {
                 title: "Good scripts",
                 functions: &funcs,
                 actions: &good_actions,
+                handlers: &[],
             },
             Component {
                 plugin: "bad",
@@ -558,6 +632,7 @@ mod tests {
                 title: "Bad",
                 functions: &[],
                 actions: &bad_actions,
+                handlers: &[],
             },
         ]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -593,6 +668,9 @@ mod tests {
             scope,
             block_types: types.iter().map(|t| (*t).to_owned()).collect(),
             structural: false,
+            execute: false,
+            requires: Vec::new(),
+            limits: ActionLimits::default(),
             source_path: PathBuf::new(),
             source: id.into(),
             form_path: None,

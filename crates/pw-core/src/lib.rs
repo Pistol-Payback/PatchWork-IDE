@@ -4,6 +4,8 @@
 //!   ships the abstract base types (`core-blocks.json`).
 //! - [`acf`]: ACF files — any concept mapped into a block tree — validated against a
 //!   registry.
+//! - [`present`]: how a block reads, from the registry alone: the one answer the render plugins,
+//!   the CLI, MCP and scripts all use.
 //!
 //! Nothing here knows a concept type by name. The architecture plugin's System/Stitch rules
 //! are pack data (typed targets, required links, distinct links, forward-tree acyclicity) and
@@ -13,8 +15,10 @@ pub mod acf;
 pub mod edit;
 pub mod encoding;
 pub mod ledger;
+pub mod present;
 pub mod registry;
 pub mod synthetic;
+pub mod traversal;
 
 #[cfg(test)]
 mod templates_tests;

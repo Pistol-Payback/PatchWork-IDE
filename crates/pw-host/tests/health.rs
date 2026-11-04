@@ -47,6 +47,7 @@ fn health_names_what_is_missing_and_a_root_override_repairs_it() {
         plugins: &loaded,
         plugin_dirs: &[],
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     let args = serde_json::Map::new();
     let first = host.call("patchwork:context", &args, &ctx).unwrap();

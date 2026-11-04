@@ -179,7 +179,7 @@ fn a_run_script_runs_once_on_the_scratch_document() {
     );
     assert!(result.error.is_none(), "{:?}", result.error);
     assert!(!result.changed);
-    assert_eq!(result.reports, ["3 m ", "0"]);
+    assert_eq!(result.reports(), ["3 m ", "0"]);
     // A run script needs the scratch document; it never runs over a file.
     let refused = f.run(CONFIGURED, json!({}), file());
     assert_eq!(refused.error.unwrap().code, "script.target");

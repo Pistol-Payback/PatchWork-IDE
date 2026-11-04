@@ -43,6 +43,58 @@ pub fn esc(s: &str) -> String {
 }
 
 /// `data-cmd="…" data-args="…"` attributes for a clickable element.
+/// A chip: how it reads comes from its style, its colour from what it stands for. A chip with a
+/// `filter` is a button that filters by it; `active` when that filter is on.
+pub fn chip(c: &pw_render::panel::Chip, active: bool) -> String {
+    use pw_render::panel::ChipStyle;
+    let style = match c.style {
+        ChipStyle::Label => "label",
+        ChipStyle::Role => "role",
+        ChipStyle::Class => "class",
+        ChipStyle::State => "state",
+        ChipStyle::Warn => "warn",
+    };
+    // Only a colour reaches the style attribute.
+    let color = c
+        .color
+        .as_deref()
+        .filter(|h| h.len() == 7 && h.starts_with('#'))
+        .filter(|h| h[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|h| format!(r#" style="--chip:{h}""#))
+        .unwrap_or_default();
+    let count = c
+        .count
+        .map(|n| format!(r#"<span class="chip-n">{n}</span>"#))
+        .unwrap_or_default();
+    let on = if active { " active" } else { "" };
+    let (hint, text) = (esc(&c.hint), esc(&c.text));
+    match &c.filter {
+        Some(id) => format!(
+            r#"<button class="chip {style}{on}"{color} title="{hint}" {}>{text}{count}</button>"#,
+            cmd("tag_filter", serde_json::json!({ "id": id }))
+        ),
+        None => format!(r#"<span class="chip {style}"{color} title="{hint}">{text}{count}</span>"#),
+    }
+}
+
+/// Chips in a row.
+pub fn chips(list: &[pw_render::panel::Chip], active: Option<&str>) -> String {
+    list.iter()
+        .map(|c| chip(c, c.filter.is_some() && c.filter.as_deref() == active))
+        .collect()
+}
+
+/// A count to see without opening something.
+pub fn count_pill(n: usize, hint: &str) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    format!(
+        r#"<span class="count-pill" title="{}">{n}</span>"#,
+        esc(hint)
+    )
+}
+
 pub fn cmd(name: &str, args: serde_json::Value) -> String {
     format!(
         r#"data-cmd="{}" data-args="{}""#,

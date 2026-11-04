@@ -194,6 +194,8 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             },
             // Context-menu actions do not cross the plugin ABI yet.
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: d.highlights.clone(),
         };
         let handler = move |ctx: &Context, args: &Args| -> Result<Value, String> {

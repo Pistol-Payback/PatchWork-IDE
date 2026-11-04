@@ -1,8 +1,9 @@
-//! The bounded VM and runs (Nif Kit `scripts.rs`). A run binds its arguments, compiles the
-//! script with the functions it calls, and steps it over a private candidate of one ACF; it
-//! never touches disk and returns the candidate for the caller to admit. Every step checks the
-//! cancel flag and the run's budgets: steps, storage, calls, walks, reports and edits.
+//! The bounded VM (Nif Kit `scripts.rs`). One job steps over a private candidate of one ACF; it
+//! never touches disk. Every step checks the cancel flag and the job's budgets: steps, storage,
+//! calls, walks, reports, edits, function input and output, and time. [`crate::schedule`] runs
+//! the jobs.
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,20 +11,21 @@ use std::time::{Duration, Instant};
 use pw_core::acf::{ConceptFile, ACF_SCHEMA_VERSION};
 
 use crate::compiler::{
-    self, compile, Expression, ExpressionNode, Function, Instruction, Linker, Step, StructInfo,
+    self, CallFacts, Expression, ExpressionNode, Function, Instruction, Step, StructInfo,
 };
+use crate::console::{Counts, Message, Outcome, Severity};
 use crate::document::{Document, Op, WalkLimits};
-use crate::inputs::{self, Arguments};
-use crate::parser::{self, Type};
+use crate::parser::Type;
+use crate::schedule::Aggregate;
 use crate::value::{runtime_error, RuntimeValue};
-use crate::{error, functions, Diagnostic, Env};
+use crate::{error, functions, Diagnostic, Effect, Env, HandleRole};
 
 /// What a run works on. `Blocks` and `File` are a copy of one ACF of the Work Space with its
 /// path and selected blocks; `Scratch` is an empty document, for `Scope Run` scripts.
 #[derive(Debug, Clone)]
 pub enum Target {
-    /// The selected blocks of an ACF: a `Scope Block` script runs once per selected block, a
-    /// `Scope File` script once with `SelectedBlocks` = these blocks.
+    /// The selected blocks of an ACF: a `Scope Block` script has one job per selected block, a
+    /// `Scope File` script one job with `SelectedBlocks` = these blocks.
     Blocks {
         acf: ConceptFile,
         path: String,
@@ -39,12 +41,13 @@ pub enum Target {
     Scratch,
 }
 
-/// A run's budgets (Nif Kit's limits). Exceeding one fails the run with `script.limit`.
+/// A job's budgets (Nif Kit's limits), and in [`Limits::run`] what all a run's jobs may spend
+/// together. Exceeding one stops that job with `script.limit`.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// VM steps per document.
+    /// VM steps per job.
     pub steps: u32,
-    /// Registered function calls and walks per document.
+    /// Registered function calls and walks per job.
     pub calls: u32,
     /// Variable and loop storage, and any one expression value, in bytes.
     pub storage: usize,
@@ -52,12 +55,20 @@ pub struct Limits {
     pub walk_visits: usize,
     pub walk_edges: usize,
     pub walk_depth: usize,
-    /// Report lines a document keeps; later lines are counted in `reports_dropped`.
+    /// Console lines a document keeps; later lines are counted in `reports_dropped`.
     pub report_lines: usize,
     /// Bytes the run's edits may write into the candidate.
     pub edit_bytes: usize,
-    /// Wall-clock time per document, checked before every step; `None` for no limit.
+    /// Cumulative input, and output, of a job's registered function calls, in bytes each.
+    pub io_bytes: usize,
+    /// `execute` calls per job, apart from `calls`: a tool's run isn't the script's work.
+    pub execute_calls: u32,
+    /// Wall-clock time per job, checked before every step and when a call returns; the time a
+    /// job waits for an `execute` function isn't the script's work and doesn't count. A call
+    /// in this process can't be interrupted: a worker's deadline is `pw-run`'s.
     pub time: Option<Duration>,
+    /// What all of a run's jobs may spend together.
+    pub run: Aggregate,
 }
 
 impl Default for Limits {
@@ -71,7 +82,10 @@ impl Default for Limits {
             walk_depth: 256,
             report_lines: 200,
             edit_bytes: 64 * 1024 * 1024,
-            time: None,
+            io_bytes: 64 * 1024 * 1024,
+            execute_calls: 10_000,
+            time: Some(Duration::from_secs(300)),
+            run: Aggregate::default(),
         }
     }
 }
@@ -86,32 +100,73 @@ pub struct ReadRecord {
     /// The candidate's edit generation when it was called.
     pub generation: u64,
     pub complete: bool,
+    /// Preview reached this `execute` call and didn't make it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+    /// It came after a skipped call, so a real run might never reach it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+    pub line: u32,
 }
 
-/// What a run produced: the candidate (the target's document unchanged when it failed),
-/// whether it changed, its report lines and the first error.
+/// A document a `Scope Run` script emitted, for the host to keep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmittedDocument {
+    /// Its file name, ending in `.acf`.
+    pub name: String,
+    pub acf: ConceptFile,
+}
+
+/// What a run produced for one document: the candidate (the target's document unchanged when it
+/// failed), whether it changed, its console and the first error.
 #[derive(Debug, Clone)]
 pub struct RunResult {
     pub candidate: ConceptFile,
     pub changed: bool,
-    /// Registered-function calls, in order (read dependencies).
+    /// Registered-function calls, in order (read dependencies): the first of them, and every
+    /// incomplete one up to the same bound.
     pub reads: Vec<ReadRecord>,
     /// Renames, in order: `(from, to)`.
     pub renames: Vec<(String, String)>,
     /// Ids removed and created again during the run.
     pub recreated: Vec<String>,
-    /// `print` and `report` lines, at most [`Limits::report_lines`]; kept on failure too.
-    pub reports: Vec<String>,
+    /// Console messages in captured job order, at most [`Limits::report_lines`]; kept on
+    /// failure too.
+    pub messages: Vec<Message>,
     pub reports_dropped: usize,
+    /// Every message, whether a line was kept for it or not.
+    pub counts: Counts,
     pub error: Option<Diagnostic>,
-    pub steps: u32,
-    pub calls: u32,
+    /// The document's one outcome: its jobs', and whether its candidate was refused.
+    pub outcome: Outcome,
+    /// Its jobs, in captured order.
+    pub jobs: Vec<crate::console::JobRecord>,
+    /// `(suite, root)` of everything its jobs started.
+    pub started: BTreeSet<(String, String)>,
+    pub outputs: Vec<EmittedDocument>,
+    pub steps: u64,
+    pub calls: u64,
 }
 
-/// Report lines one run may write at all (kept or dropped), each at most 16 KiB, 1 MiB in total.
+impl RunResult {
+    /// The console's lines as text.
+    pub fn reports(&self) -> Vec<String> {
+        self.messages.iter().map(|m| m.text.clone()).collect()
+    }
+}
+
+/// Report lines one job may write at all (kept or dropped), each at most 16 KiB, 1 MiB in total.
 const MAX_REPORTS: usize = 10_000;
 const MAX_REPORT_LINE: usize = 16 * 1024;
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
+/// A Cancel that never fires, for a script nothing can cancel.
+static NEVER: AtomicBool = AtomicBool::new(false);
+/// Function calls a job records at most, and what one holds, roughly.
+const MAX_READS: usize = 1000;
+const READ_RECORD_BYTES: usize = 128;
+/// A run's emitted documents, and their encoded bytes.
+const MAX_OUTPUTS: usize = 16;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) enum Frame {
     /// A function call: the caller's variables, restored on return, and where the result goes.
@@ -147,33 +202,82 @@ fn new_record(info: &StructInfo) -> RuntimeValue {
     RuntimeValue::Record(info.names.clone(), info.defaults.clone())
 }
 
-/// One script running over one document.
+/// A job's console: the lines it keeps within its share, and what it wrote.
+#[derive(Default)]
+pub(crate) struct Console {
+    pub messages: Vec<Message>,
+    pub dropped: usize,
+    pub counts: Counts,
+    written_lines: usize,
+    written_bytes: usize,
+    kept_bytes: usize,
+}
+
+/// What a job ran under, beyond its budgets.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JobContext {
+    /// Preview: `execute` functions aren't called.
+    pub preview: bool,
+    /// When the run's wall clock runs out.
+    pub deadline: Option<Instant>,
+    /// `emit` belongs to a `Scope Run` job.
+    pub scratch: bool,
+    /// Console bytes this job may keep: its share of the run's.
+    pub keep_bytes: usize,
+}
+
+impl JobContext {
+    /// Call records this job may keep, within the same share.
+    fn keep_reads(&self) -> usize {
+        (self.keep_bytes / READ_RECORD_BYTES).clamp(16, MAX_READS)
+    }
+}
+
+/// One job's script over its document.
 pub(crate) struct Script<'a> {
     env: &'a Env<'a>,
     limits: &'a Limits,
-    pub doc: Document,
+    pub doc: &'a mut Document,
     pub stack: Vec<Frame>,
     bindings: Vec<Option<RuntimeValue>>,
     pub steps: u32,
     pub calls: u32,
-    pub reports: Vec<String>,
-    pub reports_dropped: usize,
-    report_count: usize,
-    report_bytes: usize,
+    pub console: Console,
     /// `set(Input, value)` in a configuration handler, in order.
     pub configured: Vec<(String, RuntimeValue)>,
     /// `choices(Input, values, labels)` in a configuration handler.
     pub choices: Vec<(String, Vec<String>, Vec<String>)>,
     /// Registered-function calls, in order.
     pub reads: Vec<ReadRecord>,
+    /// `pass()` ran.
+    pub passed: bool,
+    /// Handles started and not waited for.
+    pub open: BTreeSet<String>,
+    /// `(suite, root)` of what it started.
+    pub suites: BTreeSet<(String, String)>,
+    /// The run's Cancel, for a call that blocks; `None` where nothing can cancel.
+    pub cancel: Option<&'a AtomicBool>,
+    execute_calls: u32,
+    /// A preview skipped a call, so what follows is conditional.
+    pub conditional: bool,
+    pub outputs: Vec<EmittedDocument>,
+    output_bytes: usize,
+    pub context: JobContext,
+    /// What the outermost function returned, when a function runs on its own.
+    pub returned: Option<serde_json::Value>,
+    line: u32,
+    io_in: usize,
+    io_out: usize,
     started: Instant,
+    /// Time spent waiting for what a script started: not the script's work.
+    waited: Duration,
 }
 
 impl<'a> Script<'a> {
     pub fn new(
         env: &'a Env<'a>,
         limits: &'a Limits,
-        doc: Document,
+        doc: &'a mut Document,
         frame: Frame,
         bindings: Vec<Option<RuntimeValue>>,
     ) -> Self {
@@ -185,33 +289,92 @@ impl<'a> Script<'a> {
             bindings,
             steps: 0,
             calls: 0,
-            reports: Vec::new(),
-            reports_dropped: 0,
-            report_count: 0,
-            report_bytes: 0,
+            console: Console::default(),
             configured: Vec::new(),
             choices: Vec::new(),
             reads: Vec::new(),
+            passed: false,
+            open: BTreeSet::new(),
+            suites: BTreeSet::new(),
+            cancel: None,
+            execute_calls: 0,
+            conditional: false,
+            outputs: Vec::new(),
+            output_bytes: 0,
+            context: JobContext {
+                keep_bytes: MAX_REPORT_BYTES,
+                ..JobContext::default()
+            },
+            returned: None,
+            line: 0,
+            io_in: 0,
+            io_out: 0,
             started: Instant::now(),
+            waited: Duration::ZERO,
         }
     }
 
-    /// Steps the script to its end, checking `cancel` before every step.
+    /// Steps the script to its end, checking `cancel` before every step. An error says the line
+    /// it stopped on.
     pub fn finish(&mut self, cancel: &AtomicBool) -> Result<(), Diagnostic> {
-        while !self.stack.is_empty() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(error("script.cancelled", "The script run was cancelled"));
+        let run = (|| {
+            while !self.stack.is_empty() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(error("script.cancelled", "The script run was cancelled"));
+                }
+                self.tick()?;
             }
-            self.tick()?;
-        }
-        Ok(())
+            Ok(())
+        })();
+        run.map_err(|mut d| {
+            if self.line > 0 {
+                d.line.get_or_insert(self.line);
+            }
+            d
+        })
+    }
+
+    /// `where`: whether `this` is an entry of the captured scope. Reads only; spends no step.
+    pub fn accepts(
+        &mut self,
+        condition: &Expression,
+        this: RuntimeValue,
+    ) -> Result<bool, Diagnostic> {
+        self.bindings[0] = Some(this);
+        self.resolve(condition)?.boolean()
+    }
+
+    /// The value of `expression` here.
+    pub fn evaluate(&mut self, expression: &Expression) -> Result<RuntimeValue, Diagnostic> {
+        self.resolve(expression)
+    }
+    /// The frame's variables, for a function run on its own.
+    pub fn bind(&mut self, bindings: Vec<Option<RuntimeValue>>) {
+        self.bindings = bindings;
+    }
+
+    /// How the job ended, from what happened to it.
+    pub fn outcome(&self, stop: Option<&Diagnostic>) -> Outcome {
+        Outcome::of_job(
+            stop,
+            self.console.counts.errors,
+            self.passed,
+            self.open.len(),
+            self.conditional,
+        )
     }
 
     fn limit(message: impl Into<String>) -> Diagnostic {
         error("script.limit", message)
     }
 
-    fn report(&mut self, value: RuntimeValue) -> Result<(), Diagnostic> {
+    /// Writes a console message. It's counted first, so whatever the cap keeps, the count holds.
+    fn report(&mut self, severity: Severity, value: RuntimeValue) -> Result<(), Diagnostic> {
+        match severity {
+            Severity::Info => self.console.counts.info += 1,
+            Severity::Warning => self.console.counts.warnings += 1,
+            Severity::Error => self.console.counts.errors += 1,
+        }
         let mut line = functions::display(&value)?;
         if line.len() > MAX_REPORT_LINE {
             let mut end = MAX_REPORT_LINE;
@@ -220,16 +383,71 @@ impl<'a> Script<'a> {
             }
             line.truncate(end);
         }
-        if self.report_count >= MAX_REPORTS || self.report_bytes + line.len() > MAX_REPORT_BYTES {
+        let console = &mut self.console;
+        if console.written_lines >= MAX_REPORTS
+            || console.written_bytes + line.len() > MAX_REPORT_BYTES
+        {
             return Err(Self::limit("Reports exceed 10000 lines or 1 MiB"));
         }
-        self.report_count += 1;
-        self.report_bytes += line.len();
-        if self.reports.len() < self.limits.report_lines {
-            self.reports.push(line);
+        console.written_lines += 1;
+        console.written_bytes += line.len();
+        if console.messages.len() < self.limits.report_lines
+            && console.kept_bytes + line.len() <= self.context.keep_bytes
+        {
+            console.kept_bytes += line.len();
+            console.messages.push(Message {
+                severity,
+                text: line,
+                line: (self.line > 0).then_some(self.line),
+                job: None,
+            });
         } else {
-            self.reports_dropped += 1;
+            console.dropped += 1;
         }
+        Ok(())
+    }
+
+    /// `emit`: the scratch document as it is now, validated, kept as an output.
+    fn emit(&mut self, name: &str) -> Result<(), Diagnostic> {
+        if !self.context.scratch {
+            return Err(runtime_error("emit belongs to Scope Run"));
+        }
+        let bad = name.is_empty()
+            || name.len() > 256
+            || name.chars().any(|c| "/\\:".contains(c) || c.is_control())
+            || name == "."
+            || name == "..";
+        if bad {
+            return Err(runtime_error(format!(
+                "emit: {name:?} is 1 to 256 bytes with no path separators, colons or control characters"
+            )));
+        }
+        let name = if name.ends_with(".acf") {
+            name.to_owned()
+        } else {
+            format!("{name}.acf")
+        };
+        if self.outputs.iter().any(|o| o.name == name) {
+            return Err(runtime_error(format!("emit: {name} was already emitted")));
+        }
+        if self.outputs.len() >= MAX_OUTPUTS {
+            return Err(Self::limit(format!(
+                "A run emits at most {MAX_OUTPUTS} documents"
+            )));
+        }
+        let acf = self.doc.view()?.clone();
+        if let Some(d) = acf.validate(self.env.registry).first() {
+            return Err(error(
+                "script.invalid-candidate",
+                format!("{name}: {} {}: {}", d.rule, d.subject, d.message),
+            ));
+        }
+        let bytes = serde_json::to_string(&acf).map_or(0, |t| t.len());
+        self.output_bytes = self.output_bytes.saturating_add(bytes);
+        if self.output_bytes > MAX_OUTPUT_BYTES {
+            return Err(Self::limit("Emitted documents exceed 64 MiB"));
+        }
+        self.outputs.push(EmittedDocument { name, acf });
         Ok(())
     }
 
@@ -460,37 +678,131 @@ impl<'a> Script<'a> {
             }
         }
     }
+    /// Records a call, keeping the first ones and every incomplete one within the bound.
+    fn record(&mut self, function: &str, complete: bool, skipped: bool) {
+        let record = ReadRecord {
+            function: function.to_owned(),
+            generation: self.doc.generation,
+            complete,
+            skipped,
+            conditional: self.conditional && !skipped,
+            line: self.line,
+        };
+        if self.reads.len() < self.context.keep_reads() {
+            self.reads.push(record);
+        } else if !complete && self.reads.iter().all(|r| r.complete) {
+            // An incomplete read refuses a change, so one always stays.
+            *self.reads.last_mut().expect("at least one record") = record;
+        }
+    }
+    /// Charges a call's bytes against one direction of the job's budget.
+    fn charge_io(&self, total: usize, what: &str) -> Result<usize, Diagnostic> {
+        if total > self.limits.io_bytes {
+            return Err(Self::limit(format!(
+                "Function {what} exceeds {} bytes",
+                self.limits.io_bytes
+            )));
+        }
+        Ok(total)
+    }
     /// Calls a registered function: one step, counted against the call budget; its result
-    /// is a `json` value counted against storage like any other.
+    /// is a `json` value counted against storage like any other. A failed `execute` call is a
+    /// result the script can read (`{ ok: false, error }`), so a gate can say what it couldn't
+    /// run; preview makes no `execute` call at all, and what follows it is conditional.
     fn register(
         &mut self,
         name: &str,
         args: &[(String, Expression)],
+        facts: &CallFacts,
     ) -> Result<RuntimeValue, Diagnostic> {
         let mut map = serde_json::Map::new();
         for (param, value) in args {
             map.insert(param.clone(), self.resolve(value)?.to_json()?);
         }
-        self.count_call()?;
+        let sent = serde_json::to_string(&map).map_or(0, |t| t.len());
+        self.io_in = self.charge_io(self.io_in.saturating_add(sent), "input")?;
+        let execute = facts.effect == Effect::Execute;
+        if execute {
+            if self.execute_calls >= self.limits.execute_calls {
+                return Err(Self::limit(format!(
+                    "Script exceeds {} execute calls",
+                    self.limits.execute_calls
+                )));
+            }
+            self.execute_calls += 1;
+        } else {
+            self.count_call()?;
+        }
+        if execute && self.context.preview {
+            self.record(name, true, true);
+            self.conditional = true;
+            return Ok(RuntimeValue::Null);
+        }
+        let handle = map
+            .get("handle")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let view = crate::DocView {
             path: &self.doc.path,
-            acf: &self.doc.acf,
+            acf: self.doc.view()?,
             generation: self.doc.generation,
+            cancel: self.cancel.unwrap_or(&NEVER),
         };
-        let result = self
-            .env
-            .functions
-            .call_on(name, map, view)
-            .map_err(|e| error("script.function", format!("{name}: {e}")))?;
+        let began = Instant::now();
+        let answered = self.env.functions.call_on(name, map, view);
+        if execute {
+            self.waited += began.elapsed();
+        }
+        let result = match answered {
+            Ok(result) => result,
+            Err(e) if execute => serde_json::json!({ "ok": false, "error": e }),
+            Err(e) => return Err(error("script.function", format!("{name}: {e}"))),
+        };
+        let received = serde_json::to_string(&result).map_or(0, |t| t.len());
+        self.io_out = self.charge_io(self.io_out.saturating_add(received), "output")?;
         let incomplete = |v: &serde_json::Value| {
             v.get("truncated") == Some(&serde_json::Value::Bool(true))
                 || v.get("complete") == Some(&serde_json::Value::Bool(false))
         };
-        self.reads.push(ReadRecord {
-            function: name.to_owned(),
-            generation: self.doc.generation,
-            complete: !incomplete(&result),
-        });
+        self.record(name, !incomplete(&result), false);
+        match facts.handle {
+            Some(HandleRole::Start) => {
+                if let Some(h) = result.get("handle").and_then(serde_json::Value::as_str) {
+                    self.open.insert(h.to_owned());
+                }
+                let text = |k: &str| result.get(k).and_then(serde_json::Value::as_str);
+                if let (Some(suite), Some(root)) = (text("suite"), text("root")) {
+                    self.suites.insert((suite.to_owned(), root.to_owned()));
+                }
+            }
+            Some(role @ (HandleRole::Wait | HandleRole::Expect)) => {
+                // A wait is the tool's time, not the script's work.
+                self.steps = self.steps.saturating_sub(1);
+                // Only an explicit answer closes a handle or satisfies an expectation.
+                match result.get("lifecycle").and_then(serde_json::Value::as_str) {
+                    Some("terminal") => {
+                        if let Some(h) = &handle {
+                            self.open.remove(h);
+                        }
+                        if role == HandleRole::Expect {
+                            let matched = result.get("matched");
+                            if matched == Some(&serde_json::Value::Bool(true)) {
+                                self.console.counts.expected += 1;
+                            } else {
+                                let text = format!("{name}: the result isn't the one expected");
+                                self.report(Severity::Error, RuntimeValue::Str(text))?;
+                            }
+                        }
+                    }
+                    Some("pending" | "cancelled") => {}
+                    _ => {
+                        let text = format!("{name}: it didn't say how the work ended");
+                        self.report(Severity::Error, RuntimeValue::Str(text))?;
+                    }
+                }
+            }
+            None => {}
+        }
         functions::json_value(result)
     }
 
@@ -502,19 +814,26 @@ impl<'a> Script<'a> {
             )));
         }
         if let Some(time) = self.limits.time {
-            if self.started.elapsed() > time {
+            if self.started.elapsed().saturating_sub(self.waited) > time {
                 return Err(Self::limit(format!(
                     "Script exceeds {} ms",
                     time.as_millis()
                 )));
             }
         }
+        if self.context.deadline.is_some_and(|d| Instant::now() > d) {
+            return Err(Self::limit("The run's wall clock ran out"));
+        }
         self.steps += 1;
         match self.stack.pop().expect("step checks stack") {
             Frame::Body {
                 instructions,
-                index,
+                mut index,
             } => {
+                while let Some(Instruction::Line(line)) = instructions.get(index) {
+                    self.line = *line;
+                    index += 1;
+                }
                 if index >= instructions.len() {
                     return Ok(());
                 }
@@ -612,9 +931,20 @@ impl<'a> Script<'a> {
             Instruction::Member { receiver, op, args } => {
                 self.member(&receiver, op, &args)?;
             }
-            Instruction::Register { name, args, result } => {
-                let value = self.register(&name, &args)?;
+            Instruction::Register {
+                name,
+                args,
+                result,
+                facts,
+            } => {
+                let value = self.register(&name, &args, &facts)?;
                 self.bindings[result] = Some(value);
+            }
+            Instruction::Line(line) => self.line = line,
+            Instruction::Pass => self.passed = true,
+            Instruction::Emit(name) => {
+                let name = self.resolve(&name)?;
+                self.emit(name.text()?)?;
             }
             Instruction::Fail(message) => {
                 let message = self.resolve(&message)?;
@@ -623,9 +953,9 @@ impl<'a> Script<'a> {
                     message.text().unwrap_or_default().to_string(),
                 ));
             }
-            Instruction::Report(value) => {
+            Instruction::Output(severity, value) => {
                 let value = self.resolve(&value)?;
-                self.report(value)?;
+                self.report(severity, value)?;
             }
             Instruction::SetInput { input, value } => {
                 let value = self.resolve(&value)?;
@@ -691,14 +1021,19 @@ impl<'a> Script<'a> {
             Instruction::Return(value) => {
                 let value = value.as_ref().map(|v| self.resolve(v)).transpose()?;
                 // Leave the function's loops and branches, then its call.
+                let mut value = value;
                 while let Some(frame) = self.stack.pop() {
                     if let Frame::Call { caller, result, .. } = frame {
                         self.bindings = caller;
-                        if let (Some(slot), Some(value)) = (result, value) {
+                        if let (Some(slot), Some(value)) = (result, value.take()) {
                             self.bindings[slot] = Some(value);
                         }
                         break;
                     }
+                }
+                // No caller: a function run on its own, returning to the host.
+                if let Some(v) = value {
+                    self.returned = Some(v.to_json()?);
                 }
             }
             Instruction::For { slot, source, body } => {
@@ -860,26 +1195,6 @@ pub fn scratch() -> ConceptFile {
     }
 }
 
-/// Binds `arguments` to the inputs of `program` (checking they were bound for this schema)
-/// and compiles it: the program's code and its input values.
-fn prepare(
-    source: &str,
-    arguments: &Arguments,
-    env: &Env,
-) -> Result<(compiler::Compiled, Vec<RuntimeValue>), Diagnostic> {
-    let program = parser::parse(source)?;
-    let metadata = inputs::metadata(&program)?;
-    if metadata.schema_fingerprint != arguments.schema_fingerprint {
-        return Err(error(
-            "script.arguments-stale",
-            "The arguments were bound for another version of the script's inputs; bind them again",
-        ));
-    }
-    let (_, values) = inputs::bind(&metadata, arguments.values.clone())?;
-    let compiled = compile(program, &Linker::new(env))?;
-    Ok((compiled, values))
-}
-
 /// Problems as identities (rule, subject, message), with the run's renames applied to subjects
 /// and messages, so a problem that only followed a renamed block keeps its identity.
 pub fn problem_identities(
@@ -901,142 +1216,4 @@ pub fn problem_identities(
         .iter()
         .map(|d| (d.rule, rename(&d.subject), rename(&d.message)))
         .collect()
-}
-
-/// Runs `source` with `arguments` (from [`crate::bind_arguments`]) over `target`. Never
-/// touches disk: the result carries the candidate, and the caller admits it. An invalid
-/// script loads nothing; a failed, cancelled or invalid run returns the document unchanged.
-/// A changed candidate must have no block-model problem the original did not have, compared
-/// by identity with renames applied (`script.invalid-candidate`).
-pub fn run(
-    source: &str,
-    arguments: &Arguments,
-    target: Target,
-    env: &Env,
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> RunResult {
-    let (acf, path, selected, all, scratch_target) = match target {
-        Target::Blocks {
-            acf,
-            path,
-            selected,
-        } => (acf, path, selected, false, false),
-        Target::File {
-            acf,
-            path,
-            selected,
-        } => {
-            let all = selected.is_empty();
-            (acf, path, selected, all, false)
-        }
-        Target::Scratch => (scratch(), String::new(), Vec::new(), false, true),
-    };
-    let mut result = RunResult {
-        candidate: acf,
-        changed: false,
-        reads: Vec::new(),
-        renames: Vec::new(),
-        recreated: Vec::new(),
-        reports: Vec::new(),
-        reports_dropped: 0,
-        error: None,
-        steps: 0,
-        calls: 0,
-    };
-    let (compiled, values) = match prepare(source, arguments, env) {
-        Ok(prepared) => prepared,
-        Err(d) => {
-            result.error = Some(d);
-            return result;
-        }
-    };
-    if compiled.scope == parser::Scope::Run && !scratch_target {
-        result.error = Some(error(
-            "script.target",
-            "A Scope Run script runs once on a scratch document (Target::Scratch)",
-        ));
-        return result;
-    }
-    if cancel.load(Ordering::Relaxed) {
-        result.error = Some(error("script.cancelled", "The script run was cancelled"));
-        return result;
-    }
-    let base = result.candidate.clone();
-    let selected = if all {
-        base.blocks.iter().map(|b| b.id.clone()).collect()
-    } else {
-        selected
-    };
-    let doc = Document::new(result.candidate.clone(), path, selected, limits.edit_bytes);
-    let mut bindings = vec![None; compiled.slots];
-    for (index, value) in values.into_iter().enumerate() {
-        bindings[index + 1] = Some(value);
-    }
-    let frame = match compiled.scope {
-        parser::Scope::Block => {
-            if doc.selected.len() > 10_000 {
-                result.error = Some(error(
-                    "script.limit",
-                    "Scope collection exceeds 10000 blocks",
-                ));
-                return result;
-            }
-            let values: Vec<RuntimeValue> = doc
-                .selected
-                .iter()
-                .cloned()
-                .map(RuntimeValue::Block)
-                .collect();
-            Frame::Loop {
-                slot: 0,
-                bytes: collection_bytes(&values),
-                values,
-                index: 0,
-                body: compiled.body,
-            }
-        }
-        _ => {
-            bindings[0] = Some(RuntimeValue::File);
-            Frame::Body {
-                instructions: compiled.body,
-                index: 0,
-            }
-        }
-    };
-    let mut script = Script::new(env, limits, doc, frame, bindings);
-    let outcome = script.finish(cancel);
-    result.steps = script.steps;
-    result.calls = script.calls;
-    result.reports = std::mem::take(&mut script.reports);
-    result.reports_dropped = script.reports_dropped;
-    result.reads = std::mem::take(&mut script.reads);
-    result.renames = std::mem::take(&mut script.doc.renames);
-    result.recreated = std::mem::take(&mut script.doc.recreated);
-    if let Err(d) = outcome {
-        result.error = Some(d);
-        return result;
-    }
-    let candidate = script.doc.acf;
-    if candidate == base {
-        return result;
-    }
-    // A problem the candidate has that the original did not is new (S0: compared by identity,
-    // rule, subject and message, with renames applied to the original's, so trading one
-    // problem for another of the same rule is caught).
-    let before = problem_identities(&base.validate(env.registry), &result.renames);
-    let after = candidate.validate(env.registry);
-    if let Some(d) = after
-        .iter()
-        .find(|d| !before.contains(&(d.rule, d.subject.clone(), d.message.clone())))
-    {
-        result.error = Some(error(
-            "script.invalid-candidate",
-            format!("{} {}: {}", d.rule, d.subject, d.message),
-        ));
-        return result;
-    }
-    result.candidate = candidate;
-    result.changed = true;
-    result
 }

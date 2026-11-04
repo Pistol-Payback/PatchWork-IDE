@@ -369,6 +369,16 @@ fn details_filter(app: Cmd, key: String, query: String) -> Out {
 }
 
 #[tauri::command]
+fn tag_filter(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.tag_filter(&id)))
+}
+
+#[tauri::command]
+fn open_ref(app: Cmd, selector: String) -> Out {
+    Ok(with(&app, |s| s.open_ref(&selector)))
+}
+
+#[tauri::command]
 fn tree_mode(app: Cmd, full: bool) -> Out {
     Ok(with(&app, |s| s.set_tree_full(full)))
 }
@@ -726,9 +736,76 @@ fn script_validate(app: Cmd) -> Out {
     Ok(with(&app, |s| s.script_validate()))
 }
 
+/// Starts a run the session captured, off the UI thread: progress at most four times a second,
+/// and its result through the session when it ends.
+fn start_script(app: &App, handle: tauri::AppHandle, job: Option<scripts::ScriptJob>) {
+    let Some(job) = job else { return };
+    let session = app.session.clone();
+    std::thread::spawn(move || {
+        let last = Mutex::new(std::time::Instant::now());
+        let done = job.run(&|progress| {
+            let mut at = last.lock().unwrap_or_else(|e| e.into_inner());
+            if at.elapsed() < std::time::Duration::from_millis(250) {
+                return;
+            }
+            *at = std::time::Instant::now();
+            let p = session.lock().unwrap().script_progress(progress);
+            let _ = handle.emit("patch", p);
+        });
+        let p = session.lock().unwrap().script_finished(done);
+        let _ = handle.emit("patch", p);
+    });
+}
+
 #[tauri::command]
-fn script_run(app: Cmd) -> Out {
-    Ok(with(&app, |s| s.script_run()))
+fn script_run(app: Cmd, handle: tauri::AppHandle) -> Out {
+    let (p, job) = with(&app, |s| (s.script_run(), s.script_request.take()));
+    start_script(&app, handle, job);
+    Ok(p)
+}
+
+#[tauri::command]
+fn script_run_block(app: Cmd, handle: tauri::AppHandle, reference: String, block: String) -> Out {
+    let (p, job) = with(&app, |s| {
+        (
+            s.script_run_block(&reference, &block),
+            s.script_request.take(),
+        )
+    });
+    start_script(&app, handle, job);
+    Ok(p)
+}
+
+#[tauri::command]
+fn script_transfer(app: Cmd, reference: String, from: Option<String>, category: String) -> Out {
+    Ok(with(&app, |s| {
+        s.script_transfer(&reference, from.as_deref(), &category)
+    }))
+}
+
+#[tauri::command]
+fn script_clip(app: Cmd, reference: String, from: Option<String>) -> Out {
+    Ok(with(&app, |s| s.script_clip(&reference, from.as_deref())))
+}
+
+#[tauri::command]
+fn script_paste(app: Cmd, category: String) -> Out {
+    Ok(with(&app, |s| s.script_paste(&category)))
+}
+
+#[tauri::command]
+fn script_cancel(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_cancel()))
+}
+
+#[tauri::command]
+fn script_allow(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.script_allow()))
+}
+
+#[tauri::command]
+fn script_open(app: Cmd, reference: String) -> Out {
+    Ok(with(&app, |s| s.script_open(&reference)))
 }
 
 #[tauri::command]
@@ -999,6 +1076,8 @@ fn main() {
             run_session,
             toggle_row,
             tree_search,
+            tag_filter,
+            open_ref,
             details_toggle,
             details_filter,
             context_menu,
@@ -1036,6 +1115,13 @@ fn main() {
             script_reset,
             script_validate,
             script_run,
+            script_run_block,
+            script_transfer,
+            script_clip,
+            script_paste,
+            script_cancel,
+            script_allow,
+            script_open,
             script_apply,
             script_discard,
             script_undo,
