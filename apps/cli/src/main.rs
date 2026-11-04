@@ -1749,7 +1749,7 @@ fn run(
             true,
             json!({
                 "packs": [pw_index::pack_capabilities()?],
-                "qualification": "packs/rust/QUALIFICATION.md",
+                "qualification": "plugins:patchwork-rust/QUALIFICATION.md",
             }),
         )),
         Command::Runs { id } => {

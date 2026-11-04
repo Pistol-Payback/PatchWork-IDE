@@ -1114,8 +1114,7 @@ pub fn pack_build(root: &Path, files: &[String], plan: Value) -> Result<Value, S
 mod tests {
     use super::*;
 
-    /// Two Cargo workspaces side by side: `home` (crate `b`) and `other` (crate `a`, which
-    /// calls `b` by a path dependency).
+    /// Two roots side by side: `home` (unit `b`) and `other` (unit `a`, which calls `b`).
     pub(crate) fn two_roots(name: &str) -> (PathBuf, Vec<RootFiles>) {
         let dir = std::env::temp_dir().join(format!("pw-index-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1124,39 +1123,24 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
-        w(
-            "home/Cargo.toml",
-            "[workspace]\nmembers = [\"crates/b\"]\nresolver = \"2\"\n",
-        );
-        w(
-            "home/crates/b/Cargo.toml",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        w(
-            "home/crates/b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x }\n",
-        );
-        w(
-            "other/Cargo.toml",
-            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
-        );
-        w("other/crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../../../home/crates/b\" }\n");
-        w(
-            "other/crates/a/src/lib.rs",
-            "pub fn run() { b::write(1); }\n",
-        );
+        w("home/stub.unit", "");
+        w("home/crates/b/stub.unit", "package b\n");
+        w("home/crates/b/src/lib.stub", "fn write body=x\n");
+        w("other/stub.unit", "");
+        w("other/crates/a/stub.unit", "package a\ndep b\n");
+        w("other/crates/a/src/lib.stub", "fn run call:b::write\n");
         let dir = dir.canonicalize().unwrap();
         let files = |v: &[&str]| v.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
         let parts = vec![
             RootFiles {
                 prefix: String::new(),
                 root: dir.join("home"),
-                files: files(&["Cargo.toml", "crates/b/Cargo.toml", "crates/b/src/lib.rs"]),
+                files: files(&["stub.unit", "crates/b/stub.unit", "crates/b/src/lib.stub"]),
             },
             RootFiles {
                 prefix: "other:".into(),
                 root: dir.join("other"),
-                files: files(&["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"]),
+                files: files(&["stub.unit", "crates/a/stub.unit", "crates/a/src/lib.stub"]),
             },
         ];
         (dir, parts)
@@ -1165,7 +1149,7 @@ mod tests {
     fn binding(path: &str) -> Binding {
         Binding {
             path: path.into(),
-            file: "src/lib.rs".into(),
+            file: "src/lib.stub".into(),
             line: 1,
             kind: "fn".into(),
             fingerprint: format!("fp-{path}"),
@@ -1187,7 +1171,7 @@ mod tests {
         root
     }
 
-    const PACK: &str = "rust 0.1.0 (syntax)";
+    const PACK: &str = "stub 0.1.0 (syntax)";
 
     /// The history file the tests use for `acf` under `root` (the real rule is
     /// `pw_store::siblings::binding_history`).
@@ -1356,39 +1340,13 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
-        w(
-            "Cargo.toml",
-            "[workspace]
-members = [\"crates/a\", \"crates/b\"]
-resolver = \"2\"
-",
-        );
-        w(
-            "crates/a/Cargo.toml",
-            "[package]
-name = \"a\"
-version = \"0.1.0\"
-edition = \"2021\"
-[dependencies]
-b = { path = \"../b\" }
-",
-        );
-        w(
-            "crates/b/Cargo.toml",
-            "[package]
-name = \"b\"
-version = \"0.1.0\"
-edition = \"2021\"
-",
-        );
-        w(
-            "crates/b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x + 1 }
-",
-        );
+        w("stub.unit", "");
+        w("crates/a/stub.unit", "package a\ndep b\n");
+        w("crates/b/stub.unit", "package b\n");
+        w("crates/b/src/lib.stub", "fn write body=x+1\n");
         parts[1].files.extend([
-            "crates/b/Cargo.toml".to_owned(),
-            "crates/b/src/lib.rs".to_owned(),
+            "crates/b/stub.unit".to_owned(),
+            "crates/b/src/lib.stub".to_owned(),
         ]);
         let facts = workspace_facts(&parts).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1409,19 +1367,22 @@ edition = \"2021\"
         let facts = workspace_facts(&parts).unwrap();
         // Every file of `other` carries its qualifier; the call into `b` names `b`'s item,
         // which the joined facts hold.
-        assert!(facts.files.iter().any(|f| f == "other:crates/a/src/lib.rs"));
-        assert!(facts.files.iter().any(|f| f == "crates/b/src/lib.rs"));
+        assert!(facts
+            .files
+            .iter()
+            .any(|f| f == "other:crates/a/src/lib.stub"));
+        assert!(facts.files.iter().any(|f| f == "crates/b/src/lib.stub"));
         let call = facts
             .references
             .iter()
             .find(|r| {
-                r.file == "other:crates/a/src/lib.rs" && r.resolved.as_deref() == Some("b::write")
+                r.file == "other:crates/a/src/lib.stub" && r.resolved.as_deref() == Some("b::write")
             })
             .expect("the call into the other root");
         assert_eq!(call.from.as_deref(), Some("a::run"));
         assert_eq!(
             facts.entity("b::write").unwrap().file,
-            "crates/b/src/lib.rs"
+            "crates/b/src/lib.stub"
         );
         assert!(facts.units.iter().any(|u| u.dir == "other:crates/a"));
         // A root's part, unqualified, is what indexing it alone gives.
@@ -1432,16 +1393,16 @@ edition = \"2021\"
         assert_eq!(part.references, alone.references);
         // A change in one root re-cuts that root only and joins again.
         std::fs::write(
-            parts[1].root.join("crates/a/src/lib.rs"),
-            "pub fn run() { b::write(2); }\npub fn more() {}\n",
+            parts[1].root.join("crates/a/src/lib.stub"),
+            "fn run call:b::write body=2\nfn more\n",
         )
         .unwrap();
-        let after =
-            workspace_facts_update(&parts, &facts, &["other:crates/a/src/lib.rs".into()]).unwrap();
+        let after = workspace_facts_update(&parts, &facts, &["other:crates/a/src/lib.stub".into()])
+            .unwrap();
         assert!(after
             .entities
             .iter()
-            .any(|e| e.path == "a::more" && e.file == "other:crates/a/src/lib.rs"));
+            .any(|e| e.path == "a::more" && e.file == "other:crates/a/src/lib.stub"));
         assert!(
             after.entity("b::write").is_some(),
             "the home root's facts are kept"
@@ -1453,7 +1414,7 @@ edition = \"2021\"
         assert!(partial
             .limits
             .iter()
-            .any(|l| l.problem && l.file.as_deref() == Some("other:Cargo.toml")));
+            .any(|l| l.problem && l.file.as_deref() == Some("other:stub.unit")));
         assert!(
             partial.problems.iter().all(|p| p.starts_with("other:")),
             "{:?}",
@@ -1478,13 +1439,8 @@ edition = \"2021\"
         // Nothing the pack reads: the facts stay as they are, no process, no read.
         let same = pack_facts_update(&p.root, &p.files, &old, &["notes.md".into()]).unwrap();
         assert_eq!(same.entities, old.entities);
-        std::fs::write(
-            p.root.join("crates/a/src/lib.rs"),
-            "pub fn more() {}
-",
-        )
-        .unwrap();
-        for changed in ["crates/a/src/lib.rs", "Cargo.toml"] {
+        std::fs::write(p.root.join("crates/a/src/lib.stub"), "fn more\n").unwrap();
+        for changed in ["crates/a/src/lib.stub", "stub.unit"] {
             let new = pack_facts_update(&p.root, &p.files, &old, &[changed.into()]).unwrap();
             assert!(
                 new.entities.iter().any(|e| e.path == "a::more"),
@@ -1497,7 +1453,7 @@ edition = \"2021\"
     #[test]
     fn an_unresolvable_reexport_names_nothing_never_its_use_line() {
         let e = |path: &str, tags: &[&str], target: Option<&str>| Entity {
-            file: "b/src/lib.rs".into(),
+            file: "b/src/lib.stub".into(),
             krate: "b".into(),
             path: path.into(),
             name: path.rsplit("::").next().unwrap().into(),
@@ -1525,29 +1481,6 @@ edition = \"2021\"
     }
 
     #[test]
-    fn facts_follow_reexports_and_carry_the_pack_tier() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let facts = index(
-            &mut InProcess(pw_pack_rust::rpc::handle),
-            &root,
-            &["Cargo.toml".into()],
-        )
-        .unwrap();
-        assert!(facts.pack.starts_with("rust ") && facts.pack.ends_with("(syntax)"));
-        let parse = facts.entity("pw_serve::parse_request").unwrap();
-        assert_eq!(
-            (parse.path.as_str(), parse.template.as_str()),
-            ("pw_serve::http::parse_request", "rust.fn")
-        );
-        assert_eq!(parse.file, "crates/pw-serve/src/http.rs");
-        assert!(facts.entity("pw_isolate::plan").is_some());
-        assert!(facts.units.iter().any(|u| u.package == "pw-index"));
-    }
-
-    #[test]
     fn an_incremental_update_equals_a_full_cut_and_names_what_changed() {
         let root = std::env::temp_dir().join(format!("pw-index-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1556,29 +1489,20 @@ edition = \"2021\"
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, body).unwrap();
         };
+        w("stub.unit", "");
+        w("a/stub.unit", "package a\ndep b\n");
         w(
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            "a/src/lib.stub",
+            "fn run call:b::write\nfn old_name body=7\n",
         );
-        w("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
-        w(
-            "a/src/lib.rs",
-            "pub fn run() { b::write(1); }\npub fn old_name() -> u8 { 7 }\n",
-        );
-        w(
-            "b/Cargo.toml",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        w(
-            "b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x }\npub fn read() {}\n",
-        );
+        w("b/stub.unit", "package b\n");
+        w("b/src/lib.stub", "fn write body=x\nfn read\n");
         let files: Vec<String> = [
-            "Cargo.toml",
-            "a/Cargo.toml",
-            "a/src/lib.rs",
-            "b/Cargo.toml",
-            "b/src/lib.rs",
+            "stub.unit",
+            "a/stub.unit",
+            "a/src/lib.stub",
+            "b/stub.unit",
+            "b/src/lib.stub",
         ]
         .iter()
         .map(|s| (*s).to_owned())
@@ -1586,8 +1510,11 @@ edition = \"2021\"
         let before = pack_facts(&root, &files).unwrap();
 
         // A new call, a renamed function (same body) and a new function in `a`.
-        w("a/src/lib.rs", "pub fn run() { b::write(1); b::read(); }\npub fn new_name() -> u8 { 7 }\npub fn extra() {}\n");
-        let changed = vec!["a/src/lib.rs".to_owned()];
+        w(
+            "a/src/lib.stub",
+            "fn run call:b::write call:b::read\nfn new_name body=7\nfn extra\n",
+        );
+        let changed = vec!["a/src/lib.stub".to_owned()];
         let after = pack_facts_update(&root, &files, &before, &changed).unwrap();
         let full = pack_facts(&root, &files).unwrap();
         let paths = |f: &Facts| {

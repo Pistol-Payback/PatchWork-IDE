@@ -42,13 +42,7 @@
                 "from": "{target}/release/patchwork-desktop{exe}",
                 "to": "patchwork-desktop{exe}"
               },
-              {"from": "{target}/release/patchwork{exe}", "to": "patchwork{exe}"},
-              {"from": "{target}/release/pw-pack-rust{exe}", "to": "plugins/rust/bin/pw-pack-rust{exe}"},
-              {"from": "packs/rust/plugin.json", "to": "plugins/rust/plugin.json"},
-              {"from": "packs/rust/blocks.json", "to": "plugins/rust/blocks.json"},
-              {"from": "packs/rust/blocks.ledger.json", "to": "plugins/rust/blocks.ledger.json"},
-              {"from": "packs/rust/README.md", "to": "plugins/rust/README.md"},
-              {"from": "packs/rust/QUALIFICATION.md", "to": "plugins/rust/QUALIFICATION.md"}
+              {"from": "{target}/release/patchwork{exe}", "to": "patchwork{exe}"}
             ],
             "run": {"args": ["{workspace}"], "program": "patchwork-desktop{exe}"},
             "steps": [
@@ -62,9 +56,7 @@
                   "-p",
                   "patchwork-desktop",
                   "-p",
-                  "patchwork-cli",
-                  "-p",
-                  "pw-pack-rust"
+                  "patchwork-cli"
                 ]
               }
             ]

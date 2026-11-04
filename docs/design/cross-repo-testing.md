@@ -1,7 +1,7 @@
 # Cross-repository testing
 
 **Status: design for [ADR 0025](../decisions/0025-patchscript-is-the-test-harness.md), accepted direction (owner,
-2026-11-04). Not built.** How PatchWork tests across repositories and plugins, with PatchScript as the repeat
+2026-11-04). Step 1 of the [order](#order) is built; the rest is not.** How PatchWork tests across repositories and plugins, with PatchScript as the repeat
 harness and the CLI for single calls.
 
 ## The shape
@@ -586,8 +586,8 @@ Each step leaves the system working. Two known false greens come first, because 
 returning success on a failed script, and the snapshot computed after the suites ran and reading an unreadable file as
 empty.
 
-1. **The Rust pack moves to PatchWork-Plugins** as `patchwork-rust`. Its tests of Rust on real code go with it, and
-   PatchWork's generic tests take a stub pack.
+1. ✅ **The Rust pack moves to PatchWork-Plugins** as `patchwork-rust`. Its tests of Rust on real code go with it, into
+   `native/qualification`, and PatchWork's generic tests take a stub pack (`tests/fixtures/pack-stub`).
 2. **One gate.** PatchWork's gate builds the default plugins and runs their tests, still in its shell scripts, so
    their code is covered from here on. The API test plugin starts here (§8).
 3. **Runs span roots and execute a capture** (§1, §2), with the existing `tests` suite. This proves `patchwork session

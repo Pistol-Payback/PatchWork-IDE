@@ -16,13 +16,13 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
     };
+    w("stub.unit", "package s\n");
     w(
-        "Cargo.toml",
-        "[package]\nname = \"s\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "src/lib.stub",
+        "struct Store\nmethod Store::save\nfn go ?method:s.save\n",
     );
-    w("src/lib.rs", "pub struct Store;\nimpl Store { pub fn save(&self) {} }\npub fn go(s: Store) { s.save(); }\n");
     w("web/app.js", "export {};\n");
-    let rels: Vec<String> = ["Cargo.toml", "src/lib.rs", "web/app.js"]
+    let rels: Vec<String> = ["stub.unit", "src/lib.stub", "web/app.js"]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
@@ -38,7 +38,7 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
     ] }))
     .unwrap();
     let root = dir.canonicalize().unwrap();
-    pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+    pw_index::pack::in_process(pw_pack_stub::handle);
     let facts = pw_index::pack_facts(&root, &rels).unwrap();
     // PatchWork's fixture plugins: test data, never the default plugins.
     let reg = pw_plugins::load(&[
@@ -54,7 +54,7 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
     };
     let start = items_for_symbol(&facts, "s::Store::save");
     let r = report(&input, "s::Store::save", &start, MAX_DEPTH, MAX_ITEMS);
-    // `go` calls `save` through a method call the syntax tier cannot resolve: not in reach...
+    // `go` calls `save` through a method call the pack left unresolved: not in reach...
     assert!(r.potential.iter().all(|p| p.block != "s::go"));
     // ...and therefore surfaced as an unknown, with the other unknowns that apply.
     let kinds: Vec<&str> = r.unknowns.iter().map(|u| u.kind.as_str()).collect();
