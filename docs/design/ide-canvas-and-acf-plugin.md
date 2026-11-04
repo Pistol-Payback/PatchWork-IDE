@@ -116,6 +116,13 @@ context). Commands on rows stay the IDE's (`select_block`, `toggle_row`, `detail
 `details_filter`): they change state the IDE keeps and then ask for the panel again. Gap: the
 desktop still reads the open ACF for its own sections (calls, runs, changes, menus) and Back.
 
+Presentation (ADR 0024): what a row, a node or a page says about a block comes from
+`pw_core::present`, the answer `acf:get` gives too; the `acf` plugin decides only how it sits on a
+row ([block model](../contracts/block-model.md#presentation)). What a code view of derived
+entities would need: a profile with node rules for `code.entity` and its `enter` link, since entities
+with templates already read through the fallback (their label, classification and `unresolved`
+state); a block's `parent` isn't a link yet, so nothing can enter them.
+
 ## 4. The text viewer API (C4, built: highlighters)
 
 Plugins extend the IDE's text viewer: **syntax highlighting** per language (a highlighter

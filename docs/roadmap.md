@@ -259,6 +259,10 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   not proved: ADR 0020's Law is still proposed. `pw_isolate::code`'s no-pack fallback still reads `Cargo.toml`
   and finds Rust definitions by keyword, and `cargo:` names an external package there: language knowledge left
   in a core crate.
+- Presentation (`pw_core::present`, `show`, `present`): `type.show-note`, `field.present-type` and
+  `renderer.hidden-reason` are Rust checks only, and how a block reads has no Lean model: it decides what's shown,
+  never what a check does. The app has one theme, so chips are checked against it alone. A selector like `rust:path`
+  opens nothing yet (`open_ref` says it names no file).
 - Field roles (C6): `type.field-role-unique` and `field.role-type` are Rust checks only (no
   Lean model of the registry). Isolation sessions (`pw_isolate::session`) still name the
   testing plugin's `testing.session` / `testing.stitch-policy` types and their members by name

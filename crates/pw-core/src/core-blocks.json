@@ -72,6 +72,7 @@
     {
       "id": "folder", "number": 7,
       "title": "Folder",
+      "description": "A folder under a root.",
       "fields": [{ "name": "path", "number": 1, "type": "string", "required": true, "description": "Path relative to its root." }],
       "links": [
         { "label": "entries", "number": 2, "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
@@ -80,6 +81,7 @@
     {
       "id": "file", "number": 8,
       "title": "File",
+      "description": "A file under a root, by its exact bytes.",
       "fields": [
         { "name": "path", "number": 1, "type": "string", "required": true, "description": "Path relative to its root." },
         { "name": "sha256", "number": 2, "type": "string", "description": "Lowercase SHA-256 of the exact bytes (ADR 0018: the exact-byte identity, with byteLength)." },
@@ -165,24 +167,24 @@
       "edit": "direct",
       "concealInSimple": true,
       "fields": [
-        { "name": "text", "number": 1, "type": "string", "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out." },
-        { "name": "author", "number": 2, "type": "string", "description": "Who wrote it: a model id, user:<name>, or script:<action id>." },
-        { "name": "created", "number": 3, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
-        { "name": "updated", "number": 4, "type": "string", "description": "RFC 3339 in UTC, with milliseconds and Z." },
-        { "name": "status", "number": 5, "type": "string", "description": "draft | current | stale | superseded." },
-        { "name": "basis", "number": 6, "type": "string", "description": "The fingerprint of what it described when written." }
+        { "name": "text", "number": 1, "type": "string", "present": "text", "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out." },
+        { "name": "author", "number": 2, "type": "string", "present": "hidden", "description": "Who wrote it: a model id, user:<name>, or script:<action id>." },
+        { "name": "created", "number": 3, "type": "string", "present": "hidden", "description": "RFC 3339 in UTC, with milliseconds and Z." },
+        { "name": "updated", "number": 4, "type": "string", "present": "hidden", "description": "RFC 3339 in UTC, with milliseconds and Z." },
+        { "name": "status", "number": 5, "type": "string", "present": "chip", "description": "draft | current | stale | superseded." },
+        { "name": "basis", "number": 6, "type": "string", "present": "hidden", "description": "The fingerprint of what it described when written." }
       ]
     },
-    { "id": "summary", "number": 13, "title": "Summary", "description": "What the block is.", "extends": "core.note" },
-    { "id": "intent", "number": 14, "title": "Intent", "description": "What the user wants from the block.", "extends": "core.note" },
-    { "id": "reason", "number": 15, "title": "Reason", "description": "Why the block exists.", "extends": "core.note" },
+    { "id": "summary", "number": 13, "title": "Summary", "description": "What the block is.", "extends": "core.note", "show": "glance" },
+    { "id": "intent", "number": 14, "title": "Intent", "description": "What the user wants from the block.", "extends": "core.note", "show": "glance" },
+    { "id": "reason", "number": 15, "title": "Reason", "description": "Why the block exists.", "extends": "core.note", "show": "glance" },
     {
       "id": "tag", "number": 16,
       "title": "Tag",
       "description": "A label declared per repository and applied by a block's `tags` link: context at a glance and fast queries. It describes; it never places or owns.",
       "fields": [
         { "name": "description", "number": 1, "type": "string" },
-        { "name": "color", "number": 2, "type": "string" },
+        { "name": "color", "number": 2, "type": "string", "description": "How its chip is coloured: #rgb or #rrggbb. Anything else shows no colour." },
         { "name": "root", "number": 3, "type": "string", "description": "The root it belongs to, in a Work Space ACF holding several repositories." },
         { "name": "lifecycle", "number": 4, "type": "string", "role": "lifecycle", "description": "What this tag means to the IDE, whatever it is called. `planned`: blocks carrying it aren't built yet, so their code isn't expected. Changing it changes checks on every block carrying the tag, so it is an influence, never a direct edit." }
       ]
