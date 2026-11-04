@@ -41,6 +41,49 @@ build scripts, generated code) as unknowns. `sys.core` gives a small island, and
 **Cutting an island down.** Where a closure is too large, a Stitch can be stubbed or blocked with a `testing.stitch-policy`,
 so its far side stays out. That's the plan's choice, and it's recorded, because tests then run against a stub.
 
+## The context that travels
+
+The closure is code, and an agent also needs what the Work Space knows. Each Work Space-level thing comes along, is cut down, or is
+left out on purpose:
+
+| In the Work Space | In the island |
+|---|---|
+| `patchwork.workspace.json` | **Merged down:** rewritten to the roots in the closure. With one repository, the island is simply a repo island |
+| `workspace.acf` | **Cut down:** the selected Systems, their closure, the Stitches between them, and their notes, specs, to-dos and tags |
+| Stitches leaving the island | **Boundary stubs:** the Endpoints and the System on the far side, with no code |
+| Specs attached to the selection (`architecture.spec`) and their Lean models | **Carried, and in the default grant:** contracts move with code (rule 3) |
+| Docs of closure Systems | Carried, read-only |
+| `AGENTS.md`, contracts, skills, agent workflow | Carried, read-only: they're how an agent knows how to work |
+| Pending influence proposals anchored inside the island | Carried, so a person's edits aren't ignored |
+| Code facts | Re-derived in the island, never copied |
+| Plugins the closure needs | At the pinned build |
+| Evidence and runs | Left out: they belong to the origin's revisions |
+| Reference library | Left out, recorded by identity |
+| Other Systems' notes and to-dos, unrelated ADRs | Left out |
+
+**Boundary stubs are a deliberate leak.** They show that a caller exists past the edge, which "can't see outside" would otherwise
+hide. Without them, an agent could change an Endpoint with no idea anything depends on it.
+
+### Every file is marked
+
+A file carried into an island must never come back as a new copy, at that depth or any other. So each entry in the clone record
+says what it is, and landing acts on the mark, never on the path alone:
+
+| Mark | Is | At landing |
+|---|---|---|
+| `own` | Inside the grant | Merges to its origin path |
+| `carried` | Brought from the Work Space or a repository, with its `originPath` | Unchanged, nothing lands. Changed under a grant, it merges to `originPath`, the only place it can go |
+| `cut` | A subset of an origin file, as `workspace.acf` is | Merges back block by block into the origin |
+| `island` | Made for this island: the rewritten Work Space file, the grant's copy, boundary stubs | Never lands |
+
+- **The path is the origin's.** A tree keeps Work Space layout, so a carried file sits where it always does, and a file can't pick
+  up a second home by depth.
+- **A new file** in the island is `own`, and only inside the grant. A new file whose name matches a carried Work Space-level
+  file elsewhere is flagged: that's how a nested copy would start.
+- **Depth doesn't change this.** An island made inside an island keeps the outermost `originPath`, so landing up through levels
+  still ends at one place.
+- **Nothing unmarked lands.** A file with no entry that isn't `own` refuses the landing.
+
 ## The tree and its history
 
 The tree has the closure's files and nothing else. Git and JJ worktrees can't do this: they share the repository's whole
@@ -140,7 +183,7 @@ registry.
 
 Landings take a Work Space lease, one at a time.
 
-1. **The grant holds:** read from the origin, every changed path and ACF key is inside it.
+1. **The grant holds:** read from the origin, every changed path and ACF key is inside it, and every file lands by its mark.
 2. **The merge preview** from ADR 0018: per-item conflicts, stale evidence, the architecture layer.
 3. **Endpoint changes are flagged** for the Systems on the other side of each Stitch.
 4. **The gate runs over the merged result**, callers included, in a capture of the whole Work Space. The island's own tests ran
@@ -244,6 +287,7 @@ Landing isn't called qualified until these pass, each from outside what it exerc
 | A remote publish fails part way | No Work Space revision is published |
 | Two islands reuse a cached artifact at once | Neither sees the other's mutable state, and a mismatched input misses the cache |
 | A prepared commit during a long recovery | It's still there |
+| A carried Work Space-level file, through nested islands | It lands at its one origin path, or not at all, and no copy appears |
 
 ## Commands
 
@@ -282,5 +326,5 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 
 [workspace-store](../contracts/workspace-store.md), [ui-workspace](../contracts/ui-workspace.md), [cli](../contracts/cli.md) and
 [agent-workflow](../contracts/agent-workflow.md), each in the step that builds it. Rules to add then: `island.closure-complete`,
-`island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current` and
-`island.landed-whole`.
+`island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current`,
+`island.landed-whole` and `island.landed-by-mark`.

@@ -62,6 +62,10 @@ PatchWork already knows what a System is and what it depends on. So a branch can
     landing is a three-way merge from the recorded base, and it makes one commit in each repository it wrote to, naming the
     island. The island's own log is kept as a record, local, so the steps can still be read. `main` reads as finished changes.
 
+11. **An island carries its context, and every file in it is marked.** Work Space-level material comes along, is cut down, or is
+    left out on purpose, so an agent isn't working blind. Each file's manifest entry says how it came. Landing goes by that
+    mark, so a carried file is never created again at another depth, and nothing made for the island lands.
+
 ## Consequences
 
 - A low-level System gets a small island, and one near the top gets most of the repository. That's correct, and the plan
