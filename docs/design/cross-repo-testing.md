@@ -316,6 +316,7 @@ against its own build of PatchWork.
 | A function returns its expected `Err` through a handle | `ok: true`, and the script's assertion passes |
 | A handle's wrapper hangs or aborts | The supervisor reports it, and that worker's object handles are invalid |
 | A stale or released object handle is used | `invalid-call`, and it never reaches a new object |
+| A batch's input crashes the worker | That result says so, its input is stored, and the rest of the batch runs |
 | The development build passes | The production artifact still gets its own checks |
 | The gate starts from either repository | The same work and inputs; only the run's home differs |
 
@@ -409,6 +410,41 @@ A wrapper's signature comes from the wrapper, so it doesn't inherit code-fact bi
 `symbol` it covers, and then that relationship is validated like any other, reporting `lost` or `ambiguous` (ADR 0024).
 Evidence names the wrapper build, the captured snapshot, its features, the provider, the arguments and the outcome. A
 worker with test adapters compiled in is a development build, so its results aren't evidence about the production binary.
+
+### Example: a plugin's payloads through a handle
+
+A script is the only place that needs to know both sides. Here a function the ZAP plugin registers supplies fuzz
+payloads, and a handle takes them straight into code that never faces a network in the test:
+
+```text
+Scope Run
+
+json Payloads = zap:fuzz_payloads("http-request", 1000)
+json Results = CallHandleEach("rust:parse_request", Payloads)
+foreach Result in Results
+    if !Result.ok && Result.error.kind != "invalid-call"
+        error(Result.error.kind + " on input " + toString(Result.input))
+    end
+end
+pass()
+```
+
+Illustrative: the names are settled when this is built.
+
+- **Rejecting bad input is correct.** A parser returning `Err` on garbage is `ok: true`. The script flags panics, crashes
+  and timeouts, and can tighten that as it likes.
+- **A crash is a result.** The supervisor reports it, starts a new worker and the batch carries on.
+- **Batches:** `CallHandleEach` takes an array of inputs and returns one result for each, in one script step, so a long
+  list doesn't spend the step budget or a process crossing per call. Results that exceed a run's bounds are truncated and
+  say so.
+- **Restarts are visible:** a result says when its worker restarted, so a stateful script knows to set its objects up
+  again.
+- **Failures can be replayed:** a failing input and its seed are stored with the evidence, not only printed, so it can
+  be replayed by `patchwork call` or a one-line script. Shrinking a failing input can come later.
+
+This is black-box fuzzing: nothing tells the generator which inputs reached new code. It complements coverage-guided
+fuzzing, which stays in-process as a suite function of its own. ZAP's payloads can seed its corpus, and a script can
+confirm what it finds.
 
 ### Later: code calling the script
 
