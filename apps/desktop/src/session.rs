@@ -5666,7 +5666,7 @@ mod tests {
         // `All` alone never lists an action here.
         let tagged = s.settings.scripts.scripts.as_mut().unwrap();
         tagged.catalogue.actions.last_mut().unwrap().block_types = vec!["All".into()];
-        assert!(!s.block_scripts_html().contains("script_run_block"));
+        assert!(!s.block_scripts_html().contains("test:action"));
     }
 
     #[test]
