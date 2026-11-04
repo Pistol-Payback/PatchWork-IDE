@@ -55,6 +55,10 @@ PatchWork already knows what a System is and what it depends on. So a branch can
    repository in the set. Pulling gets a set known to work together, never just the latest of each. The revision is published
    last, so a reader never sees a half-pushed set.
 
+10. **One landing commit per repository.** An island has a history of its own, so its commits aren't ancestors of `main`: a
+    landing is a three-way merge from the recorded base, and it makes one commit in each repository it wrote to, naming the
+    island. The island's own log is kept as a record, local, so the steps can still be read. `main` reads as finished changes.
+
 ## Consequences
 
 - A low-level System gets a small island, and one near the top gets most of the repository. That's correct, and the plan
@@ -80,9 +84,6 @@ PatchWork already knows what a System is and what it depends on. So a branch can
 ## Not decided here
 
 - Item-level grants, once a language plugin can cut items and a landing can check them.
-- **Owner to decide:** whether an island's commits are kept in history. An island has a history of its own, so its commits
-  aren't ancestors of `main`: landing is a three-way merge from the recorded base, not an ordinary Git merge. They'd need
-  grafting to appear. The design's recommendation is one landing commit, with the island's log kept as a record.
 - How a landing and a Work Space revision map onto Modfolio's push, once that's designed: it needs an all-or-nothing rule,
   checking every repository first, since one can be refused or unwritable.
 - Whether an island can stay alive across several merges, taking upstream changes in.

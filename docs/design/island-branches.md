@@ -152,8 +152,9 @@ Landings take a Work Space lease, one at a time.
 Anything reading the Work Space while a record is open knows a landing is in progress.
 
 **History.** An island's commits aren't ancestors of `main`, so a landing is a three-way merge from the recorded base, not an
-ordinary Git merge. Recommended: one landing commit per repository, naming the island, with the island's own log kept as a
-record. Keeping its commits would mean grafting them. The owner decides (ADR 0026).
+ordinary Git merge. It makes **one landing commit per repository**, naming the island and its grant, and the commits share a
+landing id, so a change across repositories reads as one. The island's own log is kept as a record, in the same bounded
+retention as a run's, so the steps behind a landing can still be read locally.
 
 ## Local, and on the host
 
