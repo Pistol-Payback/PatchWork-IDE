@@ -58,6 +58,7 @@ impl Fx {
             plugins: &loaded,
             plugin_dirs: &self.dirs,
             cwd: &self.dir,
+            invocation: pw_host::Invocation::top(),
         };
         self.host.call(name, args.as_object().unwrap(), &ctx)
     }

@@ -9,6 +9,15 @@ use pw_host::{Args, Context, Failure, Host};
 use pw_store::workspace::Workspace;
 use serde_json::{json, Value};
 
+/// Tests that read or write the consent store take turns: it's one file for this binary.
+fn consent() -> std::sync::MutexGuard<'static, ()> {
+    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STORE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tests that touch the outputs folder take turns.
+static OUTPUTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const ACF: &str = r#"{"schemaVersion":1,"roots":["a"],"blocks":[{"id":"a","type":"core.abstract","name":"A"},{"id":"b","type":"core.abstract","name":"B"}]}"#;
 
 fn data() -> &'static Path {
@@ -75,6 +84,7 @@ impl Space {
             plugins: &loaded,
             plugin_dirs: &self.plugins,
             cwd: &self.dir,
+            invocation: pw_host::Invocation::top(),
         };
         let args: Args = args.as_object().cloned().unwrap();
         host.attempt(function, &args, &ctx)
@@ -103,6 +113,7 @@ impl Space {
             plugins: &loaded,
             plugin_dirs: &self.plugins,
             cwd: &self.dir,
+            invocation: pw_host::Invocation::top(),
         };
         let args = json!({ "script": "x", "outcome": outcome });
         let args: Args = args.as_object().cloned().unwrap();
@@ -113,7 +124,7 @@ impl Space {
     fn allow(&self, action: &str) {
         let host = Host::with_plugins(&self.plugins);
         let loaded = host.load_plugins(&self.plugins);
-        pw_host::scripts::decide(&loaded, &host, action, true).unwrap();
+        pw_host::scripts::decide(&loaded, &host, action, true, "user:test").unwrap();
     }
 }
 
@@ -194,6 +205,7 @@ fn a_runs_path_reaches_a_function_as_its_candidate() {
 
 #[test]
 fn execution_is_allowed_by_the_bytes_of_the_whole_source() {
+    let _store = consent();
     let script = "Scope Run\nhelper()\npass()\nend";
     let s = Space::new(
         "consent",
@@ -312,6 +324,7 @@ fn file_jobs_run_on_the_real_host_in_captured_order_and_apply_stops_at_cancel() 
         plugins: &loaded,
         plugin_dirs: &s.plugins,
         cwd: &s.dir,
+        invocation: pw_host::Invocation::top(),
     };
     let functions = scripts::HostFunctions {
         host: &host,
@@ -364,13 +377,13 @@ fn file_jobs_run_on_the_real_host_in_captured_order_and_apply_stops_at_cancel() 
 
 #[test]
 fn an_output_never_replaces_a_file() {
-    let dir = data().join("outputs");
+    let dir = data().join("kept");
     let doc = pw_script::EmittedDocument {
         name: "a.acf".into(),
         acf: pw_script::vm::scratch(),
     };
-    let first = scripts::keep_outputs(std::slice::from_ref(&doc), &dir).unwrap();
-    let second = scripts::keep_outputs(std::slice::from_ref(&doc), &dir).unwrap();
+    let (first, _) = scripts::keep_outputs(std::slice::from_ref(&doc), &dir);
+    let (second, _) = scripts::keep_outputs(std::slice::from_ref(&doc), &dir);
     assert_ne!(first, second);
     assert!(second[0].ends_with("a-1.acf"));
 }
@@ -472,6 +485,7 @@ end",
 
 #[test]
 fn an_unattended_run_needs_a_committed_approval_and_nothing_else_grants_it() {
+    let _store = consent();
     let script = "Scope Run\npass()\nend";
     let s = Space::new(
         "approval",
@@ -515,6 +529,7 @@ fn an_unattended_run_needs_a_committed_approval_and_nothing_else_grants_it() {
 
 #[test]
 fn an_execute_job_has_nothing_to_apply() {
+    let _store = consent();
     let edit = "Scope File\nthis.Block(\"a\").Name = \"x\"\npass()\nend";
     let s = Space::new(
         "evidence",
@@ -551,4 +566,226 @@ fn a_preview_at_block_scope_lists_what_the_selection_reaches() {
         )
         .unwrap();
     assert_eq!(v["documents"][0]["reaches"], json!(["b"]));
+}
+
+#[test]
+fn a_write_function_is_no_handler_and_a_handler_cant_write() {
+    let s = Space::new("handler-write", &[], "Scope Function n\nend");
+    s.listen(json!([
+        { "event": "core:script.finished", "function": "patchwork:script_run" },
+    ]));
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let found = scripts::load(&loaded, &host, None);
+    assert!(found.catalogue.handlers.is_empty());
+    assert!(found.catalogue.problems[0]
+        .message
+        .contains("changes nothing"));
+    // And the call itself is refused, whatever a load let through.
+    let ctx = Context {
+        workspace: &s.ws,
+        plugins: &loaded,
+        plugin_dirs: &s.plugins,
+        cwd: &s.dir,
+        invocation: pw_host::Invocation::top()
+            .handlers(std::time::Duration::from_secs(1))
+            .unwrap(),
+    };
+    let args: Args = json!({ "script": "x" }).as_object().cloned().unwrap();
+    let f = host
+        .attempt("patchwork:script_run", &args, &ctx)
+        .unwrap_err();
+    assert_eq!(f.code, "capability.missing");
+}
+
+#[test]
+fn a_nested_dispatch_spends_its_callers_budget_and_stops() {
+    let invocation = pw_host::Invocation::top();
+    let time = std::time::Duration::from_secs(1);
+    let mut level = invocation.handlers(time).unwrap();
+    for _ in 1..pw_host::MAX_DISPATCH_DEPTH {
+        level = level.handlers(time).unwrap();
+    }
+    assert!(level.handlers(time).is_err());
+    level.spend_handler_steps(10);
+    assert_eq!(invocation.handler_steps(), pw_host::MAX_HANDLER_STEPS - 10);
+}
+
+#[test]
+fn a_handler_keeps_its_console_and_a_failed_one_cant_stop_a_dispatch() {
+    let lib =
+        "Scope Function loud returns bool\nwarn(\"careful\")\nerror(\"broken\")\nreturn true\nend";
+    let s = Space::new("handler-console", &[], lib);
+    let next = s.dir.join("plugins/test-scripts/scripts/next.pws");
+    std::fs::write(next, "Scope Function next\nend").unwrap();
+    let path = s.dir.join("plugins/test-scripts/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["components"][0]["functions"] = json!(["scripts/lib.pws", "scripts/next.pws"]);
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    s.listen(json!([
+        { "event": "core:script.finished", "function": "loud", "priority": 5 },
+        { "event": "core:script.finished", "function": "next", "priority": 1 },
+    ]));
+    let d = s.dispatch("failed");
+    assert_eq!(d.handlers.len(), 2);
+    assert!(!d.stopped);
+    assert_eq!(d.handlers[0].messages.len(), 2);
+    assert_eq!(d.handlers[0].counts.errors, 1);
+    assert!(d.handlers[0].failed());
+}
+
+#[test]
+fn undo_keeps_a_save_another_writer_made_after_the_commit() {
+    let source = "Scope File\nthis.Block(\"b\").Name = \"edited\"\npass()\nend";
+    let s = Space::new(
+        "receipt",
+        &[("e", "file", false, source)],
+        "Scope Function n\nend",
+    );
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let found = scripts::load(&loaded, &host, None);
+    let ctx = Context {
+        workspace: &s.ws,
+        plugins: &loaded,
+        plugin_dirs: &s.plugins,
+        cwd: &s.dir,
+        invocation: pw_host::Invocation::top(),
+    };
+    let functions = scripts::HostFunctions {
+        host: &host,
+        ctx: Some(&ctx),
+    };
+    let env = pw_script::Env {
+        registry: &loaded.registry,
+        functions: &functions,
+        namespace: &found.namespace,
+        execute: false,
+    };
+    let args = pw_script::bind_arguments(source, "{}", &env).unwrap();
+    let cancel = AtomicBool::new(false);
+    let doc = s.dir.join("doc.acf");
+    let before = std::fs::read(&doc).unwrap();
+    let on = RunOn::File {
+        path: &doc,
+        selected: &[],
+    };
+    let limits = pw_script::Limits::default();
+    let mut run = scripts::run_document(
+        source, &args, on, &env, &loaded, &s.ws, &limits, &cancel, false,
+    )
+    .unwrap();
+    let receipt = scripts::apply(&mut run, &s.ws, &loaded).unwrap();
+    assert_eq!(receipt.prior, before);
+    assert_eq!(receipt.written, std::fs::read(&doc).unwrap());
+    // Someone else saves. The receipt still names what the run wrote, so Undo refuses.
+    std::fs::write(&doc, ACF.replace("\"B\"", "\"theirs\"")).unwrap();
+    let undone = scripts::undo(&s.ws, &doc, &receipt.prior, &receipt.written);
+    assert!(undone.unwrap_err().contains("changed after the run"));
+    assert!(std::fs::read_to_string(&doc).unwrap().contains("theirs"));
+}
+
+#[test]
+fn outputs_that_cant_be_kept_mean_the_run_didnt_pass_and_saved_ones_are_named() {
+    let source = "Scope Run\nemit(this, \"out\")\npass()\nend";
+    let s = Space::new(
+        "outputs-fail",
+        &[("o", "run", false, source)],
+        "Scope Function n\nend",
+    );
+    // A file where the outputs folder belongs.
+    let outputs = pw_store::prefs::data_dir().join("outputs");
+    let _ = std::fs::remove_dir_all(&outputs);
+    let held = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::write(&outputs, "not a folder").unwrap();
+    let run = s.call(
+        "patchwork:script_run",
+        json!({ "script": "test-scripts:o" }),
+    );
+    std::fs::remove_file(&outputs).unwrap();
+    drop(held);
+    let f = run.unwrap_err();
+    assert_eq!(f.code, "script.outcome");
+    assert_eq!(f.result.unwrap()["outcome"], "crashed");
+}
+
+#[test]
+fn too_many_files_are_refused_before_anything_runs() {
+    let s = Space::new(
+        "many-files",
+        &[("f", "file", false, "Scope File\npass()\nend")],
+        "Scope Function n\nend",
+    );
+    let files: Vec<String> = (0..10_001).map(|i| format!("{i}.acf")).collect();
+    let f = s
+        .call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:f", "files": files }),
+        )
+        .unwrap_err();
+    assert_eq!(f.code, "script.too-many-files");
+}
+
+#[test]
+fn an_edit_applied_without_a_verdict_says_both() {
+    let source = "Scope File\nthis.Block(\"b\").Name = \"edited\"\nend";
+    let s = Space::new(
+        "applied",
+        &[("e", "file", false, source)],
+        "Scope Function n\nend",
+    );
+    let f = s
+        .call(
+            "patchwork:script_run",
+            json!({ "script": "test-scripts:e", "files": ["doc.acf"], "apply": true }),
+        )
+        .unwrap_err();
+    assert!(f.message.contains("inconclusive") && f.message.contains("1 document"));
+    let result = f.result.unwrap();
+    assert_eq!(result["applied"], 1);
+    assert_eq!(result["outcome"], "inconclusive");
+}
+
+#[test]
+fn execute_needs_the_callers_capability_as_well_as_the_users_consent() {
+    let _store = consent();
+    let s = Space::new(
+        "capability",
+        &[("g", "run", true, "Scope Run\npass()\nend")],
+        "Scope Function n\nend",
+    );
+    s.allow("test-scripts:g");
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let edit = [pw_host::Capability::Navigation, pw_host::Capability::Edit];
+    let ctx = Context {
+        workspace: &s.ws,
+        plugins: &loaded,
+        plugin_dirs: &s.plugins,
+        cwd: &s.dir,
+        invocation: pw_host::Invocation::top().with_capabilities(&edit),
+    };
+    let args: Args = json!({ "script": "test-scripts:g" })
+        .as_object()
+        .cloned()
+        .unwrap();
+    let f = host
+        .attempt("patchwork:script_run", &args, &ctx)
+        .unwrap_err();
+    assert_eq!(f.code, "capability.missing");
+}
+
+#[test]
+fn only_a_person_can_allow_an_action_and_anyone_can_refuse_one() {
+    let _store = consent();
+    let s = Space::new(
+        "policy",
+        &[("denied", "run", true, "Scope Run\npass()\nend")],
+        "Scope Function n\nend",
+    );
+    let host = Host::with_plugins(&s.plugins);
+    let loaded = host.load_plugins(&s.plugins);
+    let id = "test-scripts:denied";
+    assert!(scripts::decide(&loaded, &host, id, true, "claude-opus-5-5").is_err());
+    assert!(scripts::decide(&loaded, &host, id, false, "claude-opus-5-5").is_ok());
 }

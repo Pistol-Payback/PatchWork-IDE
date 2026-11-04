@@ -1555,6 +1555,7 @@ impl Session {
                     plugins: &self.loaded,
                     plugin_dirs: &self.plugin_dirs,
                     cwd,
+                    invocation: pw_host::Invocation::top(),
                 },
             )
             .ok()?;

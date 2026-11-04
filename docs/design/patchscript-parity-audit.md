@@ -137,15 +137,34 @@ descriptors (S3), compact blocks (S4), islands in a run (S5, S6), resources and 
 descriptor guards in §4 wait for S4: over today's JSON-backed blocks, a slot would be a map lookup under another name.
 So do static block types through links and `Incoming`: those accesses are checked when they run, by the same rules.
 
+## Review (Astra, at `6dc9106`)
+
+Nine findings, each fixed with a test in `crates/pw-host/tests/scripts.rs`, `crates/pw-script/tests/scheduling.rs` or
+`outcome.rs`. Three shared pieces came out of them: `pw_host::Invocation`, carried through nested calls; a structured
+result for a function run on its own; and `pw_store::mount::SaveReceipt`, from inside the save's lock.
+
+| Finding | Fix |
+|---|---|
+| Event dispatch bypassed effects, and recursion escaped the budget | Handlers are reads, at load and at the call; nested dispatch spends one budget |
+| Undo could erase a save made after the commit | Commit receipts |
+| Outputs could fail while a run reported `passed` | They make the run `crashed`, naming what was saved |
+| Oversized requests lost their tail | Refused before anything runs, in the CLI and the desktop |
+| Reservations ended before results did | What outlives a job is reserved up front; block copies are charged |
+| `where` ran outside the budgets and Cancel | Capture is a phase of the run |
+| Handle completion failed open | A `lifecycle` answer; only `terminal` closes, only `matched: true` counts |
+| Handlers lost their console | `FunctionRun` keeps it; a failed handler can't stop a dispatch |
+| `scripts allow` didn't check the caller | The same `user:` rule as a committed approval |
+
+The width test now raises the run's limit to eight and asserts it was admitted that wide. `Script.lean` proves outcome
+merging and abstract independence, not the compiler's access summaries, dispatch, memory or cancellation.
+
 ## The owner's calls
 
 - **An edit script needs `pass()` to exit 0.** The outcome table says a run with no verdict is `inconclusive`, and that
-  exits 1 even when its edits applied. So the default scripts now declare `pass()`, and any script run through
-  `patchwork:script_run` must. Its candidate still publishes: only the verdict is missing.
+  exits 1 even when its edits applied. The default scripts declare `pass()`, and applied documents are reported apart
+  from the verdict. Astra recommends keeping this.
 - **Native functions run in sequence.** The ABI's function declaration carries no `shares` yet, so a script calling one
-  can't be shown isolated. Adding it is a plugin API change.
-- **`patchwork:script_run` is a `write` function.** So a client of `patchwork mcp` with the `edit` capability can start an
-  action the user allowed to execute, without the `execute` capability. The consent still holds, since no agent can
-  grant it. Making `script_run` an `execute` function would close this, and take it away from `edit` clients.
+  can't be shown isolated. Adding it is a plugin API change; Astra calls this a safe performance limit, not urgent.
 - **A test copy's Rebuild doesn't allow its own actions yet.** Design §5 says it should, as it does for libraries; that
-  belongs with execution bases (`audience: development`, §6).
+  belongs with execution bases (`audience: development`, §6). Astra recommends deferring it until their identity and
+  approval scope are defined.

@@ -174,8 +174,13 @@ impl Functions for TestFunctions {
                 Ok(json!({ "handle": args["text"], "suite": "rust:test", "root": args["text"] }))
             }
             "test:start" => Ok(json!({ "handle": args["text"] })),
-            "test:wait" => Ok(json!({ "outcome": "failed" })),
-            "test:expect" => Ok(json!({ "matched": args["outcome"] == "failed" })),
+            "test:wait" if args["handle"] == "running" => Ok(json!({ "lifecycle": "pending" })),
+            "test:wait" if args["handle"] == "silent" => Ok(json!({ "outcome": "failed" })),
+            "test:wait" => Ok(json!({ "lifecycle": "terminal", "outcome": "failed" })),
+            "test:expect" if args["handle"] == "silent" => Ok(json!({ "lifecycle": "terminal" })),
+            "test:expect" => {
+                Ok(json!({ "lifecycle": "terminal", "matched": args["outcome"] == "failed" }))
+            }
             "test:panic" => panic!("the host fell over"),
             "test:stop" => {
                 self.cancel.store(true, Ordering::Relaxed);

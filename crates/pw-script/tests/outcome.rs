@@ -369,3 +369,45 @@ fn a_blocked_call_can_see_cancel() {
     let b = f.batch(source, vec![Target::Scratch], &Limits::default(), 1, false);
     assert_eq!(b.outcome, Outcome::Cancelled);
 }
+
+#[test]
+fn only_a_terminal_answer_closes_a_handle() {
+    let f = executing();
+    // Still running: the handle stays open, so the run can't pass.
+    let start = "json h = test:start(\"running\")\n";
+    let r = run(
+        &f,
+        &format!("{start}json r = test:wait(\"running\")\npass()"),
+    );
+    assert_eq!(r.outcome, Outcome::Inconclusive);
+    // An answer that doesn't say how the work ended is an error, not a completion.
+    let start = "json h = test:start(\"silent\")\n";
+    let r = run(
+        &f,
+        &format!("{start}json r = test:wait(\"silent\")\npass()"),
+    );
+    assert_eq!(r.outcome, Outcome::Failed);
+}
+
+#[test]
+fn an_expectation_needs_an_explicit_match() {
+    let f = executing();
+    let r = run(
+        &f,
+        "json h = test:start(\"silent\")\njson r = test:expect(\"silent\", \"failed\")\npass()",
+    );
+    assert_eq!(r.counts.expected, 0);
+    assert_eq!(r.outcome, Outcome::Failed);
+}
+
+#[test]
+fn a_failed_expect_call_doesnt_count_as_expected() {
+    // `test:refused` isn't a handle function, so this is the plain failed-call shape a worker's
+    // refusal takes: nothing in it says `terminal`, so nothing closes.
+    let f = executing();
+    let r = run(
+        &f,
+        "json h = test:start(\"a\")\njson r = test:refused()\npass()",
+    );
+    assert_eq!(r.outcome, Outcome::Inconclusive);
+}

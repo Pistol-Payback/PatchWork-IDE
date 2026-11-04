@@ -230,15 +230,26 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
     // A handler listens to a declared event, and calls something that exists.
     let mut handlers = std::mem::take(&mut catalogue.handlers);
     handlers.retain(|h| {
-        let exists = if h.function.contains(':') {
-            functions.signature(&h.function).is_some()
-        } else {
-            namespace.names().any(|n| n == h.function)
+        let registered = h
+            .function
+            .contains(':')
+            .then(|| functions.signature(&h.function));
+        let exists = match &registered {
+            Some(signature) => signature.is_some(),
+            None => namespace.names().any(|n| n == h.function),
         };
+        let reads = registered
+            .flatten()
+            .is_none_or(|signature| signature.effect == Effect::Read);
         let why = if host.event(&h.event).is_none() {
             Some(format!("handler `{}`: no event `{}`", h.function, h.event))
         } else if !exists {
             Some(format!("handler: no function `{}`", h.function))
+        } else if !reads {
+            Some(format!(
+                "handler `{}`: a handler reads and changes nothing",
+                h.function
+            ))
         } else {
             None
         };
@@ -610,13 +621,13 @@ pub fn run_documents(
 /// Apply a run's documents in captured order, each all or nothing (Nif Kit's publication rule).
 /// The check of `cancel` before each commit is the one linearization point: a document
 /// committed before it's seen stays committed and undoable, and a later one isn't touched.
-/// Returns a result per document: its prior bytes, or why not.
+/// Returns a result per document: what was committed, or why not.
 pub fn apply_all(
     runs: &mut [DocumentRun],
     ws: &Workspace,
     loaded: &Loaded,
     cancel: &AtomicBool,
-) -> Vec<Result<Vec<u8>, String>> {
+) -> Vec<Result<CommitReceipt, String>> {
     runs.iter_mut()
         .map(|run| {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -805,9 +816,18 @@ pub fn execution_allowed(
     }
 }
 
-/// Record the user's decision on an action's execution, as it is now. Only the user's own
-/// command calls this; an agent never decides.
-pub fn decide(loaded: &Loaded, host: &Host, action: &str, allow: bool) -> Result<String, String> {
+/// Record the user's decision on an action's execution, as it is now. An agent never decides:
+/// allowing needs `by` to be `user:<name>`, as a committed approval does. Refusing needs nobody.
+pub fn decide(
+    loaded: &Loaded,
+    host: &Host,
+    action: &str,
+    allow: bool,
+    by: &str,
+) -> Result<String, String> {
+    if allow && !by.starts_with("user:") {
+        return Err("allowing an action is a person's: PW_CALLER must be user:<name>".into());
+    }
     let s = load(
         loaded,
         host,
@@ -870,13 +890,24 @@ pub fn changes(before: &ConceptFile, after: &ConceptFile, max: usize) -> Value {
 }
 
 /// Keeps a run's emitted documents as new files in `dir`, each under a name no earlier output
-/// took: an output never replaces a file. Returns their paths.
+/// took: an output never replaces a file. Returns the paths it saved and, if it stopped, why:
+/// a run whose outputs couldn't be kept isn't a run that passed.
 pub fn keep_outputs(
     outputs: &[pw_script::EmittedDocument],
     dir: &Path,
-) -> Result<Vec<PathBuf>, String> {
+) -> (Vec<PathBuf>, Option<String>) {
     let mut kept = Vec::with_capacity(outputs.len());
     for o in outputs {
+        match keep_output(o, dir) {
+            Ok(path) => kept.push(path),
+            Err(e) => return (kept, Some(e)),
+        }
+    }
+    (kept, None)
+}
+
+fn keep_output(o: &pw_script::EmittedDocument, dir: &Path) -> Result<PathBuf, String> {
+    {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let text = serde_json::to_string_pretty(&o.acf).map_err(|e| e.to_string())?;
         let stem = o.name.trim_end_matches(".acf");
@@ -903,9 +934,8 @@ pub fn keep_outputs(
                 Err(e) => return Err(format!("{}: {e}", path.display())),
             }
         };
-        kept.push(path);
+        Ok(path)
     }
-    Ok(kept)
 }
 
 /// A run's console as a session of the Work Space's log, so `console:read` reads it (contract
@@ -1134,12 +1164,25 @@ pub fn scope_violations(
     out
 }
 
+/// What Apply committed: the exact bytes the save replaced and wrote, from inside its lock, so
+/// Undo never takes another writer's save for the run's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitReceipt {
+    pub path: PathBuf,
+    pub prior: Vec<u8>,
+    pub written: Vec<u8>,
+}
+
 /// Admit a run's candidate through its mount in **one** step (S0): refused if the run was
 /// refused (scope, incomplete reads); otherwise the revision it was read at must be current,
 /// the candidate must have no problem the base did not have (compared by identity, the run's
 /// renames applied), and the file on disk must still be the one read. All or nothing. Returns
-/// the document's prior bytes, for Undo.
-pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<Vec<u8>, String> {
+/// what was committed, for Undo.
+pub fn apply(
+    run: &mut DocumentRun,
+    ws: &Workspace,
+    loaded: &Loaded,
+) -> Result<CommitReceipt, String> {
     if !run.refused.is_empty() {
         return Err(run
             .refused
@@ -1156,7 +1199,6 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     if !run.result.changed {
         return Err("nothing changed".into());
     }
-    let prior = std::fs::read(&m.path).map_err(|e| format!("{}: {e}", m.path.display()))?;
     let reg = &loaded.registry;
     // Mounted ACFs are read once for this Apply.
     let mut cache = pw_store::mount::MountCache::new();
@@ -1178,7 +1220,7 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     let read_at = m.revision;
     let candidate = stamped(reg, &m.acf, &run.result.candidate)?;
     let actor = pw_store::changes::Actor::Script(run.label.clone());
-    let (_, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
+    let (saved, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
         s.admit(read_at, candidate, check).map_err(|d| {
             d.iter()
                 .take(5)
@@ -1186,12 +1228,16 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        s.save(ws, reg, &packs)
+        s.save_receipted(ws, reg, &packs)
     })?;
     if let Some(e) = log {
         eprintln!("[script] {}: {e}", m.path.display());
     }
-    Ok(prior)
+    Ok(CommitReceipt {
+        path: m.path.clone(),
+        prior: saved.prior,
+        written: saved.written,
+    })
 }
 
 /// The candidate with its changed notes stamped, as every edit is: the host sets `author`,

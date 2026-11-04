@@ -32,7 +32,7 @@ use crate::parser;
 use crate::value::RuntimeValue;
 use crate::vm::{
     problem_identities, scratch, Console, EmittedDocument, Frame, JobContext, Limits, ReadRecord,
-    RunResult, Script, Target,
+    RunResult, Script, Target, MAX_OUTPUT_BYTES,
 };
 use crate::{error, Diagnostic, Env};
 
@@ -45,7 +45,10 @@ pub struct Aggregate {
     pub steps: u64,
     pub calls: u64,
     pub execute_calls: u64,
-    /// Bytes of candidates, VM storage and kept output held at once.
+    /// Bytes the run's edits may write together.
+    pub edit_bytes: usize,
+    /// Bytes held at once: captured documents, candidates, rollback journals, VM storage and
+    /// kept results, for as long as each lives.
     pub memory: usize,
     /// Console bytes the run's jobs may keep.
     pub output_bytes: usize,
@@ -59,6 +62,7 @@ impl Default for Aggregate {
             steps: 100_000_000,
             calls: 5_000_000,
             execute_calls: 100_000,
+            edit_bytes: 256 * 1024 * 1024,
             memory: 1024 * 1024 * 1024,
             output_bytes: 64 * 1024 * 1024,
             wall_clock: Some(Duration::from_secs(3600)),
@@ -113,8 +117,18 @@ pub struct Progress {
 pub struct Schedule {
     pub workers: usize,
     pub jobs: usize,
+    /// What capturing the scope spent: `where` entries read, and walks.
+    pub capture: CaptureWork,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sequential_because: Option<String>,
+}
+
+/// What capturing a run's scope spent, charged against the run's budgets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureWork {
+    pub entries: u64,
+    pub calls: u64,
 }
 
 /// A run over its captured scope: one result per document, in captured order, and one outcome.
@@ -197,6 +211,8 @@ struct Item {
     job: Option<usize>,
     /// Bytes reserved while it runs.
     bytes: usize,
+    /// It doesn't fit the run's memory, whatever else runs.
+    refused: bool,
 }
 
 /// What every job needs: fixed once, shared by reference.
@@ -233,30 +249,93 @@ fn prepare(
     Ok((compiled, values))
 }
 
-/// A document's bytes in memory: its strings and values, and a block's bookkeeping. An estimate
-/// of the payload, as Nif Kit's admission charges measured payload times one slack factor.
-fn document_bytes(acf: &ConceptFile) -> usize {
+/// A block's bytes in memory: its strings and values, and its bookkeeping. An estimate of the
+/// payload, as Nif Kit's admission charges measured payload times one slack factor.
+fn block_bytes(b: &Block) -> usize {
     const PER_BLOCK: usize = 256;
-    acf.blocks.iter().fold(0usize, |total, b| {
-        let fields: usize = b
-            .fields
-            .iter()
-            .map(|(k, v)| k.len() + v.to_string().len())
-            .sum();
-        let links: usize = b
-            .links
-            .iter()
-            .map(|(l, ts)| l.len() + ts.iter().map(String::len).sum::<usize>())
-            .sum();
-        total
-            .saturating_add(PER_BLOCK)
-            .saturating_add(b.id.len() + b.ty.len())
-            .saturating_add(fields + links)
-    })
+    let fields: usize = b
+        .fields
+        .iter()
+        .map(|(k, v)| k.len() + v.to_string().len())
+        .sum();
+    let links: usize = b
+        .links
+        .iter()
+        .map(|(l, ts)| l.len() + ts.iter().map(String::len).sum::<usize>())
+        .sum();
+    PER_BLOCK + b.id.len() + b.ty.len() + fields + links
 }
 
-/// What a whole document holds while it runs: the shared base, its candidate and validation.
-const DOCUMENT_SLACK: usize = 3;
+fn document_bytes(acf: &ConceptFile) -> usize {
+    acf.blocks
+        .iter()
+        .fold(0usize, |total, b| total.saturating_add(block_bytes(b)))
+}
+
+/// Charges each item of work against the run's memory, in captured order, before anything starts.
+/// What outlives a job (a document, its candidate, a block copy, kept output and records) stays
+/// held until the run's result is built, so it's reserved up front: which item doesn't fit can't
+/// depend on what finished first. What a job only holds while it runs (VM storage, a rollback
+/// journal) is reserved at dispatch. Returns the items and the room left for those.
+fn reserve(
+    captured: &[Captured],
+    limits: &Limits,
+    keep_bytes: usize,
+    is_run: bool,
+    memory: usize,
+) -> (Vec<Item>, usize) {
+    // A kept message's bytes, and the call records that share them.
+    let kept = keep_bytes.saturating_mul(2);
+    let outputs = if is_run { MAX_OUTPUT_BYTES } else { 0 };
+    let mut items = Vec::new();
+    let mut held = 0usize;
+    let mut largest = 0usize;
+    let mut admit = |document, job, retained: usize, active: usize, items: &mut Vec<Item>| {
+        let needed = held
+            .saturating_add(retained)
+            .saturating_add(largest.max(active));
+        let refused = needed > memory;
+        if !refused {
+            held += retained;
+            largest = largest.max(active);
+        }
+        items.push(Item {
+            document,
+            job,
+            bytes: active,
+            refused,
+        });
+    };
+    for (document, d) in captured.iter().enumerate() {
+        if d.jobs.is_empty() {
+            continue;
+        }
+        let jobs = d.jobs.len();
+        // The captured document, and the candidate composed from it.
+        let whole = d.bytes.saturating_mul(2);
+        if d.isolated {
+            for (job, id) in d.jobs.iter().enumerate() {
+                let copy = d
+                    .index
+                    .get(id)
+                    .map_or(0, |i| block_bytes(&d.base.blocks[*i]));
+                let retained = copy
+                    .saturating_add(limits.edit_bytes)
+                    .saturating_add(kept)
+                    .saturating_add(if job == 0 { whole } else { 0 });
+                admit(document, Some(job), retained, limits.storage, &mut items);
+            }
+        } else {
+            let retained = whole
+                .saturating_add(limits.edit_bytes.saturating_mul(jobs))
+                .saturating_add(kept.saturating_mul(jobs))
+                .saturating_add(outputs);
+            let active = d.bytes.saturating_add(limits.storage);
+            admit(document, None, retained, active, &mut items);
+        }
+    }
+    (items, memory.saturating_sub(held))
+}
 
 /// One result for a document nothing ran on.
 fn untouched(candidate: ConceptFile, d: Diagnostic) -> RunResult {
@@ -332,6 +411,7 @@ pub fn run_batch(
             schedule: Schedule {
                 workers: 0,
                 jobs: 0,
+                capture: CaptureWork::default(),
                 sequential_because: None,
             },
         }
@@ -355,10 +435,23 @@ pub fn run_batch(
         return refuse(targets, cancelled());
     }
     let block_reason = access::block_reason(&compiled.access);
+    let aggregate = &limits.run;
+    let deadline = aggregate.wall_clock.map(|t| started + t);
+    let mut meter = CaptureMeter {
+        work: CaptureWork::default(),
+        cancel: options.cancel,
+        deadline,
+        entries: aggregate.steps,
+        calls: aggregate.calls,
+    };
     let mut captured: Vec<Captured> = targets
         .into_iter()
-        .map(|t| capture(t, &compiled, &values, env, limits, block_reason.is_none()))
+        .map(|t| {
+            let isolated = block_reason.is_none();
+            capture(t, &compiled, &values, env, limits, isolated, &mut meter)
+        })
         .collect();
+    let capture_work = meter.work;
     if let Some(types) = options.block_types.filter(|_| !is_run) {
         if compiled.scope == parser::Scope::Block && !types.iter().any(|t| t == ALL) {
             for d in &mut captured {
@@ -370,11 +463,17 @@ pub fn run_batch(
     let total: usize = captured.iter().map(|d| d.jobs.len()).sum();
     let count = total.max(1) as u64;
     let share = |all: u64, one: u32| one.min(u32::try_from(all / count).unwrap_or(u32::MAX));
-    let aggregate = &limits.run;
     let job_limits = Limits {
-        steps: share(aggregate.steps, limits.steps),
-        calls: share(aggregate.calls, limits.calls),
+        steps: share(
+            aggregate.steps.saturating_sub(capture_work.entries),
+            limits.steps,
+        ),
+        calls: share(
+            aggregate.calls.saturating_sub(capture_work.calls),
+            limits.calls,
+        ),
         execute_calls: share(aggregate.execute_calls, limits.execute_calls),
+        edit_bytes: limits.edit_bytes.min(aggregate.edit_bytes / total.max(1)),
         ..limits.clone()
     };
     let keep_bytes = aggregate.output_bytes / total.max(1);
@@ -385,34 +484,7 @@ pub fn run_batch(
         n => n.min(aggregate.concurrency),
     }
     .max(1);
-    let mut items = Vec::new();
-    for (document, d) in captured.iter().enumerate() {
-        if d.jobs.is_empty() {
-            continue;
-        }
-        if d.isolated {
-            let bytes = limits.storage.saturating_add(keep_bytes);
-            for job in 0..d.jobs.len() {
-                items.push(Item {
-                    document,
-                    job: Some(job),
-                    bytes,
-                });
-            }
-        } else {
-            let jobs = d.jobs.len();
-            let bytes = d
-                .bytes
-                .saturating_mul(DOCUMENT_SLACK)
-                .saturating_add(limits.storage)
-                .saturating_add(keep_bytes.saturating_mul(jobs));
-            items.push(Item {
-                document,
-                job: None,
-                bytes,
-            });
-        }
-    }
+    let (items, room) = reserve(&captured, &job_limits, keep_bytes, is_run, aggregate.memory);
     let parallel_work = items.len() > 1;
     let workers = if effects.is_some() || !parallel_work {
         1
@@ -434,7 +506,7 @@ pub fn run_batch(
         cancel: options.cancel,
         context: JobContext {
             preview: options.preview,
-            deadline: aggregate.wall_clock.map(|t| started + t),
+            deadline,
             scratch: is_run,
             keep_bytes,
         },
@@ -443,7 +515,7 @@ pub fn run_batch(
         total,
         compiled,
     };
-    let mut results = dispatch(&items, workers, aggregate.memory, &captured, &plan);
+    let mut results = dispatch(&items, workers, room, &captured, &plan);
     let mut work: Vec<Option<Work>> = captured
         .iter()
         .map(|d| {
@@ -491,6 +563,7 @@ pub fn run_batch(
         schedule: Schedule {
             workers,
             jobs: total,
+            capture: capture_work,
             sequential_because,
         },
         documents,
@@ -519,6 +592,35 @@ fn refuse_outside(d: &mut Captured, types: &[String], env: &Env) {
     }
 }
 
+/// Capture is a budgeted phase of the run: it spends from the same steps and calls, under the
+/// same Cancel and wall clock, and whatever it spends the jobs' shares don't get.
+struct CaptureMeter<'a> {
+    work: CaptureWork,
+    cancel: &'a AtomicBool,
+    deadline: Option<Instant>,
+    /// Steps and calls left in the run.
+    entries: u64,
+    calls: u64,
+}
+
+impl CaptureMeter<'_> {
+    /// Why capture must stop before its next entry, if it must.
+    fn stop(&self) -> Option<Diagnostic> {
+        if self.cancel.load(Ordering::Relaxed) {
+            Some(error("script.cancelled", "The script run was cancelled"))
+        } else if self.deadline.is_some_and(|d| Instant::now() > d) {
+            Some(error("script.limit", "The run's wall clock ran out"))
+        } else if self.work.entries >= self.entries {
+            Some(error(
+                "script.limit",
+                "Capturing the scope ran out of steps",
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 /// A target's capture: once, before any job. `where` decides which entries are jobs at all, read
 /// against the document as it was captured.
 fn capture(
@@ -528,6 +630,7 @@ fn capture(
     env: &Env,
     limits: &Limits,
     blocks_isolated: bool,
+    meter: &mut CaptureMeter,
 ) -> Captured {
     let (acf, path, selected, all, is_scratch) = match target {
         Target::Blocks {
@@ -597,8 +700,19 @@ fn capture(
         index: 0,
     };
     let bindings = job_bindings(compiled, values);
-    let mut script = Script::new(env, limits, &mut view, frame, bindings);
+    let left = meter.calls.saturating_sub(meter.work.calls);
+    let filter_limits = Limits {
+        calls: limits.calls.min(u32::try_from(left).unwrap_or(u32::MAX)),
+        ..limits.clone()
+    };
+    let mut script = Script::new(env, &filter_limits, &mut view, frame, bindings);
     for id in entries {
+        if let Some(e) = meter.stop() {
+            d.failed = Some(e);
+            d.jobs.clear();
+            break;
+        }
+        meter.work.entries += 1;
         let this = if compiled.scope == parser::Scope::Block {
             RuntimeValue::Block(id.clone())
         } else {
@@ -614,6 +728,7 @@ fn capture(
             }
         }
     }
+    meter.work.calls += u64::from(script.calls);
     d.isolated = compiled.scope == parser::Scope::Block && blocks_isolated;
     d
 }
@@ -624,14 +739,14 @@ enum Done {
     Sequence(Vec<Finished>, Option<ConceptFile>, Renamed),
 }
 
-/// One scheduler for the whole run: workers take the next item in captured order, once the
-/// memory it reserves is free and it's within the dispatch window of the oldest unfinished
-/// item, so waiting changes when a job runs and never what it does. A job that can't fit even
-/// alone fails on its own, whatever else ran.
+/// One scheduler for the whole run: workers take the next item in captured order, once `room`
+/// has what it needs while it runs and it's within the dispatch window of the oldest unfinished
+/// item, so waiting changes when a job runs and never what it does. [`reserve`] has already
+/// refused what can't fit, whatever else ran.
 fn dispatch(
     items: &[Item],
     workers: usize,
-    memory: usize,
+    room: usize,
     captured: &[Captured],
     plan: &Plan,
 ) -> Vec<Done> {
@@ -653,12 +768,12 @@ fn dispatch(
     let run_item = |at: usize| -> Done {
         let item = items[at];
         let d = &captured[item.document];
-        if item.bytes > memory {
+        if item.refused {
             let e = error(
                 "script.limit",
                 format!(
-                    "Its job needs {} bytes, and a run holds {memory}",
-                    item.bytes
+                    "Its job doesn't fit the run's {} bytes",
+                    plan.limits.run.memory
                 ),
             );
             return not_started(d, item, e);
@@ -688,8 +803,8 @@ fn dispatch(
                 }
                 let item = items[s.next];
                 // Anything that stops the item stops it at once: it needs no room.
-                let stopped = item.bytes > memory || plan.cancel.load(Ordering::Relaxed);
-                let fits = s.used == 0 || s.used.saturating_add(item.bytes) <= memory;
+                let stopped = item.refused || plan.cancel.load(Ordering::Relaxed);
+                let fits = s.used == 0 || s.used.saturating_add(item.bytes) <= room;
                 if stopped || (fits && s.next - s.oldest < window) {
                     let reserved = if stopped { 0 } else { item.bytes };
                     s.used += reserved;
@@ -843,7 +958,7 @@ fn run_sequence(d: &Captured, plan: &Plan) -> Done {
         (*d.base).clone(),
         d.path.clone(),
         d.selected.to_vec(),
-        plan.limits.edit_bytes,
+        plan.limits.edit_bytes.saturating_mul(d.jobs.len()),
     );
     doc.whole = d.whole;
     let mut ids = d.jobs.clone();
@@ -999,17 +1114,37 @@ fn keep_messages(result: &mut RunResult, messages: Vec<Message>, cap: usize) {
     }
 }
 
+/// What a function run on its own did: its value and its whole console.
+#[derive(Debug, Clone, Default)]
+pub struct FunctionRun {
+    pub value: Option<serde_json::Value>,
+    pub error: Option<Diagnostic>,
+    pub messages: Vec<Message>,
+    pub reports_dropped: usize,
+    pub counts: Counts,
+    pub steps: u32,
+}
+
 /// Runs a `Scope Function` on a scratch document with `args` by input name (a missing one takes
-/// its default): an event's handler. It reads, and changes nothing. Returns what it returned.
+/// its default): an event's handler. It reads, and changes nothing. Its budgets, Cancel and wall
+/// clock are the caller's to give.
 pub fn run_function(
     name: &str,
     args: &serde_json::Map<String, serde_json::Value>,
     env: &Env,
     limits: &Limits,
     cancel: &AtomicBool,
-) -> Result<serde_json::Value, Diagnostic> {
+) -> FunctionRun {
     let linker = Linker::new(env);
-    let (function, defaults) = linker.compiled(name)?;
+    let (function, defaults) = match linker.compiled(name) {
+        Ok(found) => found,
+        Err(e) => {
+            return FunctionRun {
+                error: Some(e),
+                ..FunctionRun::default()
+            }
+        }
+    };
     let mut bindings = vec![None; function.slots];
     let frame = Frame::Body {
         instructions: function.body.clone(),
@@ -1017,24 +1152,35 @@ pub fn run_function(
     };
     let mut doc = Document::owned(scratch(), String::new(), Vec::new(), limits.edit_bytes);
     let mut script = Script::new(env, limits, &mut doc, frame, Vec::new());
+    script.cancel = Some(cancel);
+    script.context.deadline = limits.run.wall_clock.map(|t| Instant::now() + t);
+    let mut bound = Ok(());
     for (slot, (input, ty)) in function.inputs.iter().enumerate() {
         let value = match (args.get(input), defaults.get(slot).and_then(Option::as_ref)) {
-            (Some(v), _) => RuntimeValue::of_argument(v, ty).ok_or_else(|| {
-                error("script.type", format!("{name}: {input} is the wrong type"))
-            })?,
-            (None, Some(default)) => script.evaluate(default)?,
-            (None, None) => {
-                return Err(error(
-                    "script.type",
-                    format!("{name} needs its input {input}"),
-                ))
-            }
+            (Some(v), _) => RuntimeValue::of_argument(v, ty)
+                .ok_or_else(|| error("script.type", format!("{name}: {input} is the wrong type"))),
+            (None, Some(default)) => script.evaluate(default),
+            (None, None) => Err(error(
+                "script.type",
+                format!("{name} needs its input {input}"),
+            )),
         };
-        bindings[slot] = Some(value);
+        match value {
+            Ok(v) => bindings[slot] = Some(v),
+            Err(e) => bound = Err(e),
+        }
     }
     script.bind(bindings);
-    script.finish(cancel)?;
-    Ok(script.returned.take().unwrap_or(serde_json::Value::Null))
+    let run = bound.and_then(|()| script.finish(cancel));
+    let console = std::mem::take(&mut script.console);
+    FunctionRun {
+        value: script.returned.take(),
+        error: run.err(),
+        messages: console.messages,
+        reports_dropped: console.dropped,
+        counts: console.counts,
+        steps: script.steps,
+    }
 }
 
 /// The namespace functions `source` loads, transitively, as `(name, origin, source)`: what an

@@ -584,6 +584,7 @@ fn acf_edit(
         plugins: &loaded,
         plugin_dirs,
         cwd: &cwd,
+        invocation: pw_host::Invocation::top(),
     };
     pw_host::acf::edit(
         &ctx,
@@ -822,6 +823,7 @@ fn main() -> ExitCode {
                 plugins: &loaded,
                 plugin_dirs: &plugin_dirs,
                 cwd: &cwd,
+                invocation: pw_host::Invocation::top(),
             };
             eprintln!(
                 "[mcp] serving {} tool(s) on stdio",
@@ -956,6 +958,7 @@ fn convert_acf(
         plugins: &loaded,
         plugin_dirs,
         cwd: &cwd,
+        invocation: pw_host::Invocation::top(),
     };
     let (to, bytes) = pw_host::acf::convert(&ctx, file, out, to)?;
     Ok((
@@ -1281,6 +1284,7 @@ fn run(
                 plugins: &loaded,
                 plugin_dirs,
                 cwd: &cwd,
+                invocation: pw_host::Invocation::top(),
             };
             let result = host.attempt(&name, &a, &ctx).map_err(|f| f.text())?;
             Ok((true, json!({ "function": name, "result": result })))
@@ -1504,7 +1508,8 @@ fn run(
                     return Ok((true, json!({ "action": action, "record": path, "by": by })));
                 }
             };
-            let digest = pw_host::scripts::decide(&loaded, &host, &id, allow)?;
+            let by = pw_host::influence::caller();
+            let digest = pw_host::scripts::decide(&loaded, &host, &id, allow, &by)?;
             Ok((
                 true,
                 json!({ "action": id, "allow": allow, "sha256": digest }),

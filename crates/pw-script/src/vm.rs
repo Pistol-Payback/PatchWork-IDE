@@ -161,11 +161,12 @@ const MAX_REPORT_LINE: usize = 16 * 1024;
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 /// A Cancel that never fires, for a script nothing can cancel.
 static NEVER: AtomicBool = AtomicBool::new(false);
-/// Function calls a job records, and incomplete ones beyond those.
+/// Function calls a job records at most, and what one holds, roughly.
 const MAX_READS: usize = 1000;
+const READ_RECORD_BYTES: usize = 128;
 /// A run's emitted documents, and their encoded bytes.
 const MAX_OUTPUTS: usize = 16;
-const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) enum Frame {
     /// A function call: the caller's variables, restored on return, and where the result goes.
@@ -223,6 +224,13 @@ pub(crate) struct JobContext {
     pub scratch: bool,
     /// Console bytes this job may keep: its share of the run's.
     pub keep_bytes: usize,
+}
+
+impl JobContext {
+    /// Call records this job may keep, within the same share.
+    fn keep_reads(&self) -> usize {
+        (self.keep_bytes / READ_RECORD_BYTES).clamp(16, MAX_READS)
+    }
 }
 
 /// One job's script over its document.
@@ -672,16 +680,19 @@ impl<'a> Script<'a> {
     }
     /// Records a call, keeping the first ones and every incomplete one within the bound.
     fn record(&mut self, function: &str, complete: bool, skipped: bool) {
-        let kept = self.reads.len();
-        if kept < MAX_READS || (!complete && kept < 2 * MAX_READS) {
-            self.reads.push(ReadRecord {
-                function: function.to_owned(),
-                generation: self.doc.generation,
-                complete,
-                skipped,
-                conditional: self.conditional && !skipped,
-                line: self.line,
-            });
+        let record = ReadRecord {
+            function: function.to_owned(),
+            generation: self.doc.generation,
+            complete,
+            skipped,
+            conditional: self.conditional && !skipped,
+            line: self.line,
+        };
+        if self.reads.len() < self.context.keep_reads() {
+            self.reads.push(record);
+        } else if !complete && self.reads.iter().all(|r| r.complete) {
+            // An incomplete read refuses a change, so one always stays.
+            *self.reads.last_mut().expect("at least one record") = record;
         }
     }
     /// Charges a call's bytes against one direction of the job's budget.
@@ -764,23 +775,30 @@ impl<'a> Script<'a> {
                     self.suites.insert((suite.to_owned(), root.to_owned()));
                 }
             }
-            Some(HandleRole::Wait) => {
-                if let Some(h) = &handle {
-                    self.open.remove(h);
-                }
+            Some(role @ (HandleRole::Wait | HandleRole::Expect)) => {
                 // A wait is the tool's time, not the script's work.
                 self.steps = self.steps.saturating_sub(1);
-            }
-            Some(HandleRole::Expect) => {
-                if let Some(h) = &handle {
-                    self.open.remove(h);
-                }
-                self.steps = self.steps.saturating_sub(1);
-                if result.get("matched") == Some(&serde_json::Value::Bool(false)) {
-                    let text = format!("{name}: the result isn't the one expected");
-                    self.report(Severity::Error, RuntimeValue::Str(text))?;
-                } else {
-                    self.console.counts.expected += 1;
+                // Only an explicit answer closes a handle or satisfies an expectation.
+                match result.get("lifecycle").and_then(serde_json::Value::as_str) {
+                    Some("terminal") => {
+                        if let Some(h) = &handle {
+                            self.open.remove(h);
+                        }
+                        if role == HandleRole::Expect {
+                            let matched = result.get("matched");
+                            if matched == Some(&serde_json::Value::Bool(true)) {
+                                self.console.counts.expected += 1;
+                            } else {
+                                let text = format!("{name}: the result isn't the one expected");
+                                self.report(Severity::Error, RuntimeValue::Str(text))?;
+                            }
+                        }
+                    }
+                    Some("pending" | "cancelled") => {}
+                    _ => {
+                        let text = format!("{name}: it didn't say how the work ended");
+                        self.report(Severity::Error, RuntimeValue::Str(text))?;
+                    }
                 }
             }
             None => {}

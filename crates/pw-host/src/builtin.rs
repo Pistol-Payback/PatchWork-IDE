@@ -740,6 +740,10 @@ impl Plugin for Patchwork {
     }
 }
 
+/// Files one run takes. More is refused before anything runs: a bound must not silently narrow
+/// what `passed` covers.
+const MAX_RUN_FILES: usize = 10_000;
+
 /// The data folder's saved scripts (Edit copy).
 fn saved_dir() -> std::path::PathBuf {
     pw_store::prefs::data_dir().join("scripts")
@@ -788,11 +792,11 @@ fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
         return Ok(v);
     }
     let script = text(a, "script").unwrap_or_default();
-    Err(
-        crate::Failure::new("script.outcome", format!("`{script}` ended {outcome}"))
-            .result(v)
-            .text(),
-    )
+    let applied = v["applied"].as_u64().unwrap_or(0);
+    let message = format!("`{script}` ended {outcome}, with {applied} document(s) applied");
+    Err(crate::Failure::new("script.outcome", message)
+        .result(v)
+        .text())
 }
 
 /// Validates and binds once, captures the scope once, runs its jobs, and applies in captured
@@ -844,24 +848,40 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     if !preview {
         if let Some(action) = &action {
             scripts::execution_allowed(action, &env, Some(ctx.workspace)).map_err(|f| f.text())?;
+            // An action the user allowed still needs a caller that may run things.
+            if action.execute && !ctx.invocation.allows(crate::Capability::Execute) {
+                let message = format!(
+                    "`{}` runs programs: it needs the `execute` capability",
+                    action.id
+                );
+                return Err(crate::Failure::new("capability.missing", message).text());
+            }
         }
     }
     let files: Vec<std::path::PathBuf> = crate::list(a, "files")
         .iter()
         .map(|f| ctx.path(f))
         .collect();
+    if files.len() > MAX_RUN_FILES {
+        let message = format!("{} files, and a run takes {MAX_RUN_FILES}", files.len());
+        return Err(crate::Failure::new("script.too-many-files", message).text());
+    }
     let select = crate::list(a, "select");
     if !select.is_empty() && files.len() != 1 {
         return Err("`select` needs exactly one file".into());
     }
     let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false) && !preview;
-    let limits = action
+    let mut limits = action
         .as_ref()
         .map_or_else(pw_script::Limits::default, scripts::action_limits);
+    if let Some(left) = ctx.invocation.time_left() {
+        let wall = limits.run.wall_clock.map_or(left, |w| w.min(left));
+        limits.run.wall_clock = Some(wall);
+    }
     let required = action
         .as_ref()
         .map_or_else(Vec::new, |x| scripts::required(x, ctx.workspace));
-    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let cancel = ctx.invocation.cancel.clone();
     let scope = match meta.scope {
         pw_script::ScopeKind::Block => "block",
         pw_script::ScopeKind::File => "file",
@@ -877,7 +897,6 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     } else {
         files
             .iter()
-            .take(10_000)
             .map(|p| match scope {
                 // No selection asks for every block, explicitly (the host never widens one).
                 "block" if select.is_empty() => RunOn::AllBlocks { path: p },
@@ -917,6 +936,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     );
     let mut documents = vec![];
     let mut outputs = vec![];
+    let mut applied = 0u64;
     let mut outcome = batch.outcome;
     for (path, run) in paths.iter().zip(&mut batch.documents) {
         let run = match run {
@@ -945,15 +965,27 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         if !r.outcome.stops_publication() {
             if !preview && !r.outputs.is_empty() {
                 let dir = pw_store::prefs::data_dir().join("outputs");
-                match scripts::keep_outputs(&r.outputs, &dir) {
-                    Ok(kept) => outputs.extend(kept.iter().map(|p| p.display().to_string())),
-                    Err(e) => doc["error"] = json!(e),
+                let (kept, failed) = scripts::keep_outputs(&r.outputs, &dir);
+                outputs.extend(kept.iter().map(|p| p.display().to_string()));
+                if let Some(e) = failed {
+                    doc["error"] = json!(e);
+                    outcome = outcome.worst(pw_script::Outcome::Crashed);
                 }
             }
             if apply && r.changed {
+                // The one linearization point: what's committed stays, and nothing follows.
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    doc["error"] = json!("cancelled before it was applied");
+                    outcome = outcome.worst(pw_script::Outcome::Cancelled);
+                    documents.push(doc);
+                    continue;
+                }
                 run.label = text(a, "script").unwrap_or_default().to_owned();
                 match scripts::apply(run, ctx.workspace, ctx.plugins) {
-                    Ok(_) => doc["applied"] = json!(true),
+                    Ok(_) => {
+                        doc["applied"] = json!(true);
+                        applied += 1;
+                    }
                     Err(e) => {
                         doc["error"] = json!(e);
                         outcome = outcome.worst(pw_script::Outcome::Failed);
@@ -972,6 +1004,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     );
     Ok(json!({
         "script": text(a, "script"), "scope": scope, "outcome": outcome,
+        "applied": applied,
         "schedule": batch.schedule, "documents": documents, "outputs": outputs,
         "missing": batch.missing,
     }))

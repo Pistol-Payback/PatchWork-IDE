@@ -78,6 +78,7 @@ fn with_ctx<T>(f: impl FnOnce(&Context) -> T) -> T {
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &root,
+        invocation: crate::Invocation::top(),
     })
 }
 
@@ -244,7 +245,11 @@ fn s0_on(
     body: &str,
     select: Option<&[&str]>,
     structural: bool,
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     s0_between(name, doc, body, select, structural, &|_, _| {})
 }
 
@@ -256,7 +261,11 @@ fn s0_between(
     select: Option<&[&str]>,
     structural: bool,
     between: &dyn Fn(&Host, &Context),
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     let dir = std::env::temp_dir().join(format!("pw-host-s0-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -272,6 +281,7 @@ fn s0_between(
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &dir,
+        invocation: crate::Invocation::top(),
     };
     let s = scripts::load(&loaded, &host, None);
     let functions = scripts::HostFunctions {
@@ -335,7 +345,11 @@ fn s0(
     body: &str,
     select: Option<&[&str]>,
     structural: bool,
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     s0_on(name, S0_DOC, body, select, structural)
 }
 
@@ -550,6 +564,7 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &dir,
+        invocation: crate::Invocation::top(),
     };
     let args = |v: Value| v.as_object().unwrap().clone();
     let set = |name: &str| {
@@ -714,6 +729,7 @@ fn m1_call(dir: &Path, ws: &Workspace, name: &str, args: Value) -> Result<Value,
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: dir,
+        invocation: crate::Invocation::top(),
     };
     host.call(name, args.as_object().unwrap(), &ctx)
 }

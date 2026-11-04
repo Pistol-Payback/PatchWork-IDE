@@ -161,8 +161,12 @@ file or network authority of its own.
 - **Consent** is by a digest of the action's declaration (its `blockTypes`, `requires` and `limits`
   included) and the exact bytes of the script and every function source it loads, so changing a
   helper is undecided again (`script.execute-undecided`, `script.execute-denied`). It's the user's:
-  `patchwork scripts allow <action>` or the Scripts tab's button. An agent never decides. Native code
-  and programs keep their own admission.
+  `patchwork scripts allow <action>` with `PW_CALLER=user:<name>`, or the Scripts tab's button. An agent
+  never decides; refusing needs nobody. Native code and programs keep their own admission.
+- **The caller needs the capability too.** Consent says the action may run; the `execute` capability
+  says this caller may start it, so an `edit` client of `patchwork mcp` can run ordinary scripts and
+  can't start an allowed `execute` action (`capability.missing`). `Context::invocation` carries what a
+  call may do through everything it starts, with its Cancel and deadline, and only ever narrows.
 - **`blockTypes` are authority here.** Otherwise a discovery tag, at block scope they say what an
   `execute` action may run on: a selected block they don't cover refuses its document before anything
   runs (`script.execute-scope`). `All` is any block.
@@ -189,9 +193,10 @@ file or network authority of its own.
 **Handles.** A function may declare a `handle` role, which the engine tracks and nothing else: `start`
 (its result's `handle` names something started), `wait` (blocks inside the host call on its `handle`
 argument, since the VM has no way to suspend; it spends no steps, and its time isn't the job's) and
-`expect` (waits, wanting its `outcome` argument; a
-result with `matched: false` is an error, anything else counts as expected). A handle never waited
-for is `inconclusive`. Cancel reaches a blocked call through `DocView::cancel`: it kills the job's
+`expect` (waits, wanting its `outcome` argument). A wait's result says how the work stands in
+`lifecycle`: only `terminal` closes the handle; `pending` and `cancelled` leave it open; anything else
+is an error and leaves it open, so a missing answer never reads as a finished one. An `expect` counts
+only on `terminal` with `matched: true`. A handle never waited for is `inconclusive`. Cancel reaches a blocked call through `DocView::cancel`: it kills the job's
 workers and the call returns `cancelled`; a cancelled job's open handles then go to
 `Functions::cancel_handles`. This is the seam `pw-run` fills: it registers `run:start`, `run:wait` and `run:expect` with these roles and
 owns the workers ([cross-repo-testing](../design/cross-repo-testing.md) §3). `CallHandle` is an
@@ -225,8 +230,9 @@ its form would fill them (`script.form-required`).
 
 ### Scopes are jobs
 
-PatchScript is a batch language: a run covers a whole selection. **A run's result doesn't depend on
-timing.** The law (Nif Kit `script-scope-scheduling`, ADR 0025
+PatchScript is a batch language: a run covers a whole selection. **Which worker ran a job, and when,
+doesn't change a run's result**, unless Cancel, a deadline or something outside the run intervenes. The
+law (Nif Kit `script-scope-scheduling`, ADR 0025
 decision 14):
 
 | Scope | Scheduling |
@@ -252,12 +258,17 @@ decision 14):
   nothing. A script calling a function with no declaration, or one sharing a resource, runs all its
   jobs in sequence. A read in this process shares nothing; a `derive` shares the fact catalogue;
   a native function declares nothing until the ABI carries it.
-- **Limits are reserved before work starts** (`Limits::run`): steps, calls and kept console bytes are
-  divided by the number of jobs up front, so a job's budget is `min(its own, share)` and which job
-  runs out can't depend on what finished first. Each item reserves its memory (candidate, VM storage,
-  kept output) before it starts, in captured order; a job that doesn't fit waits, and one that
-  couldn't fit alone fails alone. Dispatch runs at most twice the workers past the oldest unfinished
-  job. A run has a wall clock, an hour by default; a job, five minutes of its own time. A call in this
+- **Limits are reserved before work starts** (`Limits::run`): steps, calls, edit bytes and kept
+  console bytes are divided by the number of jobs up front, so a job's budget is `min(its own, share)`
+  and which job runs out can't depend on what finished first. Memory is charged for as long as each
+  thing lives. What outlives a job (the captured document, its candidate, a block copy, kept messages
+  and call records, emitted documents) is reserved in captured order before anything starts, and an
+  item that doesn't fit is refused alone, `script.limit`. What a job holds only while it runs (VM
+  storage, a rollback journal) is reserved at dispatch, and waits for room. Dispatch runs at most twice
+  the workers past the oldest unfinished job.
+- **Capture is a phase of the run:** `where` spends from the run's steps and calls, under its Cancel
+  and wall clock, and the result's `schedule.capture` says what it spent. What it spends leaves less
+  for the jobs. A run has a wall clock, an hour by default; a job, five minutes of its own time. A call in this
   process can't be interrupted, so its time is seen when it returns: a worker's deadline is `pw-run`'s.
 - **Results come back in captured order**, each job's messages in statement order, with progress
   reporting finished and total only. A document keeps its first 200 lines; counts cover them all.
@@ -290,7 +301,9 @@ A changed document is **admitted** in **one step** through its `pw_store::mount:
 (`Mount::admit`: the revision it was read at must be current, frozen blocks unchanged, the
 graph rules checked on the final candidate, then published as one revision) and saved with the
 two-phase save (the file on disk must still be the one read), all or nothing per document; a
-refused run (`refused` on the result) is never admitted. Documents apply in captured order, and the
+refused run (`refused` on the result) is never admitted. A commit returns a **receipt**: the exact
+bytes it replaced and wrote, read inside the save's lock, which Undo checks against. Nothing rereads
+the file to find out what it wrote. Documents apply in captured order, and the
 check of Cancel before each commit is the one linearization point: a document committed before it's
 seen stays committed and undoable, and a later one isn't touched. The desktop asks before applying
 (Apply / Discard), and Undo restores a document's prior bytes while the file is unchanged since.
@@ -301,6 +314,9 @@ refuses rather than falling back. A preview names each changed block's before an
 
 A `Scope Run` script's documents leave by `emit(this, name)`: validated, at most 16 and 64 MiB,
 kept in the data folder's `outputs/` under a name nothing else took. An output never replaces a file.
+Outputs that can't be kept make the run `crashed`, with those already saved still named. A run takes
+at most 10,000 files, and more is refused before anything starts (`script.too-many-files`): a bound
+never narrows what `passed` covers.
 
 ### Console and outcome
 
@@ -329,7 +345,10 @@ One outcome, set from facts, never from text:
 Jobs merge to the worst of these, so a run passes only if every job does, and a run with no job
 doesn't pass. `inconclusive` publishes its candidate, since the work finished; only the verdict is
 missing. `patchwork:script_run` fails with `script.outcome` on anything but `passed`, the run's
-whole result in the failure's `result`, so the CLI exits nonzero and nothing reads text. Each run is
+whole result in the failure's `result`, so the CLI exits nonzero and nothing reads text. Whether
+documents were applied is reported apart from the verdict: `applied` counts them, each document says
+so, and the failure's message names both, so `applied: 1, outcome: inconclusive` can't be misread as
+a change that didn't land. Each run is
 a console session ([console](console.md)), so `console:read` gives an agent its messages.
 
 ### Events
@@ -338,9 +357,14 @@ A plugin's `scripts` component may declare `handlers` for events (ADR 0017,
 [master-registry](../design/master-registry.md) §4b): `{ event, function, priority, filters }`. An
 event is declared before it's dispatched (`Registrar::event`); `patchwork:events` lists them. A
 handler is a `Scope Function`, whose inputs take the event's parameters by name, or a registered
-function. Dispatch calls the matching handlers, highest priority first, each within 100,000 steps and
-two seconds; a handler that fails is reported and the others run, and one returning `true` stops it.
-A script handler runs on a scratch document: it reads, and changes nothing. The core's first events
+function, which must be a read: another is refused at load, and the call would be too, since handlers
+run with the navigation capability only. Dispatch calls the matching handlers, highest priority first,
+each within 100,000 steps and two seconds. A handler keeps its console: its result carries its
+messages and counts. One that fails or reported an error is reported and the others run, and only one
+that didn't can stop the dispatch, by returning `true`. Dispatches nest at most four deep, and a nested
+one spends the same call's 1,000,000 handler steps and deadline, under its Cancel, rather than
+starting another allowance. A script handler runs on a scratch document: it reads, and changes
+nothing. The core's first events
 are `core:selection.changed` and `core:script.finished`, dispatched on the UI thread.
 
 ### Storage and forms

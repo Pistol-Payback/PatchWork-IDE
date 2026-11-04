@@ -113,6 +113,7 @@ impl ScriptJob {
             plugins: &self.loaded,
             plugin_dirs: &self.plugin_dirs,
             cwd: &self.root,
+            invocation: pw_host::Invocation::top().with_cancel(self.cancel.clone()),
         };
         let functions = HostFunctions {
             host: &self.host,
@@ -1186,10 +1187,17 @@ impl Session {
                     (_, None) => self
                         .files
                         .iter()
-                        .take(1000)
                         .map(|f| (Some(f.abs.clone()), vec![]))
                         .collect(),
                 });
+        // A bound must not silently narrow what the run covers.
+        if self.doc.is_none() && (self.files_truncated || self.files.len() > 1000) {
+            self.last_error = Some(
+                "this Work Space has too many files for one run: open a document or select blocks"
+                    .into(),
+            );
+            return self.patch_scripts();
+        }
         let Some(targets) = targets else {
             self.last_error = Some("this script does not validate".into());
             return self.patch_scripts();
@@ -1330,16 +1338,19 @@ impl Session {
         let mut pending = vec![];
         let mut failed = vec![];
         let mut lines: Vec<(Level, String)> = vec![];
+        let mut outcome = batch.outcome;
         for (path, run) in targets.iter().zip(batch.documents) {
             if let Ok(r) = &run {
                 if !r.result.outcome.stops_publication() && !r.result.outputs.is_empty() {
                     let dir = pw_store::prefs::data_dir().join("outputs");
-                    match host::keep_outputs(&r.result.outputs, &dir) {
-                        Ok(kept) => lines.extend(
-                            kept.iter()
-                                .map(|p| (Level::Success, format!("Kept {}", p.display()))),
-                        ),
-                        Err(e) => lines.push((Level::Error, e)),
+                    let (kept, failed) = host::keep_outputs(&r.result.outputs, &dir);
+                    lines.extend(
+                        kept.iter()
+                            .map(|p| (Level::Success, format!("Kept {}", p.display()))),
+                    );
+                    if let Some(e) = failed {
+                        lines.push((Level::Error, e));
+                        outcome = outcome.worst(pw_script::Outcome::Crashed);
                     }
                 }
             }
@@ -1411,7 +1422,6 @@ impl Session {
                 None => lines.push((Level::Success, format!("{name}: unchanged"))),
             }
         }
-        let outcome = batch.outcome;
         let mut event = Map::new();
         event.insert("script".into(), json!(label));
         event.insert("outcome".into(), json!(outcome.word()));
@@ -1468,21 +1478,29 @@ impl Session {
             plugins: &self.loaded,
             plugin_dirs: &self.plugin_dirs,
             cwd: &root,
+            invocation: pw_host::Invocation::top(),
         };
-        let lines: Vec<String> = match pw_host::events::dispatch(&self.host, s, event, &args, &ctx)
-        {
-            Ok(d) => d
-                .handlers
-                .iter()
-                .filter_map(|h| {
-                    let e = h.error.as_ref()?;
-                    Some(format!("{} ({event}): {e}", h.function))
-                })
-                .collect(),
-            Err(e) => vec![e],
-        };
-        for line in lines {
-            self.console.push(Level::Warning, "event", &line);
+        let mut lines: Vec<(Level, String)> = Vec::new();
+        match pw_host::events::dispatch(&self.host, s, event, &args, &ctx) {
+            Ok(d) => {
+                for h in &d.handlers {
+                    for m in &h.messages {
+                        let level = match m.severity {
+                            pw_script::Severity::Info => Level::Output,
+                            pw_script::Severity::Warning => Level::Warning,
+                            pw_script::Severity::Error => Level::Error,
+                        };
+                        lines.push((level, format!("{}: {}", h.function, m.text)));
+                    }
+                    if let Some(e) = &h.error {
+                        lines.push((Level::Error, format!("{} ({event}): {e}", h.function)));
+                    }
+                }
+            }
+            Err(e) => lines.push((Level::Warning, e)),
+        }
+        for (level, line) in lines {
+            self.console.push(level, "event", &line);
         }
     }
 
@@ -1536,11 +1554,10 @@ impl Session {
         for (run, result) in runs.iter().zip(applied) {
             let name = self.display_path(&run.path);
             match result {
-                Ok(prior) => {
-                    let written = std::fs::read(&run.path).unwrap_or_default();
+                Ok(receipt) => {
                     self.console
                         .push(Level::Success, "script", &format!("{name}: applied"));
-                    undo.push((run.path.clone(), prior, written));
+                    undo.push((receipt.path, receipt.prior, receipt.written));
                 }
                 Err(e) => {
                     self.console

@@ -8,11 +8,20 @@ use std::sync::atomic::Ordering;
 
 const WORKERS: [usize; 3] = [1, 2, 8];
 
-/// Runs on one, two and eight workers, and says the three runs agree.
+/// Runs on one, two and eight workers, and says the three runs agree. Eight is real: the run's
+/// limit is raised to it, and a run with parallel work has to be admitted that wide.
 fn same_at_every_width(source: &str, targets: impl Fn() -> Vec<Target>, limits: &Limits) -> String {
+    let mut limits = limits.clone();
+    limits.run.concurrency = 8;
     let shapes: Vec<String> = WORKERS
         .iter()
-        .map(|w| shape(&Fixture::new().batch(source, targets(), limits, *w, false)))
+        .map(|w| {
+            let b = Fixture::new().batch(source, targets(), &limits, *w, false);
+            if b.schedule.sequential_because.is_none() && b.schedule.jobs >= 8 {
+                assert_eq!(b.schedule.workers, *w, "{source}");
+            }
+            shape(&b)
+        })
         .collect();
     assert_eq!(shapes[0], shapes[1], "{source}");
     assert_eq!(shapes[0], shapes[2], "{source}");
@@ -334,8 +343,9 @@ fn a_document_too_large_for_the_run_fails_alone_and_memory_only_delays_the_rest(
     let limits = Limits {
         run: Aggregate {
             // Fits one small document at a time; never the large one.
-            memory: 4 * 1024 * 1024 + 128 * 1024,
+            memory: 5 * 1024 * 1024,
             output_bytes: 1024,
+            edit_bytes: 1024,
             ..Aggregate::default()
         },
         ..Limits::default()
@@ -526,4 +536,64 @@ fn every_message_says_its_severity_and_line() {
             (Severity::Error, Some(4))
         ]
     );
+}
+
+#[test]
+fn capture_spends_from_the_run_and_stops_with_it() {
+    // Each entry of the capture is charged, and what's spent leaves less for the jobs.
+    let source = "Scope Block where this.Is(\"code.unit\")\npass()\nend";
+    let limits = Limits {
+        run: Aggregate {
+            steps: 5,
+            ..Aggregate::default()
+        },
+        ..Limits::default()
+    };
+    let b = Fixture::new().batch(source, vec![many_blocks(10)], &limits, 2, false);
+    assert_eq!(b.schedule.capture.entries, 5);
+    assert_eq!(b.documents[0].error.as_ref().unwrap().code, "script.limit");
+    assert_eq!(b.outcome, Outcome::Crashed);
+    // Walks in a filter count, across documents.
+    let walking = "Scope Block where length(walk(this, \"calls\")) > 0\npass()\nend";
+    let b = Fixture::new().batch(walking, vec![many_blocks(4)], &Limits::default(), 2, false);
+    assert_eq!(b.schedule.capture.calls, 4);
+    // A cancelled run stops capturing.
+    let f = Fixture::new();
+    f.functions.cancel.store(true, Ordering::Relaxed);
+    let b = f.batch(source, vec![many_blocks(4)], &Limits::default(), 2, false);
+    assert_eq!(b.outcome, Outcome::Cancelled);
+}
+
+#[test]
+fn what_outlives_a_job_is_reserved_before_anything_starts() {
+    // Ten documents, room for the results of about four: which fit is decided in captured
+    // order up front, so it can't depend on timing.
+    let target = |i: usize| Target::File {
+        acf: many(100),
+        path: format!("concepts/{i}.acf"),
+        selected: vec![],
+    };
+    let limits = Limits {
+        storage: 1024,
+        run: Aggregate {
+            memory: 400 * 1024,
+            output_bytes: 1024,
+            edit_bytes: 1024,
+            ..Aggregate::default()
+        },
+        ..Limits::default()
+    };
+    let source = "Scope File\nthis.Block(\"f1\").Name = \"x\"\npass()\nend";
+    same_at_every_width(source, || (0..10).map(target).collect(), &limits);
+    let b = Fixture::new().batch(source, (0..10).map(target).collect(), &limits, 4, false);
+    let passed = b
+        .documents
+        .iter()
+        .take_while(|d| d.outcome == Outcome::Passed);
+    let fit = passed.count();
+    assert!(fit > 0 && fit < 10, "{fit}");
+    for d in &b.documents[fit..] {
+        assert_eq!(d.outcome, Outcome::Crashed);
+        assert_eq!(d.error.as_ref().unwrap().code, "script.limit");
+    }
 }

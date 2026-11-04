@@ -372,13 +372,101 @@ pub struct Action {
     pub selection: Option<String>,
 }
 
+/// Events one call may nest, and the handler steps all of them may spend.
+pub const MAX_DISPATCH_DEPTH: u32 = 4;
+pub const MAX_HANDLER_STEPS: u64 = 1_000_000;
+
+/// What a call runs under, carried through nested host calls so nothing starts another
+/// allowance: what its caller may do, its Cancel and deadline, the handler work left, and how
+/// deep it is. A nested call can only narrow these.
+#[derive(Debug, Clone)]
+pub struct Invocation {
+    capabilities: Vec<Capability>,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub deadline: Option<std::time::Instant>,
+    handler_steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    depth: u32,
+}
+
+impl Invocation {
+    /// A call from the user's own process: every capability, a fresh Cancel, no deadline.
+    pub fn top() -> Invocation {
+        Invocation {
+            capabilities: vec![
+                Capability::Navigation,
+                Capability::Intent,
+                Capability::Edit,
+                Capability::Execute,
+            ],
+            cancel: Default::default(),
+            deadline: None,
+            handler_steps: std::sync::Arc::new(MAX_HANDLER_STEPS.into()),
+            depth: 0,
+        }
+    }
+
+    /// This invocation with a Cancel someone else holds.
+    pub fn with_cancel(mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// This invocation limited to `capabilities`: never more than it had.
+    pub fn with_capabilities(&self, capabilities: &[Capability]) -> Invocation {
+        let mut narrowed = self.clone();
+        narrowed.capabilities.retain(|c| capabilities.contains(c));
+        narrowed
+    }
+
+    pub fn allows(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability)
+    }
+
+    /// What an event's handlers run under: read-only, one level deeper, and within `time`.
+    pub fn handlers(&self, time: std::time::Duration) -> Result<Invocation, String> {
+        if self.depth >= MAX_DISPATCH_DEPTH {
+            return Err(format!(
+                "events nest deeper than {MAX_DISPATCH_DEPTH} dispatches"
+            ));
+        }
+        let mut nested = self.with_capabilities(&[Capability::Navigation]);
+        nested.depth += 1;
+        let until = std::time::Instant::now() + time;
+        nested.deadline = Some(self.deadline.map_or(until, |d| d.min(until)));
+        Ok(nested)
+    }
+
+    /// Handler steps left in this whole call.
+    pub fn handler_steps(&self) -> u64 {
+        self.handler_steps
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Charges `steps` against the handler steps left.
+    pub fn spend_handler_steps(&self, steps: u64) {
+        let left = &self.handler_steps;
+        let _ = left.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |n| Some(n.saturating_sub(steps)),
+        );
+    }
+
+    /// The time left, for a limit that takes one.
+    pub fn time_left(&self) -> Option<std::time::Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
 /// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
-/// from) and the caller's folder.
+/// from), the caller's folder, and what this call runs under.
 pub struct Context<'a> {
     pub workspace: &'a Workspace,
     pub plugins: &'a Loaded,
     pub plugin_dirs: &'a [PathBuf],
     pub cwd: &'a Path,
+    pub invocation: Invocation,
 }
 
 impl Context<'_> {
@@ -958,6 +1046,13 @@ impl Host {
                 })?,
             None => versions.last().ok_or_else(|| self.unknown_function(base))?,
         };
+        let needs = f.decl.effects.capability();
+        if !ctx.invocation.allows(needs) {
+            return Err(Failure::new(
+                "capability.missing",
+                format!("`{base}` needs the `{}` capability", needs.name()),
+            ));
+        }
         let names = || f.decl.params.iter().map(|p| p.name.clone()).collect();
         let mut checked = Args::new();
         for (k, v) in args {

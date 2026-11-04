@@ -24,6 +24,7 @@ fn notes_and_tags_land_at_once_and_structure_is_held() {
         plugins: &loaded,
         plugin_dirs: &[],
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     let acf = "architecture/workspace.acf";
     let read = |key: &str| {

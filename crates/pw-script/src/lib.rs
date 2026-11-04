@@ -44,7 +44,8 @@ pub use inputs::{
     StructMetadata,
 };
 pub use schedule::{
-    loaded_functions, run, run_batch, run_function, Aggregate, Batch, Options, Progress, Schedule,
+    loaded_functions, run, run_batch, run_function, Aggregate, Batch, FunctionRun, Options,
+    Progress, Schedule,
 };
 pub use vm::{EmittedDocument, Limits, ReadRecord, RunResult, Target};
 
@@ -107,10 +108,12 @@ pub enum HandleRole {
     /// Its result's `handle` names something started, which must be waited for; its `suite` and
     /// `root`, when it gives them, count towards what the action requires.
     Start,
-    /// Waits for its `handle` argument, blocking inside the call and spending no steps.
+    /// Waits for its `handle` argument, blocking inside the call and spending no steps. Its
+    /// result's `lifecycle` says what happened: only `terminal` closes the handle; `pending` and
+    /// `cancelled` leave it open; anything else is an error, and leaves it open too.
     Wait,
-    /// Waits for its `handle` argument, wanting its `outcome` argument. A result saying
-    /// `matched: false` is an error; otherwise it's recorded as expected.
+    /// As `Wait`, wanting its `outcome` argument: on `terminal`, `matched: true` is recorded as
+    /// expected, and anything else is an error.
     Expect,
 }
 
