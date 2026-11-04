@@ -125,7 +125,7 @@ fn a_failure_says_what_to_do_next() {
         "{v}"
     );
 
-    let v = call(&["patchwork:entities", "--arg", "path=planned"]);
+    let v = read(&["patchwork:entities", "--arg", "path=planned"]);
     assert!(
         v["data"]["result"]["hints"]
             .to_string()
