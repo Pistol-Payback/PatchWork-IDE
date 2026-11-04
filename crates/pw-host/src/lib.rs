@@ -293,7 +293,7 @@ pub struct Failure {
     pub allowed: Vec<String>,
     /// What it did before failing, when that's worth reading: a script's console and outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
+    pub result: Option<Box<Value>>,
 }
 
 impl Failure {
@@ -308,7 +308,7 @@ impl Failure {
     }
 
     pub fn result(mut self, result: Value) -> Failure {
-        self.result = Some(result);
+        self.result = Some(Box::new(result));
         self
     }
 
