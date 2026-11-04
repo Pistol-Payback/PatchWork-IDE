@@ -5969,20 +5969,17 @@ mod tests {
         // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
         // shows a level's `enter` targets.) A group shows its repository.
         s.set_focus(Some("grp.plugins".into()));
-        assert!(shown_ids(&s).contains(&"plugins".to_owned()));
+        assert!(shown_ids(&s).contains(&"acf".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
+        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
-        assert!(m.contains(&esc(r#""repos":["plugins"]"#)), "{m}");
-        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "plugins".into()];
-        let m = s.context_menu(&MenuTarget::Pick("plugins".into()));
-        assert!(
-            m.contains(&esc(r#""repos":["patchwork","plugins"]"#)),
-            "{m}"
-        );
+        assert!(m.contains(&esc(r#""repos":["acf"]"#)), "{m}");
+        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf".into()];
+        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
+        assert!(m.contains(&esc(r#""repos":["patchwork","acf"]"#)), "{m}");
         // Settings opens another Work Space and shows its groups and repositories read-only;
         // its Plugins section chooses the plugin folders, the load order and default views.
         s.tab = MainTab::Settings;
