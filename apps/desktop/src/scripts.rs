@@ -60,6 +60,8 @@ pub struct ScriptsUi {
     pub undo: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
     /// The run in progress, off the UI thread; one at a time.
     pub running: Option<Running>,
+    /// The reference clipboard: a script, and the category a cut takes it out of.
+    pub clip: Option<(String, Option<String>)>,
     /// Editor documents this tab opened, and the ones with unsaved edits.
     pub open_docs: BTreeSet<String>,
     pub dirty: BTreeSet<String>,
@@ -1859,6 +1861,31 @@ impl Session {
         })
     }
 
+    /// Moves a script's occurrence to another category: every other membership survives (Nif
+    /// Kit `transferReferences`). No `from` adds it.
+    pub fn script_transfer(
+        &mut self,
+        reference: &str,
+        from: Option<&str>,
+        category: &str,
+    ) -> Patch {
+        self.edit_categories(|c| c.transfer(&[reference], from, category, from.is_some()))
+    }
+
+    /// The reference clipboard: a script cut or copied from a category's row.
+    pub fn script_clip(&mut self, reference: &str, from: Option<&str>) -> Patch {
+        self.settings.scripts.clip = Some((reference.to_owned(), from.map(str::to_owned)));
+        self.patch_scripts()
+    }
+
+    /// Pastes the clipboard's script into `category`: a cut moves it, a copy adds it.
+    pub fn script_paste(&mut self, category: &str) -> Patch {
+        match self.settings.scripts.clip.take() {
+            Some((reference, from)) => self.script_transfer(&reference, from.as_deref(), category),
+            None => self.patch_scripts(),
+        }
+    }
+
     /// One category per plugin script pack, unless one already holds its scripts.
     pub fn script_seed(&mut self) -> Patch {
         self.ensure_scripts();
@@ -1906,7 +1933,17 @@ impl Session {
                     ),
                 ));
             }
+            items.push(MenuItem::new(
+                "Copy reference",
+                Icon::Copy,
+                cmd("script_clip", json!({ "reference": r })),
+            ));
             if let Some(c) = category {
+                items.push(MenuItem::new(
+                    "Cut reference",
+                    Icon::Copy,
+                    cmd("script_clip", json!({ "reference": r, "from": c })),
+                ));
                 items.push(
                     MenuItem::new(
                         "Remove from this category",
@@ -1932,6 +1969,13 @@ impl Session {
                 Icon::Code,
                 cmd("script_name_start", json!({ "rename": c })),
             ));
+            if self.settings.scripts.clip.is_some() {
+                items.push(MenuItem::new(
+                    "Paste reference",
+                    Icon::Copy,
+                    cmd("script_paste", json!({ "category": c })),
+                ));
+            }
             items.push(MenuItem::new(
                 "Move up",
                 Icon::Back,

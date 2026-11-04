@@ -215,7 +215,11 @@ fn menu(target: serde_json::Value) -> String {
 
 fn row(r: &ScriptRow, category: Option<&str>) -> String {
     format!(
-        r#"<li class="script-row{sel}{off}" title="{tip}" {menu}><button type="button" class="script-name" {select}>{title}</button>{shared}{missing}</li>"#,
+        r#"<li class="script-row{sel}{off}" title="{tip}" draggable="true" data-script-ref="{reference}"{from} {menu}><button type="button" class="script-name" {select}>{title}</button>{shared}{missing}</li>"#,
+        reference = esc(&r.reference),
+        from = category
+            .map(|c| format!(r#" data-script-from="{}""#, esc(c)))
+            .unwrap_or_default(),
         sel = if r.selected { " selected" } else { "" },
         off = if r.available { "" } else { " unavailable" },
         tip = esc(&format!(
@@ -250,8 +254,12 @@ fn row(r: &ScriptRow, category: Option<&str>) -> String {
 
 /// A collapsible section heading (`▾ Recommended Scripts`).
 fn heading(key: &str, title: &str, open: bool, extra: &str, target: serde_json::Value) -> String {
+    let drop = target["category"]
+        .as_str()
+        .map(|c| format!(r#" data-script-drop="{}""#, esc(c)))
+        .unwrap_or_default();
     format!(
-        r#"<button type="button" class="script-section" aria-expanded="{open}" {toggle} {menu}><span class="caret" aria-hidden="true">{arrow}</span>{title}{extra}</button>"#,
+        r#"<button type="button" class="script-section" aria-expanded="{open}"{drop} {toggle} {menu}><span class="caret" aria-hidden="true">{arrow}</span>{title}{extra}</button>"#,
         toggle = cmd("script_category_toggle", json!({ "id": key })),
         menu = menu(target),
         arrow = if open { "▾" } else { "▸" },

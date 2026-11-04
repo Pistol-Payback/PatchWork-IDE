@@ -754,6 +754,23 @@ fn script_run_block(app: Cmd, handle: tauri::AppHandle, reference: String, block
 }
 
 #[tauri::command]
+fn script_transfer(app: Cmd, reference: String, from: Option<String>, category: String) -> Out {
+    Ok(with(&app, |s| {
+        s.script_transfer(&reference, from.as_deref(), &category)
+    }))
+}
+
+#[tauri::command]
+fn script_clip(app: Cmd, reference: String, from: Option<String>) -> Out {
+    Ok(with(&app, |s| s.script_clip(&reference, from.as_deref())))
+}
+
+#[tauri::command]
+fn script_paste(app: Cmd, category: String) -> Out {
+    Ok(with(&app, |s| s.script_paste(&category)))
+}
+
+#[tauri::command]
 fn script_cancel(app: Cmd) -> Out {
     Ok(with(&app, |s| s.script_cancel()))
 }
@@ -1072,6 +1089,9 @@ fn main() {
             script_validate,
             script_run,
             script_run_block,
+            script_transfer,
+            script_clip,
+            script_paste,
             script_cancel,
             script_allow,
             script_open,
