@@ -1,11 +1,14 @@
 //! Islands as registered functions: `island:plan` says what would be isolated and what wouldn't,
 //! `island:run` starts it, `island:status` reads the outcome. They live here because `pw-run` does.
+//! `island:branch_plan` says what a branch island would hold (ADR 0026): it's the language pack's
+//! closure, with its files placed back on Systems.
 //!
 //! An island's build can outlast a tool call, so `run` starts `patchwork island` in the background
 //! and `status` reads what it wrote. E1 links the owner behind its facade and can't substitute
 //! methods, so every answer says enforcement is advisory and what stays real: an agent must not
 //! read "isolated" at the tool level.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,6 +20,10 @@ use serde_json::{json, Value};
 
 /// How long a run with no result is `running` before it's reported as unknown.
 const MAX_RUN_MS: u64 = 60 * 60 * 1000;
+
+/// Files a branch plan reads across the Work Space, and lists in its answer.
+const MAX_PLAN_FILES: usize = 200_000;
+const LISTED_FILES: usize = 200;
 
 const ADVISORY: &str = "advisory: E1 is enforced at build time, per input, and the System's own tests decide what it reaches";
 
@@ -139,6 +146,105 @@ fn plan(ctx: &Context, a: &Args) -> Result<Value, String> {
     }))
 }
 
+/// What a branch island over `systems` would hold, across every primary root: nothing is created.
+fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
+    let systems = pw_host::list(a, "systems");
+    let reg = &ctx.plugins.registry;
+    let acf = ctx.acf(&acf_of(ctx)?.to_string_lossy())?;
+    if systems.is_empty() {
+        return Err("name at least one System".to_owned());
+    }
+    if let Some(s) = systems.iter().find(|s| !pw_isolate::can_root(&acf, reg, s)) {
+        return Err(format!("`{s}` can't root an island"));
+    }
+    let roots: Vec<&str> = systems.iter().map(String::as_str).collect();
+    let members = pw_isolate::island(&acf, reg, &roots);
+
+    let claims = pw_host::builtin::claims(ctx);
+    let home = ctx.workspace.primary().next().map(|r| r.id.clone());
+    let at = |root: &str, rel: &str| {
+        if Some(root) == home.as_deref() {
+            rel.to_owned()
+        } else {
+            format!("{root}:{rel}")
+        }
+    };
+    let (listed, cut_short) = pw_store::search::list_files(
+        ctx.workspace,
+        Some(pw_store::workspace::Role::Primary),
+        MAX_PLAN_FILES,
+    );
+    let mut by_root: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut select = Vec::new();
+    for f in &listed {
+        by_root.entry(&f.root).or_default().push(&f.rel);
+        let owners = pw_host::builtin::owners_of(&claims, &at(&f.root, &f.rel));
+        if owners.iter().any(|o| members.contains(o)) {
+            select.push(json!({ "root": f.root, "file": f.rel }));
+        }
+    }
+    if select.is_empty() {
+        return Err(format!("{} claim no file", systems.join(", ")));
+    }
+    let roots: Vec<Value> = by_root
+        .iter()
+        .map(|(id, files)| {
+            let path = ctx.workspace.root(id).map(|r| r.path.clone());
+            json!({ "id": id, "path": path, "files": files })
+        })
+        .collect();
+    let closure = pw_index::pack_closure(json!(roots), json!(select))?;
+
+    let files = closure["files"].as_array().cloned().unwrap_or_default();
+    let units = closure["units"].as_array().cloned().unwrap_or_default();
+    let mut reach: BTreeMap<String, usize> = BTreeMap::new();
+    let mut repositories: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut unowned = 0;
+    for f in &files {
+        let root = f["root"].as_str().unwrap_or_default();
+        repositories.entry(root).or_default().0 += 1;
+        let owners =
+            pw_host::builtin::owners_of(&claims, &at(root, f["path"].as_str().unwrap_or_default()));
+        unowned += usize::from(owners.is_empty());
+        for o in owners {
+            *reach.entry(o).or_default() += 1;
+        }
+    }
+    for u in &units {
+        repositories
+            .entry(u["root"].as_str().unwrap_or_default())
+            .or_default()
+            .1 += 1;
+    }
+    let mut reach: Vec<(String, usize)> = reach.into_iter().collect();
+    reach.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let selected: BTreeSet<&String> = members.iter().collect();
+    Ok(json!({
+        "systems": members,
+        "size": { "files": files.len(), "units": units.len(), "repositories": repositories.len() },
+        "repositories": repositories
+            .iter()
+            .map(|(root, (files, units))| json!({ "root": root, "files": files, "units": units }))
+            .collect::<Vec<_>>(),
+        "reach": reach
+            .iter()
+            .map(|(id, files)| json!({ "system": id, "files": files, "selected": selected.contains(id) }))
+            .collect::<Vec<_>>(),
+        "unowned": unowned,
+        "relations": closure["relations"],
+        "units": units,
+        "externals": closure["externals"],
+        "unknowns": closure["unknowns"],
+        "files": files.iter().take(LISTED_FILES).collect::<Vec<_>>(),
+        "truncated": {
+            "scan": cut_short,
+            "files": files.len() > LISTED_FILES,
+            "unknowns": closure["truncated"],
+        },
+        "pending": "the default grant and overlaps with other islands: ADR 0026's order, step 3",
+    }))
+}
+
 fn run(ctx: &Context, a: &Args) -> Result<Value, String> {
     let system = text(a, "system").unwrap_or_default();
     let dir = runs_dir(ctx)?;
@@ -236,6 +342,33 @@ impl Plugin for IslandPlugin {
                 },
             })),
             Box::new(plan),
+        )?;
+        r.function(
+            decl(
+                "island:branch_plan",
+                "What a branch island over these Systems would hold, before anything is created (ADR 0026): the language pack's least closure across the Work Space, its size, which Systems and repositories it reaches, declared externals, and what it can't know. Read `unknowns` and `truncated`.",
+                vec![Param::required(
+                    "systems",
+                    ParamType::List,
+                    "The Systems to select.",
+                )],
+                "{ systems, size, repositories, reach, unowned, relations, units, externals, unknowns, files, truncated, pending }",
+                Effects::Read,
+            )
+            .with_output(json!({
+                "type": "object",
+                "required": ["systems", "size", "reach", "units", "externals", "unknowns", "truncated"],
+                "properties": {
+                    "systems": { "type": "array", "items": { "type": "string" } },
+                    "size": { "type": "object" },
+                    "reach": { "type": "array" },
+                    "units": { "type": "array" },
+                    "externals": { "type": "array" },
+                    "unknowns": { "type": "array" },
+                    "truncated": { "type": "object" },
+                },
+            })),
+            Box::new(branch_plan),
         )?;
         r.function(
             decl(

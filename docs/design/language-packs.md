@@ -121,11 +121,16 @@ pack cannot cut is reported at E0, never silently linked.
 
 ## 6. Phases
 
+`closure` answers `{ roots: [{ id, path, files }], select: [{ root, file }] }` with `units` (each with the edge that brought it,
+`why`), `files` (each `as` `selected`, `package`, `input` or `module`), `externals`, `unknowns`, `relations` and `truncated`. It takes
+every root at once, because a dependency can cross them.
+
 | Phase | Delivers | Exit criteria |
 |---|---|---|
 | **L1 Protocol** ✅ (ADR 0009: protocol v1, host `pw-index`; the `languagePack` manifest kind, `schemas/language-pack.schema.json`, admission and a time limit per method are built, and a process has one pack) | Manifest kind `languagePack`, JSON-RPC schema (`schemas/language-pack.schema.json`), host in `pw-index` | A stub pack answers `syntax` for a file; results land as blocks |
 | **L2 Rust symbols** ⚠️ syntax tier done (ADR 0009: tree-sitter items, use-resolved references, call crossings vs declared Stitches); the semantic tier reports (`symbols:report`, run on request, changing no fact or check), and publishing it as a fact layer remains | Rust pack wrapping `rust-analyzer scip`; Stitch derivation | Derived vs declared Stitches for PatchWork itself: `stitch.undeclared` / `stitch.unused` report |
 | **L3 Rust island build** ✅ (ADR 0009: `patchwork island`, facades with pass/stub/block, bypasses refused at build time) | `build-island` for cargo; stub generation | `session run` builds and tests one island of PatchWork with an outbound Stitch stubbed (E1) |
+| **L3b Rust closure** ✅ (ADR 0020, ADR 0026: `closure` over cargo packages across roots, its Lean law, `island:branch_plan`) | The least packages a selection needs, with why each is there, its externals and its unknowns | A law proved in `law/`, the Rust held to it, and a plan over PatchWork's own Systems |
 | **L4 Rust flow** | Charon-backed `flow` for one function | `flow.cfg` for a function renders in the block graph |
 | **L5 Second language** | TypeScript pack (scip-typescript + tree-sitter CFG + path aliasing) | Same L2–L4 exit criteria on a TS sample |
 | **L6 Fallback** | Joern adapter as optional `flow` provider | Joern CPG for a Java/Go sample maps to `flow.*` |

@@ -30,6 +30,11 @@ fixtures pass; they do not say what holds for layouts nobody wrote a fixture for
 states what it claims (its Law) in a form PatchWork can read, and backs it with a proof in a
 checker the pack chooses, plus qualification against the real toolchain.
 
+## Built
+
+The Rust pack's closure law: `patchwork-rust/law` (Lean 4), run by the Plugins gate, with `closure` in the pack held to it by a
+differential test. The common-law signature, the manifest's qualification record and the other laws aren't built.
+
 ## Decisions
 
 1. **Every language pack declares a Law: what it claims.** The Law is stated over the pack's

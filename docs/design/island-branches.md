@@ -35,6 +35,11 @@ Inbound callers stay out: they're what landing checks (below).
 both, laid out as the Work Space defines them, exactly as a run's capture is. An island operates at the Work Space level: it
 can write to any of them, and it lands across all of them as one change (ADR 0026 decision 7).
 
+For Rust the unit is the cargo package, because that's what cargo builds, so one selected file brings its whole package, and
+a System sharing a crate brings the crate. A dependency's own test dependencies stay out, since cargo doesn't build them. Features
+aren't resolved, so an optional dependency counts. A workspace held in part is an unknown: its manifest and lock file need
+rewriting for the tree, which is step 2's job.
+
 **Size is shown first.** A plan lists the files, Systems and repositories it would bring, and what it can't cut (macros,
 build scripts, generated code) as unknowns. `sys.core` gives a small island, and `sys.ui` most of the repository.
 
@@ -314,7 +319,8 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 
 ## Order
 
-1. **`closure`** in the language plugin, with its least-closure law (ADR 0020), and the plan.
+1. ✅ **`closure`** in the language plugin, with its least-closure law (ADR 0020), and the plan (`island:branch_plan`, without
+   the default grant and overlaps, which come with step 3).
 2. **The tree and history**, on ADR 0025's capture and ADR 0018's C2.
 3. **The grant:** the origin's record and registry, atomic creation, read-only files, the hook.
 4. **Shared files:** refusing or granting them, and block-level checks on the shared ACF.

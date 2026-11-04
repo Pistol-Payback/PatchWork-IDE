@@ -36,6 +36,9 @@ while IFS=$'\t' read -r id path run; do
     step "$id: cargo clippy"; cargo clippy --all-targets --all-features --locked --manifest-path "$dir/Cargo.toml" -- -D warnings
     step "$id: cargo test";   cargo test --locked --manifest-path "$dir/Cargo.toml"
   fi
+  if [ -f "$dir/law/lakefile.toml" ]; then
+    step "$id: Law (Lean)"; (cd "$dir/law" && lake build)
+  fi
   if [ -n "$run" ]; then
     step "$id: build (release, into bin/)"; (cd "$dir" && sh -c "$run")
     step "$id: allow this build (gate store)"; cli plugins allow "$id" > /dev/null
@@ -65,6 +68,8 @@ step "patchwork: the Work Space architecture"
 cli check architecture/workspace.acf > /dev/null
 if [ -n "$plugin" ]; then echo "All checks passed."; exit 0; fi
 
+step "patchwork: a branch plan through the Rust pack"
+cli call island:branch_plan --arg systems=sys.core > /dev/null
 step "patchwork: architecture scene through the libraries"
 cli scene architecture/workspace.acf --focus sys.patchwork > /dev/null
 step "patchwork: Work Space scene through the libraries"

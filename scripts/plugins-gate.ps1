@@ -35,6 +35,10 @@ foreach ($r in $selected) {
         Step "$($r.id): cargo clippy" { cargo clippy --all-targets --all-features --locked --manifest-path $manifest -- -D warnings }
         Step "$($r.id): cargo test" { cargo test --locked --manifest-path $manifest }
     }
+    $law = Join-Path $dir 'law'
+    if (Test-Path (Join-Path $law 'lakefile.toml')) {
+        Step "$($r.id): Law (Lean)" { Push-Location $law; try { lake build } finally { Pop-Location } }
+    }
     foreach ($s in $r.build.steps) {
         Step "$($r.id): build (release, into bin/)" {
             Push-Location $dir
@@ -66,6 +70,7 @@ Step 'patchwork: the plugins load' {
 Step 'patchwork: the Work Space architecture' { & $cli @('check', 'architecture/workspace.acf') | Out-Null }
 if ($Plugin) { Write-Host 'All checks passed.' -ForegroundColor Green; exit 0 }
 
+Step 'patchwork: a branch plan through the Rust pack' { & $cli @('call', 'island:branch_plan', '--arg', 'systems=sys.core') | Out-Null }
 Step 'patchwork: architecture scene through the libraries' { & $cli @('scene', 'architecture/workspace.acf', '--focus', 'sys.patchwork') | Out-Null }
 # The Work Space writes its view as a plain ACF (core.* blocks); the ACF tools read only ACF files.
 Step 'patchwork: the Work Space view' { & $cli @('workspace', '--view') | Out-Null }
