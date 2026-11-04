@@ -78,15 +78,26 @@ pub struct Param {
     pub ty: ParamType,
     pub required: bool,
     pub description: String,
+    /// The only values it takes, when they're a closed set: published in its schema, so a client
+    /// offers them instead of guessing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
 }
 
 impl Param {
+    /// Close it to `values`.
+    pub fn one_of(mut self, values: &[&str]) -> Param {
+        self.values = values.iter().map(|v| (*v).to_owned()).collect();
+        self
+    }
+
     pub fn required(name: &str, ty: ParamType, description: &str) -> Param {
         Param {
             name: name.to_owned(),
             ty,
             required: true,
             description: description.to_owned(),
+            values: vec![],
         }
     }
     pub fn optional(name: &str, ty: ParamType, description: &str) -> Param {
@@ -95,6 +106,7 @@ impl Param {
             ty,
             required: false,
             description: description.to_owned(),
+            values: vec![],
         }
     }
 }

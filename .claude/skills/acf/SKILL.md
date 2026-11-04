@@ -21,7 +21,8 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |
 | What a person has pending on a file or block | `influence:list`, `influence:get` |
 | What a change would break | `patchwork impact` |
-| Whether a repeat task already exists as a script | `patchwork:scripts` |
+| Whether a repeat task already exists as a script | `patchwork:scripts`, then `patchwork:script_preview` |
+| Whether a System can be isolated, and how far | `island:plan`, then `island:run` and `island:status` |
 
 Empty results over incomplete coverage are not evidence of absence: every fact page names its
 coverage and unknowns.
@@ -32,6 +33,17 @@ understand, plan, execute, verify, hand off.**
 PatchWork is an AI-first IDE: a semantic code database you query, with ACF files as its visual
 and editable form ([vision](../../../docs/vision.md)). People steer you less by chat than by
 **editing what they look at**; those edits reach you as **influence proposals**.
+
+## Repeat tasks and isolation
+
+**A task you'd repeat is a script.** Look first (`patchwork:scripts`: many exist). Otherwise write one
+(`docs/contracts/patchscript.md`), `patchwork:script_validate` it, `patchwork:script_preview` it, and
+only then `patchwork:script_run` with `apply`, on documents still at the bases the preview named.
+
+**An island is a boundary check, not a sandbox.** `island:plan` first: E1 needs one owned crate in the
+home root, and its `staysReal` says what the result can't show. `stub` panics when reached and
+returns nothing; read `stubHits` and `stubFailures`, since a clean exit can mean tests stopped at a
+stub. Report it as advisory.
 
 ## Specs, to-dos and tags
 

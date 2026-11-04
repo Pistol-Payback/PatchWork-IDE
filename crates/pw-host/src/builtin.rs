@@ -388,6 +388,21 @@ impl Plugin for Patchwork {
         )?;
         r.function(
             decl(
+                "patchwork:script_preview",
+                "Run a script without writing anything, and name what the result depends on: the script's digest, its arguments, the documents' bases and the packs. Nothing is saved, so it needs no `edit` capability. Review this before patchwork:script_run with `apply`.",
+                vec![
+                    Param::required("script", ParamType::Text, "An action id or a .pws file."),
+                    Param::optional("files", ParamType::List, "ACF files to run on."),
+                    Param::optional("select", ParamType::List, "Block ids to run on (with one file)."),
+                    Param::optional("args", ParamType::Text, "Input values as a JSON object."),
+                    Param::optional("structural", ParamType::Bool, "For a .pws file: let it add, remove or rekey blocks."),
+                ],
+                "{ documents, preview: { script, arguments, documents, packs, limits, next } }",
+            ),
+            Box::new(script_preview),
+        )?;
+        r.function(
+            decl(
                 "patchwork:script_validate",
                 "Validate a PatchScript script (an action id or a `.pws` file) without running it: parse, type-check against the loaded block types and registered functions, and, with `args`, bind its inputs.",
                 vec![
@@ -435,6 +450,40 @@ fn saved_dir() -> std::path::PathBuf {
 }
 
 /// `patchwork:script_run`: validate and bind once, then each file on its own candidate.
+/// A run with nothing written, naming what it depends on, so a reviewed preview can be told from
+/// the Apply that follows it.
+fn script_preview(ctx: &Context, a: &Args) -> Result<Value, String> {
+    let mut args = a.clone();
+    args.remove("apply");
+    let mut v = script_run(ctx, &args)?;
+    let host = crate::Host::with_plugins(ctx.plugin_dirs);
+    let s = crate::scripts::load(ctx.plugins, &host, Some(&saved_dir()));
+    let (source, _) =
+        crate::scripts::source_of(&s, text(a, "script").unwrap_or_default(), ctx.cwd)?;
+    let documents: Vec<Value> = crate::list(a, "files")
+        .iter()
+        .map(|f| {
+            let bytes = std::fs::read(ctx.path(f)).unwrap_or_default();
+            json!({ "file": f, "base": pw_store::influence::digest(&bytes) })
+        })
+        .collect();
+    let packs: Vec<String> = ctx
+        .plugins
+        .pack_identities()
+        .iter()
+        .map(|(k, p)| format!("{k}={}", p.version))
+        .collect();
+    v["preview"] = json!({
+        "script": pw_store::influence::digest(source.as_bytes()),
+        "arguments": text(a, "args"),
+        "documents": documents,
+        "packs": packs,
+        "limits": "PatchScript's defaults: steps and output are bounded, and `reportsDropped` says when reports were cut",
+        "next": "patchwork:script_run with apply, only if these documents are unchanged",
+    });
+    Ok(v)
+}
+
 fn script_run(ctx: &Context, a: &Args) -> Result<Value, String> {
     use crate::scripts::{self, RunOn};
     let host = crate::Host::with_plugins(ctx.plugin_dirs);

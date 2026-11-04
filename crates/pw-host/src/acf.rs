@@ -805,7 +805,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("slug", ParamType::Text, "Names one of several notes of a kind: its key is `<block>.<kind>.<slug>`."),
                 Param::optional("fields", ParamType::Text, "JSON object of the note type's other fields."),
                 Param::optional("remove", ParamType::Bool, "Delete the note and its owning link, in one step. Needs `resolution`."),
-                Param::optional("resolution", ParamType::Text, "Why it's closed: fixed, duplicate, not-required or withdrawn. Recorded as a receipt with `evidence`."),
+                Param::optional("resolution", ParamType::Text, "Why it's closed. Recorded as a receipt with `evidence`.").one_of(&["fixed", "duplicate", "not-required", "withdrawn"]),
                 Param::optional("evidence", ParamType::List, "What supports the resolution (commits, tests, assessments)."),
                 Param::optional("status", ParamType::Text, "draft, current, stale or superseded."),
                 Param::optional("note", ParamType::Text, "Why: recorded with the change."),

@@ -71,6 +71,9 @@ fn schema(params: &[pw_host::Param]) -> Value {
         };
         let mut ty = ty;
         ty["description"] = json!(p.description);
+        if !p.values.is_empty() {
+            ty["enum"] = json!(p.values);
+        }
         props.insert(p.name.clone(), ty);
         if p.required {
             required.push(p.name.clone());

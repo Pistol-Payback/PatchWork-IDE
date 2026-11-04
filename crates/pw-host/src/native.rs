@@ -173,6 +173,7 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
                 ty,
                 required: p.required,
                 description: p.description.clone(),
+                values: vec![],
             });
         }
         let lib = lc.lib;

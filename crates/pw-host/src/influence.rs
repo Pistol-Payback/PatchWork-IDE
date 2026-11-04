@@ -784,7 +784,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                         Param::optional("revision", ParamType::Text, "The revision (default: the current one; required to decide)."),
                     ];
                     if k.is_empty() {
-                        p.push(Param::required("decision", ParamType::Text, "accept or decline."));
+                        p.push(Param::required("decision", ParamType::Text, "accept or decline.").one_of(&["accept", "decline"]));
                     }
                     p.push(Param::optional("text", ParamType::Text, "The comment or the reason (at most 4 KiB)."));
                     p
