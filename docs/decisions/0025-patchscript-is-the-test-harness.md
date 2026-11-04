@@ -40,8 +40,7 @@ register functions. The registry exposes every function to both PatchScript and 
    a captured copy of those roots, laid out as the Work Space defines them**, so what's tested is what's recorded, and
    sibling paths resolve to the selected checkouts wherever they really are.
 
-5. **Scripts gain execution through declared consent, not authority.** A `Scope Run` action declares
-   `execute: true`, and the user grants it, by the exact bytes of the script and every function source it loads. It
+5. **Scripts gain execution through declared consent, not authority.** An action declares `execute: true`, and the user grants it, by the exact bytes of the script and every function source it loads. It
    then calls admitted `execute` functions; it still has no process, file or network authority of its own. Preview
    runs nothing.
 
@@ -77,7 +76,12 @@ register functions. The registry exposes every function to both PatchScript and 
 13. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
     they're marked as development, left out of what's installed, and not loaded outside a test run.
 
-14. **Scripts reach compiled code through one `CallHandle`.** A plugin or test crate registers precompiled wrappers in
+14. **Scopes are the unit of parallel work.** `Scope File` and `Scope Block` are parallel boundaries, as in Nif Kit: each
+    captured file or block is its own job, with its own candidate and workers. So selecting every Endpoint in a repository
+    and running a script at block scope fuzzes them all. `Scope Run` and `Scope Function` stay sequential. Scope gives
+    the boundary, and isolation still has to hold: work that can't show it runs sequentially, in captured order.
+
+15. **Scripts reach compiled code through one `CallHandle`.** A plugin or test crate registers precompiled wrappers in
     a handle catalogue of their own, apart from the function registry, so a script can drive code as a plugin, server
     or service would. The wrapper owns everything language-specific. The script gets language-neutral values and
     diagnostics, and decides what they mean.
@@ -107,5 +111,4 @@ register functions. The registry exposes every function to both PatchScript and 
 
 ## Not decided here
 
-- Whether `Block` and `File` scopes may ever execute. The design allows only `Run`.
 - Whether a Work Space may pin the commit of each root for a reproducible run, or only record it.

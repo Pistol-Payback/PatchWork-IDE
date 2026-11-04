@@ -155,7 +155,7 @@ The Rust pack is in PatchWork-Plugins by this point, so these register like any 
 
 ## 5. Scripts that execute
 
-A `Scope Run` action declares it, in the manifest:
+An action declares it, in the manifest, at any scope that has a job to do:
 
 ```json
 { "id": "gate", "title": "Gate", "source": "scripts/gate.pws", "scope": "run", "blockTypes": ["All"], "execute": true }
@@ -165,7 +165,7 @@ A `Scope Run` action declares it, in the manifest:
   every function source it loads, so changing a helper is undecided again. Native code and programs keep their own
   admission. An agent never decides. A test copy's Rebuild allows its own, as it does for libraries.
 - **Calling:** only with `execute: true` may a script call `execute` functions. Others still get
-  `script.write-function`. `Block` and `File` scopes never do.
+  `script.write-function`. A `Scope Function` runs in its caller's job, so it has what its caller has.
 - **Preview** calls no `execute` function. It reports the calls it reached, and says those after one are conditional:
   it can't know what a script would do with a result it didn't get.
 - **Waiting:** `run:start` returns a handle, and `run:wait` suspends the script without spending VM steps, as a
@@ -173,6 +173,29 @@ A `Scope Run` action declares it, in the manifest:
 - **Cancelling** stops the script between slices and kills its running workers.
 - **Refused or failed:** a function that isn't admitted is a result the script can read, so a gate can say what it
   couldn't run, and a negative test can check the refusal.
+
+### Scopes are the parallel boundary
+
+This is Nif Kit's law (`docs/specs/script-scope-scheduling.md` there), and PatchScript takes it
+as it stands. Today PatchScript runs documents one at a time, which is a gap against its base, not a rule of its own.
+
+| Scope | Scheduling |
+|---|---|
+| `Scope File` | Each captured file is a job, run concurrently within the session's limits |
+| `Scope Block` | Each captured block is a job, run concurrently where isolation is shown. Unknown or overlapping work runs sequentially, in captured order |
+| `Scope Run` | One invocation: no parallelism of its own |
+| `Scope Function` | Runs inside its caller's job, and never schedules anything |
+
+- **Selection is the work list.** The scope is captured once at the start, so selecting one Endpoint, a System's or a
+  whole repository's decides what runs, and the script stays the same.
+- **Each job is private:** its own VM state, candidate and workers. Statements and loops stay sequential inside a job.
+- **Isolation for `execute`:** a job's workers are its own and the capture is read-only, so what a call does in its
+  worker is isolated. What it reaches outside is not known, so a function declares what it shares (a port, a database,
+  a file). Undeclared work, or two jobs sharing a resource, runs sequentially.
+- **Limits are aggregate.** A session's concurrency and wall clock cover all its jobs, reserved before they start.
+- **Results merge into one outcome.** One job's failure doesn't stop the others. The run passes only if every job
+  reaches `passed`, so an uncaptured job or one that never finished can't count. Each job declares its own `pass()`,
+  and console messages name their job, in captured order.
 
 ### The console and the verdict
 
@@ -313,6 +336,9 @@ against its own build of PatchWork.
 | A wrong sibling checkout exists | Refused, or the selected root is proved |
 | A native function hangs, or leaves a child running | The deadline kills the tree, and the attempt ends `timed-out` |
 | A helper changes under an approved script | Undecided again |
+| One block's job fails in a parallel run | The others finish, and the run doesn't pass |
+| Two block jobs share a declared resource | They run sequentially |
+| A selected Endpoint has no handle | That job reports it isn't fuzzed |
 | A function returns its expected `Err` through a handle | `ok: true`, and the script's assertion passes |
 | A handle's wrapper hangs or aborts | The supervisor reports it, and that worker's object handles are invalid |
 | A stale or released object handle is used | `invalid-call`, and it never reaches a new object |
@@ -440,11 +466,39 @@ Illustrative: the names are settled when this is built.
 - **Restarts are visible:** a result says when its worker restarted, so a stateful script knows to set its objects up
   again.
 - **Failures can be replayed:** a failing input and its seed are stored with the evidence, not only printed, so it can
-  be replayed by `patchwork call` or a one-line script. Shrinking a failing input can come later.
+  be replayed by `patchwork call` or a one-line script.
 
 This is black-box fuzzing: nothing tells the generator which inputs reached new code. It complements coverage-guided
 fuzzing, which stays in-process as a suite function of its own. ZAP's payloads can seed its corpus, and a script can
 confirm what it finds.
+
+### Example: fuzzing every Endpoint
+
+Because a block scope runs once per block, selecting Endpoints is the whole target list, in any repository of the
+Work Space:
+
+```text
+Scope Block where this.Is("architecture.endpoint")
+
+string Target = this.Field("symbol")
+json Inputs = fuzz:generate(this, 1000)
+json Results = CallHandleEach(handle:covering(Target), Inputs)
+// reports anything that isn't a clean value or a clean Err
+pass()
+```
+
+Illustrative: the names are settled when this is built.
+
+- **Finding the handle:** an Endpoint names a function by `symbol`, and a handle may name the `symbol` it covers, so a
+  script needs no list of its own.
+- **An Endpoint with no handle isn't fuzzed, and says so.** That's most of them at first. The job reports it, so "every
+  Endpoint" can't quietly mean a handful.
+- **Structured data:** a `fuzz.template` ([verified-optimization](verified-optimization.md)), attached to the Endpoint's
+  Stitch, gives the input's shape, with `pw-fuzz`'s `generate` and `mutate` behind `fuzz:generate`. Without a template, a
+  handle's `describe` gives parameter types to work from. `pw-fuzz`'s `shrink` reduces a failing input before it's stored.
+- **Derived Endpoints:** ADR 0024 makes an Endpoint a label on a function fact, and `Scope Block` can't select facts,
+  which aren't in a claims ACF. Before that step lands, the Work Space view has to offer derived Endpoints as selectable
+  blocks, or this example stops working.
 
 ### Later: code calling the script
 
@@ -470,8 +524,9 @@ Each step leaves the system working.
 4. **The suite contract and workers** (§3), with `tests` moved onto them inside `pw-run`, and `run:*` registered in
    the host instead of the CLI.
 5. **Language plugins register functions** (§4). `rust:test` leaves `pw-run`.
-6. **Scripts execute** (§5), with the structured console, outcomes and exit status, execution bases and the
-   development audience (§6). `patchwork:script_run` stops exiting 0 on a failed script here at the latest. No test
+6. **Scripts execute** (§5), at every scope, with the structured console, outcomes and exit status, execution bases and
+   the development audience (§6). File jobs run in parallel first and Block jobs follow, as in Nif Kit; correct results
+   don't depend on it. `patchwork:script_run` stops exiting 0 on a failed script here at the latest. No test
    script ships before this step's checks exist.
 7. **The gate is a script** (§7).
 8. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
