@@ -6,6 +6,8 @@ there, against PatchWork, like any third-party plugin. Tests that exercise Patch
 Space (its `architecture/workspace.acf`, its examples) use the plugins that Work Space has, as the
 app does.
 
+A language pack for tests is beside these, in [`../pack-stub`](../pack-stub/README.md).
+
 - `fixture-graph` — block types under the namespace `fx` (the shape of an architecture pack:
   Systems, Groups, Stitches, Endpoints), a profile admitting `fx.system`, and a profile admitting
   any ACF. Its render plugins are names only.

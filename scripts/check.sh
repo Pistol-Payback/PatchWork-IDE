@@ -12,18 +12,24 @@ step "cargo fmt";       cargo fmt --all -- --check
 step "cargo clippy";    cargo clippy --all-targets --locked -- -D warnings
 step "cargo test";      cargo test --locked
 # The default plugins are plugins like any other (ADR 0017): they live in ../PatchWork-Plugins,
-# which has its own gate (its check.sh builds and tests them against this checkout). This gate
-# needs only their data, to check PatchWork's own ACF. The one plugin program that runs in this
-# gate is the Rust pack, built here from this repository and allowed in the gate's own store; the
-# user's own decisions are never read.
+# which has its own gate (its check.sh tests them against this checkout). The one plugin program
+# that runs in this gate is the Rust pack, built from that root by the Work Space's recipe and
+# allowed in the gate's own store. A root the gate can't reach fails it (ADR 0025), and the user's
+# own decisions are never read.
 case "${CARGO_TARGET_DIR:-}" in /*) target="$CARGO_TARGET_DIR" ;; "") target="$PWD/target" ;; *) target="$PWD/$CARGO_TARGET_DIR" ;; esac
 export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
-step "build the Rust pack into its plugin"
-cargo build -q --locked -p pw-pack-rust
-mkdir -p packs/rust/bin
-cp "$target/debug/pw-pack-rust" packs/rust/bin/
-cargo run -q --locked -p patchwork-cli -- plugins allow rust > /dev/null
+step "build the default plugins from their root"
+plugins="$(python3 -I -c '
+import json, shlex
+root = next(r for g in json.load(open("patchwork.workspace.json"))["groups"] for r in g.get("roots", []) if r["id"] == "plugins")
+print(root["path"])
+for s in root["build"]["steps"]: print(shlex.join(s["run"]))
+')"
+dir="$(echo "$plugins" | head -n 1)"
+[ -f "$dir/patchwork-rust/plugin.json" ] || { echo "the plugins root isn't here: $dir"; exit 1; }
+echo "$plugins" | tail -n +2 | while read -r run; do (cd "$dir" && PW_PLUGINS_TARGET="$target" sh -c "$run"); done
+cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-rust > /dev/null
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
 step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null

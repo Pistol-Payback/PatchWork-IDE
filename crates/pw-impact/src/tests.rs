@@ -19,26 +19,20 @@ impl Fixture {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
+        w("stub.unit", "");
+        w("crates/a/stub.unit", "package a\ndep b\n");
         w(
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
-        );
-        w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
-        w(
-            "crates/a/src/lib.rs",
-            "pub fn main() { run(); }\npub fn run() { b::write(1); }\npub fn idle() {}\n",
+            "crates/a/src/lib.stub",
+            "fn main call:a::run\nfn run call:b::write\nfn idle\n",
         );
         w("crates/a/web/app.js", "export const x = 1;\n");
+        w("crates/b/stub.unit", "package b\n");
         w(
-            "crates/b/Cargo.toml",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        w(
-            "crates/b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x }\npub struct Store;\nimpl Store { pub fn save(&self) {} }\n",
+            "crates/b/src/lib.stub",
+            "fn write body=x\nstruct Store\nmethod Store::save\n",
         );
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
             { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
             { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
             { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
@@ -46,12 +40,12 @@ impl Fixture {
         ] }))
         .unwrap();
         let rels = [
-            "Cargo.toml",
-            "crates/a/Cargo.toml",
-            "crates/a/src/lib.rs",
+            "stub.unit",
+            "crates/a/stub.unit",
+            "crates/a/src/lib.stub",
             "crates/a/web/app.js",
-            "crates/b/Cargo.toml",
-            "crates/b/src/lib.rs",
+            "crates/b/stub.unit",
+            "crates/b/src/lib.stub",
         ];
         let files: Vec<SourceFile> = rels
             .iter()
@@ -62,7 +56,7 @@ impl Fixture {
             .collect();
         let rels: Vec<String> = rels.iter().map(|r| (*r).to_owned()).collect();
         let dir = dir.canonicalize().unwrap();
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::pack::in_process(pw_pack_stub::handle);
         let facts = pw_index::pack_facts(&dir, &rels).unwrap();
         // PatchWork's fixture plugins: test data, never the default plugins.
         let reg = pw_plugins::load(&[
@@ -129,14 +123,14 @@ fn bounds_cut_the_walk_and_say_so() {
 fn locations_and_diffs_name_the_items_they_touch() {
     let fx = Fixture::new("lines");
     assert_eq!(
-        item_at(&fx.facts, "crates/a/src/lib.rs", 2).as_deref(),
+        item_at(&fx.facts, "crates/a/src/lib.stub", 2).as_deref(),
         Some("a::run")
     );
-    let diff = "diff --git a/crates/a/src/lib.rs b/crates/a/src/lib.rs\n--- a/crates/a/src/lib.rs\n+++ b/crates/a/src/lib.rs\n@@ -2 +2,2 @@\n-x\n+y\n+z\n@@ -9,2 +10,0 @@\n";
+    let diff = "diff --git a/crates/a/src/lib.stub b/crates/a/src/lib.stub\n--- a/crates/a/src/lib.stub\n+++ b/crates/a/src/lib.stub\n@@ -2 +2,2 @@\n-x\n+y\n+z\n@@ -9,2 +10,0 @@\n";
     let lines = parse_diff(diff);
     assert_eq!(
         lines,
-        [("crates/a/src/lib.rs".to_owned(), vec![(2, 3), (10, 10)])]
+        [("crates/a/src/lib.stub".to_owned(), vec![(2, 3), (10, 10)])]
     );
     assert_eq!(items_for_lines(&fx.facts, &lines), ["a::idle", "a::run"]);
     // A type brings its methods.

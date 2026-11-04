@@ -5,7 +5,7 @@
 - **Refines:** ADR 0006 (language packs: phases L1, L2 at the syntax tier, L3), ADR 0005 §5
   (enforcement tier E1), ADR 0008 (runs).
 - **Research:** [system-code-mapping](../references/system-code-mapping-research.md);
-  qualification record: [`packs/rust/QUALIFICATION.md`](../../packs/rust/QUALIFICATION.md).
+  qualification record: `PatchWork-Plugins/patchwork-rust/QUALIFICATION.md`.
 
 ## Context
 
@@ -18,7 +18,7 @@ kept distinct.
 
 ## Decisions
 
-1. **Pack protocol v1** (`packs/rust/src/rpc.rs`): JSON-RPC-shaped lines on stdio; `initialize`
+1. **Pack protocol v1** (`PatchWork-Plugins/patchwork-rust/native/src/rpc.rs`): JSON-RPC-shaped lines on stdio; `initialize`
    declares capabilities *and their limits*; `cut` returns build units, entities, references,
    files and unsupported constructs; `build` plans a projection and returns the commands for the
    host. The host is `pw-index` (`sys.index`). A pack is a plugin's program, run as a child process
@@ -53,11 +53,11 @@ kept distinct.
    `CARGO_MANIFEST_DIR`-relative tests keep working, and reuses the original `Cargo.lock`.
 6. **Qualification before claims:** each capability (mapping, semantic coverage, buildability,
    runtime enforcement, proof applicability) is reported separately against the fixture suite in
-   `packs/rust/QUALIFICATION.md`; `patchwork packs` prints the declared capabilities.
+   `PatchWork-Plugins/patchwork-rust/QUALIFICATION.md`; `patchwork packs` prints the declared capabilities.
 
 ## Consequences
 
-- New Systems: `sys.index` is built; `sys.index.rust` (Rust Language Pack, `packs/rust`);
+- New Systems: `sys.index` is built; `sys.index.rust` (Rust Language Pack, `patchwork-rust` in PatchWork-Plugins);
   `sys.ext.treesitter` (external). Membership, `check`, island plans, runs and the desktop's
   Calls tab use pack facts; without a pack they fall back to the syntax tier and say so.
 - Runs record a snapshot digest of effective inputs and the toolchain (`runs.revision-stamped`).

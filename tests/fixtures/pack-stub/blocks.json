@@ -1,0 +1,13 @@
+{
+  "namespace": "stub",
+  "types": [],
+  "templates": [
+    { "id": "fn", "number": 1, "base": "code.callable", "label": "Function", "tags": ["code.callable"] },
+    { "id": "method", "number": 2, "base": "code.callable", "label": "Method", "tags": ["code.callable", "code.method"] },
+    { "id": "struct", "number": 3, "base": "code.entity", "label": "Struct", "tags": ["code.container"] },
+    { "id": "const", "number": 4, "base": "code.entity", "label": "Constant" },
+    { "id": "macro", "number": 5, "base": "code.entity", "label": "Macro", "tags": ["code.macro"] },
+    { "id": "mod", "number": 6, "base": "code.entity", "label": "Module", "tags": ["code.module"] },
+    { "id": "reexport", "number": 7, "base": "code.reexport", "label": "Re-export", "tags": ["code.reexport"] }
+  ]
+}

@@ -727,6 +727,12 @@ pub fn membership(
     // Ownership of every file: the most specific matching glob wins.
     let mut owner_of: BTreeMap<&str, &str> = BTreeMap::new();
     let mut hit: BTreeSet<(&str, &str)> = BTreeSet::new();
+    // A file the pack read is source, whatever its language.
+    let cut: BTreeSet<&str> = facts
+        .iter()
+        .flat_map(|f| f.files.iter().map(String::as_str))
+        .collect();
+    let source = |rel: &str| is_source(rel) || cut.contains(rel);
     for f in files {
         let mut best: Vec<(usize, &str)> = Vec::new();
         for (block, gs) in &globs {
@@ -738,7 +744,7 @@ pub fn membership(
             }
         }
         let Some(top) = best.iter().map(|(s, _)| *s).max() else {
-            if is_source(&f.rel) {
+            if source(&f.rel) {
                 m.unowned.push(f.rel.clone());
             }
             continue;
@@ -757,7 +763,7 @@ pub fn membership(
         }
         let owner = *winners.iter().next().unwrap();
         owner_of.insert(&f.rel, owner);
-        if is_source(&f.rel) {
+        if source(&f.rel) {
             m.files
                 .entry(owner.to_owned())
                 .or_default()
@@ -2965,14 +2971,14 @@ pub fn island_code(m: &Membership, members: &[String]) -> IslandCode {
 
 #[cfg(test)]
 mod tests {
-    /// Facts from the pack this crate's tests depend on, in process.
+    /// Facts from the stub pack, which answers with what each test's fixture spells out.
     fn pack_facts(root: &Path, files: &[String]) -> Result<pw_index::Facts, String> {
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::pack::in_process(pw_pack_stub::handle);
         pw_index::pack_facts(root, files)
     }
 
     fn workspace_facts(parts: &[pw_index::RootFiles]) -> Result<pw_index::Facts, String> {
-        pw_index::pack::in_process(pw_pack_rust::rpc::handle);
+        pw_index::pack::in_process(pw_pack_stub::handle);
         pw_index::workspace_facts(parts)
     }
 
@@ -3007,31 +3013,10 @@ mod tests {
         (serde_json::from_str(&text).unwrap(), loaded.registry, files)
     }
 
-    /// Both repositories' roots, as the Work Space ACF's facts are indexed.
-    fn patchwork_roots() -> Vec<pw_index::RootFiles> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let ws = pw_store::workspace::Workspace::discover(&root);
-        let (_, _, parts) = pw_store::search::code_files_for(
-            &ws,
-            &root.join("architecture/workspace.acf"),
-            &[],
-            100_000,
-        );
-        parts
-            .into_iter()
-            .map(|p| pw_index::RootFiles {
-                prefix: p.prefix,
-                root: p.path,
-                files: p.rels,
-            })
-            .collect()
-    }
+    /// `a`'s default source: calls into `b`, and a method call the pack left unresolved.
+    const A_SRC: &str = "fn run call:b::write call:b::secret call:a::helper\nfn helper\nfn drive type:b::S ?method:s.go\n";
 
-    /// `a`'s default source: calls into `b`, and a method call whose receiver the syntax tier
-    /// cannot resolve.
-    const A_SRC: &str = "pub fn run() { b::write(1); b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\npub fn drive(s: b::S) { s.go(); }\n";
-
-    /// A two-crate Cargo workspace: `a` calls `b`, and the ACF maps them to `sys.a` / `sys.b`.
+    /// Two units: `a` calls `b`, and the ACF maps them to `sys.a` / `sys.b`.
     struct Fixture {
         dir: std::path::PathBuf,
     }
@@ -3051,17 +3036,11 @@ mod tests {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(p, body).unwrap();
             };
-            w(
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
-            );
-            w("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n");
-            w("crates/a/src/lib.rs", a_src);
-            w(
-                "crates/b/Cargo.toml",
-                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            );
-            w("crates/b/src/lib.rs", b_src);
+            w("stub.unit", "");
+            w("crates/a/stub.unit", "package a\ndep b\n");
+            w("crates/a/src/lib.stub", a_src);
+            w("crates/b/stub.unit", "package b\n");
+            w("crates/b/src/lib.stub", b_src);
             Fixture {
                 dir: dir.canonicalize().unwrap(),
             }
@@ -3073,7 +3052,7 @@ mod tests {
                 b_paths.push(serde_json::json!(s));
             }
             serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
+                { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
                 { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] }, "links": { "owner": ["sys.root"] } },
                 { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": b_paths }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } },
                 { "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } },
@@ -3100,11 +3079,11 @@ mod tests {
 
         fn files(&self) -> Vec<SourceFile> {
             [
-                "Cargo.toml",
-                "crates/a/Cargo.toml",
-                "crates/a/src/lib.rs",
-                "crates/b/Cargo.toml",
-                "crates/b/src/lib.rs",
+                "stub.unit",
+                "crates/a/stub.unit",
+                "crates/a/src/lib.stub",
+                "crates/b/stub.unit",
+                "crates/b/src/lib.stub",
             ]
             .iter()
             .map(|r| SourceFile {
@@ -3133,10 +3112,24 @@ mod tests {
     }
 
     #[test]
+    fn the_stub_pack_is_a_plugin_as_a_language_plugin_is() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let loaded = pw_plugins::load(&[fixtures]);
+        let p = loaded
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "pack-stub")
+            .unwrap_or_else(|| panic!("{:#?}", loaded.diagnostics));
+        assert_eq!(p.language_packs[0].languages, ["stub"]);
+        assert_eq!(p.packs.len(), 1);
+    }
+
+    #[test]
     fn derived_calls_show_what_the_acf_leaves_out() {
         let fx = Fixture::new(
             "derived",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+            "fn write body=x+1\nfn secret\nstruct S\nmethod S::go\n",
         );
         let acf = Fixture::acf(None);
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
@@ -3144,7 +3137,7 @@ mod tests {
         let facts = pack_facts(&fx.dir, &rels).unwrap();
         let m = fx.membership(&acf, &BTreeMap::new());
         let call = |path: &str| DerivedReference {
-            file: "crates/a/src/lib.rs".into(),
+            file: "crates/a/src/lib.stub".into(),
             line: 1,
             path: path.into(),
             defined_in: None,
@@ -3163,12 +3156,9 @@ mod tests {
 
     #[test]
     fn items_resolve_exactly_and_calls_cross_declared_stitches() {
-        let fx = Fixture::new(
-            "calls",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("calls", "fn write body=x+1\nfn secret\n");
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
-        assert!(m.pack.as_deref().is_some_and(|p| p.starts_with("rust ")));
+        assert!(m.pack.as_deref().is_some_and(|p| p.starts_with("stub ")));
         assert_eq!(
             m.crates
                 .iter()
@@ -3178,7 +3168,7 @@ mod tests {
         );
         let s = &m.symbols[0];
         assert!(
-            matches!(&s.status, SymbolStatus::Resolved { file, line: 1 } if file == "crates/b/src/lib.rs"),
+            matches!(&s.status, SymbolStatus::Resolved { file, line: 1 } if file == "crates/b/src/lib.stub"),
             "{s:?}"
         );
         let call = |to: &str| m.calls.iter().find(|c| c.to == to).unwrap();
@@ -3192,7 +3182,7 @@ mod tests {
             secret.endpoint.is_none() && secret.declared_by == ["stitch.a.b"],
             "covered by the Stitch, not one of its Endpoints"
         );
-        // `a`'s `drive(s: b::S)` names a type this `b` does not define: the one violation is that
+        // `a`'s `drive` names a type this `b` does not define: the one violation is that
         // broken reference, found because `b` was indexed completely.
         let rules: Vec<_> = diagnostics(&m).into_iter().map(|d| d.rule).collect();
         assert_eq!(rules, ["code.dangling"], "{:#?}", diagnostics(&m));
@@ -3304,32 +3294,29 @@ mod tests {
 
     #[test]
     fn changes_are_attributed_to_their_systems_and_stitches() {
-        let fx = Fixture::new(
-            "activity",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("activity", "fn write body=x+1\nfn secret\n");
         let acf = Fixture::acf(None);
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let rels: Vec<String> = fx.files().into_iter().map(|f| f.rel).collect();
         let before = pack_facts(&fx.dir, &rels).unwrap();
         // b changes the Stitch's body; a stops calling it.
         std::fs::write(
-            fx.dir.join("crates/b/src/lib.rs"),
-            "pub fn write(x: u8) -> u8 { x * 3 }\npub fn secret() {}\n",
+            fx.dir.join("crates/b/src/lib.stub"),
+            "fn write body=x*3\nfn secret\n",
         )
         .unwrap();
         std::fs::write(
-            fx.dir.join("crates/a/src/lib.rs"),
-            "pub fn run() { b::secret(); helper(); }\npub fn helper() -> u8 { 7 }\npub fn drive(s: b::S) { s.go(); }\n",
+            fx.dir.join("crates/a/src/lib.stub"),
+            "fn run call:b::secret call:a::helper\nfn helper\nfn drive type:b::S ?method:s.go\n",
         )
         .unwrap();
         let changed = vec![
-            "crates/a/src/lib.rs".to_owned(),
-            "crates/b/src/lib.rs".to_owned(),
+            "crates/a/src/lib.stub".to_owned(),
+            "crates/b/src/lib.stub".to_owned(),
         ];
         let after = pw_index::pack_facts_update(&fx.dir, &rels, &before, &changed).unwrap();
         let mut changes = pw_index::diff(&before, &after, &changed);
-        // A non-Rust file A owns (no language pack: attributed at file level).
+        // A file of another language A owns (no language pack: attributed at file level).
         let mut files = fx.files();
         files.push(SourceFile {
             rel: "crates/a/web/app.js".into(),
@@ -3358,12 +3345,12 @@ mod tests {
     fn an_unresolved_call_stays_an_unknown_of_its_callers_system_and_island() {
         let fx = Fixture::new(
             "unresolved",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+            "fn write body=x+1\nfn secret\nstruct S\nmethod S::go\n",
         );
         let acf = Fixture::acf(None);
         let m = fx.membership(&acf, &BTreeMap::new());
-        // `drive(s: b::S) { s.go(); }`: the receiver is not resolved, so the call's destination
-        // is unknown; it is kept at the caller's System, not dropped.
+        // `drive`'s `s.go`: unresolved, so the call's destination is unknown; it is kept at the
+        // caller's System, not dropped.
         let a = m
             .unresolved
             .iter()
@@ -3387,19 +3374,18 @@ mod tests {
 
     #[test]
     fn pack_limits_are_reported_and_reach_the_islands_they_touch() {
-        // A syntax error in `a`: the pack reports it as unsupported.
+        // A limit on a file of `a`: the pack reports it as unsupported.
         let fx = Fixture::with_a(
             "limits",
-            "pub fn run() { b::write(1); }\npub fn broken( {\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+            "fn run call:b::write\nlimit syntax errors\n",
+            "fn write body=x+1\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         assert!(m.pack_limit_counts.0 >= 1, "{:#?}", m.pack_limits);
         assert!(
-            m.pack_limits.iter().any(
-                |l| l.scope == LimitScope::File("crates/a/src/lib.rs".into())
-                    && l.text.contains("syntax")
-            ),
+            m.pack_limits.iter().any(|l| l.scope
+                == LimitScope::File("crates/a/src/lib.stub".into())
+                && l.text.contains("syntax")),
             "{:#?}",
             m.pack_limits
         );
@@ -3414,10 +3400,7 @@ mod tests {
 
     #[test]
     fn calls_outside_a_stitchs_endpoints_are_violations_unless_baselined() {
-        let fx = Fixture::new(
-            "baseline",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("baseline", "fn write body=x+1\nfn secret\n");
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         let acf = fx.dir.join("architecture.acf");
         let rules = |d: Vec<Diagnostic>| d.into_iter().map(|d| d.rule).collect::<Vec<_>>();
@@ -3474,10 +3457,7 @@ mod tests {
 
     #[test]
     fn a_pack_that_saw_less_never_turns_the_baseline_stale() {
-        let fx = Fixture::new(
-            "seeless",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("seeless", "fn write body=x+1\nfn secret\n");
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         let acf = fx.dir.join("architecture.acf");
         let path = baseline_path(&acf);
@@ -3521,9 +3501,9 @@ mod tests {
         // A limit scoped to the consumer's file suppresses that entry only.
         let mut scoped = fewer.clone();
         scoped.pack_limits = vec![PackLimit {
-            scope: LimitScope::File("crates/a/src/lib.rs".into()),
+            scope: LimitScope::File("crates/a/src/lib.stub".into()),
             problem: false,
-            text: "crates/a/src/lib.rs: syntax errors".into(),
+            text: "crates/a/src/lib.stub: syntax errors".into(),
         }];
         let r = baseline_report(&scoped, &acf);
         assert!(
@@ -3564,18 +3544,18 @@ mod tests {
 
     #[test]
     fn the_pack_says_what_each_limit_is_about() {
-        // The Rust pack's structured `limits`: a syntax error names its file, so the host
-        // scopes it without reading the text.
+        // A pack's structured `limits`: a limit names its file, so the host scopes it without
+        // reading the text.
         let fx = Fixture::with_a(
             "structured",
-            "pub fn run() { b::write(1); }\npub fn broken( {\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+            "fn run call:b::write\nlimit syntax errors\n",
+            "fn write body=x+1\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         assert!(
             m.pack_limits
                 .iter()
-                .any(|l| l.scope == LimitScope::File("crates/a/src/lib.rs".into()) && !l.problem),
+                .any(|l| l.scope == LimitScope::File("crates/a/src/lib.stub".into()) && !l.problem),
             "{:#?}",
             m.pack_limits
         );
@@ -3583,16 +3563,16 @@ mod tests {
 
     #[test]
     fn a_pack_limit_naming_nothing_known_is_inventory_wide_and_reaches_every_island() {
-        let files: BTreeSet<&str> = ["crates/a/src/lib.rs"].into();
+        let files: BTreeSet<&str> = ["crates/a/src/lib.stub"].into();
         let crates: BTreeSet<&str> = ["a"].into();
         let scope = |t: &str| limit_scope(t, &files, &crates);
         assert_eq!(
-            scope("crates/a/src/lib.rs: syntax errors"),
-            LimitScope::File("crates/a/src/lib.rs".into())
+            scope("crates/a/src/lib.stub: syntax errors"),
+            LimitScope::File("crates/a/src/lib.stub".into())
         );
         assert_eq!(
-            scope("J:/w/crates/a/src/lib.rs: unreadable"),
-            LimitScope::File("crates/a/src/lib.rs".into())
+            scope("J:/w/crates/a/src/lib.stub: unreadable"),
+            LimitScope::File("crates/a/src/lib.stub".into())
         );
         assert_eq!(
             scope("a: module walk stopped"),
@@ -3617,8 +3597,8 @@ mod tests {
         // `b::gone` does not exist; `b` defines no macro and has no pack limits.
         let fx = Fixture::with_a(
             "dangling",
-            "pub fn run() { b::write(1); b::gone(); std::mem::drop(1); }\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\n",
+            "fn run call:b::write call:b::gone call:std::mem::drop\n",
+            "fn write body=x+1\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         let gone: Vec<&Dangling> = m
@@ -3640,11 +3620,11 @@ mod tests {
         assert_eq!(island_code(&m, &["sys.a".to_owned()]).dangling.len(), 1);
         assert!(island_code(&m, &["sys.b".to_owned()]).dangling.is_empty());
 
-        // The same call into a crate with `macro_rules!` (it could generate `gone`): unknown.
+        // The same call into a crate defining a macro (it could generate `gone`): unknown.
         let fx = Fixture::with_a(
             "dangling-macro",
-            "pub fn run() { b::write(1); b::gone(); }\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\nmacro_rules! mk { () => { pub fn made() {} } }\nmk!();\n",
+            "fn run call:b::write call:b::gone\n",
+            "fn write body=x+1\nmacro mk\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         let gone = m.dangling.iter().find(|x| x.target == "b::gone").unwrap();
@@ -3654,21 +3634,21 @@ mod tests {
 
     #[test]
     fn references_outside_functions_and_from_unowned_files_are_kept() {
-        // `use b::write;` at module scope is a crossing from the file; `extra.rs` is reached by
-        // the module walk but no System owns it, so its call is counted as unattributed.
+        // A reference from the file is a crossing from the file; `extra.stub` is reached by the
+        // pack but no System owns it, so its call is counted as unattributed.
         let fx = Fixture::with_a(
             "outside",
-            "use b::write;\nmod extra;\npub fn run() { write(1); }\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
+            "ref use:b::write\nreach crates/a/src/extra.stub\nfn run call:b::write\n",
+            "fn write body=x+1\nfn secret\n",
         );
         std::fs::write(
-            fx.dir.join("crates/a/src/extra.rs"),
-            "pub fn x() { b::secret(); }\n",
+            fx.dir.join("crates/a/src/extra.stub"),
+            "fn x call:b::secret\n",
         )
         .unwrap();
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         assert!(
-            m.calls.iter().any(|c| c.from == "crates/a/src/lib.rs"
+            m.calls.iter().any(|c| c.from == "crates/a/src/lib.stub"
                 && c.to == "b::write"
                 && c.kind == "use"
                 && c.consumer == "sys.a"),
@@ -3677,10 +3657,10 @@ mod tests {
         );
         let n: usize = m.unattributed.iter().map(|u| u.count).sum();
         assert!(n >= 1, "{:#?}", m.unattributed);
-        assert!(m
-            .unattributed
+        assert!(m.unattributed.iter().any(|u| u
+            .sites
             .iter()
-            .any(|u| u.sites.iter().any(|(f, _, _)| f == "crates/a/src/extra.rs")));
+            .any(|(f, _, _)| f == "crates/a/src/extra.stub")));
     }
 
     #[test]
@@ -3688,7 +3668,7 @@ mod tests {
         // `helper` exists twice in B's file; the selector carves both into A.
         let fx = Fixture::new(
             "multi",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub fn helper() {}\npub mod inner { pub fn helper() {} }\npub struct S;\nimpl S { pub fn go(&self) {} }\nimpl S { pub fn go(&self, _x: u8) {} }\n",
+            "fn write body=x+1\nfn secret\nfn helper\nmod inner\nfn inner::helper\nstruct S\nmethod S::go\nmethod S::go body=2\n",
         );
         let mut acf = Fixture::acf(None);
         acf.blocks
@@ -3700,12 +3680,12 @@ mod tests {
             .unwrap()
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!("crates/b/src/lib.rs#helper"));
+            .push(serde_json::json!("crates/b/src/lib.stub#helper"));
         let m = fx.membership(&acf, &BTreeMap::new());
         let mb = m
             .multi_bound
             .iter()
-            .find(|x| x.selector == "crates/b/src/lib.rs#helper")
+            .find(|x| x.selector == "crates/b/src/lib.stub#helper")
             .unwrap_or_else(|| panic!("{:#?}", m.multi_bound));
         assert_eq!((mb.system.as_str(), mb.count), ("sys.a", 2));
         // Two `impl S` blocks define `go`: one path, two items.
@@ -3721,7 +3701,7 @@ mod tests {
     fn an_orphan_placed_under_a_system_is_flagged_and_never_enters_its_island() {
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
-            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.orphan"] } },
+            { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.orphan"] } },
             { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["a/**"] }, "links": { "owner": ["sys.root"] } },
             { "id": "sys.orphan", "type": "fx.system", "name": "Orphan", "fields": { "kind": "crate" } }
         ] })).unwrap();
@@ -3748,8 +3728,8 @@ mod tests {
     fn a_function_value_and_a_foreign_macro_need_an_endpoint_but_a_constant_does_not() {
         let fx = Fixture::with_a(
             "valuemacro",
-            "pub fn run() { b::write(1); let f = b::secret; f(); b::shout!(); let _ = b::LIMIT; }\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub const LIMIT: u8 = 3;\n#[macro_export]\nmacro_rules! shout { () => {} }\n",
+            "fn run call:b::write path:b::secret macro:b::shout path:b::LIMIT\n",
+            "fn write body=x+1\nfn secret\nconst LIMIT\nmacro shout\n",
         );
         let m = fx.membership(&Fixture::acf(None), &BTreeMap::new());
         let found: Vec<(String, String)> = endpoint_findings(&m)
@@ -3777,10 +3757,7 @@ mod tests {
 
     #[test]
     fn a_stitch_at_another_level_or_direction_is_named_not_reported_as_none() {
-        let fx = Fixture::new(
-            "near",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("near", "fn write body=x+1\nfn secret\n");
         // The Stitch lets B use A, not A use B: A's calls into B are undeclared, but the message
         // names the Stitch in the other direction instead of saying there is none.
         let mut acf = Fixture::acf(None);
@@ -3819,7 +3796,7 @@ mod tests {
     fn a_stitch_whose_endpoints_are_all_methods_is_unverifiable_at_the_syntax_tier() {
         let fx = Fixture::new(
             "methods",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+            "fn write body=x+1\nfn secret\nstruct S\nmethod S::go\n",
         );
         // Stitch A ↔ B through `write` (a function) and `S::go` (a method): verifiable.
         let mut acf = Fixture::acf(None);
@@ -3845,8 +3822,8 @@ mod tests {
         // `a` never calls `b::S::go`; it calls `go` on its own type `T`.
         let fx = Fixture::with_a(
             "samename",
-            "pub fn run() { b::write(1); }\npub struct T;\nimpl T { pub fn go(&self) {} }\npub fn other(t: T) { t.go(); }\n",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
+            "fn run call:b::write\nstruct T\nmethod T::go\nfn other ?method:t.go\n",
+            "fn write body=x+1\nstruct S\nmethod S::go\n",
         );
         let mut acf = Fixture::acf(None);
         Fixture::add_endpoint(&mut acf, "ep.b.go", "b::S::go");
@@ -3870,7 +3847,7 @@ mod tests {
     fn a_stitch_whose_symbol_its_caller_never_uses_is_flagged() {
         let fx = Fixture::new(
             "uses",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\npub fn unused() {}\npub struct S;\nimpl S { pub fn go(&self) {} pub fn stop(&self) {} }\n",
+            "fn write body=x+1\nfn secret\nfn unused\nstruct S\nmethod S::go\nmethod S::stop\n",
         );
         let mut acf = Fixture::acf(None);
         for (id, symbol) in [
@@ -3910,12 +3887,9 @@ mod tests {
 
     #[test]
     fn an_item_selector_carves_a_function_out_of_its_file() {
-        let fx = Fixture::new(
-            "carve",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let fx = Fixture::new("carve", "fn write body=x+1\nfn secret\n");
         let m = fx.membership(
-            &Fixture::acf(Some("crates/a/src/lib.rs#helper")),
+            &Fixture::acf(Some("crates/a/src/lib.stub#helper")),
             &BTreeMap::new(),
         );
         assert_eq!(
@@ -3930,23 +3904,17 @@ mod tests {
             .any(|c| c.from == "a::run" && c.to == "a::helper" && c.provider == "sys.b"));
         assert!(m
             .bindings
-            .contains_key("selector:sys.b:crates/a/src/lib.rs#helper"));
+            .contains_key("selector:sys.b:crates/a/src/lib.stub#helper"));
     }
 
     #[test]
     fn a_renamed_symbol_is_lost_with_a_candidate_and_a_copy_is_ambiguous() {
         let acf = Fixture::acf(None);
-        let before = Fixture::new(
-            "rename0",
-            "pub fn write(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let before = Fixture::new("rename0", "fn write body=x+1\nfn secret\n");
         let previous = before.membership(&acf, &BTreeMap::new()).bindings;
         drop(before);
         // Renamed, same body: the old name binds to nothing, the new one is the candidate.
-        let renamed = Fixture::new(
-            "rename1",
-            "pub fn put_record(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n",
-        );
+        let renamed = Fixture::new("rename1", "fn put_record body=x+1\nfn secret\n");
         let m = renamed.membership(&acf, &previous);
         assert!(matches!(m.symbols[0].status, SymbolStatus::Missing));
         let lost = &m.lost[0];
@@ -3970,74 +3938,18 @@ mod tests {
         );
         drop(renamed);
         // Two identical copies: equal hashes prove equal content, not lineage.
-        let copied = Fixture::new("rename2", "pub fn put_a(x: u8) -> u8 { x + 1 }\npub fn put_b(x: u8) -> u8 { x + 1 }\npub fn secret() {}\n");
+        let copied = Fixture::new(
+            "rename2",
+            "fn put_a body=x+1\nfn put_b body=x+1\nfn secret\n",
+        );
         let m = copied.membership(&acf, &previous);
         assert_eq!(m.lost[0].verdict, "ambiguous");
         assert_eq!(m.lost[0].candidates.len(), 2);
         drop(copied);
         // A body edit under the same name keeps the binding.
-        let edited = Fixture::new(
-            "rename3",
-            "pub fn write(x: u8) -> u8 { x * 2 }\npub fn secret() {}\n",
-        );
+        let edited = Fixture::new("rename3", "fn write body=x*2\nfn secret\n");
         let m = edited.membership(&acf, &previous);
         assert!(m.lost.is_empty() && matches!(m.symbols[0].status, SymbolStatus::Resolved { .. }));
-    }
-
-    #[test]
-    fn external_use_needs_a_stitch_naming_a_claimed_package_and_used_by_its_caller() {
-        let (acf, reg, files) = patchwork();
-        let facts = workspace_facts(&patchwork_roots()).unwrap();
-        let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
-        let ext: Vec<&EndpointUse> = m
-            .endpoint_use
-            .iter()
-            .filter(|u| u.block.starts_with("ep.external."))
-            .collect();
-        assert_eq!(
-            ext.len(),
-            18,
-            "one per endpoint each System that uses anything external calls (PatchScript: serde, serde_json; the acf plugin: serde, serde_json; the architecture plugin: serde_json)"
-        );
-        assert!(ext.iter().all(|u| u.status == "called"), "{ext:#?}");
-        assert!(m.externals.iter().all(|e| !e.declared_by.is_empty()));
-        assert!(matches!(
-            &m.symbols.iter().find(|s| s.block == "ep.external.tree-sitter").unwrap().status,
-            SymbolStatus::Package { package } if package == "cargo:tree-sitter"
-        ));
-
-        // No Stitch to clap: the CLI's use of it is undeclared.
-        let mut without = acf.clone();
-        without.blocks.retain(|b| b.id != "stitch.cli.external");
-        let m = membership(
-            &without,
-            &reg,
-            &files,
-            false,
-            Some(&facts),
-            &BTreeMap::new(),
-        );
-        assert!(diagnostics(&m)
-            .iter()
-            .any(|d| d.rule == "external.crossing-declared"
-                && d.subject == "sys.cli"
-                && d.message.contains("cargo:clap")));
-
-        // A symbol naming a crate its owner does not claim.
-        let mut wrong = acf.clone();
-        let b = wrong
-            .blocks
-            .iter_mut()
-            .find(|b| b.id == "ep.external.tauri")
-            .unwrap();
-        b.fields
-            .insert("symbol".into(), serde_json::json!("serde_yaml"));
-        let m = membership(&wrong, &reg, &files, false, Some(&facts), &BTreeMap::new());
-        assert!(diagnostics(&m)
-            .iter()
-            .any(|d| d.rule == "endpoint.symbol-resolves"
-                && d.subject == "ep.external.tauri"
-                && d.message.contains("does not claim")));
     }
 
     #[test]
@@ -4073,30 +3985,18 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
+        w("home/stub.unit", "");
+        w("home/crates/b/stub.unit", "package b\n");
+        w("home/crates/b/src/lib.stub", "fn write body=x\nfn secret\n");
+        w("other/stub.unit", "");
+        w("other/crates/a/stub.unit", "package a\ndep b\n");
         w(
-            "home/Cargo.toml",
-            "[workspace]\nmembers = [\"crates/b\"]\nresolver = \"2\"\n",
-        );
-        w(
-            "home/crates/b/Cargo.toml",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        w(
-            "home/crates/b/src/lib.rs",
-            "pub fn write(x: u8) -> u8 { x }\npub fn secret() {}\n",
-        );
-        w(
-            "other/Cargo.toml",
-            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
-        );
-        w("other/crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../../../home/crates/b\" }\n");
-        w(
-            "other/crates/a/src/lib.rs",
-            "pub fn run() { b::write(1); b::secret(); }\n",
+            "other/crates/a/src/lib.stub",
+            "fn run call:b::write call:b::secret\n",
         );
         let dir = dir.canonicalize().unwrap();
-        let home = ["Cargo.toml", "crates/b/Cargo.toml", "crates/b/src/lib.rs"];
-        let other = ["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"];
+        let home = ["stub.unit", "crates/b/stub.unit", "crates/b/src/lib.stub"];
+        let other = ["stub.unit", "crates/a/stub.unit", "crates/a/src/lib.stub"];
         let mut files: Vec<SourceFile> = home
             .iter()
             .map(|r| SourceFile {
@@ -4124,7 +4024,7 @@ mod tests {
         let acf = |stitched: bool| -> ConceptFile {
             let stitches: Vec<&str> = if stitched { vec!["stitch.a.b"] } else { vec![] };
             let mut blocks = vec![
-                serde_json::json!({ "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml", "other:Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": stitches } }),
+                serde_json::json!({ "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit", "other:stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": stitches } }),
                 serde_json::json!({ "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["other:crates/a/**"] }, "links": { "owner": ["sys.root"] } }),
                 serde_json::json!({ "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "owner": ["sys.root"], "endpoints": ["ep.b.write"] } }),
                 serde_json::json!({ "id": "ep.b.write", "type": "fx.endpoint", "name": "Write", "fields": { "symbol": "b::write" } }),
@@ -4155,7 +4055,7 @@ mod tests {
             diagnostics(&m)
         );
         // Each file belongs to the System its (qualified) glob names.
-        assert!(m.files["sys.a"].contains(&"other:crates/a/src/lib.rs".to_owned()));
+        assert!(m.files["sys.a"].contains(&"other:crates/a/src/lib.stub".to_owned()));
         // The call across the repository line reaches B's Endpoint; the undeclared one does not.
         let to = |t: &str| {
             m.calls
@@ -4186,22 +4086,6 @@ mod tests {
             "{:#?}",
             diagnostics(&m)
         );
-    }
-
-    #[test]
-    fn patchwork_with_the_rust_pack_resolves_every_symbol_and_call() {
-        let (acf, reg, files) = patchwork();
-        let facts = workspace_facts(&patchwork_roots()).unwrap();
-        let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
-        assert!(diagnostics(&m).is_empty(), "{:#?}", diagnostics(&m));
-        assert!(
-            m.calls
-                .iter()
-                .any(|c| c.to == "pw_isolate::plan"
-                    && c.endpoint.as_deref() == Some("ep.isolate.plan")),
-            "calls reach Endpoints"
-        );
-        assert!(m.calls.len() > 50);
     }
 
     #[test]

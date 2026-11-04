@@ -86,7 +86,7 @@ A second fix followed: `entities` takes a bare `name`, rows carry root and owner
 
 "Two-thirds of references are unresolved" was the wrong reading of this data. It mixes kinds, and it
 isn't caller recall. At this snapshot the Rust pack leaves every method reference unresolved (29,179 of
-29,179, by design, `packs/rust/src/cut.rs`), against 6,346 of 14,473 calls and 5,690 of 6,352 macros.
+29,179, by design, `PatchWork-Plugins/patchwork-rust/native/src/cut.rs`), against 6,346 of 14,473 calls and 5,690 of 6,352 macros.
 Crossing analysis reads resolved references only, so `check` can't see a crossing made by a method call.
 
 Still open, recorded as to-dos: method resolution, method crossings, `impact` on method symbols, and
