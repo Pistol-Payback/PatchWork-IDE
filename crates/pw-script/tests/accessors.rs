@@ -1,0 +1,257 @@
+//! Indexed, registry-typed field accessors (design `patchscript-acf-runtime.md` §3, §4), Nif
+//! Kit's general maintenance methods, and notes and tags.
+mod common;
+use common::{block, file, Fixture};
+use pw_core::acf::ConceptFile;
+use pw_script::Target;
+use serde_json::json;
+
+fn reports(body: &str) -> Vec<String> {
+    let result = Fixture::new().run(&format!("Scope File\n{body}\nend"), json!({}), file());
+    assert!(result.error.is_none(), "{body}: {:?}", result.error);
+    result.reports()
+}
+fn code(body: &str) -> String {
+    let report = Fixture::new().validate(body);
+    report.diagnostics.first().map_or_else(String::new, |d| d.code.clone())
+}
+
+#[test]
+fn every_field_is_a_sequence_of_values() {
+    let body = concat!(
+        "block f = this.Block(\"f1\")\n",
+        "report(f.Has(\"threshold\"))\n",
+        "report(f.Has(\"label\"))\n",
+        "report(f.Size(\"threshold\"))\n",
+        "report(f.Size(\"label\"))\n",
+        "report(f.TypeOf(\"threshold\"))\n",
+        "report(f.TypeOf(\"threshold\", 1))\n",
+        "report(f.TypeOf(\"label\"))\n",
+        "report(f.GetInt(\"threshold\"))",
+    );
+    assert_eq!(
+        reports(body),
+        ["true", "false", "1", "0", "int", "none", "none", "0"]
+    );
+}
+
+#[test]
+fn a_list_reads_and_writes_by_index() {
+    let body = concat!(
+        "block f = this.Block(\"f1\")\n",
+        "f.Append(\"tags\", \"a\")\n",
+        "f.Set(\"tags\", \"b\", 1)\n",
+        "f.Set(\"tags\", \"c\", 0)\n",
+        "report(f.Size(\"tags\"))\n",
+        "report(f.GetString(\"tags\", 0))\n",
+        "report(f.Get(\"tags\", 1))\n",
+        "f.RemoveAt(\"tags\", 0)\n",
+        "report(f.GetString(\"tags\"))\n",
+        "f.Clear(\"tags\")\n",
+        "report(f.Has(\"tags\"))",
+    );
+    assert_eq!(reports(body), ["2", "c", "\"b\"", "b", "false"]);
+}
+
+#[test]
+fn a_missing_value_fails_with_its_field() {
+    let f = Fixture::new();
+    let r = f.run(
+        "Scope File\nreport(this.Block(\"f1\").GetString(\"label\"))\nend",
+        json!({}),
+        file(),
+    );
+    assert!(r.error.unwrap().message.contains("label"));
+}
+
+#[test]
+fn the_registry_types_a_set_at_run_time() {
+    let f = Fixture::new();
+    let run = |body: &str| {
+        f.run(&format!("Scope File\n{body}\nend"), json!({}), file())
+            .error
+            .map(|d| d.code)
+    };
+    let f1 = "block f = this.Block(\"f1\")\n";
+    assert_eq!(
+        run(&format!("{f1}f.Set(\"threshold\", \"text\")")).as_deref(),
+        Some("script.field-type")
+    );
+    assert_eq!(
+        run(&format!("{f1}f.Set(\"nope\", 1)")).as_deref(),
+        Some("script.unknown-field")
+    );
+    assert_eq!(run(&format!("{f1}f.Set(\"threshold\", 3)")), None);
+    assert_eq!(
+        run(&format!("{f1}f.Set(\"tags\", \"x\", 5)")).as_deref(),
+        Some("script.document")
+    );
+}
+
+#[test]
+fn a_known_type_is_checked_when_it_compiles() {
+    let f = "Scope Block where this.Is(\"code.function\")\n";
+    assert_eq!(code(&format!("{f}string s = this.GetString(\"nope\")\nend")), "script.unknown-field");
+    assert_eq!(code(&format!("{f}this.Set(\"threshold\", \"text\")\nend")), "script.field-type");
+    // `Get` has the field's type, so this assigns without a conversion.
+    assert_eq!(code(&format!("{f}int n = this.Get(\"threshold\")\nend")), "");
+    let narrowed = concat!(
+        "Scope File\n",
+        "block b = this.Block(\"f1\")\n",
+        "if b.Is(\"code.unit\")\n",
+        "b.Set(\"declared\", 3)\n",
+        "endif\n",
+        "end"
+    );
+    assert_eq!(code(narrowed), "script.field-type");
+    // Past the branch nothing is known, so it's checked when it runs.
+    let after = "Scope File\nblock b = this.Block(\"f1\")\nif b.Is(\"code.unit\")\nendif\nb.Set(\"declared\", 3)\nend";
+    assert_eq!(code(after), "");
+}
+
+#[test]
+fn links_read_by_index_within_the_document() {
+    let body = concat!(
+        "block u = this.Block(\"u2\")\n",
+        "report(u.LinkCount(\"uses\"))\n",
+        "report(u.Link(\"uses\", 0).Id)",
+    );
+    assert_eq!(reports(body), ["1", "f1"]);
+}
+
+#[test]
+fn a_file_reports_its_diagnostics_scope_and_blocks_by_position() {
+    let body = concat!(
+        "report(length(this.GetDiagnostics()))\n",
+        "report(this.GetScopeKind())\n",
+        "report(this.GetBlock(1).Id)\n",
+        "report(this.Block(\"u2\").GetIndex())",
+    );
+    assert_eq!(reports(body), ["1", "document", "f1", "2"]);
+    let f = Fixture::new();
+    let selected = f.run(
+        "Scope File\nreport(this.GetScopeKind())\nend",
+        json!({}),
+        Target::File {
+            acf: common::container(),
+            path: "c.acf".into(),
+            selected: vec!["f1".into()],
+        },
+    );
+    assert_eq!(selected.reports(), ["blocks"]);
+}
+
+fn twins() -> ConceptFile {
+    serde_json::from_value(json!({
+        "schemaVersion": 1, "roots": ["m"],
+        "blocks": [
+            { "id": "m", "type": "code.module", "links": { "members": ["a", "b", "c"] } },
+            { "id": "a", "type": "code.unit", "name": "same", "fields": { "threshold": 1 } },
+            { "id": "b", "type": "code.unit", "name": "same", "fields": { "threshold": 1 } },
+            { "id": "c", "type": "code.unit", "name": "other", "links": { "uses": ["b"] } }
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_equivalent_block_is_replaced_everywhere_atomically() {
+    let f = Fixture::new();
+    let target = |selected: Vec<String>| Target::File {
+        acf: twins(),
+        path: "c.acf".into(),
+        selected,
+    };
+    let source = concat!(
+        "Scope File\n",
+        "block a = this.Block(\"a\")\n",
+        "block b = this.Block(\"b\")\n",
+        "report(a.IsEquivalent(b))\n",
+        "report(a.IsEquivalent(this.Block(\"c\")))\n",
+        "b.ReplaceEquivalent(a)\n",
+        "end"
+    );
+    let r = f.run(source, json!({}), target(vec![]));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.reports(), ["true", "false"]);
+    assert!(r.candidate.blocks.iter().all(|b| b.id != "b"));
+    assert_eq!(block(&r.candidate, "c").links["uses"], ["a"]);
+    assert_eq!(block(&r.candidate, "m").links["members"], ["a", "c"]);
+    // It needs the whole document: a partial view can't see every reference.
+    let r = f.run(source, json!({}), target(vec!["a".into(), "b".into()]));
+    assert!(r.error.unwrap().message.contains("whole document"));
+}
+
+fn noted() -> ConceptFile {
+    serde_json::from_value(json!({
+        "schemaVersion": 1, "roots": ["m"],
+        "blocks": [
+            { "id": "m", "type": "code.module",
+              "links": { "notes": ["m.summary", "m.intent"], "tags": ["t"], "members": ["t"] } },
+            { "id": "m.summary", "type": "core.summary", "fields": { "text": "What it is." } },
+            { "id": "m.intent", "type": "core.intent", "fields": { "text": "What it's for." } },
+            { "id": "t", "type": "core.tag", "name": "deprecated" }
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn notes_and_tags_read_by_kind_and_name() {
+    let f = Fixture::new();
+    let body = concat!(
+        "block m = this.Block(\"m\")\n",
+        "report(m.Note(\"summary\"))\n",
+        "report(m.Note(\"reason\"))\n",
+        "report(length(m.Notes(\"\")))\n",
+        "report(join(m.Notes(\"core.intent\"), \",\"))\n",
+        "report(m.Tagged(\"deprecated\"))\n",
+        "report(m.HasTag(\"t\"))\n",
+        "report(m.Tagged(\"legacy\"))",
+    );
+    let r = f.run(
+        &format!("Scope File\n{body}\nend"),
+        json!({}),
+        Target::File {
+            acf: noted(),
+            path: "c.acf".into(),
+            selected: vec![],
+        },
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.reports(),
+        ["What it is.", "", "2", "What it's for.", "true", "true", "false"]
+    );
+}
+
+#[test]
+fn a_note_is_written_under_its_owner_and_kept_one_per_kind() {
+    let f = Fixture::new();
+    let body = concat!(
+        "block m = this.Block(\"m\")\n",
+        "m.SetNote(\"reason\", \"Because.\")\n",
+        "m.SetNote(\"summary\", \"New.\")\n",
+        "report(m.Note(\"reason\"))\n",
+        "report(m.Note(\"summary\"))",
+    );
+    let r = f.run(
+        &format!("Scope File\n{body}\nend"),
+        json!({}),
+        Target::File {
+            acf: noted(),
+            path: "c.acf".into(),
+            selected: vec![],
+        },
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.reports(), ["Because.", "New."]);
+    assert_eq!(block(&r.candidate, "m.reason").ty, "core.reason");
+    assert_eq!(block(&r.candidate, "m").links["notes"].len(), 3);
+    let bad = f.run(
+        "Scope File\nthis.Block(\"m0\").SetNote(\"code.unit\", \"x\")\nend",
+        json!({}),
+        file(),
+    );
+    assert!(bad.error.unwrap().message.contains("not a kind of note"));
+}

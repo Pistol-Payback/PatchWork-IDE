@@ -128,11 +128,14 @@ fn a_runs_path_reaches_a_function_as_its_candidate() {
         "end"
     );
     let s = Space::new("path", &[("info", "file", false, source)], "Scope Function n\nend");
+    // Adding a block needs `structural`, so the run fails after the read this test is about.
     let v = s
         .call(
             "patchwork:script_run",
             json!({ "script": "test-scripts:info", "files": ["doc.acf"] }),
         )
+        .unwrap_err()
+        .result
         .unwrap();
     assert_eq!(v["documents"][0]["reports"][0], "3", "{v}");
 }
@@ -161,9 +164,9 @@ fn execution_is_allowed_by_the_bytes_of_the_whole_source() {
 #[test]
 fn a_form_fills_a_configure_scripts_inputs_so_a_headless_run_must() {
     let source = concat!(
-        "Input string Name = \"\"\n",
+        "Input string Label = \"\"\n",
         "Scope Configure\n",
-        "set(Name, \"x\")\n",
+        "set(Label, \"x\")\n",
         "end\n",
         "Scope File\n",
         "pass()\n",
@@ -176,10 +179,10 @@ fn a_form_fills_a_configure_scripts_inputs_so_a_headless_run_must() {
             json!({ "script": "test-scripts:c", "files": ["doc.acf"] }),
         )
         .unwrap_err();
-    assert_eq!(f.code, "script.form-required");
+    assert_eq!(f.code, "script.form-required", "{}", f.message);
     let given = s.call(
         "patchwork:script_run",
-        json!({ "script": "test-scripts:c", "files": ["doc.acf"], "args": "{\"Name\":\"y\"}" }),
+        json!({ "script": "test-scripts:c", "files": ["doc.acf"], "args": "{\"Label\":\"y\"}" }),
     );
     assert_eq!(given.unwrap()["outcome"], "passed");
 }
@@ -301,8 +304,10 @@ fn a_saved_function_joins_the_namespace() {
         "Scope Function n\nend",
     );
     let saved = pw_store::prefs::data_dir().join("scripts");
-    pw_script::catalogue::save_copy(&saved, None, "Helper", "Scope Function savedhelper\nend", None)
-        .unwrap();
+    std::fs::create_dir_all(&saved).unwrap();
+    let id = pw_script::catalogue::new_saved_id(&saved);
+    let source = "Scope Function savedhelper\nend";
+    pw_script::catalogue::save_copy(&saved, &id, "Helper", None, source, None, None).unwrap();
     let v = s.call(
         "patchwork:script_run",
         json!({ "script": "test-scripts:uses", "files": ["doc.acf"] }),

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use pw_core::acf::{qualifier, Block, ConceptFile};
-use pw_core::registry::{Registry, Role};
+use pw_core::registry::{FieldType, Registry, Role, NOTE};
+use pw_core::traversal;
 
 use crate::parser::Type;
 use crate::value::RuntimeValue;
@@ -30,6 +31,8 @@ pub enum Receiver {
 pub enum Kind {
     String,
     Bool,
+    Int,
+    Float,
     Json,
     Block,
     Blocks,
@@ -44,6 +47,8 @@ impl Kind {
         Some(match self {
             Kind::String => Type::String,
             Kind::Bool => Type::Bool,
+            Kind::Int => Type::Int,
+            Kind::Float => Type::Float,
             Kind::Json => Type::Json,
             Kind::Block => Type::Block,
             Kind::Blocks => Type::Array(Box::new(Type::Block)),
@@ -76,6 +81,30 @@ pub enum Op {
     Has,
     NewBlock,
     Remove,
+    HasField,
+    Size,
+    TypeOf,
+    Get,
+    GetString,
+    GetInt,
+    GetFloat,
+    GetBool,
+    Set,
+    Append,
+    RemoveAt,
+    Clear,
+    LinkCount,
+    Link,
+    Notes,
+    Note,
+    SetNote,
+    Tagged,
+    GetDiagnostics,
+    GetScopeKind,
+    GetBlock,
+    GetIndex,
+    IsEquivalent,
+    ReplaceEquivalent,
 }
 
 /// How far an operation reaches, for the scheduler ([`crate::access`]).
@@ -105,10 +134,37 @@ impl Op {
             | Op::Blocks
             | Op::SelectedBlocks
             | Op::Block
-            | Op::Has => Reach::Read,
-            Op::Incoming => Reach::Document,
-            Op::SetName | Op::SetField | Op::SetLinks | Op::AddLink => Reach::Write,
-            Op::Rename | Op::NewBlock | Op::Remove => Reach::Structure,
+            | Op::Has
+            | Op::HasField
+            | Op::Size
+            | Op::TypeOf
+            | Op::Get
+            | Op::GetString
+            | Op::GetInt
+            | Op::GetFloat
+            | Op::GetBool
+            | Op::LinkCount
+            | Op::Link
+            | Op::GetScopeKind
+            | Op::GetBlock
+            | Op::GetIndex => Reach::Read,
+            Op::Incoming
+            | Op::Notes
+            | Op::Note
+            | Op::Tagged
+            | Op::IsEquivalent
+            | Op::GetDiagnostics => Reach::Document,
+            Op::SetName
+            | Op::SetField
+            | Op::SetLinks
+            | Op::AddLink
+            | Op::Set
+            | Op::Append
+            | Op::RemoveAt
+            | Op::Clear => Reach::Write,
+            Op::Rename | Op::NewBlock | Op::Remove | Op::SetNote | Op::ReplaceEquivalent => {
+                Reach::Structure
+            }
         }
     }
 }
@@ -127,6 +183,8 @@ pub struct Member {
     pub property: bool,
     /// The operation `x.Name = value` runs, for a writable property.
     pub setter: Option<Op>,
+    /// Trailing parameters a call may leave out.
+    pub optional: usize,
 }
 
 const fn member(
@@ -145,6 +203,20 @@ const fn member(
         writes: returns.is_none(),
         property: false,
         setter: None,
+        optional: 0,
+    }
+}
+/// A member whose last parameter is an optional index.
+const fn indexed(
+    receiver: Receiver,
+    name: &'static str,
+    op: Op,
+    params: &'static [Kind],
+    returns: Option<Kind>,
+) -> Member {
+    Member {
+        optional: 1,
+        ..member(receiver, name, op, params, returns)
     }
 }
 const fn property(receiver: Receiver, name: &'static str, op: Op, returns: Kind) -> Member {
@@ -174,6 +246,28 @@ pub const MEMBERS: &[Member] = &[
     member(B, "AddLink", Op::AddLink, &[K::String, K::Block], None),
     member(B, "Incoming", Op::Incoming, &[K::String], Some(K::Blocks)),
     member(B, "Rename", Op::Rename, &[K::String], None),
+    member(B, "Has", Op::HasField, &[K::String], Some(K::Bool)),
+    member(B, "Size", Op::Size, &[K::String], Some(K::Int)),
+    indexed(B, "TypeOf", Op::TypeOf, &[K::String, K::Int], Some(K::String)),
+    indexed(B, "Get", Op::Get, &[K::String, K::Int], Some(K::Json)),
+    indexed(B, "GetString", Op::GetString, &[K::String, K::Int], Some(K::String)),
+    indexed(B, "GetInt", Op::GetInt, &[K::String, K::Int], Some(K::Int)),
+    indexed(B, "GetFloat", Op::GetFloat, &[K::String, K::Int], Some(K::Float)),
+    indexed(B, "GetBool", Op::GetBool, &[K::String, K::Int], Some(K::Bool)),
+    indexed(B, "Set", Op::Set, &[K::String, K::Value, K::Int], None),
+    member(B, "Append", Op::Append, &[K::String, K::Value], None),
+    member(B, "RemoveAt", Op::RemoveAt, &[K::String, K::Int], None),
+    member(B, "Clear", Op::Clear, &[K::String], None),
+    member(B, "LinkCount", Op::LinkCount, &[K::String], Some(K::Int)),
+    member(B, "Link", Op::Link, &[K::String, K::Int], Some(K::Block)),
+    member(B, "Notes", Op::Notes, &[K::String], Some(K::Strings)),
+    member(B, "Note", Op::Note, &[K::String], Some(K::String)),
+    member(B, "SetNote", Op::SetNote, &[K::String, K::String], None),
+    member(B, "Tagged", Op::Tagged, &[K::String], Some(K::Bool)),
+    member(B, "HasTag", Op::Tagged, &[K::String], Some(K::Bool)),
+    member(B, "GetIndex", Op::GetIndex, &[], Some(K::Int)),
+    member(B, "IsEquivalent", Op::IsEquivalent, &[K::Block], Some(K::Bool)),
+    member(B, "ReplaceEquivalent", Op::ReplaceEquivalent, &[K::Block], None),
     property(F, "Path", Op::Path, K::String),
     property(F, "Blocks", Op::Blocks, K::Blocks),
     property(F, "SelectedBlocks", Op::SelectedBlocks, K::Blocks),
@@ -190,6 +284,9 @@ pub const MEMBERS: &[Member] = &[
         )
     },
     member(F, "Remove", Op::Remove, &[K::Block], None),
+    member(F, "GetDiagnostics", Op::GetDiagnostics, &[], Some(K::Strings)),
+    member(F, "GetScopeKind", Op::GetScopeKind, &[], Some(K::String)),
+    member(F, "GetBlock", Op::GetBlock, &[K::Int], Some(K::Block)),
 ];
 
 /// The receiver a script type names, if it is a handle.
@@ -270,6 +367,8 @@ pub(crate) struct Document {
     pub removed: HashSet<String>,
     /// Ids removed and then created again: new identities, never the removed blocks' (S0).
     pub recreated: Vec<String>,
+    /// Whether the captured scope is the whole document, not a selection of it.
+    pub whole: bool,
 }
 
 /// Breadth-first walk bounds: blocks visited, edges followed and depth.
@@ -315,6 +414,7 @@ impl Document {
             renames: Vec::new(),
             removed: HashSet::new(),
             recreated: Vec::new(),
+            whole: false,
         }
     }
     /// A job's candidate over a captured document it shares with other jobs.
@@ -339,6 +439,7 @@ impl Document {
             renames: Vec::new(),
             removed: HashSet::new(),
             recreated: Vec::new(),
+            whole: false,
         }
     }
     /// The candidate as a registered function reads it. A shared job that changed a block calls
@@ -621,6 +722,190 @@ impl Document {
                 self.renames.push((from.clone(), to.clone()));
                 return Ok((RuntimeValue::Null, Some((from, to))));
             }
+            Op::HasField => RuntimeValue::Bool(self.block(this)?.fields.contains_key(&text(0)?)),
+            Op::Size => RuntimeValue::Int(values(self.block(this)?, &text(0)?).len() as i64),
+            Op::TypeOf => {
+                let field = text(0)?;
+                let i = index_of_arg(&args, 1)?;
+                let block = self.block(this)?;
+                let found = values(block, &field).get(i).copied().cloned();
+                RuntimeValue::Str(tag(found.as_ref()).to_owned())
+            }
+            Op::Get | Op::GetString | Op::GetInt | Op::GetFloat | Op::GetBool => {
+                let field = text(0)?;
+                let i = index_of_arg(&args, 1)?;
+                let block = self.block(this)?;
+                let found = values(block, &field).get(i).copied().cloned();
+                let Some(found) = found else {
+                    return Err(failure(format!(
+                        "{} has no value {i} of field {field}; test with Has or Size",
+                        block.id
+                    )));
+                };
+                typed(op, found, &field)?
+            }
+            Op::Set => {
+                let field = text(0)?;
+                let i = index_of_arg(&args, 2)?;
+                let value = args[1].to_json()?;
+                let ty = self.block(this)?.ty.clone();
+                let declared = declared_field(registry, &ty, &field)?;
+                check_value(declared, &value, &field)?;
+                self.charge(field.len() + value.to_string().len())?;
+                let block = self.block_mut(this)?;
+                if declared == Some(FieldType::StringList) {
+                    let list = list_of(block, &field);
+                    match i.cmp(&list.len()) {
+                        std::cmp::Ordering::Less => list[i] = value,
+                        std::cmp::Ordering::Equal => list.push(value),
+                        std::cmp::Ordering::Greater => {
+                            return Err(failure(format!("Index {i} is past the end of {field}")))
+                        }
+                    }
+                } else if i == 0 {
+                    block.fields.insert(field, value);
+                } else {
+                    return Err(failure(format!("{field} holds one value")));
+                }
+                RuntimeValue::Null
+            }
+            Op::Append => {
+                let field = text(0)?;
+                let value = args[1].to_json()?;
+                let ty = self.block(this)?.ty.clone();
+                let declared = declared_field(registry, &ty, &field)?;
+                if !matches!(declared, Some(FieldType::StringList) | None) {
+                    return Err(error(
+                        "script.field-type",
+                        format!("{field} is not a list"),
+                    ));
+                }
+                check_value(declared, &value, &field)?;
+                self.charge(field.len() + value.to_string().len())?;
+                list_of(self.block_mut(this)?, &field).push(value);
+                RuntimeValue::Null
+            }
+            Op::RemoveAt => {
+                let field = text(0)?;
+                let i = index_of_arg(&args, 1)?;
+                self.charge(field.len())?;
+                let list = list_of(self.block_mut(this)?, &field);
+                if i >= list.len() {
+                    return Err(failure(format!("Index {i} is past the end of {field}")));
+                }
+                list.remove(i);
+                RuntimeValue::Null
+            }
+            Op::Clear => {
+                let field = text(0)?;
+                self.charge(field.len())?;
+                self.block_mut(this)?.fields.remove(&field);
+                RuntimeValue::Null
+            }
+            Op::LinkCount => {
+                let label = text(0)?;
+                let targets = self.block(this)?.links.get(&label);
+                let count = targets
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| self.local(t))
+                    .count();
+                RuntimeValue::Int(count as i64)
+            }
+            Op::Link => {
+                let label = text(0)?;
+                let i = index_of_arg(&args, 1)?;
+                let block = self.block(this)?;
+                let target = block
+                    .links
+                    .get(&label)
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| self.local(t))
+                    .nth(i);
+                match target {
+                    Some(t) => RuntimeValue::Block(t.clone()),
+                    None => return Err(failure(format!("{} has no {label} link {i}", block.id))),
+                }
+            }
+            Op::Notes | Op::Note => {
+                let kind = note_kind(registry, &text(0)?)?;
+                let block = self.block(this)?;
+                let mut texts = Vec::new();
+                for key in block.links.get(NOTES).into_iter().flatten() {
+                    if let Some(n) = self.index.get(key).map(|i| self.at(*i)) {
+                        if registry.is_a(&n.ty, &kind) {
+                            let text = n.fields.get("text").and_then(serde_json::Value::as_str);
+                            texts.push(RuntimeValue::Str(text.unwrap_or_default().to_owned()));
+                        }
+                    }
+                }
+                if op == Op::Note {
+                    texts
+                        .into_iter()
+                        .next()
+                        .unwrap_or(RuntimeValue::Str(String::new()))
+                } else {
+                    RuntimeValue::Array(texts)
+                }
+            }
+            Op::SetNote => {
+                let kind = note_kind(registry, &text(0)?)?;
+                let body = text(1)?;
+                self.set_note(this, &kind, &body)?;
+                RuntimeValue::Null
+            }
+            Op::Tagged => {
+                let tag = text(0)?;
+                let block = self.block(this)?;
+                let found = block.links.get(TAGS).into_iter().flatten().any(|t| {
+                    t == &tag
+                        || self.index.get(t).is_some_and(|i| {
+                            self.at(*i).name.as_deref() == Some(tag.as_str())
+                        })
+                });
+                RuntimeValue::Bool(found)
+            }
+            Op::GetDiagnostics => {
+                let problems = self.view()?.validate(registry);
+                let lines: Vec<RuntimeValue> = problems
+                    .iter()
+                    .take(MAX_ITEMS)
+                    .map(|d| RuntimeValue::Str(format!("{} {}: {}", d.rule, d.subject, d.message)))
+                    .collect();
+                RuntimeValue::Array(lines)
+            }
+            Op::GetScopeKind => {
+                RuntimeValue::Str(if self.whole { "document" } else { "blocks" }.to_owned())
+            }
+            Op::GetBlock => {
+                let i = index_of_arg(&args, 0)?;
+                if i >= self.len() {
+                    return Err(failure(format!("This file has no block at {i}")));
+                }
+                RuntimeValue::Block(self.at(i).id.clone())
+            }
+            Op::GetIndex => RuntimeValue::Int(self.position(this)? as i64),
+            Op::IsEquivalent => {
+                let other = args[0].block()?.to_owned();
+                RuntimeValue::Bool(equivalent(self.block(this)?, self.block(&other)?))
+            }
+            Op::ReplaceEquivalent => {
+                let retained = args[0].block()?.to_owned();
+                if !self.whole {
+                    return Err(failure("ReplaceEquivalent needs the whole document in scope"));
+                }
+                if this == retained {
+                    return Err(failure("A block can't replace itself"));
+                }
+                if !equivalent(self.block(this)?, self.block(&retained)?) {
+                    return Err(failure(format!("{this} isn't equivalent to {retained}")));
+                }
+                let (from, to) = (this.to_owned(), retained);
+                self.redirect(&from, &to)?;
+                self.remove(&from)?;
+                RuntimeValue::Null
+            }
             Op::Path => RuntimeValue::Str(self.path.clone()),
             Op::Blocks => {
                 Self::handles((0..self.len()).map(|i| self.at(i).id.clone()).collect())?
@@ -660,43 +945,7 @@ impl Document {
             }
             Op::Remove => {
                 let id = args[0].block()?.to_owned();
-                let at = self.position(&id)?;
-                self.generation += 1;
-                let selected_at = self.selected.iter().position(|s| *s == id);
-                let forget = self.removed.insert(id.clone());
-                let (acf, mut journal) = self.structure()?;
-                let block = acf.blocks.remove(at);
-                if let Some(j) = &mut journal {
-                    // Saved positions shift here: anything edited next is saved again.
-                    j.touched.clear();
-                    if forget {
-                        j.undo.push(Undo::Forget(id.clone()));
-                    }
-                }
-                let mut undo = vec![Undo::Removed(at, block)];
-                if let Some(i) = acf.roots.iter().position(|r| *r == id) {
-                    undo.push(Undo::EntryRemoved(true, i, acf.roots.remove(i)));
-                }
-                for (i, b) in acf.blocks.iter_mut().enumerate() {
-                    if !b.links.values().flatten().any(|t| *t == id) {
-                        continue;
-                    }
-                    if journal.is_some() {
-                        undo.push(Undo::Block(i, b.clone()));
-                    }
-                    for targets in b.links.values_mut() {
-                        targets.retain(|t| *t != id);
-                    }
-                    b.links.retain(|_, targets| !targets.is_empty());
-                }
-                if let Some(j) = &mut journal {
-                    j.undo.extend(undo);
-                }
-                if let Some(i) = selected_at {
-                    let gone = Arc::make_mut(&mut self.selected).remove(i);
-                    self.journal_entry(Undo::EntryRemoved(false, i, gone));
-                }
-                self.index = Arc::new(index_of(self.view()?));
+                self.remove(&id)?;
                 RuntimeValue::Null
             }
         };
@@ -719,6 +968,109 @@ impl Document {
         if self.has(id) {
             return Err(failure(format!("This file already has a block {id}")));
         }
+        Ok(())
+    }
+    /// Removes a block, its root entry and every link to it.
+    fn remove(&mut self, id: &str) -> Result<(), Diagnostic> {
+        let at = self.position(id)?;
+        self.generation += 1;
+        let selected_at = self.selected.iter().position(|s| s == id);
+        let forget = self.removed.insert(id.to_owned());
+        let (acf, mut journal) = self.structure()?;
+        let block = acf.blocks.remove(at);
+        if let Some(j) = &mut journal {
+            // Saved positions shift here: anything edited next is saved again.
+            j.touched.clear();
+            if forget {
+                j.undo.push(Undo::Forget(id.to_owned()));
+            }
+        }
+        let mut undo = vec![Undo::Removed(at, block)];
+        if let Some(i) = acf.roots.iter().position(|r| r == id) {
+            undo.push(Undo::EntryRemoved(true, i, acf.roots.remove(i)));
+        }
+        for (i, b) in acf.blocks.iter_mut().enumerate() {
+            if !b.links.values().flatten().any(|t| t == id) {
+                continue;
+            }
+            if journal.is_some() {
+                undo.push(Undo::Block(i, b.clone()));
+            }
+            for targets in b.links.values_mut() {
+                targets.retain(|t| t != id);
+            }
+            b.links.retain(|_, targets| !targets.is_empty());
+        }
+        if let Some(j) = &mut journal {
+            j.undo.extend(undo);
+        }
+        if let Some(i) = selected_at {
+            let gone = Arc::make_mut(&mut self.selected).remove(i);
+            self.journal_entry(Undo::EntryRemoved(false, i, gone));
+        }
+        self.index = Arc::new(index_of(self.view()?));
+        Ok(())
+    }
+    /// Points every link and root at `from` to `to`, each target once in a list.
+    fn redirect(&mut self, from: &str, to: &str) -> Result<(), Diagnostic> {
+        let (acf, mut journal) = self.structure()?;
+        for (i, b) in acf.blocks.iter_mut().enumerate() {
+            if !b.links.values().flatten().any(|t| t == from) {
+                continue;
+            }
+            if let Some(j) = &mut journal {
+                j.undo.push(Undo::Block(i, b.clone()));
+            }
+            for targets in b.links.values_mut() {
+                for t in targets.iter_mut().filter(|t| *t == from) {
+                    *t = to.to_owned();
+                }
+                let mut seen = HashSet::new();
+                targets.retain(|t| seen.insert(t.clone()));
+            }
+        }
+        Ok(())
+    }
+    /// Writes a block's note of `kind`: its id comes from the owner, and the host stamps it at
+    /// Apply, as `acf:note` does; a script never supplies a time.
+    fn set_note(&mut self, owner: &str, kind: &str, body: &str) -> Result<(), Diagnostic> {
+        self.charge(body.len())?;
+        let existing = self
+            .block(owner)?
+            .links
+            .get(NOTES)
+            .into_iter()
+            .flatten()
+            .find(|k| self.index.get(*k).is_some_and(|i| self.at(*i).ty == kind))
+            .cloned();
+        let key = match existing {
+            Some(key) => key,
+            None => {
+                let word = kind.rsplit('.').next().unwrap_or(kind);
+                let key = format!("{owner}.{word}");
+                self.new_id(&key)?;
+                let (acf, journal) = self.structure()?;
+                let at = acf.blocks.len();
+                acf.blocks.push(Block {
+                    id: key.clone(),
+                    ty: kind.to_owned(),
+                    template: None,
+                    name: None,
+                    fields: Default::default(),
+                    links: Default::default(),
+                });
+                if let Some(j) = journal {
+                    j.undo.push(Undo::Added);
+                }
+                Arc::make_mut(&mut self.index).insert(key.clone(), at);
+                let notes = self.block_mut(owner)?.links.entry(NOTES.into()).or_default();
+                notes.push(key.clone());
+                key
+            }
+        };
+        let note = self.block_mut(&key)?;
+        note.fields
+            .insert("text".to_owned(), serde_json::json!(body));
         Ok(())
     }
     fn journal_entry(&mut self, undo: Undo) {
@@ -779,48 +1131,166 @@ impl Document {
         limits: WalkLimits,
     ) -> Result<Vec<String>, Diagnostic> {
         self.position(root)?;
+        let follow = |block: &Block, label: &str| match kind {
+            "tree" => registry
+                .links(&block.ty)
+                .iter()
+                .any(|l| l.role == Role::Forward && l.label == label),
+            "allReferences" => true,
+            wanted => wanted == label,
+        };
+        let walked = traversal::walk(
+            [root],
+            |key| self.index.get(key).map(|i| self.at(*i)),
+            follow,
+            traversal::Bounds {
+                visits: limits.visits,
+                edges: limits.edges,
+                depth: limits.depth,
+            },
+            false,
+        );
         let over = |what: &str, limit: usize| {
             error("script.limit", format!("walk exceeds {limit} {what}"))
         };
-        let mut seen: HashSet<&str> = HashSet::from([root]);
-        let mut out = vec![root.to_owned()];
-        let mut queue = VecDeque::from([(root, 0usize)]);
-        let mut edges = 0usize;
-        while let Some((id, depth)) = queue.pop_front() {
-            let block = self.block(id)?;
-            let labels: Vec<&str> = match kind {
-                "tree" => {
-                    let mut labels = Vec::new();
-                    for l in registry.links(&block.ty) {
-                        if l.role == Role::Forward && !labels.contains(&l.label.as_str()) {
-                            labels.push(l.label.as_str());
-                        }
-                    }
-                    labels
-                }
-                "allReferences" => block.links.keys().map(String::as_str).collect(),
-                label => vec![label],
-            };
-            for label in labels {
-                for target in block.links.get(label).into_iter().flatten() {
-                    edges += 1;
-                    if edges > limits.edges {
-                        return Err(over("edges", limits.edges));
-                    }
-                    if !self.local(target) || !seen.insert(target.as_str()) {
-                        continue;
-                    }
-                    if depth + 1 > limits.depth {
-                        return Err(over("levels", limits.depth));
-                    }
-                    if out.len() >= limits.visits {
-                        return Err(over("blocks", limits.visits));
-                    }
-                    out.push(target.clone());
-                    queue.push_back((target.as_str(), depth + 1));
-                }
-            }
+        match walked.stopped {
+            Some(traversal::Stop::Visits) => Err(over("blocks", limits.visits)),
+            Some(traversal::Stop::Edges) => Err(over("edges", limits.edges)),
+            Some(traversal::Stop::Depth) => Err(over("levels", limits.depth)),
+            None => Ok(walked.visits.into_iter().map(|v| v.key).collect()),
         }
-        Ok(out)
     }
+}
+
+/// The note link and tag link every block type has (`core.abstract`).
+const NOTES: &str = "notes";
+const TAGS: &str = "tags";
+
+/// A note kind as a block type: qualified, or a core kind's word (`summary`); `""` is any note.
+fn note_kind(registry: &Registry, kind: &str) -> Result<String, Diagnostic> {
+    let full = if kind.is_empty() {
+        NOTE.to_owned()
+    } else if kind.contains('.') {
+        kind.to_owned()
+    } else {
+        format!("core.{kind}")
+    };
+    if registry.get(&full).is_none() || !registry.is_a(&full, NOTE) {
+        return Err(failure(format!("{kind} is not a kind of note")));
+    }
+    Ok(full)
+}
+
+/// A field as a sequence (Plugins Plus's trait vector): a list's items, a set scalar alone,
+/// nothing when it's absent or null.
+fn values<'b>(block: &'b Block, field: &str) -> Vec<&'b serde_json::Value> {
+    match block.fields.get(field) {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(items)) => items.iter().collect(),
+        Some(one) => vec![one],
+    }
+}
+
+/// A field's value tag: what `TypeOf` says.
+fn tag(value: Option<&serde_json::Value>) -> &'static str {
+    use serde_json::Value as V;
+    match value {
+        None => "none",
+        Some(V::String(_)) => "string",
+        Some(V::Bool(_)) => "bool",
+        Some(V::Number(n)) if n.is_i64() || n.is_u64() => "int",
+        Some(V::Number(_)) => "float",
+        Some(_) => "json",
+    }
+}
+
+/// An optional index argument, 0 when left out.
+fn index_of_arg(args: &[RuntimeValue], at: usize) -> Result<usize, Diagnostic> {
+    match args.get(at) {
+        None => Ok(0),
+        Some(v) => {
+            usize::try_from(v.integer()?).map_err(|_| failure("An index can't be negative"))
+        }
+    }
+}
+
+/// A value as the getter asked for it; the wrong type fails with the field's name.
+fn typed(op: Op, value: serde_json::Value, field: &str) -> Result<RuntimeValue, Diagnostic> {
+    let wrong = |want: &str| {
+        error(
+            "script.field-type",
+            format!("{field} holds {}, not {want}", tag(Some(&value))),
+        )
+    };
+    Ok(match op {
+        Op::GetString => RuntimeValue::Str(
+            value
+                .as_str()
+                .ok_or_else(|| wrong("string"))?
+                .to_owned(),
+        ),
+        Op::GetInt => RuntimeValue::Int(value.as_i64().ok_or_else(|| wrong("int"))?),
+        Op::GetFloat => RuntimeValue::Float(value.as_f64().ok_or_else(|| wrong("float"))?),
+        Op::GetBool => RuntimeValue::Bool(value.as_bool().ok_or_else(|| wrong("bool"))?),
+        _ => crate::functions::json_value(value)?,
+    })
+}
+
+/// A field's declared type on `ty`: `None` for an open field. A name neither declares nor
+/// accepts is `script.unknown-field`.
+pub(crate) fn declared_field(
+    registry: &Registry,
+    ty: &str,
+    field: &str,
+) -> Result<Option<FieldType>, Diagnostic> {
+    if let Some(f) = registry.fields(ty).iter().find(|f| f.name == field) {
+        return Ok(Some(f.ty));
+    }
+    if registry.open_fields(ty) {
+        return Ok(None);
+    }
+    Err(error(
+        "script.unknown-field",
+        format!("{ty} has no field {field}"),
+    ))
+}
+
+/// Whether `value` is what a field of type `declared` holds, one item of it for a list.
+fn check_value(
+    declared: Option<FieldType>,
+    value: &serde_json::Value,
+    field: &str,
+) -> Result<(), Diagnostic> {
+    let fits = match declared {
+        None | Some(FieldType::Json) => true,
+        Some(FieldType::String | FieldType::StringList) => value.is_string(),
+        Some(FieldType::Int) => value.is_i64() || value.is_u64(),
+        Some(FieldType::Float) => value.is_number(),
+        Some(FieldType::Bool) => value.is_boolean(),
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(error(
+            "script.field-type",
+            format!("{field} doesn't take {}", tag(Some(value))),
+        ))
+    }
+}
+
+/// The field's list, made one if it's absent.
+fn list_of<'b>(block: &'b mut Block, field: &str) -> &'b mut Vec<serde_json::Value> {
+    let slot = block
+        .fields
+        .entry(field.to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !slot.is_array() {
+        *slot = serde_json::Value::Array(vec![slot.take()]);
+    }
+    slot.as_array_mut().expect("just made a list")
+}
+
+/// Exact equality of what two blocks say, their identity aside.
+fn equivalent(a: &Block, b: &Block) -> bool {
+    a.ty == b.ty && a.name == b.name && a.fields == b.fields && a.links == b.links
 }

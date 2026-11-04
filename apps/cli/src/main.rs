@@ -254,16 +254,16 @@ enum Command {
     },
     /// Print a JSON Schema: block-pack, acf, render-profile or plugin-manifest.
     Schema { name: String },
-    /// Load plugins and report each one with its block types, render profiles and native code
-    /// (with its admission state) and any diagnostics. `allow <plugin>` / `deny <plugin>`
-    /// record YOUR decision on a plugin's native libraries as their bytes are now (ADR 0017):
-    /// run them yourself — an agent never decides for you.
     /// Decide whether an action that declares `execute: true` may run: `allow <action>`,
     /// `deny <action>`.
     Scripts {
         #[command(subcommand)]
         action: ScriptsAction,
     },
+    /// Load plugins and report each one with its block types, render profiles and native code
+    /// (with its admission state) and any diagnostics. `allow <plugin>` / `deny <plugin>`
+    /// record YOUR decision on a plugin's native libraries as their bytes are now (ADR 0017):
+    /// run them yourself — an agent never decides for you.
     Plugins {
         #[command(subcommand)]
         action: Option<PluginsAction>,

@@ -288,7 +288,7 @@ fn time_is_bounded_by_default_and_a_looping_script_stops() {
 #[test]
 fn trigonometry_gives_the_same_bits_everywhere() {
     let r = Fixture::new().run(
-        "Scope File\nreport(toFixed(sin(1.0), 15))\nreport(toFixed(atan2(1.0, 2.0), 15))\nend",
+        "Scope File\nreport(toString(sin(1.0)))\nreport(toString(atan2(1.0, 2.0)))\nend",
         json!({}),
         file(),
     );

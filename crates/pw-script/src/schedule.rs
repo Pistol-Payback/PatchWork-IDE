@@ -124,6 +124,8 @@ struct Captured {
     jobs: Vec<String>,
     /// Isolated jobs share `base`; otherwise they run in sequence on one candidate.
     isolated: bool,
+    /// Whether the captured scope is the whole document.
+    whole: bool,
     scratch: bool,
     /// Why it has no jobs: the capture itself failed.
     failed: Option<Diagnostic>,
@@ -486,6 +488,7 @@ fn capture(
     } else {
         document::in_document_order(&acf, selected)
     };
+    let whole = selected.len() == acf.blocks.len();
     let bytes = document_bytes(&acf);
     let index = Arc::new(document::index_of(&acf));
     let base = Arc::new(acf);
@@ -497,6 +500,7 @@ fn capture(
         selected,
         jobs: Vec::new(),
         isolated: false,
+        whole,
         scratch: is_scratch,
         failed: None,
         bytes,
@@ -753,6 +757,7 @@ fn run_isolated(d: &Captured, job: usize, plan: &Plan) -> Finished {
         d.selected.clone(),
         plan.limits.edit_bytes,
     );
+    doc.whole = d.whole;
     let mut finished = run_job(d, &d.jobs[job], &mut doc, plan);
     finished.changes = doc.take_changes();
     finished
@@ -767,6 +772,7 @@ fn run_sequence(d: &Captured, plan: &Plan) -> Done {
         d.selected.to_vec(),
         plan.limits.edit_bytes,
     );
+    doc.whole = d.whole;
     let mut ids = d.jobs.clone();
     let mut jobs = Vec::with_capacity(ids.len());
     for i in 0..ids.len() {

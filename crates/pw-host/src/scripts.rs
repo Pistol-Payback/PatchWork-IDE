@@ -1000,7 +1000,7 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
     pending_admits(ws, &m.path, &m.acf, &run.result.candidate)?;
     let packs = loaded.pack_identities();
     let read_at = m.revision;
-    let candidate = run.result.candidate.clone();
+    let candidate = stamped(reg, &m.acf, &run.result.candidate)?;
     let actor = pw_store::changes::Actor::Script(run.label.clone());
     let (_, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
         s.admit(read_at, candidate, check).map_err(|d| {
@@ -1016,6 +1016,26 @@ pub fn apply(run: &mut DocumentRun, ws: &Workspace, loaded: &Loaded) -> Result<V
         eprintln!("[script] {}: {e}", m.path.display());
     }
     Ok(prior)
+}
+
+/// The candidate with its changed notes stamped, as every edit is: the host sets `author`,
+/// `created` and `updated`, and a script never supplies a time.
+fn stamped(
+    reg: &pw_core::registry::Registry,
+    base: &ConceptFile,
+    candidate: &ConceptFile,
+) -> Result<ConceptFile, String> {
+    let mut out = candidate.clone();
+    for edit in edit_between(base, candidate) {
+        if let Edit::Upsert { blocks, .. } = crate::acf::stamp_notes(reg, base, edit)? {
+            for b in blocks {
+                if let Some(slot) = out.blocks.iter_mut().find(|x| x.id == b.id) {
+                    *slot = b;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Refused when a pending influence proposal (ADR 0022 D10) anchors a block `after` changes

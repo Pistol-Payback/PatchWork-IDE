@@ -280,6 +280,8 @@ pub(crate) struct Linker<'a> {
     defaults: RefCell<HashMap<String, Vec<Option<Expression>>>>,
     /// Whether `execute` functions may be called: the caller's, for every function it loads.
     execute: bool,
+    /// The block registry, for fields the compiler can resolve.
+    registry: &'a pw_core::registry::Registry,
 }
 /// Functions one run may compile, and how deep their calls may nest.
 const MAX_FUNCTIONS: usize = 64;
@@ -293,6 +295,7 @@ impl<'a> Linker<'a> {
             active: RefCell::new(Vec::new()),
             defaults: RefCell::new(HashMap::new()),
             execute: env.execute,
+            registry: env.registry,
         }
     }
     /// The namespace functions compiled so far: everything a script loads, for its consent.
@@ -387,6 +390,8 @@ struct Compiler<'n, 'a> {
     configure: Option<Vec<(String, Type)>>,
     /// The entry script's scope, `None` in a function: `emit` belongs to `Scope Run`.
     scope: Option<parser::Scope>,
+    /// Slots whose block type is known here.
+    narrowed: HashMap<usize, String>,
 }
 fn failure(msg: impl Into<String>) -> Diagnostic {
     error("script.type", msg)
@@ -703,6 +708,98 @@ impl Compiler<'_, '_> {
         };
         expression_result(ty, node, expected)
     }
+    /// A field accessor against the registry, where the block's type is known and the field
+    /// is a literal (design §4): an unknown name is `script.unknown-field`, a value of the wrong
+    /// type `script.field-type`, and `Get` returns the field's own type. Otherwise it's checked
+    /// at run time, by the same rules.
+    fn resolve_field(
+        &self,
+        receiver: &Expression,
+        member: &document::Member,
+        args: &[Expression],
+    ) -> Result<(Op, Option<Type>), Diagnostic> {
+        use pw_core::registry::FieldType as F;
+        let plain = (member.op, member.returns.and_then(Kind::ty));
+        if !matches!(
+            member.op,
+            Op::Get
+                | Op::Set
+                | Op::Append
+                | Op::HasField
+                | Op::Size
+                | Op::TypeOf
+                | Op::GetString
+                | Op::GetInt
+                | Op::GetFloat
+                | Op::GetBool
+                | Op::RemoveAt
+                | Op::Clear
+        ) {
+            return Ok(plain);
+        }
+        let (Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) = (
+            self.static_type(receiver),
+            args.first().map(|a| &a.node),
+        ) else {
+            return Ok(plain);
+        };
+        let declared = document::declared_field(self.namespace.registry, &ty, field)?;
+        let Some(declared) = declared else {
+            return Ok(plain);
+        };
+        if matches!(member.op, Op::Set | Op::Append) {
+            let given = &args[1].ty;
+            let item = match declared {
+                F::String | F::StringList => given == &Type::String,
+                F::Int => given == &Type::Int,
+                F::Float => matches!(given, Type::Int | Type::Float),
+                F::Bool => given == &Type::Bool,
+                F::Json => true,
+            };
+            if !item && !matches!(given, Type::Json | Type::Untyped) {
+                return Err(error(
+                    "script.field-type",
+                    format!("{field} doesn't take {}", inputs::type_text(given)),
+                ));
+            }
+        }
+        if member.op == Op::Get {
+            return Ok(match declared {
+                F::String | F::StringList => (Op::GetString, Some(Type::String)),
+                F::Int => (Op::GetInt, Some(Type::Int)),
+                F::Float => (Op::GetFloat, Some(Type::Float)),
+                F::Bool => (Op::GetBool, Some(Type::Bool)),
+                F::Json => plain,
+            });
+        }
+        Ok(plain)
+    }
+    /// The block type a receiver is known to have: from `where`, `Scope Block <type>` or an
+    /// enclosing `if x.Is("t")`.
+    fn static_type(&self, receiver: &Expression) -> Option<String> {
+        let ExpressionNode::Slot(slot) = receiver.node else {
+            return None;
+        };
+        self.narrowed.get(&slot).cloned()
+    }
+    /// `x.Is("t")` as (slot, type), when a branch can narrow on it.
+    fn narrowing(&self, condition: &Expression) -> Option<(usize, String)> {
+        let ExpressionNode::Member { receiver, op, args } = &condition.node else {
+            return None;
+        };
+        let (ExpressionNode::Slot(slot), Op::Is) = (&receiver.node, *op) else {
+            return None;
+        };
+        match &args.first()?.node {
+            ExpressionNode::Literal(RuntimeValue::Str(t))
+                if self.namespace.registry.get(t).is_some() =>
+            {
+                Some((*slot, t.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// `receiver.Name(args)` against the member table: its arguments typed against the
     /// member's parameters.
     fn member_call(
@@ -717,7 +814,7 @@ impl Compiler<'_, '_> {
             )));
         }
         let member = member(&receiver.ty, name)?;
-        if args.len() != member.params.len() {
+        if args.len() > member.params.len() || args.len() + member.optional < member.params.len() {
             return Err(failure(format!(
                 "{name} takes {} argument(s)",
                 member.params.len()
@@ -754,11 +851,12 @@ impl Compiler<'_, '_> {
             };
             compiled.push(value);
         }
+        let (op, returns) = self.resolve_field(&receiver, member, &compiled)?;
         Ok(MemberCall {
             receiver,
-            op: member.op,
+            op,
             args: compiled,
-            returns: member.returns.and_then(Kind::ty),
+            returns,
             writes: member.writes,
         })
     }
@@ -1292,7 +1390,16 @@ impl Compiler<'_, '_> {
                 } => {
                     let condition = self.expr(condition, Some(&Type::Bool))?;
                     let before: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
+                    // `if b.Is("t")` narrows `b` inside the branch, unless the branch reassigns.
+                    let narrowing = self.narrowing(&condition);
+                    let known = narrowing.as_ref().and_then(|(slot, t)| {
+                        self.narrowed.insert(*slot, t.clone()).map(|old| (*slot, old))
+                    });
                     let then_body = self.body(then_body)?;
+                    if let Some((slot, _)) = narrowing {
+                        self.narrowed.remove(&slot);
+                    }
+                    self.narrowed.extend(known);
                     let after_then: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
                     for (b, v) in self.bindings.iter_mut().zip(&before) {
                         b.initialized = *v;
@@ -1355,6 +1462,7 @@ fn compiler<'n, 'a>(
         temporaries: 0,
         configure: None,
         scope: None,
+        narrowed: HashMap::new(),
     };
     if let Some(ty) = this {
         c.bindings.push(Binding {
@@ -1427,6 +1535,9 @@ pub(crate) fn compile(
         .filter
         .map(|e| c.expr(e, Some(&Type::Bool)))
         .transpose()?;
+    if let Some((slot, t)) = filter.as_ref().and_then(|f| c.narrowing(f)) {
+        c.narrowed.insert(slot, t);
+    }
     let body = c.body(program.body)?;
     let access = access::analyze(&body, filter.as_ref(), program.scope);
     Ok(Compiled {
