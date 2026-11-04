@@ -118,6 +118,8 @@ pub enum Statement {
     },
     /// `return` or `return value`: ends a `Scope Function` body.
     Return(Option<Expr>),
+    /// The source line of the statements after it: compiled to a marker the VM reads for free.
+    Line(u32),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -816,6 +818,7 @@ impl Parser {
             if self.count > MAX_STATEMENTS {
                 return Err(err(line.number, "Script exceeds 256 statements"));
             }
+            out.push(Statement::Line(line.number as u32));
             if c.eat("For") || c.eat("for") {
                 c.expect("(")?;
                 let ty = if is_type(&c, &self.structs) {

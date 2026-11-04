@@ -34,6 +34,7 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
         plugins: &loaded,
         plugin_dirs: &[],
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     let acf = "architecture/workspace.acf";
     let before = std::fs::read(ws_dir.join(acf)).unwrap();

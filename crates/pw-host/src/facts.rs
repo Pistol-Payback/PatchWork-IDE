@@ -28,6 +28,8 @@ fn decl(name: &str, description: &str, params: Vec<Param>, returns: &str) -> Fun
         returns: returns.to_owned(),
         effects: Effects::Derive,
         actions: vec![],
+        shares: None,
+        handle: None,
         highlights: vec![],
         output: None,
     }

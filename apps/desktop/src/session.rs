@@ -434,6 +434,8 @@ pub struct Session {
     pub code_pending: bool,
     /// The mapping the watcher should do next.
     pub map_request: Option<MapRequest>,
+    /// A script run captured and waiting for the command to start it off the UI thread.
+    pub script_request: Option<crate::scripts::ScriptJob>,
     /// Bumped by every open, so a late mapping never lands on another document.
     pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
@@ -444,7 +446,7 @@ pub struct Session {
     pub explorer_roots: Vec<pw_ui::explorer::ExplorerRoot>,
     pub plugin_dirs: Vec<PathBuf>,
     /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
-    pub host: pw_host::Host,
+    pub host: std::sync::Arc<pw_host::Host>,
     /// The render plugin drawing the open ACF, and the text viewer for code tabs: the views
     /// the render plugin core talks to (ADR 0017 §3). The active one owns the right rail.
     pub graph_view: Option<Box<dyn pw_render::RenderPlugin>>,
@@ -458,7 +460,7 @@ pub struct Session {
     pub mount_cache: std::cell::RefCell<pw_store::mount::MountCache>,
     /// Applying a view's calls: pushes are not sent again meanwhile (no re-entry).
     pushing: bool,
-    pub loaded: Loaded,
+    pub loaded: std::sync::Arc<Loaded>,
     pub files: Vec<FileEntry>,
     pub files_truncated: bool,
     /// Concepts panel filter.
@@ -738,7 +740,7 @@ impl Session {
     pub fn with_host(ws: Workspace, host: pw_host::Host) -> Self {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
-        let loaded = host.load_plugins(&plugin_dirs);
+        let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
         let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
@@ -757,9 +759,10 @@ impl Session {
             map_in_background: false,
             code_pending: false,
             map_request: None,
+            script_request: None,
             open_generation: 0,
             pushing: false,
-            host,
+            host: std::sync::Arc::new(host),
             loaded,
             files,
             files_truncated,
@@ -1276,9 +1279,9 @@ impl Session {
 
     /// Reload plugins and rescan files (header refresh button).
     pub fn refresh(&mut self) -> Patch {
-        self.host = pw_host::Host::with_plugins(&self.plugin_dirs);
+        self.host = std::sync::Arc::new(pw_host::Host::with_plugins(&self.plugin_dirs));
         self.text_view = self.host.render_plugin("text@1");
-        self.loaded = self.host.load_plugins(&self.plugin_dirs);
+        self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
         // Scripts come from the plugins: read them again when next needed.
         self.settings.scripts.scripts = None;
         let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
@@ -1595,6 +1598,7 @@ impl Session {
                     plugins: &self.loaded,
                     plugin_dirs: &self.plugin_dirs,
                     cwd,
+                    invocation: pw_host::Invocation::top(),
                 },
             )
             .ok()?;
@@ -2002,6 +2006,30 @@ impl Session {
     /// Select `id`; with `additive` (Ctrl-click) toggle it in the multi-selection instead of
     /// replacing it (Nif Kit selection). The island is re-planned from the new selection.
     pub fn select_with(&mut self, id: &str, additive: bool) -> Patch {
+        let p = self.select_blocks(id, additive);
+        self.selection_changed();
+        p
+    }
+
+    /// `core:selection.changed`, for what listens to it.
+    fn selection_changed(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let types: BTreeSet<&str> = d
+            .acf
+            .blocks
+            .iter()
+            .filter(|b| d.selection.contains(&b.id))
+            .map(|b| b.ty.as_str())
+            .collect();
+        let args = serde_json::json!({
+            "file": d.path, "blocks": d.selection, "types": types,
+        });
+        if let Some(args) = args.as_object().cloned() {
+            self.dispatch_event("core:selection.changed", args);
+        }
+    }
+
+    fn select_blocks(&mut self, id: &str, additive: bool) -> Patch {
         // A jump, unless it selects exactly what is selected already.
         let same = self
             .doc
@@ -5035,11 +5063,13 @@ impl Session {
                     .map(|id| self.inline_bodies(&d.acf, id))
                     .unwrap_or_default();
                 let rows = self.function_rows(&d.acf);
+                let scripts = self.block_scripts_html();
                 pw_ui::details::render(
                     panel.as_ref(),
                     self.details_tab,
                     &pw_ui::details::Extras {
                         actions: &actions,
+                        scripts: &scripts,
                         calls: calls.as_deref(),
                         changes: changes.as_ref().map(|(n, h)| (*n, h.as_str())),
                         errors: errors.as_ref().map(|(n, h)| (*n, h.as_str())),
@@ -5645,6 +5675,8 @@ mod tests {
                     )],
                     returns: "{ spans }".into(),
                     effects: pw_host::Effects::Read,
+                    shares: None,
+                    handle: None,
                     actions: vec![],
                     highlights: vec![],
                     output: None,
@@ -5728,6 +5760,114 @@ mod tests {
         let mut host = pw_host::Host::builtin();
         host.load(&StandIns);
         Session::with_host(Workspace::discover(&root), host)
+    }
+
+    /// A session with one action tagged for `tags`, selected, and the first ACF open.
+    fn scripted(source: &str, scope: pw_script::catalogue::ActionScope, tags: &[&str]) -> Session {
+        let mut s = session();
+        s.ensure_scripts();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts
+            .catalogue
+            .actions
+            .push(pw_script::catalogue::Action {
+                id: "test:action".into(),
+                plugin: "test".into(),
+                pack: "Test".into(),
+                title: "Action".into(),
+                description: String::new(),
+                scope,
+                block_types: tags.iter().map(|t| (*t).to_owned()).collect(),
+                execute: false,
+                requires: Vec::new(),
+                limits: Default::default(),
+                structural: false,
+                source_path: PathBuf::new(),
+                source: source.to_owned(),
+                form_path: None,
+                form: None,
+                read_only: true,
+                origin: None,
+            });
+        let functions = pw_host::scripts::HostFunctions {
+            host: &s.host,
+            ctx: None,
+        };
+        let env = pw_script::Env {
+            registry: &s.loaded.registry,
+            functions: &functions,
+            namespace: &s.settings.scripts.scripts.as_ref().unwrap().namespace,
+            execute: false,
+        };
+        let metadata = pw_script::validate(source, &env).metadata.unwrap();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts.metadata.insert("test:action".into(), metadata);
+        s.script_select("test:action");
+        s
+    }
+
+    #[test]
+    fn a_script_run_leaves_the_ui_thread_and_comes_back_through_the_session() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Run\nreport(\"ran\")\npass()\nend";
+        let mut s = scripted(source, ActionScope::Run, &["All"]);
+        s.script_run();
+        assert!(s.settings.scripts.running.is_some());
+        let job = s.script_request.take().expect("a job to start");
+        // One run at a time.
+        s.script_run();
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().unwrap().contains("running"));
+        let done = std::thread::spawn(move || job.run(&|_| {})).join().unwrap();
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.running.is_none());
+        let console = p["@console"].clone();
+        assert!(
+            console.contains("ran") && console.contains("passed"),
+            "{console}"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_run_offers_nothing_for_apply() {
+        use pw_script::catalogue::ActionScope;
+        let edit = "Scope Run\nFor (int i : range(100000))\nloop\npass()\nend";
+        let mut s = scripted(edit, ActionScope::Run, &["All"]);
+        s.script_run();
+        s.script_cancel();
+        let job = s.script_request.take().unwrap();
+        let done = job.run(&|_| {});
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.pending.is_empty());
+        assert!(p["@console"].contains("cancelled"));
+    }
+
+    #[test]
+    fn block_details_lists_the_actions_tagged_for_its_type_and_runs_on_exactly_it() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Block\nreport(this.Id)\npass()\nend";
+        let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        let id = s.doc.as_ref().unwrap().acf.roots[0].clone();
+        s.select(&id);
+        let html = s.block_scripts_html();
+        assert!(
+            html.contains("script_run_block") && html.contains("Action"),
+            "{html}"
+        );
+        s.script_run_block("test:action", &id);
+        let done = s.script_request.take().unwrap().run(&|_| {});
+        let console = s.script_finished(done)["@console"].clone();
+        assert!(console.contains("1 job,"), "{console}");
+        // A stale target refuses: it never falls back to another selection.
+        s.script_run_block("test:action", "no-such-block");
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().is_some());
+        // `All` alone never lists an action here.
+        let tagged = s.settings.scripts.scripts.as_mut().unwrap();
+        tagged.catalogue.actions.last_mut().unwrap().block_types = vec!["All".into()];
+        assert!(!s.block_scripts_html().contains("test:action"));
     }
 
     #[test]
@@ -7095,11 +7235,14 @@ e
     #[test]
     fn warnings_dismiss_until_their_content_changes_and_keep_recent_errors() {
         let mut s = session();
-        s.loaded.diagnostics.push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "bad".into(),
-            message: "namespace".into(),
-        });
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
+                rule: "pack.namespace-valid",
+                subject: "bad".into(),
+                message: "namespace".into(),
+            });
         s.last_error = Some("run failed: no cargo".into());
         assert!(s.problem_count().contains(r#"data-sev="error""#));
         let html = s.problems_html();
@@ -7112,11 +7255,14 @@ e
         );
         assert!(s.problems_html().contains("No warnings."));
         // New content shows again.
-        s.loaded.diagnostics.push(Diagnostic {
-            rule: "pack.namespace-valid",
-            subject: "worse".into(),
-            message: "namespace".into(),
-        });
+        std::sync::Arc::get_mut(&mut s.loaded)
+            .expect("no run holds it")
+            .diagnostics
+            .push(Diagnostic {
+                rule: "pack.namespace-valid",
+                subject: "worse".into(),
+                message: "namespace".into(),
+            });
         assert!(s.problems_html().contains("<b>worse</b>"));
     }
 

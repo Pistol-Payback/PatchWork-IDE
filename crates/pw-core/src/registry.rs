@@ -694,6 +694,11 @@ impl Registry {
         self.is_a(&b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
     }
 
+    /// Whether `id` accepts fields it doesn't declare.
+    pub fn open_fields(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|t| t.decl.open_fields)
+    }
+
     /// Fields declared on `id` and its ancestors.
     pub fn fields(&self, id: &str) -> Vec<&FieldDecl> {
         let mut chain = self.ancestry(id);

@@ -101,6 +101,8 @@ fn decl(
         returns: returns.to_owned(),
         effects,
         actions: vec![],
+        shares: None,
+        handle: None,
         highlights: vec![],
         output: None,
     }
@@ -593,43 +595,32 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 }
                 None => v.acf.roots.clone(),
             };
-            let mut seen = std::collections::HashSet::new();
-            let mut queue: VecDeque<(String, u64, Value, Value)> = starts
-                .into_iter()
-                .map(|k| (k, 0, Value::Null, Value::Null))
+            let by_key: std::collections::HashMap<&str, &Block> =
+                v.acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+            let follow = |b: &Block, label: &str| match reg.link(&b.ty, label) {
+                Some(decl) if kinds.is_empty() => decl.role == Role::Forward,
+                Some(decl) => kinds.contains(&decl.kind),
+                None => false,
+            };
+            let walked = pw_core::traversal::walk(
+                starts.iter().map(String::as_str),
+                |k| by_key.get(k).copied(),
+                follow,
+                pw_core::traversal::Bounds {
+                    visits: max,
+                    edges: usize::MAX,
+                    depth: depth as usize,
+                },
+                true,
+            );
+            let truncated = walked.stopped.is_some();
+            let tag = text(a, "tag");
+            let visits: Vec<Value> = walked
+                .visits
+                .iter()
+                .filter(|x| tag.is_none_or(|t| v.get(&x.key).is_some_and(|b| tagged(&v, b, t))))
+                .map(|x| json!({ "key": x.key, "depth": x.depth, "from": x.from, "label": x.label }))
                 .collect();
-            let mut visits = Vec::new();
-            let mut truncated = false;
-            while let Some((key, d, from, label)) = queue.pop_front() {
-                if !seen.insert(key.clone()) {
-                    continue;
-                }
-                if visits.len() == max {
-                    truncated = true;
-                    break;
-                }
-                let b = v.get(&key);
-                if text(a, "tag").is_none_or(|t| b.is_some_and(|b| tagged(&v, b, t))) {
-                    visits.push(json!({ "key": key, "depth": d, "from": from, "label": label }));
-                }
-                let Some(b) = b else { continue };
-                if d == depth {
-                    truncated |= !b.links.is_empty();
-                    continue;
-                }
-                for (l, targets) in &b.links {
-                    let follow = match reg.link(&b.ty, l) {
-                        Some(decl) if kinds.is_empty() => decl.role == Role::Forward,
-                        Some(decl) => kinds.contains(&decl.kind),
-                        None => false,
-                    };
-                    if follow {
-                        for t in targets {
-                            queue.push_back((t.clone(), d + 1, json!(key), json!(l)));
-                        }
-                    }
-                }
-            }
             let ambiguous = text(a, "tag").map(|t| ambiguous_tag(&v, reg, t)).unwrap_or_default();
             let mut out = json!({ "visits": visits, "truncated": truncated });
             if !ambiguous.is_empty() {

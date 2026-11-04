@@ -495,7 +495,7 @@ search row is likewise its header):
   one row; clicking anywhere on it selects the Endpoint, whose Details open the definition. Empty groups are not shown at all (no empty Callers, Members, …).
 - **Changes · n** — only when live activity attributes changes to the block (newest first).
 - **Errors · n** — only when a run has evidence for it.
-- **Scripts** — PatchScript actions for the block's type (not yet).
+- **Scripts** — PatchScript actions tagged for the block's type (`All` alone never lists one). Run is captured on exactly that block, off the UI thread; an action with required inputs opens in the Scripts tab ([patchscript](patchscript.md#admission)).
 
 Nothing is stacked above the tab row: actions live in Details, changes in their tab.
 

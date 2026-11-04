@@ -25,6 +25,7 @@ fn it_reaches_a_live_window_and_says_when_there_is_none() {
         plugins: &loaded,
         plugin_dirs: &[],
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     let root = ws.primary().next().unwrap().path.clone();
     let acf = "architecture/workspace.acf";

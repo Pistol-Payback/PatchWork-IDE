@@ -24,6 +24,7 @@ fn a_request_reaches_a_waiting_agent_and_is_answered() {
         plugins: &loaded,
         plugin_dirs: &[],
         cwd: &ws_dir,
+        invocation: pw_host::Invocation::top(),
     };
     let acf = "architecture/workspace.acf";
 

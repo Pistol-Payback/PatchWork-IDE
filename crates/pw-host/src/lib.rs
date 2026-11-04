@@ -23,6 +23,7 @@ pub mod builtin;
 pub mod console;
 pub mod context;
 pub mod docs;
+pub mod events;
 pub mod facts;
 pub mod influence;
 pub mod make;
@@ -258,6 +259,13 @@ pub struct FunctionDecl {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
     pub effects: Effects,
+    /// What two jobs calling it would share (a port, a database, a file: ADR 0025 decision 14):
+    /// `None` declares nothing, so a script calling it can't be shown isolated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shares: Option<Vec<String>>,
+    /// Its part in a handle's life, for `run:start`, `run:wait` and `run:expect`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<pw_script::HandleRole>,
     /// Right-click actions it offers on blocks (ADR 0018: Rebuild on a repository). Any render
     /// plugin's context menu lists the actions that apply to the clicked block.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -283,6 +291,9 @@ pub struct Failure {
     /// The values or arguments it would have accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
+    /// What it did before failing, when that's worth reading: a script's console and outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Box<Value>>,
 }
 
 impl Failure {
@@ -292,7 +303,13 @@ impl Failure {
             message: message.into(),
             recovery: None,
             allowed: vec![],
+            result: None,
         }
+    }
+
+    pub fn result(mut self, result: Value) -> Failure {
+        self.result = Some(Box::new(result));
+        self
     }
 
     pub fn recovery(mut self, how: impl Into<String>) -> Failure {
@@ -355,24 +372,121 @@ pub struct Action {
     pub selection: Option<String>,
 }
 
+/// Events one call may nest, and the handler steps all of them may spend.
+pub const MAX_DISPATCH_DEPTH: u32 = 4;
+pub const MAX_HANDLER_STEPS: u64 = 1_000_000;
+
+/// What a call runs under, carried through nested host calls so nothing starts another
+/// allowance: what its caller may do, its Cancel and deadline, the handler work left, and how
+/// deep it is. A nested call can only narrow these.
+#[derive(Debug, Clone)]
+pub struct Invocation {
+    capabilities: Vec<Capability>,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub deadline: Option<std::time::Instant>,
+    handler_steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    depth: u32,
+}
+
+impl Invocation {
+    /// A call from the user's own process: every capability, a fresh Cancel, no deadline.
+    pub fn top() -> Invocation {
+        Invocation {
+            capabilities: vec![
+                Capability::Navigation,
+                Capability::Intent,
+                Capability::Edit,
+                Capability::Execute,
+            ],
+            cancel: Default::default(),
+            deadline: None,
+            handler_steps: std::sync::Arc::new(MAX_HANDLER_STEPS.into()),
+            depth: 0,
+        }
+    }
+
+    /// This invocation with a Cancel someone else holds.
+    pub fn with_cancel(mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// This invocation limited to `capabilities`: never more than it had.
+    pub fn with_capabilities(&self, capabilities: &[Capability]) -> Invocation {
+        let mut narrowed = self.clone();
+        narrowed.capabilities.retain(|c| capabilities.contains(c));
+        narrowed
+    }
+
+    pub fn allows(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability)
+    }
+
+    /// What an event's handlers run under: read-only, one level deeper, and within `time`.
+    pub fn handlers(&self, time: std::time::Duration) -> Result<Invocation, String> {
+        if self.depth >= MAX_DISPATCH_DEPTH {
+            return Err(format!(
+                "events nest deeper than {MAX_DISPATCH_DEPTH} dispatches"
+            ));
+        }
+        let mut nested = self.with_capabilities(&[Capability::Navigation]);
+        nested.depth += 1;
+        let until = std::time::Instant::now() + time;
+        nested.deadline = Some(self.deadline.map_or(until, |d| d.min(until)));
+        Ok(nested)
+    }
+
+    /// Handler steps left in this whole call.
+    pub fn handler_steps(&self) -> u64 {
+        self.handler_steps
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Charges `steps` against the handler steps left.
+    pub fn spend_handler_steps(&self, steps: u64) {
+        let left = &self.handler_steps;
+        let _ = left.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |n| Some(n.saturating_sub(steps)),
+        );
+    }
+
+    /// The time left, for a limit that takes one.
+    pub fn time_left(&self) -> Option<std::time::Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
 /// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
-/// from) and the caller's folder.
+/// from), the caller's folder, and what this call runs under.
 pub struct Context<'a> {
     pub workspace: &'a Workspace,
     pub plugins: &'a Loaded,
     pub plugin_dirs: &'a [PathBuf],
     pub cwd: &'a Path,
+    pub invocation: Invocation,
 }
 
 impl Context<'_> {
-    /// `rel` against the caller's folder.
+    /// `rel` against the caller's folder. A path that isn't there and starts with a root's id
+    /// is a Work Space path (`<root id>/<path in the root>`), as a script's `this.Path` is.
     pub fn path(&self, rel: &str) -> PathBuf {
         let p = Path::new(rel);
         if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.cwd.join(p)
+            return p.to_path_buf();
         }
+        let joined = self.cwd.join(p);
+        if joined.exists() {
+            return joined;
+        }
+        rel.split_once('/')
+            .and_then(|(id, rest)| {
+                let root = self.workspace.roots.iter().find(|r| r.id == id)?;
+                Some(root.path.join(rest))
+            })
+            .unwrap_or(joined)
     }
 
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
@@ -492,6 +606,7 @@ pub struct Host {
     functions: BTreeMap<String, Vec<Function>>,
     renderers: Vec<RenderEntry>,
     natives: Vec<native::NativeStatus>,
+    events: BTreeMap<String, events::EventDecl>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -522,6 +637,23 @@ impl Registrar<'_> {
     /// The plugin registering (NVSE `GetPluginHandle`).
     pub fn plugin(&self) -> &str {
         &self.plugin
+    }
+
+    /// Declare an event (ADR 0017), before anything dispatches or listens to it. Its name is
+    /// `<this plugin>:<name>`; `core:` is the IDE's.
+    pub fn event(&mut self, decl: events::EventDecl) -> Result<(), String> {
+        let (space, _) = decl
+            .name
+            .split_once(':')
+            .ok_or_else(|| format!("`{}` is not `<plugin>:<name>`", decl.name))?;
+        if space != self.plugin && !(space == "core" && self.plugin == "patchwork") {
+            return Err(format!("`{}` isn't this plugin's event", decl.name));
+        }
+        if self.host.events.contains_key(&decl.name) {
+            return Err(format!("`{}` is declared twice", decl.name));
+        }
+        self.host.events.insert(decl.name.clone(), decl);
+        Ok(())
     }
 
     /// Register a function. Its name must be `<this plugin>:<name>`; a name and version may be
@@ -811,6 +943,16 @@ impl Host {
         &self.plugins
     }
 
+    /// A declared event.
+    pub fn event(&self, name: &str) -> Option<&events::EventDecl> {
+        self.events.get(name)
+    }
+
+    /// Every declared event, in name order.
+    pub fn events(&self) -> Vec<&events::EventDecl> {
+        self.events.values().collect()
+    }
+
     /// Every function, newest version of each name first within its name, names in order.
     pub fn functions(&self) -> Vec<FunctionInfo> {
         self.functions
@@ -904,6 +1046,13 @@ impl Host {
                 })?,
             None => versions.last().ok_or_else(|| self.unknown_function(base))?,
         };
+        let needs = f.decl.effects.capability();
+        if !ctx.invocation.allows(needs) {
+            return Err(Failure::new(
+                "capability.missing",
+                format!("`{base}` needs the `{}` capability", needs.name()),
+            ));
+        }
         let names = || f.decl.params.iter().map(|p| p.name.clone()).collect();
         let mut checked = Args::new();
         for (k, v) in args {

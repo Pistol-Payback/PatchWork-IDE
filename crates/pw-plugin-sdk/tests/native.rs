@@ -124,6 +124,7 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
                 plugins: &loaded,
                 plugin_dirs: &dirs,
                 cwd: &tmp,
+                invocation: pw_host::Invocation::top(),
             },
         )
         .unwrap();

@@ -134,11 +134,11 @@ fn configured(
         steps: MAX_CONFIGURE_STEPS,
         ..Limits::default()
     };
-    let doc = Document::new(scratch(), String::new(), Vec::new(), limits.edit_bytes);
+    let mut doc = Document::owned(scratch(), String::new(), Vec::new(), limits.edit_bytes);
     let mut script = Script::new(
         env,
         &limits,
-        doc,
+        &mut doc,
         Frame::Body {
             instructions: compiled.body,
             index: 0,
@@ -147,7 +147,10 @@ fn configured(
     );
     script.finish(&AtomicBool::new(false))?;
     let mut out = Configuration {
-        reports: std::mem::take(&mut script.reports),
+        reports: std::mem::take(&mut script.console.messages)
+            .into_iter()
+            .map(|m| m.text)
+            .collect(),
         ..Configuration::default()
     };
     for (input, value) in std::mem::take(&mut script.configured) {

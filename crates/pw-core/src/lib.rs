@@ -18,6 +18,7 @@ pub mod ledger;
 pub mod present;
 pub mod registry;
 pub mod synthetic;
+pub mod traversal;
 
 #[cfg(test)]
 mod templates_tests;

@@ -470,3 +470,24 @@ PatchWorkEditor.init(document.getElementById('editor-root'), document.getElement
 
 listen('patch', (e) => apply(e.payload));
 run('ui_init');
+
+// Script rows drag between categories: the membership moves, and any others stay (Rust owns it).
+document.addEventListener('dragstart', (e) => {
+  const row = e.target.closest && e.target.closest('[data-script-ref]');
+  if (!row) return;
+  e.dataTransfer.setData('application/x-patchwork-script', JSON.stringify({
+    reference: row.dataset.scriptRef, from: row.dataset.scriptFrom || null,
+  }));
+  e.dataTransfer.effectAllowed = 'move';
+});
+document.addEventListener('dragover', (e) => {
+  if (e.target.closest && e.target.closest('[data-script-drop]')) e.preventDefault();
+});
+document.addEventListener('drop', (e) => {
+  const target = e.target.closest && e.target.closest('[data-script-drop]');
+  const data = e.dataTransfer.getData('application/x-patchwork-script');
+  if (!target || !data) return;
+  e.preventDefault();
+  const { reference, from } = JSON.parse(data);
+  run('script_transfer', { reference, from, category: target.dataset.scriptDrop });
+});

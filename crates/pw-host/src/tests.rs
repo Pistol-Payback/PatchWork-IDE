@@ -37,6 +37,8 @@ impl Plugin for Toy {
             returns: "Text".into(),
             effects: Effects::Read,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
             output: None,
         };
@@ -76,6 +78,7 @@ fn with_ctx<T>(f: impl FnOnce(&Context) -> T) -> T {
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &root,
+        invocation: crate::Invocation::top(),
     })
 }
 
@@ -216,6 +219,8 @@ impl Plugin for Cut {
                 returns: "{ items, truncated }".into(),
                 effects: Effects::Read,
                 actions: vec![],
+                shares: None,
+                handle: None,
                 highlights: vec![],
                 output: None,
             },
@@ -240,7 +245,11 @@ fn s0_on(
     body: &str,
     select: Option<&[&str]>,
     structural: bool,
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     s0_between(name, doc, body, select, structural, &|_, _| {})
 }
 
@@ -252,7 +261,11 @@ fn s0_between(
     select: Option<&[&str]>,
     structural: bool,
     between: &dyn Fn(&Host, &Context),
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     let dir = std::env::temp_dir().join(format!("pw-host-s0-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -268,6 +281,7 @@ fn s0_between(
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &dir,
+        invocation: crate::Invocation::top(),
     };
     let s = scripts::load(&loaded, &host, None);
     let functions = scripts::HostFunctions {
@@ -275,6 +289,7 @@ fn s0_between(
         ctx: Some(&ctx),
     };
     let env = pw_script::Env {
+        execute: false,
         registry: &loaded.registry,
         functions: &functions,
         namespace: &s.namespace,
@@ -330,7 +345,11 @@ fn s0(
     body: &str,
     select: Option<&[&str]>,
     structural: bool,
-) -> (scripts::DocumentRun, Result<Vec<u8>, String>, ConceptFile) {
+) -> (
+    scripts::DocumentRun,
+    Result<scripts::CommitReceipt, String>,
+    ConceptFile,
+) {
     s0_on(name, S0_DOC, body, select, structural)
 }
 
@@ -417,7 +436,7 @@ fn registered_reads_see_the_runs_candidate() {
     let body = "this.Block(\"a\").Name = \"Seen\"\njson r = patchwork:block(this.Path, \"a\")\nreport(r.GetString(\"/block/name\"))";
     let (run, _, _) = s0("read", body, None, false);
     assert!(run.result.error.is_none(), "{:?}", run.result.error);
-    assert_eq!(run.result.reports, ["Seen"]);
+    assert_eq!(run.result.reports(), ["Seen"]);
     assert_eq!(run.result.reads.len(), 1);
     assert!(run.result.reads[0].generation > 0 && run.result.reads[0].complete);
 }
@@ -498,6 +517,8 @@ impl Plugin for OldAcf {
             returns: "Text".into(),
             effects: Effects::Read,
             actions: vec![],
+            shares: None,
+            handle: None,
             highlights: vec![],
             output: None,
         };
@@ -543,6 +564,7 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: &dir,
+        invocation: crate::Invocation::top(),
     };
     let args = |v: Value| v.as_object().unwrap().clone();
     let set = |name: &str| {
@@ -639,7 +661,7 @@ fn a_scripts_candidate_is_what_every_acf_read_returns() {
     let body = "this.Block(\"a\").Name = \"Seen\"\njson g = acf:get(this.Path, \"a\")\nreport(g.GetString(\"/block/name\"))\njson f = acf:find(this.Path, \"Seen\")\nreport(f.Count(\"/hits\"))";
     let (run, _, after) = s0("acf-read", body, None, false);
     assert!(run.result.error.is_none(), "{:?}", run.result.error);
-    assert_eq!(run.result.reports, ["Seen", "1"]);
+    assert_eq!(run.result.reports(), ["Seen", "1"]);
     // (`s0` applies the run afterwards.)
     assert_eq!(name_of(&after, "a"), Some("Seen"));
 }
@@ -707,6 +729,7 @@ fn m1_call(dir: &Path, ws: &Workspace, name: &str, args: Value) -> Result<Value,
         plugins: &loaded,
         plugin_dirs: &dirs,
         cwd: dir,
+        invocation: crate::Invocation::top(),
     };
     host.call(name, args.as_object().unwrap(), &ctx)
 }
