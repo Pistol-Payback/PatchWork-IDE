@@ -1437,6 +1437,15 @@ impl Session {
     /// Dispatches an event on the UI thread (master-registry §4b), when something listens: a
     /// handler that fails says so on the console and the others still run.
     pub fn dispatch_event(&mut self, event: &str, args: Map<String, Value>) {
+        // Nothing declares a handler: a selection needs no catalogue.
+        let listening = self.loaded.plugins.iter().any(|p| {
+            p.manifest.components.iter().any(
+                |c| matches!(c, pw_plugins::Component::Scripts { handlers, .. } if !handlers.is_empty()),
+            )
+        });
+        if !listening {
+            return;
+        }
         self.ensure_scripts();
         let Some(s) = self.settings.scripts.scripts.as_ref() else {
             return;

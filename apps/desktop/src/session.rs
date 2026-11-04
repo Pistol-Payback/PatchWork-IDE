@@ -5561,6 +5561,112 @@ mod tests {
         Session::with_host(Workspace::discover(&root), host)
     }
 
+    /// A session with one action tagged for `tags`, selected, and the first ACF open.
+    fn scripted(source: &str, scope: pw_script::catalogue::ActionScope, tags: &[&str]) -> Session {
+        let mut s = session();
+        s.ensure_scripts();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts
+            .catalogue
+            .actions
+            .push(pw_script::catalogue::Action {
+                id: "test:action".into(),
+                plugin: "test".into(),
+                pack: "Test".into(),
+                title: "Action".into(),
+                description: String::new(),
+                scope,
+                block_types: tags.iter().map(|t| (*t).to_owned()).collect(),
+                execute: false,
+                structural: false,
+                source_path: PathBuf::new(),
+                source: source.to_owned(),
+                form_path: None,
+                form: None,
+                read_only: true,
+                origin: None,
+            });
+        let functions = pw_host::scripts::HostFunctions {
+            host: &s.host,
+            ctx: None,
+        };
+        let env = pw_script::Env {
+            registry: &s.loaded.registry,
+            functions: &functions,
+            namespace: &s.settings.scripts.scripts.as_ref().unwrap().namespace,
+            execute: false,
+        };
+        let metadata = pw_script::validate(source, &env).metadata.unwrap();
+        let scripts = s.settings.scripts.scripts.as_mut().unwrap();
+        scripts.metadata.insert("test:action".into(), metadata);
+        s.script_select("test:action");
+        s
+    }
+
+    #[test]
+    fn a_script_run_leaves_the_ui_thread_and_comes_back_through_the_session() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Run\nreport(\"ran\")\npass()\nend";
+        let mut s = scripted(source, ActionScope::Run, &["All"]);
+        s.script_run();
+        assert!(s.settings.scripts.running.is_some());
+        let job = s.script_request.take().expect("a job to start");
+        // One run at a time.
+        s.script_run();
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().unwrap().contains("running"));
+        let done = std::thread::spawn(move || job.run(&|_| {})).join().unwrap();
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.running.is_none());
+        let console = p["@console"].clone();
+        assert!(
+            console.contains("ran") && console.contains("passed"),
+            "{console}"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_run_offers_nothing_for_apply() {
+        use pw_script::catalogue::ActionScope;
+        let edit = "Scope Run\nFor (int i : range(100000))\nloop\npass()\nend";
+        let mut s = scripted(edit, ActionScope::Run, &["All"]);
+        s.script_run();
+        s.script_cancel();
+        let job = s.script_request.take().unwrap();
+        let done = job.run(&|_| {});
+        let p = s.script_finished(done);
+        assert!(s.settings.scripts.pending.is_empty());
+        assert!(p["@console"].contains("cancelled"));
+    }
+
+    #[test]
+    fn block_details_lists_the_actions_tagged_for_its_type_and_runs_on_exactly_it() {
+        use pw_script::catalogue::ActionScope;
+        let source = "Scope Block\nreport(this.Id)\npass()\nend";
+        let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
+        let root = s.roots[0].clone();
+        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        let id = s.doc.as_ref().unwrap().acf.roots[0].clone();
+        s.select(&id);
+        let html = s.block_scripts_html();
+        assert!(
+            html.contains("script_run_block") && html.contains("Action"),
+            "{html}"
+        );
+        s.script_run_block("test:action", &id);
+        let done = s.script_request.take().unwrap().run(&|_| {});
+        let console = s.script_finished(done)["@console"].clone();
+        assert!(console.contains("1 job,"), "{console}");
+        // A stale target refuses: it never falls back to another selection.
+        s.script_run_block("test:action", "no-such-block");
+        assert!(s.script_request.is_none());
+        assert!(s.last_error.take().is_some());
+        // `All` alone never lists an action here.
+        let tagged = s.settings.scripts.scripts.as_mut().unwrap();
+        tagged.catalogue.actions.last_mut().unwrap().block_types = vec!["All".into()];
+        assert!(!s.block_scripts_html().contains("script_run_block"));
+    }
+
     #[test]
     fn the_console_runs_lines_in_the_shell_with_this_copys_cli_on_path() {
         let mut s = session();
