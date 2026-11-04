@@ -25,6 +25,8 @@ Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin'
   Its code, crossings, island and evidence are derived from the distinct Systems it contains,
   and at its owner's level it stands in for them in the render window.
 - **Endpoint** — a function or API in a System's code (`symbol`) that another System reaches.
+  Today it's an authored block; [ADR 0024](../decisions/0024-code-structure-is-derived.md) makes it a
+  derived label on the function, with the Stitch as the authored rule. Not built yet.
   It belongs to the System whose code defines it (`endpoints` on the System). It is named after
   its function (`plan`, `Workspace::discover`; an external one after its crate), so the tree,
   Block Details and every function row agree. Endpoints are what

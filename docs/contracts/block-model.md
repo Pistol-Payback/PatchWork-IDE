@@ -42,6 +42,16 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 
 Everything else ships in plugins — see [plugins](plugins.md) for the defaults.
 
+## Derived and authored
+
+**Accepted direction, not built (ADR 0024).** What the code states is derived by language plugins into
+blocks, and authored blocks hold only intent: Systems, Stitches, contracts, notes and tags. Rust's
+primitives are **templates**: a template supplies registry-resolved presentation and classification for an
+existing block type, the ACF retains its base type and template identity, missing presentation falls back
+gracefully, and missing semantics remain explicitly unresolved. A new block type is justified only by a
+difference in structure or machine-checked behaviour
+([derived-code-structure](../design/derived-code-structure.md)).
+
 ## Block type packs
 
 A **block type pack** is a set of block type definitions (types, their fields and links, with

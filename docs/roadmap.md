@@ -142,6 +142,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
+- [Derived code structure](decisions/0024-code-structure-is-derived.md) (ADR 0024, accepted direction, not
+  built): the ACF is largely a database of the code. Language plugins derive code structure as templates over
+  shared shapes, Endpoints are derived from observed calls, and only intent is authored, with the Stitch as
+  the rule `check` compares crossings against.
 - [Influence edits](decisions/0022-influence-edits.md) (ADR 0022, ✅ built; what remains is under
   *Deferred design gaps*): with influence editing on (a global preference), Save in the UI records a
   pending edit the AI reads, comments on and queries; Apply writes it to the real documents,

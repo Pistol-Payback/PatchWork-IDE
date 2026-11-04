@@ -66,9 +66,9 @@ Encapsulation is where the saving comes from: it shrinks the search before a fil
 4. **Answer by System.** Each row names its owner, so the result is a tree, not a list of lines.
 
 **Stitch level only, for now.** On `Registry::planned`, Stitches found all four calling Systems among 15,
-while Endpoints found one, because Endpoints don't match the code and the method has none. So `reach` uses
-Stitches, and says it can't see inside them. Method crossings are invisible to `check` until the language
-pack resolves methods.
+while Endpoints found one, because authored Endpoints don't match the code and the method has none. So
+`reach` uses Stitches. Under [ADR 0024](../decisions/0024-code-structure-is-derived.md), Endpoints are
+derived from observed calls, so this gap closes and a question can narrow to the function.
 
 ## Starting with no context
 
@@ -81,7 +81,7 @@ Endpoint if it is one, its System, and the Groups above that, without searching 
 entrances, from the top by System and from the bottom by text, and both end in the same map.
 
 The bottom is coarser than the code. Claims map files to Systems, so until language primitives exist as
-blocks, the trail starts from the item in the facts and its claiming System, not a block for that function.
+blocks (ADR 0024), the trail starts from the item in the facts and its claiming System.
 
 ## The map, and when to stop asking
 
@@ -113,7 +113,6 @@ read it serves. The opening is reported in `notes`, and is bounded by its own fi
   Endpoints can be derived.
 - **An index for text.** A System scope limits which files are read but still walks the root. Across
   reference roots, search stays slower than `grep` until it has an index.
-- **Block templates.** A template supplies registry-resolved presentation and classification for an
-  existing block type; the ACF keeps its base type and template identity. It's a block model change with
-  a design of its own, and language primitives depend on it.
+- **Block templates and derived Endpoints.** [ADR 0024](../decisions/0024-code-structure-is-derived.md) and
+  [derived-code-structure](derived-code-structure.md).
 - **Output schemas on the remaining functions**, tracked as a to-do.

@@ -111,6 +111,9 @@ pack cannot cut is reported at E0, never silently linked.
 | **L6 Fallback** | Joern adapter as optional `flow` provider | Joern CPG for a Java/Go sample maps to `flow.*` |
 | **R Aeneas** (research) | Charon → Aeneas → Lean for a small Stitch | A Lean lemma about real Rust code checks in `lake build` |
 
+The semantic tier feeds [ADR 0024](../decisions/0024-code-structure-is-derived.md): language plugins derive
+code structure as templates over shared shapes, and Endpoints from observed calls.
+
 ## 7. Open questions
 
 - JSON-RPC over stdio vs embedding (WASM) for light packs; start with stdio (process isolation).
