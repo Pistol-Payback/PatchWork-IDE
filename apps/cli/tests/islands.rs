@@ -60,9 +60,24 @@ fn a_search_reads_the_primary_roots_unless_asked_and_tags_need_no_file() {
     assert!(v.to_string().contains("ending in `/`"), "{v}");
 }
 
+/// A read, followed through its cursors: a cold open can spend the first page's budget.
+fn read(args: &[&str]) -> Value {
+    let mut v = call(args);
+    for _ in 0..8 {
+        let Some(next) = v["data"]["result"]["next"].as_str().map(str::to_owned) else {
+            break;
+        };
+        let cursor = format!("cursor={next}");
+        let mut more = args.to_vec();
+        more.extend(["--arg", &cursor]);
+        v = call(&more);
+    }
+    v
+}
+
 #[test]
 fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
-    let v = call(&["patchwork:entities", "--arg", "name=planned"]);
+    let v = read(&["patchwork:entities", "--arg", "name=planned"]);
     let r = &v["data"]["result"];
     let row = r["rows"]
         .as_array()
@@ -75,7 +90,7 @@ fn a_symbol_is_found_by_name_and_followed_to_what_refers_to_it() {
     assert!(r["hints"].to_string().contains("`to`"), "{r}");
 
     let path = format!("to={}", row["path"].as_str().unwrap());
-    let v = call(&["patchwork:references", "--arg", &path]);
+    let v = read(&["patchwork:references", "--arg", &path]);
     let r = &v["data"]["result"];
     assert_eq!(r["answer"], "incomplete", "{r}");
     assert!(r["possibleTotal"].as_u64().unwrap() >= 9, "{r}");

@@ -340,7 +340,9 @@ fn hints(kind: Kind, f: &Filter, page: &query::Page) -> Vec<String> {
             .map(str::to_owned)
     };
     let mut out = Vec::new();
-    if page.rows.is_empty() {
+    if page.rows.is_empty() && page.next.is_some() {
+        out.push("nothing yet, not nothing: read again with `cursor` set to `next`".to_owned());
+    } else if page.rows.is_empty() {
         if let Some(p) = bare(&f.path) {
             out.push(format!(
                 "`path` is a qualified prefix, as in `pw_core::acf`: patchwork:entities with `name={p}` finds it by name"
@@ -365,9 +367,23 @@ pub fn named(ctx: &Context, name: &str) -> Result<Vec<Value>, String> {
     let mut a = Args::new();
     a.insert("name".into(), json!(name));
     a.insert("limit".into(), json!(query::MAX_POSSIBLE));
-    let page = read(ctx, &a, Kind::Entities)?;
-    Ok(page["rows"].as_array().cloned().unwrap_or_default())
+    // A cold open can spend a page's budget before its scan starts: `next` picks up from there.
+    let mut rows = Vec::new();
+    for _ in 0..NAMED_PAGES {
+        let page = read(ctx, &a, Kind::Entities)?;
+        rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
+        match page["next"].as_str() {
+            Some(next) if rows.len() < query::MAX_POSSIBLE => {
+                a.insert("cursor".into(), json!(next));
+            }
+            _ => break,
+        }
+    }
+    Ok(rows)
 }
+
+/// Pages [`named`] reads before answering with what it has.
+const NAMED_PAGES: usize = 4;
 
 /// A page, as a schema: what every fact read shares.
 fn page_schema(rows: Value) -> Value {
