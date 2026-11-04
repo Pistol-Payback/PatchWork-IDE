@@ -313,8 +313,113 @@ against its own build of PatchWork.
 | A wrong sibling checkout exists | Refused, or the selected root is proved |
 | A native function hangs, or leaves a child running | The deadline kills the tree, and the attempt ends `timed-out` |
 | A helper changes under an approved script | Undecided again |
+| A function returns its expected `Err` through a handle | `ok: true`, and the script's assertion passes |
+| A handle's wrapper hangs or aborts | The supervisor reports it, and that worker's object handles are invalid |
+| A stale or released object handle is used | `invalid-call`, and it never reaches a new object |
 | The development build passes | The production artifact still gets its own checks |
 | The gate starts from either repository | The same work and inputs; only the run's home differs |
+
+## 9. Code handles
+
+PatchScript is a glue language: it has structs, arrays, strings and `json`, so it can drive code directly and stand in
+for what would normally call it. One entry point keeps this from filling the function registry with language-specific
+functions:
+
+```text
+json Result = CallHandle("rust:registry_label", Arg1, Arg2)
+Dump(Result)
+```
+
+### The path of a call
+
+A **wrapper** is ordinary compiled code with one fixed signature. It's written ahead of time, by whoever owns the
+operation, so nothing is looked up by reflection:
+
+```rust
+fn registry_label(args: &HandleArgs) -> Result<ScriptValue, HandleError> {
+    let block: Block = args.get(0)?;
+    Ok(Registry::with_core().label(&block).into())
+}
+```
+
+The function pointer stays inside its module. Across the boundary go an id and encoded values, as the SDK's function
+calls already do (`fid` and JSON over the C ABI):
+
+```text
+CallHandle → admitted handle id + encoded arguments → worker → plugin's table → wrapper → the function
+```
+
+- **Registered apart:** `registrar.handle(id, wrapper)` fills a **handle catalogue**, shared across languages. `patchwork
+  functions` and MCP don't list each handle; `handle:list` and `handle:describe` give a handle's parameters, result,
+  object requirements, effects and limits, so script authors and agents can find them.
+- **Who writes them:** the plugin or test crate that owns the operation. The language plugin's SDK converts common
+  values, an owner adds custom ones, and it may offer generation for simple signatures. It needs no knowledge of a
+  project's internal types.
+- **Private code:** a wrapper is compiled where Rust's visibility allows the call, so one for a private function is a
+  test adapter inside that crate, behind the development feature.
+- **Controls:** `CallHandle` is an `execute` function. The admission, consent and development audience of §5 and §6
+  apply to it and to every handle. Nothing here ships to production.
+
+### Results
+
+The wrapper owns the language: its conversions, and catching its own exceptions or panics. What comes back is neutral:
+
+```text
+{ ok: true,  value: … }
+{ ok: false, error: { kind, message, … } }
+```
+
+| What happened | Result | Reported by |
+|---|---|---|
+| The function ran and returned, including a domain `Err` | `ok: true`, with that value | The wrapper |
+| Invalid arguments, or the wrong object type | `ok: false`, `kind: "invalid-call"` | The wrapper |
+| A panic or exception it caught | `ok: false`, `kind: "exception"` | The wrapper |
+| A crash, timeout or cancellation | `ok: false`, `kind: "crashed"`, `"timed-out"` or `"cancelled"` | The worker's supervisor, since the wrapper may never return |
+
+A function that's meant to return `InvalidInput` and does is a completed call: the script reads the value and asserts on
+it. A script's own assertion failing is a fourth thing, reported through its console (§5). `Dump` is presentation only.
+It isn't the serialization contract, and it never runs arbitrary formatting code on an opaque object.
+
+### Three kinds of handle
+
+| Kind | Identifies | Lifetime |
+|---|---|---|
+| Callable | A registered wrapper, by id | The worker's build |
+| Object | A live object in one worker: session, slot and generation | Until released, or the worker ends |
+| Block | A block in the script's candidate ACF | The script run, as today |
+
+They're distinct types, never interchangeable strings or integers. A stale object handle can't reach a new object that
+reused its slot: the generation doesn't match, and the call is `invalid-call`. Releasing twice, using one after release,
+and using one from a restarted worker are all refused. A session's end drops what it still holds, in the worker that
+created it.
+
+### Execution
+
+Every handle runs in a worker (§3), with no in-process path, so there's one set of failure guarantees: a "quick" wrapper
+can still hang or abort. A worker is reused across calls, so objects stay alive. Calls within a worker are serialized.
+Wrappers take objects by explicit ownership and return owned results, and no borrowed reference crosses a call: that
+keeps stateful tests possible without rebuilding Rust's lifetime rules in PatchScript.
+
+On a timeout, the worker is killed and its object handles become invalid. A mutating call whose completion is unknown
+is never retried automatically.
+
+### Evidence
+
+A wrapper's signature comes from the wrapper, so it doesn't inherit code-fact binding on its own. A handle may name the
+`symbol` it covers, and then that relationship is validated like any other, reporting `lost` or `ambiguous` (ADR 0024).
+Evidence names the wrapper build, the captured snapshot, its features, the provider, the arguments and the outcome. A
+worker with test adapters compiled in is a development build, so its results aren't evidence about the production binary.
+
+### Later: code calling the script
+
+Faking a plugin, server or service is the opposite direction, and the hard one. A script waiting on `CallHandle` can't
+resume while the worker waits for the script, so that deadlocks unless the runtime services callbacks during a suspended
+call. It needs its own design for call correlation, permitted reentrancy, cancellation, deadlines and nesting limits, and
+no object table may stay locked across a callback.
+
+Synchronous calls and stateful objects come first. The first callback case should be a fake protocol server, whose
+requests and responses already have explicit boundaries, followed by a `script` Stitch policy beside `pass`, `stub` and
+`block`.
 
 ## Order
 
@@ -334,6 +439,8 @@ Each step leaves the system working.
    script ships before this step's checks exist.
 7. **The gate is a script** (§7).
 8. **ZAP moves out.** It's the check on all of this: a plugin of its own, with no core change.
+9. **Code handles** (§9): the catalogue, synchronous calls and worker-owned objects. It needs step 6 and nothing after.
+10. **Callbacks**, after their own design, starting with a fake protocol server.
 
 ## Contracts these change
 
@@ -341,4 +448,5 @@ Each step leaves the system working.
 [cli](../contracts/cli.md), [workspace-store](../contracts/workspace-store.md) and
 [language-packs](language-packs.md), each in the step that builds it. Rules to add then: `run.root-covered` (a
 selection's roots are all covered, or a stated limit), `run.capture-resolved` (no resolved package outside the capture),
-`script.execute-declared`, `script.execute-allowed`, `script.outcome` and `make.development-excluded`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).
+`script.execute-declared`, `script.execute-allowed`, `script.outcome`, `make.development-excluded` and
+`handle.generation`. Step 2 changes the default plugins' rule in [plugins](../contracts/plugins.md).

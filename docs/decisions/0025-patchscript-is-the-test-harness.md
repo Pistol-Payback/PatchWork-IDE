@@ -77,6 +77,11 @@ register functions. The registry exposes every function to both PatchScript and 
 13. **Development material never reaches production users.** A plugin may carry test scripts and test functions, but
     they're marked as development, left out of what's installed, and not loaded outside a test run.
 
+14. **Scripts reach compiled code through one `CallHandle`.** A plugin or test crate registers precompiled wrappers in
+    a handle catalogue of their own, apart from the function registry, so a script can drive code as a plugin, server
+    or service would. The wrapper owns everything language-specific. The script gets language-neutral values and
+    diagnostics, and decides what they mean.
+
 ## Consequences
 
 - `Suite` and its per-tool modules go. Rule 10 allows the direct change.
@@ -91,6 +96,8 @@ register functions. The registry exposes every function to both PatchScript and 
 - Registered test functions are a new thing a plugin can carry by mistake, so shipping one has to fail a build,
   not rely on care.
 - A gate needs the Work Space's roots. A root it can't reach fails the gate; it's never a smaller pass.
+- Handles are development material, like the tests they serve, and go through the same admission and execution
+  controls as any function: `CallHandle` is not a way around them.
 - The gate depends on PatchScript working, so the bootstrap step stays outside it: building the CLI that runs
   the script.
 - The `tool` component (ADR 0005) stops being a second path into runs. It may stay as a data-only way to
