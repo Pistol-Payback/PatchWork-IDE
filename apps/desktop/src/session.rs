@@ -5973,7 +5973,7 @@ mod tests {
     fn block_details_lists_the_actions_tagged_for_its_type_and_runs_on_exactly_it() {
         use pw_script::catalogue::ActionScope;
         let source = "Scope Block\nreport(this.Id)\npass()\nend";
-        let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
+        let mut s = scripted(source, ActionScope::Block, &["*"]);
         let root = s.roots[0].clone();
         s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
             .unwrap();

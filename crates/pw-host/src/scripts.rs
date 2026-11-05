@@ -205,7 +205,13 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
                 _ => Err(first_error(&v.diagnostics)),
             }
         },
-        |t| loaded.registry.get(t).is_some(),
+        |t| {
+            let reg = &loaded.registry;
+            t == pw_core::registry::ANY
+                || reg.get(t).is_some()
+                || reg.template(t).is_some()
+                || reg.tag_exists(t)
+        },
     );
     for a in &catalogue.actions {
         if let Some(m) = pw_script::validate(&a.source, &env(a.execute)).metadata {
