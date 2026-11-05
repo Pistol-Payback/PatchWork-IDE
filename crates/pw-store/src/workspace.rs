@@ -352,11 +352,7 @@ fn holds_plugins(dir: &Path) -> bool {
 /// Work Space definition; without one, `dir` as one primary root). How tests and tools
 /// find PatchWork's plugins: through the Work Space, never a fixed path.
 pub fn plugin_dirs_near(dir: &Path) -> Vec<PathBuf> {
-    let at = dir
-        .ancestors()
-        .find(|d| definition_in(d).is_some())
-        .unwrap_or(dir);
-    Workspace::discover(at).plugin_dirs()
+    Workspace::discover(dir).plugin_dirs()
 }
 
 fn resolve(base: &Path, p: &str) -> PathBuf {
@@ -416,11 +412,14 @@ impl Workspace {
         let Some(file) = dir.ancestors().find_map(definition_in) else {
             return Workspace::app_owned(dir).unwrap_or_else(|| Workspace::implicit(dir));
         };
-        Workspace::load(&file).unwrap_or_else(|e| {
-            let mut ws = Workspace::implicit(dir);
-            ws.problems.push(e);
-            ws
-        })
+        match Workspace::load(&file) {
+            Ok(ws) => ws.stand_in_for(dir),
+            Err(e) => {
+                let mut ws = Workspace::implicit(dir);
+                ws.problems.push(e);
+                ws
+            }
+        }
     }
 
     /// The app's Work Space, when `dir` is in one of its primary roots: a folder needs no
@@ -451,10 +450,23 @@ impl Workspace {
         Some(ws)
     }
 
+    /// [`Workspace::worktree_stands_in`] for a definition loaded by name: the caller's folder says
+    /// which checkout it means, however the definition was found.
+    pub fn stand_in_for(mut self, dir: &Path) -> Workspace {
+        if let Ok(here) = dir.canonicalize() {
+            self.worktree_stands_in(&here);
+        }
+        self
+    }
+
     /// A git worktree beneath a root (`.git` is a file there) is that root on another branch: the
-    /// run works on its files, and the other roots stay where the definition puts them.
+    /// run works on its files, and the other roots stay where the definition puts them. A submodule
+    /// has a `.git` file too, and it's a repository of its own.
     fn worktree_stands_in(&mut self, here: &Path) {
-        let Some(worktree) = here.ancestors().find(|d| d.join(".git").is_file()) else {
+        let Some(worktree) = here.ancestors().find(|d| {
+            std::fs::read_to_string(d.join(".git"))
+                .is_ok_and(|g| !g.replace('\\', "/").contains("/modules/"))
+        }) else {
             return;
         };
         let Some(root) = self
@@ -1675,7 +1687,8 @@ mod tests {
             .as_deref()
             .is_some_and(|f| f.ends_with("architecture/workspace.acf") && f.is_file()));
         assert!(ws.stitches.is_none());
-        assert_eq!(ws.tests, Some(resolve(&repo(), "../../PatchWork-Test")));
+        let definition = ws.file.as_deref().and_then(Path::parent).unwrap();
+        assert_eq!(ws.tests, Some(resolve(definition, "../PatchWork-Test")));
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
@@ -2060,6 +2073,19 @@ mod tests {
         assert_eq!(ws.root("app").unwrap().path, wt);
         assert_eq!(ws.acf, Some(wt.join("architecture/w.acf")));
         assert_eq!(ws.root("lib").unwrap().path, lib, "the other roots stay");
+        // The definition is above every checkout, so finding it must do the same.
+        let found = Workspace::discover(&worktree.join("architecture"));
+        assert_eq!(found.root("app").unwrap().path, wt);
+        // Named by file, the caller's folder still decides.
+        let named = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        let named = named.stand_in_for(&worktree.join("architecture"));
+        assert_eq!(named.root("app").unwrap().path, wt);
+        // A submodule isn't this root on another branch.
+        let module = dir.join("app/vendor/sub");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join(".git"), "gitdir: ../../.git/modules/sub").unwrap();
+        let ws = Workspace::discover(&module);
+        assert_ne!(ws.root("app").unwrap().path, module.canonicalize().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

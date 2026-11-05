@@ -5734,8 +5734,10 @@ mod tests {
         static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         PROGRAM.get_or_init(|| {
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../Plugins/patchwork-rust/Cargo.toml");
-            assert!(manifest.is_file(), "{}", manifest.display());
+                .ancestors()
+                .map(|d| d.join("Plugins/patchwork-rust/Cargo.toml"))
+                .find(|m| m.is_file())
+                .expect("the Work Space's patchwork-rust root is above this repository");
             let exe = std::env::current_exe().unwrap();
             let debug = exe.parent().and_then(Path::parent).unwrap();
             let built = std::process::Command::new(env!("CARGO"))

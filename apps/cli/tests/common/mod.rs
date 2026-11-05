@@ -7,16 +7,25 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+/// The Rust plugin's folder: its templates say which items are tests.
+#[allow(dead_code)] // Not every test binary needs it.
+pub fn rust_plugin() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|d| d.join("Plugins/patchwork-rust"))
+        .find(|p| p.join("plugin.json").is_file())
+        .expect("the Work Space's patchwork-rust root is above this repository")
+}
+
 pub fn pack_program() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
+        // From the nearest folder above, so a worktree beneath the repository finds it too.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../Plugins/patchwork-rust/Cargo.toml");
-        assert!(
-            manifest.is_file(),
-            "the Work Space's patchwork-rust root is beside this repository: {}",
-            manifest.display()
-        );
+            .ancestors()
+            .map(|d| d.join("Plugins/patchwork-rust/Cargo.toml"))
+            .find(|m| m.is_file())
+            .expect("the Work Space's patchwork-rust root is above this repository");
         let debug = Path::new(env!("CARGO_BIN_EXE_patchwork"))
             .parent()
             .expect("a target folder");

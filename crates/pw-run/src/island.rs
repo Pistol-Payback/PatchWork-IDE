@@ -38,6 +38,10 @@ pub struct IslandRun {
     pub blocked: Vec<Blocked>,
     pub passed: u32,
     pub failed: u32,
+    /// Every test binary it started reported a result.
+    pub finished: bool,
+    /// Each test, and where it stopped if a stand-in stopped it.
+    pub tests: Vec<crate::tests::TestOutcome>,
     /// Stitches whose stub a test reached (proof the substitution was live).
     pub stub_hits: Vec<String>,
     /// Failed tests that failed at a stub (expected under `stub`); other failures are real.
@@ -93,10 +97,20 @@ pub fn parse_blocked(stderr: &str, root: &std::path::Path) -> Vec<Blocked> {
     out
 }
 
-/// Build `system` in isolation: the Endpoints its outbound Stitch directions reach get their
-/// policy from `policies` (keyed by `pw_isolate::item_key`, else `direction_key`; `pass` /
-/// `stub` / `block`), else `default`. Facade entries are named by their item key, so stub and
-/// blocked hits name the Stitch, the calling System and the Endpoint.
+/// What to isolate, for [`run_tests`].
+pub struct Request<'a> {
+    pub system: &'a str,
+    pub policies: &'a BTreeMap<String, String>,
+    pub default: &'a str,
+    pub inside: &'a std::collections::BTreeSet<String>,
+    /// Run only these tests; empty runs them all.
+    pub only: &'a [String],
+    /// The folder of the root holding `system`'s crate, when that isn't `opts.root`. `files` are
+    /// relative to it, and name the manifests of what it depends on in other roots.
+    pub root: Option<&'a std::path::Path>,
+}
+
+/// [`run_tests`] on every test of a crate in `opts.root`.
 pub fn run(
     opts: &Options,
     ctx: &Context,
@@ -106,6 +120,37 @@ pub fn run(
     default: &str,
     inside: &std::collections::BTreeSet<String>,
 ) -> Result<IslandRun, String> {
+    run_tests(
+        opts,
+        ctx,
+        files,
+        &Request {
+            system,
+            policies,
+            default,
+            inside,
+            only: &[],
+            root: None,
+        },
+    )
+}
+
+/// Build `system` in isolation: the Endpoints its outbound Stitch directions reach get their
+/// policy from `policies` (keyed by `pw_isolate::item_key`, else `direction_key`; `pass` /
+/// `stub` / `block`), else `default`. Facade entries are named by their item key, so stub and
+/// blocked hits name the Stitch, the calling System and the Endpoint.
+pub fn run_tests(
+    opts: &Options,
+    ctx: &Context,
+    files: &[String],
+    request: &Request,
+) -> Result<IslandRun, String> {
+    let (system, policies, default, inside) = (
+        request.system,
+        request.policies,
+        request.default,
+        request.inside,
+    );
     let crates: Vec<&pw_isolate::code::Crate> = ctx
         .membership
         .crates
@@ -118,14 +163,15 @@ pub fn run(
             crates.len()
         ));
     };
-    // A crate in another primary root of the Work Space ACF (`acf:native`) is built by
-    // that root's own Cargo workspace; E1 builds only the home root's crates (W1 known gap).
-    if let (Some(q), _) = pw_store::workspace::split_qualified(&krate.dir) {
+    // A crate in another primary root (`acf-graph:native`) is built from that root.
+    let (qualifier, dir) = pw_store::workspace::split_qualified(&krate.dir);
+    if let (Some(q), None) = (qualifier, request.root) {
         return Err(format!(
-            "{system}'s crate {} is in the `{q}` root: E1 isolates only crates of the Work Space ACF's own root",
+            "{system}'s crate {} is in the `{q}` root: name that root to isolate it",
             krate.name
         ));
     }
+    let root = request.root.unwrap_or(&opts.root);
     // Outbound Stitches, grouped by the crate of their provider.
     let plan = pw_isolate::plan(
         &ctx.acf,
@@ -165,13 +211,18 @@ pub fn run(
                 ));
                 continue;
             }
-            let owner_crates: Vec<&str> = ctx
+            let mut owner_crates: Vec<&str> = ctx
                 .membership
                 .crates
                 .iter()
                 .filter(|k| k.owner == c.provider)
                 .map(|k| k.name.as_str())
                 .collect();
+            // A System of many crates: the one the symbol names.
+            if owner_crates.len() > 1 {
+                let named = symbol.split("::").next().unwrap_or_default();
+                owner_crates.retain(|k| k.replace('-', "_") == named);
+            }
             let [pkg] = owner_crates.as_slice() else {
                 skipped.push(format!(
                     "{key}: provider {} owns {} crates",
@@ -189,9 +240,9 @@ pub fn run(
     }
     // At the package's depth below the root (`crates/pw-store` → `.patchwork/pw-store`), so
     // `CARGO_MANIFEST_DIR`-relative paths in its tests still reach the same files.
-    let depth = krate.dir.split('/').filter(|s| !s.is_empty()).count();
+    let depth = dir.split('/').filter(|s| !s.is_empty()).count();
     let out = if depth >= 2 {
-        let mut p = crate::plain(&opts.root).join(".patchwork");
+        let mut p = crate::plain(root).join(".patchwork");
         for _ in 2..depth {
             p.push("island");
         }
@@ -206,13 +257,16 @@ pub fn run(
         "out": out,
         "facades": facades.iter().map(|(p, s)| json!({ "package": p, "stitches": s })).collect::<Vec<_>>(),
     });
-    let built = pw_index::pack_build(&opts.root, files, plan)?;
-    let command: Vec<String> = built["commands"][0]
+    let built = pw_index::pack_build(root, files, plan)?;
+    let mut command: Vec<String> = built["commands"][0]
         .as_array()
         .ok_or("the pack returned no command")?
         .iter()
         .filter_map(|c| c.as_str().map(str::to_owned))
         .collect();
+    if !request.only.is_empty() {
+        command.extend(crate::tests::exact(request.only));
+    }
     let (exe, args) = command.split_first().ok_or("empty command")?;
     let o = Command::new(if exe == "cargo" {
         std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
@@ -220,7 +274,7 @@ pub fn run(
         exe.clone()
     })
     .args(args)
-    .current_dir(&opts.root)
+    .current_dir(root)
     .env(
         "CARGO_TARGET_DIR",
         crate::plain(&opts.target_dir).join("islands-target"),
@@ -231,8 +285,16 @@ pub fn run(
     let stderr = String::from_utf8_lossy(&o.stderr);
     let results = crate::tests::parse_results(&stdout);
     let failures = crate::tests::parse_failures(&stdout);
+    let stand_ins: std::collections::BTreeSet<String> = facades
+        .values()
+        .flatten()
+        .filter(|f| f["policy"] != "pass")
+        .filter_map(|f| f["id"].as_str().map(str::to_owned))
+        .collect();
+    let tests = crate::tests::outcomes(&stdout, &stand_ins);
+    let finished = crate::tests::finished(&stdout, &stderr);
     // Errors inside a facade are the projection failing to build, not bypasses.
-    let (facade_errors, blocked): (Vec<Blocked>, Vec<Blocked>) = parse_blocked(&stderr, &opts.root)
+    let (facade_errors, blocked): (Vec<Blocked>, Vec<Blocked>) = parse_blocked(&stderr, root)
         .into_iter()
         .partition(|b| b.file.as_deref().is_some_and(|f| f.starts_with("facades/")));
     let built_ok = blocked.is_empty()
@@ -295,6 +357,8 @@ pub fn run(
         blocked,
         passed: results.iter().filter(|r| r.passed).count() as u32,
         failed: results.iter().filter(|r| !r.passed).count() as u32,
+        finished,
+        tests,
         stub_hits,
         stub_failures,
         blocked_hits,

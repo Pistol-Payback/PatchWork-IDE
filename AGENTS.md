@@ -71,9 +71,12 @@ Boundaries are what make testing fast: work in one repository, and test that rep
 Stitches it crosses.
 
 - **While working:** the tests the change touches (`cargo test -p <crate>`, or the one that failed).
-- **Before a commit:** `patchwork impact --diff` says what the change reaches across Stitches. Add or run
-  unit tests for those Stitch Endpoints, stubbing what's on the far side, rather than running the other
-  repository's suite.
+- **Before a commit:** `patchwork call impact:tests` says which Stitch Endpoints the change reaches, runs
+  their tests with other repositories stubbed, and says what it couldn't cover. Add a test for what it
+  lists as `uncovered`, rather than running the other repository's suite. A crossing it lists as
+  `missing` is an error in the ACF: every interaction between Systems or repositories needs a Stitch.
+  Blast radius is incomplete until the language pack is finished, so `incomplete` is its usual verdict
+  and a clean report isn't proof ([where it stands](docs/design/blast-radius-precision.md#where-it-stands)).
 - **Before landing:** that repository's own gate, once, on the final head: `scripts/check.ps1` / `check.sh`
   here, `check.ps1` / `check.sh` in a plugin. Not after every commit.
 - **The Work Space gate** (`scripts/plugins-gate.ps1` / `.sh` at the Work Space root) is for a change that

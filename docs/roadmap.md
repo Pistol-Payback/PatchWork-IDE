@@ -39,6 +39,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Lean `Lift.lean` (`liftStitch_hidden`, `liftStitch_drawn`).
 - Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling;
   criticality in contracts.
+- **Blast radius is incomplete and depends on a finished language pack** that fully defines the
+  primitives of each language in use ([where it stands](design/blast-radius-precision.md#where-it-stands)).
 - A more representative blast radius ([design](design/blast-radius-precision.md), from dogfooding
   `impact --diff` on 2026-11-01): list every changed item and file (unknown languages by
   ownership), cross-language bindings (Tauri commands, `data-cmd`, routes, env vars), data
@@ -140,7 +142,9 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 ## Phase 6 — Agents at scale
 
 - Resident query daemon (optional), MCP bridge, demand-driven CFG/data flow, contract-driven
-  test selection.
+  test selection. ✅ First cut: `impact:tests` selects from Stitch Endpoints and `code.test` items
+  ([cross-repo-testing](design/cross-repo-testing.md#test-selection)); contracts don't steer it yet, and
+  it's as complete as the language pack beneath it.
 
 ## Open designs
 
@@ -313,9 +317,9 @@ fails in a tree (10 of `acf`'s 38 unit tests), and the closure can't see that. `
   records one). Render plugins do not filter predicate blocks themselves: claims files cannot hold them
   (`block.predicate-authored`) and segments live under `.patchwork/`, which the Explorer skips.
 - One Work Space ACF (W1, ADR 0018 amendment 2) has no Lean model of its own: root-qualified
-  paths and joined facts are checked by Rust tests and `patchwork check`. Isolated builds (E1)
-  and `impact --diff` cover only the home root; incremental re-cuts re-cut each changed root on
-  its own.
+  paths and joined facts are checked by Rust tests and `patchwork check`. `impact --diff` covers
+  only the home root, and an isolated build (E1) another root's crate only through `impact:tests`,
+  which names the root; incremental re-cuts re-cut each changed root on its own.
 - PatchScript write authority and admission (S0) have no Lean model: the scope check on a
   candidate's delta (`pw_host::scripts::scope_violations`), problem identity
   (`pw_script::vm::problem_identities`) and `Mount::admit` are checked by Rust tests only.

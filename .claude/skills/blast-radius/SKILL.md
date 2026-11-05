@@ -36,11 +36,16 @@ run are listed as `skipped`/`failed` with the reason — report them, don't read
 patchwork impact pw_isolate::plan                 # a function, type (with its methods) or module
 patchwork impact crates/pw-isolate/src/lib.rs:180 # the item spanning a line
 patchwork impact --diff HEAD                      # what your uncommitted changes could affect
+patchwork call impact:tests                       # before a commit: run the tests of the Endpoints reached
 ```
 
 Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential` with
 `criticality` → `observed` per workload → `recommendedTests`. Never drop an unknown from what
 you report.
+
+Blast radius is only as complete as the language pack's facts, and the pack isn't finished: close a gap in
+reach in the pack, not with a workaround in the impact engine. Don't write a full test suite for it yet: test the bug or
+behaviour at hand.
 
 **Known blind spots** ([blast-radius precision](../../../docs/design/blast-radius-precision.md)):
 the report does not yet list changed items that have no resolved caller (method calls are

@@ -3,6 +3,8 @@
 - **Status:** accepted — [ADR 0006](../decisions/0006-language-packs.md).
 - **Date:** 2026-10-31
 - **Depends on:** [isolated verification](isolated-verification.md) (ADR 0005), block model, plugins.
+- **Depended on by:** blast radius, which is only as complete as a pack's facts: it needs a finished pack that fully defines
+  each language's primitives ([where it stands](blast-radius-precision.md#where-it-stands)).
 - **References:** `references/manifest.json` (skill `reference-library`), especially tree-sitter,
   SCIP and its indexers, rust-analyzer, Salsa, Charon, Aeneas, Joern, Fraunhofer CPG, CodeQL,
   Atlas, Glean.
