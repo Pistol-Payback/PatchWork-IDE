@@ -133,7 +133,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     wait(1000);
     step("02-entered", &mut steps);
 
-    // 3. Click the Desktop & Agents group (PatchWork's level shows its Groups in place of the
+    // 3. Click the Surfaces group (PatchWork's level shows its Groups in place of the
     //    Systems they include, ADR 0014); show its Connections in Block Details.
     if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.surfaces") {
         click(x, y);
@@ -149,7 +149,7 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
 
     // 3b. Ctrl-click a second node (as the page forwards it, Ctrl held): one island with
     //     its boundary drawn in the graph; show the Isolation panel.
-    if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.code") {
+    if let Some((x, y)) = node_px(&session.lock().unwrap(), "grp.surfaces") {
         let (x, y) = (x as f32, y as f32);
         render::push(Input::Down { x, y, ctrl: true });
         render::push(Input::Up { x, y, ctrl: true });

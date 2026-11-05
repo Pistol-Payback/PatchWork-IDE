@@ -6487,11 +6487,11 @@ mod tests {
         assert_eq!(plan.islands.len(), 1);
         assert_eq!(
             plan.islands[0].internal.len(),
-            2,
-            "the Snapshot Stitch and the Rust pack's qualification stay live inside the island"
+            1,
+            "the Snapshot Stitch stays live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("19 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
             "{}",
             p["info"]
         );
@@ -6597,8 +6597,8 @@ mod tests {
         .unwrap()
         .replace(r#""name": "Code Understanding""#, r#""name": "Code Insight""#);
         let edited = edited.replace(
-            r#""sys.tooling", "grp.model""#,
-            r#""sys.tooling", "grp.tools", "grp.model""#,
+            r#""sys.isolate", "grp.model""#,
+            r#""sys.isolate", "grp.tools", "grp.model""#,
         );
         std::fs::write(&path, &edited).unwrap();
         assert!(
@@ -6795,28 +6795,28 @@ mod tests {
             .acf
             .unwrap();
         s.open(&path).unwrap();
-        s.set_focus(Some("grp.plugins".into()));
+        s.set_focus(Some("grp.platform".into()));
         // The renderer draws Verification as context from outside (what it draws is the `acf`
         // plugin's: its tests); its details offer to expand it one level.
-        s.select("sys.verify");
-        shows(&mut s, &[("sys.verify", true, true, None)], vec![]);
+        s.select("sys.ui");
+        shows(&mut s, &[("sys.ui", true, true, None)], vec![]);
         assert!(s.details_html().contains("Expand one level"));
-        s.explode("sys.verify");
-        assert_eq!(s.doc.as_ref().unwrap().exploded, ["sys.verify"]);
+        s.explode("sys.ui");
+        assert_eq!(s.doc.as_ref().unwrap().exploded, ["sys.ui"]);
         // Its sub-System, drawn in its place, folds back into it.
-        s.select("sys.run");
+        s.select("sys.ui.graph");
         shows(
             &mut s,
-            &[("sys.run", false, true, Some("sys.verify"))],
+            &[("sys.ui.graph", false, true, Some("sys.ui"))],
             vec![],
         );
-        assert!(s.details_html().contains("Collapse to Verification"));
-        s.collapse("sys.verify");
+        assert!(s.details_html().contains("Collapse to Desktop UI"));
+        s.collapse("sys.ui");
         assert!(s.doc.as_ref().unwrap().exploded.is_empty());
         // Not persistent: changing level forgets it.
-        s.explode("sys.verify");
+        s.explode("sys.ui");
         s.set_focus(None);
-        s.set_focus(Some("grp.plugins".into()));
+        s.set_focus(Some("grp.platform".into()));
         assert!(s.doc.as_ref().unwrap().exploded.is_empty());
     }
 
@@ -6920,7 +6920,7 @@ mod tests {
         }
         assert!(m.contains(r#"data-copy="pw_isolate::plan""#) && m.contains("Block calls to plan"));
         // The render window: a System at its level offers Explode and blocking all its callers.
-        s.set_focus(Some("grp.evidence".into()));
+        s.set_focus(Some("sys.patchwork".into()));
         assert!(shown_ids(&s).contains(&"sys.isolate".to_owned()));
         let isolate = MenuTarget::Pick("sys.isolate".into());
         let m = s.context_menu(&isolate);
@@ -6964,14 +6964,10 @@ mod tests {
         let group = "grp.evidence";
         s.explode(group);
         assert_eq!(s.doc.as_ref().unwrap().exploded, [group]);
-        shows(
-            &mut s,
-            &[("sys.isolate", false, false, Some(group))],
-            vec![],
-        );
+        shows(&mut s, &[("sys.run", false, false, Some(group))], vec![]);
         assert!(s
-            .context_menu(&MenuTarget::Pick("sys.isolate".into()))
-            .contains("Collapse to Verification &amp; Evidence"));
+            .context_menu(&MenuTarget::Pick("sys.run".into()))
+            .contains("Collapse to Testing"));
         s.collapse(group);
         assert!(s.doc.as_ref().unwrap().exploded.is_empty());
     }
@@ -7097,7 +7093,7 @@ mod tests {
         let ticket = crate::transfer::write(&dir, &t).unwrap();
         s.adopt_transfer(&ticket);
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.focus.as_deref(), Some("sys.index"));
+        assert_eq!(d.focus.as_deref(), Some("sys.plugins-repo"));
         assert_eq!(d.selection, ["sys.index.rust"]);
         assert_eq!(s.notice.as_deref(), Some("claude: look here"));
         assert!(crate::transfer::ack_path(&ticket).exists());

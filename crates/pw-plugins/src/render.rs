@@ -74,6 +74,10 @@ pub struct NodeRule {
     /// opens the ACF it names; Back returns here). Relative to the root the block belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// A bool field: a block with it set is a container, and a view of it hides outside
+    /// connections until a member is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
     /// Entering the node also draws the code it owns (the field with the `code` role says what
     /// it claims), under the profile's `code` rules (ADR 0024).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -213,6 +217,17 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 err(
                     "renderer.open-field",
                     format!("`{}` has no field `{field}` naming a file to open", n.ty),
+                );
+            }
+        }
+        if let Some(field) = &n.container {
+            let is_bool = |f: &&pw_core::registry::FieldDecl| {
+                &f.name == field && f.ty == pw_core::registry::FieldType::Bool
+            };
+            if !reg.fields(&n.ty).iter().any(is_bool) {
+                err(
+                    "renderer.container-field",
+                    format!("`{}` has no bool field `{field}`", n.ty),
                 );
             }
         }

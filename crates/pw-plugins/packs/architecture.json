@@ -84,7 +84,9 @@
       "title": "Group",
       "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
       "fields": [
-        ],
+        { "name": "container", "number": 4, "type": "bool",
+          "description": "A container of related things that may not interact: a view of it hides outside connections until a member is selected." }
+      ],
       "links": [
         {
           "label": "includes", "number": 2,

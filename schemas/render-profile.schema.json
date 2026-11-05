@@ -149,6 +149,13 @@
           ],
           "description": "Icon drawn inside the node so its type reads at a glance (e.g. a System's box, a group's layers). None draws no type icon."
         },
+        "container": {
+          "description": "A bool field: a block with it set is a container, and a view of it hides outside connections until a member is selected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "open": {
           "description": "A field naming a file: entering the node opens that file instead (a `core.acf` reference opens the ACF it names; Back returns here). Relative to the root the block belongs to.",
           "type": [
