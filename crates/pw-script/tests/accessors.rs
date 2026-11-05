@@ -116,6 +116,11 @@ fn a_known_type_is_checked_when_it_compiles() {
         "end"
     );
     assert_eq!(code(narrowed), "script.field-type");
+    // `Is` classifies: another type can carry that tag with other fields, so it's known at run time.
+    let tag = "Scope Block where this.Is(\"code.function\")
+this.Set(\"threshold\", \"text\")
+end";
+    assert_eq!(code(tag), "");
     // Past the branch nothing is known, so it's checked when it runs.
     let after = "Scope File\nblock b = this.Block(\"f1\")\nif b.Is(\"code.unit\")\nendif\nb.Set(\"declared\", 3)\nend";
     assert_eq!(code(after), "");

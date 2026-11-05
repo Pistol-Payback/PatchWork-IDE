@@ -680,6 +680,18 @@ impl Compiler<'_, '_> {
                 } else {
                     self.expr(*right, Some(&left.ty))?
                 };
+                if let (
+                    ExpressionNode::Member { op: Op::Type, .. },
+                    ExpressionNode::Literal(RuntimeValue::Str(t)),
+                ) = (&left.node, &right.node)
+                {
+                    if self.namespace.registry.template(t).is_some() {
+                        return Err(error(
+                            "script.type-is-template",
+                            format!("`Type` is a block's base type, and {t} is a template: use Is"),
+                        ));
+                    }
+                }
                 let ty = {
                     if !compatible(&right.ty, &left.ty) {
                         return Err(failure("Binary operator has incompatible operand types"));
@@ -789,27 +801,37 @@ impl Compiler<'_, '_> {
         }
         Ok(plain)
     }
-    /// The block type a receiver is known to have: from `where`, `Scope Block <type>` or an
-    /// enclosing `if x.Is("t")`.
+    /// The block type a receiver is known to have: from `where` or an enclosing
+    /// `if x.Type == "t"`.
     fn static_type(&self, receiver: &Expression) -> Option<String> {
         let ExpressionNode::Slot(slot) = receiver.node else {
             return None;
         };
         self.narrowed.get(&slot).cloned()
     }
-    /// `x.Is("t")` as (slot, type), when a branch can narrow on it.
+    /// `x.Type == "t"` as (slot, type), when a branch can narrow on it. `Is` classifies and narrows
+    /// nothing: a flat type can carry a tag with other fields (ADR 0031). `Type` is always the base,
+    /// so this covers `t`'s templates, whose layout is `t`'s.
     fn narrowing(&self, condition: &Expression) -> Option<(usize, String)> {
-        let ExpressionNode::Member { receiver, op, args } = &condition.node else {
+        let ExpressionNode::Binary(left, op, right) = &condition.node else {
             return None;
         };
-        let (ExpressionNode::Slot(slot), Op::Is) = (&receiver.node, *op) else {
+        let ExpressionNode::Member {
+            receiver,
+            op: Op::Type,
+            ..
+        } = &left.node
+        else {
             return None;
         };
-        match &args.first()?.node {
+        let ExpressionNode::Slot(slot) = receiver.node else {
+            return None;
+        };
+        match &right.node {
             ExpressionNode::Literal(RuntimeValue::Str(t))
-                if self.namespace.registry.get(t).is_some() =>
+                if op == "==" && self.namespace.registry.get(t).is_some() =>
             {
-                Some((*slot, t.clone()))
+                Some((slot, t.clone()))
             }
             _ => None,
         }
@@ -1405,7 +1427,7 @@ impl Compiler<'_, '_> {
                 } => {
                     let condition = self.expr(condition, Some(&Type::Bool))?;
                     let before: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
-                    // `if b.Is("t")` narrows `b` inside the branch, unless the branch reassigns.
+                    // `if b.Type == "t"` narrows `b` inside the branch, unless the branch reassigns.
                     let narrowing = self.narrowing(&condition);
                     let known = narrowing.as_ref().and_then(|(slot, t)| {
                         self.narrowed.insert(*slot, t.clone()).map(|old| (*slot, old))

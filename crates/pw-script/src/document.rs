@@ -103,6 +103,7 @@ pub enum Op {
     GetScopeKind,
     GetBlock,
     GetIndex,
+    Unresolved,
     IsEquivalent,
     ReplaceEquivalent,
 }
@@ -147,7 +148,8 @@ impl Op {
             | Op::Link
             | Op::GetScopeKind
             | Op::GetBlock
-            | Op::GetIndex => Reach::Read,
+            | Op::GetIndex
+            | Op::Unresolved => Reach::Read,
             Op::Incoming
             | Op::Notes
             | Op::Note
@@ -290,6 +292,7 @@ pub const MEMBERS: &[Member] = &[
     member(B, "Tagged", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "HasTag", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "GetIndex", Op::GetIndex, &[], Some(K::Int)),
+    property(B, "Unresolved", Op::Unresolved, K::Bool),
     member(
         B,
         "IsEquivalent",
@@ -944,6 +947,14 @@ impl Document {
                 RuntimeValue::Block(self.at(i).id.clone())
             }
             Op::GetIndex => RuntimeValue::Int(self.position(this)? as i64),
+            // A false `Is` on such a block may mean unknown: its template could have added the tag.
+            Op::Unresolved => {
+                let template = self.block(this)?.template.as_deref();
+                RuntimeValue::Bool(matches!(
+                    registry.classification(template),
+                    pw_core::registry::Classification::Unresolved
+                ))
+            }
             Op::IsEquivalent => {
                 let other = args[0].block()?.to_owned();
                 RuntimeValue::Bool(equivalent(self.block(this)?, self.block(&other)?))
