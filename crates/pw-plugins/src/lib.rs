@@ -643,6 +643,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn drawing_code_takes_a_claim_and_rules_and_hides_nothing() {
+        use render::{CodeNodeRule, CodeRules, NodeRule, NodeShape, RenderProfile};
+        let reg = load(&[]).registry;
+        let rule = |ty: &str| NodeRule {
+            ty: ty.into(),
+            shape: NodeShape::Circle,
+            enter: None,
+            open: None,
+            code: true,
+            related: vec![],
+            related_incoming: vec![],
+            icon: None,
+            reason: None,
+        };
+        let profile = |ty: &str, shape: Option<NodeShape>| RenderProfile {
+            id: "p".into(),
+            label: "p".into(),
+            plugin: "x@1".into(),
+            description: String::new(),
+            admits: vec![],
+            nodes: vec![rule(ty)],
+            edges: vec![],
+            code: shape.map(|shape| CodeRules {
+                nodes: vec![CodeNodeRule {
+                    tag: None,
+                    shape,
+                    icon: None,
+                }],
+                references: vec![],
+            }),
+        };
+        let rules = |p: &RenderProfile| -> Vec<&'static str> {
+            render::validate("p", p, &reg)
+                .iter()
+                .map(|d| d.rule)
+                .collect()
+        };
+        let system = "architecture.system";
+        assert_eq!(rules(&profile(system, Some(NodeShape::Circle))), [""; 0]);
+        assert_eq!(rules(&profile(system, None)), ["renderer.code-claim"]);
+        assert_eq!(
+            rules(&profile("architecture.group", Some(NodeShape::Circle))),
+            ["renderer.code-claim"],
+            "a group claims no code"
+        );
+        assert_eq!(
+            rules(&profile(system, Some(NodeShape::Hidden))),
+            ["renderer.hidden-reason"]
+        );
+    }
+
     /// PatchWork's fixture plugins (`tests/fixtures/plugins`): test data, never the default plugins.
     fn fixture_plugins() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")

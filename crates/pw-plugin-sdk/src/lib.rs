@@ -329,7 +329,12 @@ struct RemoteCore<'a> {
 
 impl RemoteCore<'_> {
     fn request(&self, req: &abi::CoreRequest) -> Option<Value> {
-        let json = serde_json::to_vec(req).ok()?;
+        self.ask(req).ok()
+    }
+
+    /// A request, with the core's refusal when there is one.
+    fn ask(&self, req: &abi::CoreRequest) -> Result<Value, String> {
+        let json = serde_json::to_vec(req).map_err(|e| e.to_string())?;
         let mut out = PwBuf::EMPTY;
         // SAFETY: the host's core table, valid for the push or rail call this runs inside.
         let code =
@@ -344,9 +349,11 @@ impl RemoteCore<'_> {
             // SAFETY: freed once, by the host that allocated it.
             unsafe { (self.core.free)(out) };
         }
-        (code == abi::OK)
-            .then(|| serde_json::from_slice(&bytes).ok())
-            .flatten()
+        if code == abi::OK {
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+        } else {
+            Err(String::from_utf8_lossy(&bytes).into_owned())
+        }
     }
 }
 
@@ -393,6 +400,12 @@ impl RenderCore for RemoteCore<'_> {
         self.request(&abi::CoreRequest::ViewContext)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
+    }
+    fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        self.ask(&abi::CoreRequest::Call {
+            function: name.to_owned(),
+            args: args.clone(),
+        })
     }
 }
 

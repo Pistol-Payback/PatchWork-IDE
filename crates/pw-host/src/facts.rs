@@ -269,6 +269,7 @@ fn filter(a: &Args) -> Result<Filter, String> {
         krate: text(a, "crate").map(str::to_owned),
         to: text(a, "to").map(str::to_owned),
         within: None,
+        parts: a.get("parts").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -318,9 +319,11 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
     if kind != Kind::Units {
         let claims = crate::builtin::claims(ctx);
         let home = ctx.workspace.primary().next().map(|r| r.id.as_str());
+        let mut seen = std::collections::HashMap::new();
         for list in ["rows", "possible"] {
             if let Some(rows) = v[list].as_array_mut() {
-                rows.iter_mut().for_each(|r| place(r, &claims, home));
+                rows.iter_mut()
+                    .for_each(|r| place(r, &claims, home, &mut seen));
             }
         }
     }
@@ -412,14 +415,23 @@ fn within(s: crate::builtin::Scope) -> query::Within {
     }
 }
 
-/// A row's root and owning System, by claim globs: a file with no answer has neither.
-fn place(row: &mut Value, claims: &[(String, Vec<String>)], home: Option<&str>) {
+/// A row's root and owning System, by claim globs: a file with no answer has neither. `seen`
+/// keeps each file's owners, since a page holds many rows of few files.
+fn place(
+    row: &mut Value,
+    claims: &[(String, Vec<String>)],
+    home: Option<&str>,
+    seen: &mut std::collections::HashMap<String, Vec<String>>,
+) {
     let file = row["file"].as_str().unwrap_or_default().to_owned();
     row["root"] = json!(match file.split_once(':') {
         Some((root, _)) => Some(root),
         None => home,
     });
-    match owners_of(claims, &file).as_slice() {
+    let owners = seen
+        .entry(file)
+        .or_insert_with_key(|f| owners_of(claims, f));
+    match owners.as_slice() {
         [] => {}
         [one] => row["owner"] = json!(one),
         many => row["owners"] = json!(many),
@@ -623,7 +635,14 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 ("template", "What the item is, a registered template (`rust.struct`)."),
                 ("tag", "A tag of its template (`code.callable`)."),
                 ("crate", "Crate name."),
-            ]),
+            ])
+            .into_iter()
+            .chain([Param::optional(
+                "parts",
+                ParamType::Bool,
+                "The structure under items too (fields, variants, parameters, closures), which a list of items leaves out.",
+            )])
+            .collect(),
             PAGE,
         )
         .with_output(page_schema(located(json!({
