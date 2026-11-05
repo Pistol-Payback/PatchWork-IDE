@@ -373,7 +373,7 @@ mod tests {
         State::load(
             ws,
             &pw_store::workspace::plugin_dirs_near(&root),
-            &root.join("architecture/workspace.acf"),
+            &pw_store::workspace::Workspace::discover(&root).acf.unwrap(),
         )
         .unwrap()
     }

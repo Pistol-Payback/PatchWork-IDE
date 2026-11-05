@@ -18,15 +18,15 @@ fn a_pack_proposal_is_checked_against_its_plugin() {
     let ws_dir = dir.join("shop");
     let created = pw_store::workspace::create(&ws_dir, Some("Shop")).unwrap();
     let plugins = ws_dir.join("plugins");
-    let plugin = plugins.join("fixture-testing");
+    let plugin = plugins.join("fixture-graph");
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins");
-    // The testing fixture's types link to the graph fixture's.
-    for name in ["fixture-testing", "fixture-graph"] {
-        std::fs::create_dir_all(plugins.join(name)).unwrap();
-        for f in std::fs::read_dir(fixtures.join(name)).unwrap().flatten() {
-            std::fs::copy(f.path(), plugins.join(name).join(f.file_name())).unwrap();
-        }
+    std::fs::create_dir_all(&plugin).unwrap();
+    for f in std::fs::read_dir(fixtures.join("fixture-graph"))
+        .unwrap()
+        .flatten()
+    {
+        std::fs::copy(f.path(), plugin.join(f.file_name())).unwrap();
     }
     let host = Host::with_plugins(&[]);
     let loaded = host.load_plugins(std::slice::from_ref(&plugins));
@@ -43,7 +43,7 @@ fn a_pack_proposal_is_checked_against_its_plugin() {
         invocation: pw_host::Invocation::top(),
     };
     pw_host::influence::set_caller("user:pat");
-    let file = "plugins/fixture-testing/blocks.json";
+    let file = "plugins/fixture-graph/blocks.json";
     let text = std::fs::read_to_string(plugin.join("blocks.json")).unwrap();
     let end = text.len();
     let propose = |t: &str| {

@@ -111,7 +111,9 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     }
 
     // 1. Open PatchWork's own architecture from the explorer's Work Space.
-    let path = session.lock().unwrap().roots[0].join("architecture/workspace.acf");
+    let path = pw_store::workspace::Workspace::discover(&session.lock().unwrap().roots[0])
+        .acf
+        .unwrap();
     let patch = session.lock().unwrap().open(&path);
     if let Ok(p) = patch {
         let _ = app.emit("patch", p);

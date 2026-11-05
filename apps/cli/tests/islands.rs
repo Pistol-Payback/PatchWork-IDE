@@ -310,7 +310,9 @@ fn a_plan_says_what_is_supported_and_what_stays_real() {
 
 #[test]
 fn a_preview_writes_nothing_and_names_what_it_read() {
-    let acf = repo().join("architecture/workspace.acf");
+    let acf = pw_store::workspace::Workspace::discover(&repo())
+        .acf
+        .unwrap();
     let before = std::fs::read(&acf).unwrap();
     let v = call(&[
         "patchwork:script_preview",

@@ -1,8 +1,8 @@
 # Contract: Renderer (ACF render profiles)
 
 Normative for `crates/pw-render` (the IDE's canvas and the renderer conversation),
-`crates/pw-plugins/src/render.rs` (profiles) and, for the graph views' scenes, the `acf` plugin's
-graph engine (the `acf` repository, `native/src/graph`, since phase C2 of
+`crates/pw-plugins/src/render.rs` (profiles) and, for the graph views' scenes, the `acf-graph` plugin's
+graph engine (the `acf-graph` repository, `native/src/graph`, since phase C2 of
 [ide-canvas-and-acf-plugin](../design/ide-canvas-and-acf-plugin.md)). Ported from
 Nif Kit's renderer (`docs/contracts/renderer.md`, `docs/specs/renderer-plugins.md`,
 `packages/render/src/core/pluginHost.ts` in Nif Kit). The one change: the render window's input
@@ -19,8 +19,8 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
 | `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
-| Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile (later plugins first), else `acf:block-graph` |
-| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf:block-graph` (the `acf` plugin in its own repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
+| Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile (later plugins first), else `acf-graph:block-graph` |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf-graph:block-graph` (the `acf-graph` plugin in its own repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
 | Core owns picking and selection; shading modules do not | The IDE's canvas owns the camera and picking (hit-test on the retained display list, by the id each item stands for) and the core owns selection; renderers own what is drawn |
 
 ## Render profiles
@@ -155,13 +155,13 @@ a bounded file `.patchwork/overlays/<layer>.json` beside the file (`{ file, laye
 each mark an id with an optional badge, a tone — info, good, warn, bad, note — and a halo;
 at most `MAX_LAYERS` (64) layers and `MAX_MARKS` (10,000) marks, `MAX_LAYER_BYTES` each). The
 IDE re-reads them when their folder changes and pushes them with the overlays; the renderer
-draws them (the `acf` graph engine: toned halos and badges, as chips clear of the halo, on the
-nodes holding a marked block, a toned glow on the edges carrying one). The `acf` plugin's `acf:mark` / `acf:unmark` /
-`acf:layers` write and read them, so the CLI, PatchScript and other plugins can.
+draws them (the `acf-graph` graph engine: toned halos and badges, as chips clear of the halo, on the
+nodes holding a marked block, a toned glow on the edges carrying one). The `acf-graph` plugin's `acf-graph:mark` / `acf-graph:unmark` /
+`acf-graph:layers` write and read them, so the CLI, PatchScript and other plugins can.
 
-## Scenes (the `acf` plugin's graph engine, `patchwork scene`)
+## Scenes (the `acf-graph` plugin's graph engine, `patchwork scene`)
 
-The graph engine (the `acf` plugin's `graph` module, behind the canvas) turns *ACF + profile +
+The graph engine (the `acf-graph` plugin's `graph` module, behind the canvas) turns *ACF + profile +
 focus* into a scene, lays it out and draws it as a display list. Rules:
 
 - **Nodes** are blocks matching a node rule (`hidden` excluded). Top level: matching blocks that
@@ -234,7 +234,7 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
   level the block is drawn (owning parent first, unless a group there stands in for it).
 - A profile with no node rules (the fallback) shows every block, forward links as edges.
 - Layout is the plugin's (`block-graph@1`: layered by forward depth; `knowledge-graph@1`: the
-  `acf` plugin's `graph::sim` force simulation run until it cools), so the same input always
+  `acf-graph` plugin's `graph::sim` force simulation run until it cools), so the same input always
   draws the same picture, and agents can read it with `patchwork scene` (the file opened headless
   over the canvas protocol: what the view shows and its positions).
 - **Live graph (knowledge graph):** the renderer keeps the simulation running (the IDE ticks
@@ -272,7 +272,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block but context (notes, tags) a node with its name and what it's shown as, forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both are the `acf` plugin's (`native` in its repository; `patchwork-architecture`'s knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
+Both are the `acf-graph` plugin's (`native` in its repository; its knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
 realization, wgpu drawing in `gpu`, the overlay-mode surface, ADR 0004/0015) in PatchWork; scene
-projection, layouts, the simulation and drawing in the `acf` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
+projection, layouts, the simulation and drawing in the `acf-graph` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

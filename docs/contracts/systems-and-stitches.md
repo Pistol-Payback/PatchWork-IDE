@@ -1,10 +1,10 @@
 # Contract: Systems and Stitches
 
-Normative. Types: `blocks.json` in the `patchwork-architecture` repository. Lean model:
+Normative. Types: `crates/pw-plugins/packs/architecture.json`. Lean model:
 `proofs/PatchWorkProofs/SystemGraph.lean`. PatchWork's own System tree:
 `architecture/workspace.acf`, checked by `patchwork check`.
 
-Systems, Endpoints and Stitches are the default `patchwork-architecture` plugin's block types
+Systems, Endpoints and Stitches are the built-in `architecture` pack's block types
 (`architecture.system`, `architecture.endpoint`, `architecture.stitch`; ADR 0013). Their generic rules come from
 [block-model](block-model.md); the rules below are the plugin's extra invariants.
 

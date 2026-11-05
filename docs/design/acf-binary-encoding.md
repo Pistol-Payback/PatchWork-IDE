@@ -7,7 +7,7 @@
   (`pw_core::encoding`), frozen blocks, pack identities, the dual reader in every ACF reader,
   `patchwork acf convert`. **E2 built:** the session machinery (`pw_store::mount`: views, mounts,
   revisions, handles, frozen blocks, save tokens) and `acf:info/get/find/walk/links/pull/push/set/remove/convert`,
-  registered first by the `acf` plugin and, since H1 (patchscript-acf-runtime §8), by the IDE itself
+  registered first by the `acf-graph` plugin and, since H1 (patchscript-acf-runtime §8), by the IDE itself
   over one session per file (`pw_store::mount::Sessions`); the `acf` subcommands forward to them. Next: E2b (tree and renderer into `acf`), E3 (diff, merge).
 - **Date:** 2026-11-01
 - **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
@@ -200,7 +200,7 @@ merge(base, origin, clone, selectionManifest):
 - **Version control:** a git diff text converter and merge driver and a jj merge tool, qualified
   on Windows and Linux; a jj conflict with more sides than the adapter supports stays unresolved.
 
-## 5. The `acf` plugin and its registered functions (owner, 2026-11-01)
+## 5. The `acf-graph` plugin and its registered functions (owner, 2026-11-01)
 
 **The CLI is registered functions.** As in Nif Kit (`crates/nif-workspace/src/commands.rs`: one
 registry of commands, each with a name, whether it mutates, and typed arguments and result,
@@ -211,10 +211,10 @@ call <plugin>:<fn>` invokes one, and PatchScript calls the same functions. No ne
 a hand-written subcommand; today's subcommands move onto registered functions over time.
 
 *Amended 2026-11-02 (owner): the functions below are the IDE's, auto-registered with the same
-`acf:*` names; the `acf` plugin keeps the tree view and the renderer
+`acf:*` names; the `acf-graph` plugin keeps the tree view and the renderer
 ([patchscript-acf-runtime §1](patchscript-acf-runtime.md)).*
 
-**ACF files are the `acf` plugin's** (a first-party plugin, with a native
+**ACF files are the `acf-graph` plugin's** (a first-party plugin, with a native
 crate like the others):
 
 - **Functions** it registers, each typed and marked read or mutating (`Effects`), bounded, one
@@ -233,7 +233,7 @@ crate like the others):
   shares: the codec (`pw_core::encoding`), the Work Space loader, the block model's validation, and
   the **session machinery** (read-only views, editable mounts, handles, save tokens) that the host
   exposes to plugins through the registry (as the render plugin core is exposed to render
-  plugins). Without the `acf` plugin, an ACF still opens as text (ADR 0016).
+  plugins). Without the `acf-graph` plugin, an ACF still opens as text (ADR 0016).
 
 ## 6. PatchScript over ACF (master-registry phase 4)
 
@@ -259,7 +259,7 @@ syntax-tier Rust pack, calls and Cargo dependencies between Systems need Stitche
 rename is a candidate, never a silent rebind. Weak spots: path moves change ownership implicitly,
 methods/traits/macros match by name, only Rust has a pack, identity is a name plus a fingerprint.
 
-The derived **code ACF** (`.patchwork/index/code.acf`, `patchwork-code` types) is a rebuildable,
+The derived **code ACF** (`.patchwork/index/code.acf`, `code.*` types) is a rebuildable,
 revisioned **view**: authored selectors, pins, accepted rebindings and System intent stay durable
 outside it. A curated item has a persistent key; an observed item has a snapshot binding (repo
 revision, build configuration, pack and tier, symbol or occurrence, span, fingerprint). A lost
@@ -277,8 +277,8 @@ its evidence (rule 5).
 |---|---|
 | **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text projection instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
 | **E1 Codec + dual reader** | generic codec, effective descriptors, frozen records, JSON ⇄ binary; readers accept both until cutover |
-| **E2 Sessions + the `acf` plugin** | read-only views, editable mounts, handles, save tokens in the host; `acf:info/get/find/walk/links/pull/push/set/remove/convert` (the `acf` plugin's at first; the IDE's since H1), reached by `patchwork call` (the hand-written `acf` subcommands retire); one PatchScript candidate-write test |
-| **E2b Tree and renderer into `acf`** | refined as phases C1–C6 of [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md): C1 ✅ (the graph renderers and the generic and Work Space profiles are the `acf` plugin's); then the canvas protocol, the panel API (block tree, Block Details), the text viewer API and `acf`'s graph API |
+| **E2 Sessions + the `acf-graph` plugin** | read-only views, editable mounts, handles, save tokens in the host; `acf:info/get/find/walk/links/pull/push/set/remove/convert` (the `acf-graph` plugin's at first; the IDE's since H1), reached by `patchwork call` (the hand-written `acf` subcommands retire); one PatchScript candidate-write test |
+| **E2b Tree and renderer into `acf`** | refined as phases C1–C6 of [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md): C1 ✅ (the graph renderers and the generic and Work Space profiles are the `acf-graph` plugin's); then the canvas protocol, the panel API (block tree, Block Details), the text viewer API and `acf`'s graph API |
 | **E3 Diff, merge, drivers** | typed diff, three-way merge with previews and conflicts, git and jj drivers on Windows and Linux |
 | **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
 | **E5 PatchScript** | the full Nif Script port over mounted ACFs |

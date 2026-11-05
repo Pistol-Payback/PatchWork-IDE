@@ -35,6 +35,7 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
 fn owner<'a>(ws: &'a Workspace, path: &Path) -> Result<&'a crate::workspace::Root, String> {
     ws.owner_of(path)
         .or_else(|| path.canonicalize().ok().and_then(|p| ws.owner_of(&p)))
+        .or_else(|| ws.top_of(path))
         .ok_or_else(|| format!("{} is outside the Work Space", path.display()))
 }
 

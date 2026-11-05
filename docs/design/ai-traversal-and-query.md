@@ -17,7 +17,7 @@ Search and the fact store solve different problems:
 |---|---|---|
 | `patchwork:grep`, `patchwork:search` | Where is this written? | Live files, as text |
 | `patchwork:entities`, `patchwork:references` | What is this, and what refers to it? | Facts |
-| The ACF, through `acf:*` and `patchwork-architecture:*` | How does it fit, and what's allowed? | Authored Systems and Stitches |
+| The ACF, through `acf:*` and `architecture:*` | How does it fit, and what's allowed? | Authored Systems and Stitches |
 
 "What calls this?" is a graph question. Text search is what's left when the graph can't answer, not the
 way in.
@@ -30,12 +30,12 @@ it has the context to traverse the database itself.
 | Question | Function |
 |---|---|
 | Where am I? | `patchwork:context` |
-| What is this? | `patchwork:entities` `name`, `patchwork-architecture:context` |
-| Who owns it? | `owner` on every row; `patchwork-architecture:context` |
+| What is this? | `patchwork:entities` `name`, `architecture:context` |
+| Who owns it? | `owner` on every row; `architecture:context` |
 | What can reach it? | `reach` on `patchwork:references` and `patchwork:search` |
 | What refers to it? | `patchwork:references` `to` or `name` |
 | What would changing it break? | `patchwork impact` |
-| What are the rules for it, and what's left? | `patchwork-architecture:status` |
+| What are the rules for it, and what's left? | `architecture:status` |
 | Has anyone proposed changing it? | `influence:list` |
 | Can I work on it in isolation? | `island:plan` |
 | Where is this written? | `patchwork:grep`; `patchwork:search` for words and file names |
@@ -85,7 +85,7 @@ blocks (ADR 0024), the trail starts from the item in the facts and its claiming 
 
 ## The map, and when to stop asking
 
-`patchwork-architecture:context` returns the map of a System and nothing more: claimed paths, Endpoints,
+`architecture:context` returns the map of a System and nothing more: claimed paths, Endpoints,
 Stitches, specs, to-dos and pending proposals. `patchwork:entities file=` gives a file's items with spans.
 With those, an agent walks the ACF and reads files directly. Each answer should leave it needing fewer
 questions, and the list is an on-ramp it can leave.

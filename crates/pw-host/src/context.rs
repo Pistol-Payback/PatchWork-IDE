@@ -104,7 +104,7 @@ fn assemble(ctx: &Context) -> Value {
         "packs": packs,
         "caller": crate::influence::author(),
         "health": crate::health(ws, ctx.plugins),
-        "next": "acf:find and patchwork-architecture:context for a System, file or symbol; influence:list before editing",
+        "next": "acf:find and architecture:context for a System, file or symbol; influence:list before editing",
     })
 }
 

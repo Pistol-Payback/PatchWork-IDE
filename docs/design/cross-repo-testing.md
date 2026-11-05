@@ -34,7 +34,7 @@ second touches the registry.
 | **Registers** | Nothing | A development function (§6) |
 | **Needs from the Work Space** | Where B's build is (§2), and consent for B's library (§6) | The same, for every root |
 
-A test of the first kind starts in A, loads B and sees the results, as `patchwork-architecture`'s tests do with the `acf` library
+A test of the first kind starts in A, loads B and sees the results, as `acf-graph`'s tests do with the Rust pack
 and the Rust pack today. It stays a plain test, and it's reported on A's System and on the Stitch to B when one applies.
 
 **What's under test comes from an ACF.** Scripts operate on ACF files, and an ACF can represent the Work Space: the
@@ -78,7 +78,7 @@ A run doesn't execute the checkouts. It copies each root it reaches into the run
 This answers two questions with one mechanism: which checkout is under test, and whether the bytes recorded are the
 bytes that ran.
 
-- **Layout comes from the Work Space definition, not the disk.** A root the definition places at `../acf`
+- **Layout comes from the Work Space definition, not the disk.** A root the definition places at `../acf-graph`
   is captured at that relative place, whatever its real folder is called. So `../PatchWork/crates/…` resolves to the
   selected PatchWork from any clone, branch or worktree, with no manifest changed and no overlay. (Cargo's `[patch]`
   can't do this: it doesn't rewrite explicit path dependencies.)

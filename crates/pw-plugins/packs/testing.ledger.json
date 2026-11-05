@@ -1,0 +1,70 @@
+{
+  "ledgerVersion": 1,
+  "namespace": "testing",
+  "types": [
+    {
+      "number": 1,
+      "id": "session",
+      "members": [
+        {
+          "number": 1,
+          "name": "mode",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "suites",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "selects",
+          "kind": "link"
+        },
+        {
+          "number": 5,
+          "name": "policies",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 3,
+          "name": "summary",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "id": "stitch-policy",
+      "members": [
+        {
+          "number": 1,
+          "name": "policy",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "fault",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "stitch",
+          "kind": "link"
+        },
+        {
+          "number": 4,
+          "name": "from",
+          "kind": "link"
+        },
+        {
+          "number": 5,
+          "name": "endpoint",
+          "kind": "link"
+        }
+      ]
+    }
+  ]
+}

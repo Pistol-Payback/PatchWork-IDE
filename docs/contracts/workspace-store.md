@@ -67,7 +67,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   render window opens `patchwork.workspace.json` as this view (Open with → Text edits the
   file); the desktop refuses writes into it (Save session). `patchwork check` validates it.
 - **ACF stays independent of the Work Space.** No ACF reader knows the definition's format:
-  `mount::View` / `Mount`, the `acf` plugin (its functions and graph engine), `patchwork scene`,
+  `mount::View` / `Mount`, the `acf-graph` plugin (its functions and graph engine), `patchwork scene`,
   `validate` and `acf set` / `remove` read only ACF files, and a definition is not one. To be
   read as an ACF the Work Space **writes its view** (`Workspace::write_view`, `patchwork
   workspace --view`) as a plain ACF of the existing `core.*` block types to
@@ -183,9 +183,11 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   reference roots go to `References`.
 
 - **Roles:** `primary` — the code being built; ACF files and plugins are discovered only here.
-  The definition may be the app's, in its data folder (ADR 0027): a folder with no definition at
-  or above it opens the Work Space `PW_WORKSPACE` or the app's preferences name, when it's inside
-  one of its primary roots, and a git worktree beneath a root stands in for that root.
+  The definition is at the Work Space root (ADR 0028), found by walking up. A root's `place` says where
+  it sits there, and this machine's `locations.json` in the app's data folder can put its checkout
+  elsewhere. A folder with no definition at or above it opens the Work Space `PW_WORKSPACE` or the app's
+  preferences name, when it's inside one of its primary roots, and a git worktree beneath a root stands
+  in for that root.
   A primary root that is a plugin (a plugin's own repository, ADR 0027) or directly holds plugin
   folders is a plugin folder; otherwise folders named `plugins` within two levels are. Tools and tests find
   plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
@@ -206,7 +208,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 ## Mounted ACFs (ADR 0019, built: `pw_store::mount`)
 
 The session machinery every reader and editor of ACF files shares (the desktop, the CLI, the
-`acf` plugin's registered functions); Nif Kit's `DocumentSession` for ACF files.
+`acf-graph` plugin's registered functions); Nif Kit's `DocumentSession` for ACF files.
 
 - **View:** a bounded read-only look at an ACF (either encoding), indexed by key with incoming
   links; never the basis of a save.

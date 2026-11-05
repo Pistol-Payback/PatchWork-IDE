@@ -1309,7 +1309,7 @@ fn check_pack(ctx: &Context, target: &Path, next: &str) -> Result<(), String> {
     let now = std::fs::read(target).map_err(|e| format!("{}: {e}", target.display()))?;
     let id = pw_core::encoding::pack_identity("", &now);
     let mut problems = Vec::new();
-    let (mut found, mut all) = (false, Vec::new());
+    let (mut found, mut all) = (false, pw_plugins::built_in_packs());
     for p in &ctx.plugins.plugins {
         for (i, old) in p.packs.iter().enumerate() {
             let same = p.identities[i].sha256 == id.sha256;

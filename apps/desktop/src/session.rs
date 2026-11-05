@@ -1137,6 +1137,7 @@ impl Session {
             .doc
             .as_ref()
             .map(|d| d.path.clone())
+            .or_else(|| Workspace::discover(root).acf)
             .unwrap_or_else(|| root.join("architecture/workspace.acf"));
         let mut opts = pw_run::Options::new(root, &acf, self.plugin_dirs.clone());
         opts.suites = self.run_suites.clone();
@@ -5732,8 +5733,8 @@ mod tests {
     fn rust_pack() -> &'static Path {
         static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         PROGRAM.get_or_init(|| {
-            let manifest =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../patchwork-rust/Cargo.toml");
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../Plugins/patchwork-rust/Cargo.toml");
             assert!(manifest.is_file(), "{}", manifest.display());
             let exe = std::env::current_exe().unwrap();
             let debug = exe.parent().and_then(Path::parent).unwrap();
@@ -5848,7 +5849,8 @@ mod tests {
         let source = "Scope Block\nreport(this.Id)\npass()\nend";
         let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+            .unwrap();
         let id = s.doc.as_ref().unwrap().acf.roots[0].clone();
         s.select(&id);
         let html = s.block_scripts_html();
@@ -5932,7 +5934,7 @@ mod tests {
     fn a_binary_acf_opens_like_its_json_form() {
         let mut s = session();
         let root = s.roots[0].clone();
-        let json = root.join("architecture/workspace.acf");
+        let json = pw_store::workspace::Workspace::discover(&root).acf.unwrap();
         s.open(&json).unwrap();
         let (acf, profile) = {
             let d = s.doc.as_ref().unwrap();
@@ -5941,7 +5943,7 @@ mod tests {
         let bytes =
             pw_core::encoding::encode(&acf, &s.loaded.registry, &s.loaded.pack_identities(), None)
                 .unwrap();
-        let bin = root.join(format!("architecture/.bin-{}.acf", std::process::id()));
+        let bin = json.with_file_name(format!(".bin-{}.acf", std::process::id()));
         std::fs::write(&bin, &bytes).unwrap();
         let opened = s
             .open(&bin)
@@ -5964,24 +5966,27 @@ mod tests {
         assert!(s.last_error.is_none(), "{:?}", s.last_error);
         drop(p);
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "acf:workspace");
+        assert_eq!(d.profile, "acf-graph:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
         // Read-only: nothing is written into the config.
         assert!(s.save_session().is_err_and(|e| e.contains("read-only")));
         // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
         // shows a level's `enter` targets.) A group shows its repository.
         s.set_focus(Some("grp.plugins".into()));
-        assert!(shown_ids(&s).contains(&"acf".to_owned()));
+        assert!(shown_ids(&s).contains(&"acf-graph".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
+        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
-        assert!(m.contains(&esc(r#""repos":["acf"]"#)), "{m}");
-        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf".into()];
-        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
-        assert!(m.contains(&esc(r#""repos":["patchwork","acf"]"#)), "{m}");
+        assert!(m.contains(&esc(r#""repos":["acf-graph"]"#)), "{m}");
+        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf-graph".into()];
+        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
+        assert!(
+            m.contains(&esc(r#""repos":["patchwork","acf-graph"]"#)),
+            "{m}"
+        );
         // Settings opens another Work Space and shows its groups and repositories read-only;
         // its Plugins section chooses the plugin folders, the load order and default views.
         s.tab = MainTab::Settings;
@@ -6042,7 +6047,7 @@ mod tests {
         assert!(p["@editor"].contains("hide"), "{p:?}");
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
-        let stitches = root.join("architecture/workspace.acf");
+        let stitches = pw_store::workspace::Workspace::discover(&root).acf.unwrap();
         let m = s.context_menu(&MenuTarget::File(stitches.clone()));
         for want in ["Open with", "text@1", "Always open *.acf with"] {
             assert!(m.contains(want), "{want}: {m}");
@@ -6069,7 +6074,7 @@ mod tests {
             "{}",
             d.path.display()
         );
-        assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
+        assert_eq!(d.profile, "acf-graph:knowledge-graph");
         // Back at its top returns to the Work Space (reopened at its top level).
         s.back();
         let d = s.doc.as_ref().unwrap();
@@ -6091,7 +6096,8 @@ mod tests {
         let mut s = session();
         s.map_in_background = true;
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+            .unwrap();
         assert!(s.code_pending && s.membership.is_none());
         let request = s.map_request.take().expect("a mapping is asked for");
         assert!(
@@ -6114,7 +6120,8 @@ mod tests {
         let p = s.select("ep.isolate.plan");
         assert!(!p["details"].contains("Mapping code…"));
         // A mapping that finishes after another document was opened is dropped.
-        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+            .unwrap();
         let stale = request.generation;
         assert!(s.adopt_mapping(stale, None).is_none());
         assert!(
@@ -6127,7 +6134,8 @@ mod tests {
     fn view_definition_opens_the_stitch_symbol_at_its_line_and_reveals_it() {
         let mut s = session();
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+            .unwrap();
         s.enter("sys.patchwork");
         // A Stitch opens on its Calls: each function the CLI uses of Isolation's as the shared
         // row (its name opens the definition), its call sites under it.
@@ -6190,7 +6198,8 @@ mod tests {
     fn calls_tab_shows_both_directions_between_two_systems() {
         let mut s = session();
         let root = s.roots[0].clone();
-        s.open(&root.join("architecture/workspace.acf")).unwrap();
+        s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+            .unwrap();
         // Selecting a Stitch opens its Calls: each direction with the functions it uses; a
         // direction with none is left out.
         let p = s.select("stitch.cli.workspace");
@@ -6208,7 +6217,9 @@ mod tests {
         assert!(!p["details"].contains(">Calls<"));
 
         // A two-way boundary: the same Stitch also references an Endpoint the CLI owns.
-        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
+        let text =
+            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+                .unwrap();
         let mut acf: ConceptFile = serde_json::from_str(&text).unwrap();
         acf.blocks.push(
             serde_json::from_value(serde_json::json!({ "id": "ep.cli.callback", "type": "architecture.endpoint", "name": "Callback", "fields": { "symbol": "main" } })).unwrap(),
@@ -6242,7 +6253,9 @@ mod tests {
     fn a_run_highlights_problem_systems_and_fills_their_errors_tab() {
         use pw_render::canvas::Status;
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         let rollup = |system: &str, errors: u32| pw_run::stats::Rollup {
             system: system.into(),
@@ -6351,7 +6364,9 @@ mod tests {
     #[test]
     fn ctrl_click_builds_an_island_and_mode_splits_it() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         s.select("sys.workspace");
@@ -6368,7 +6383,7 @@ mod tests {
             "the Snapshot Stitch and the Rust pack's qualification stay live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("19 inbound"),
             "{}",
             p["info"]
         );
@@ -6407,8 +6422,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-sessions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        let before =
-            std::fs::read_to_string(s.roots[0].join("architecture/workspace.acf")).unwrap();
+        let before = std::fs::read_to_string(
+            pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+        )
+        .unwrap();
         std::fs::write(&path, &before).unwrap();
         s.open(&path).unwrap();
         s.set_left(LeftPanel::Isolation);
@@ -6447,7 +6466,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        let text = std::fs::read_to_string(s.roots[0].join("architecture/workspace.acf")).unwrap();
+        let text = std::fs::read_to_string(
+            pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+        )
+        .unwrap();
         std::fs::write(&path, &text).unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
@@ -6519,7 +6543,9 @@ mod tests {
         use pw_isolate::code::Touch;
         use pw_render::canvas::Pulse;
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         let touch = |block: &str, kind: &str| Touch {
@@ -6583,7 +6609,9 @@ mod tests {
     #[test]
     fn a_torn_out_tab_moves_to_the_new_window_only_once_it_acknowledges() {
         let mut src = session();
-        let path = src.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&src.roots[0])
+            .acf
+            .unwrap();
         src.open(&path).unwrap();
         src.enter("sys.patchwork");
         src.select("grp.model");
@@ -6655,7 +6683,9 @@ mod tests {
     #[test]
     fn outside_abstractions_explode_one_level_down_until_the_level_changes() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         s.set_focus(Some("grp.plugins".into()));
         // The renderer draws Verification as context from outside (what it draws is the `acf`
@@ -6685,8 +6715,12 @@ mod tests {
     #[test]
     fn an_inline_stitch_shows_its_functions_with_view_definition() {
         let mut s = session();
-        s.open(&s.roots[0].join("architecture/workspace.acf"))
-            .unwrap();
+        s.open(
+            &pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+        )
+        .unwrap();
         s.select("sys.cli");
         s.set_details_tab(Tab::Connections);
         // Stitches split into Calling (the CLI calls through them) and Callers (others call
@@ -6756,8 +6790,12 @@ mod tests {
     #[test]
     fn right_click_menus_offer_what_the_target_can_do() {
         let mut s = session();
-        s.open(&s.roots[0].join("architecture/workspace.acf"))
-            .unwrap();
+        s.open(
+            &pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+        )
+        .unwrap();
         // A function row: go to it, open its definition, its callers, copy, block this call.
         let key = pw_isolate::item_key("stitch.cli.isolate", "sys.cli", "ep.isolate.plan");
         let m = s.context_menu(&MenuTarget::Function {
@@ -6854,7 +6892,9 @@ mod tests {
     #[test]
     fn a_stitch_can_be_blocked_for_isolated_testing_from_its_details() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         // A Stitch opens on its Calls; its actions are in Details, one per direction: "block
         // Isolation from calling the Indexer".
@@ -6901,9 +6941,9 @@ mod tests {
         assert!(all["tabs"].contains(">Workspace<") && !all["tabs"].contains("Concept Tree"));
 
         // Folders expand in place; an ACF file in them is marked and opens in the render window.
-        let p = s.toggle_dir(&root.join("architecture"));
-        assert!(p["left"].contains("workspace.acf") && p["left"].contains("ex-badge"));
-        let p = s.open_path(&root.join("architecture/workspace.acf"));
+        let p = s.toggle_dir(&root.join("examples"));
+        assert!(p["left"].contains("aws-shop.acf") && p["left"].contains("ex-badge"));
+        let p = s.open_path(&pw_store::workspace::Workspace::discover(&root).acf.unwrap());
         assert!(p["status"].contains("workspace.acf") && s.doc.is_some());
 
         // Other files open in a code tab; the ACF stays open behind the render tab.
@@ -6915,7 +6955,7 @@ mod tests {
         );
         assert!(s.doc.is_some(), "the open ACF stays open");
         // Opening an ACF switches the center lane back to the render window.
-        let p = s.open_path(&root.join("architecture/workspace.acf"));
+        let p = s.open_path(&pw_store::workspace::Workspace::discover(&root).acf.unwrap());
         assert_eq!(p["@center"], "render");
         assert!(
             p["doc-tabs"].contains("Cargo.toml"),
@@ -6931,7 +6971,9 @@ mod tests {
     #[test]
     fn a_ticket_for_a_file_already_open_goes_to_that_level_and_says_why() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         let dir = std::env::temp_dir().join(format!("pw-desktop-show-{}", std::process::id()));
         let t = crate::transfer::Ticket {
@@ -7194,10 +7236,7 @@ e
             "{:?}",
             s.loaded.diagnostics
         );
-        assert!(s
-            .files
-            .iter()
-            .any(|f| f.rel == "architecture/workspace.acf"));
+        assert!(s.files.iter().any(|f| f.rel == "examples/aws-shop.acf"));
         // Reference clones are roots of their own, never scanned as part of the primary repo.
         assert!(s.files.iter().all(|f| !f.rel.starts_with("references/")));
         assert!(
@@ -7268,7 +7307,9 @@ e
     #[test]
     fn a_plugins_highlighter_colours_code_tabs_of_its_file_type() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/workspace.acf");
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         assert_eq!(
             s.host.highlighter_for(&acf).as_deref(),
             Some("test-stand-ins:highlight")
@@ -7293,10 +7334,16 @@ e
         let dir = std::env::temp_dir().join(format!("pw-desktop-layers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        std::fs::copy(s.roots[0].join("architecture/workspace.acf"), &path).unwrap();
+        std::fs::copy(
+            pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+            &path,
+        )
+        .unwrap();
         s.open(&path).unwrap();
         assert!(s.overlays(std::time::Instant::now()).layers.is_empty());
-        // Another plugin (or an agent, through `acf:mark`) writes a layer beside the file.
+        // Another plugin (or an agent, through `acf-graph:mark`) writes a layer beside the file.
         let mark = canvas::Mark {
             id: "sys.isolate".into(),
             badge: Some("2 alerts".into()),
@@ -7317,7 +7364,9 @@ e
     #[test]
     fn missing_data_marks_the_node_that_holds_it_and_lists_in_errors() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         let d = s.doc.as_mut().unwrap();
@@ -7346,7 +7395,9 @@ e
     #[test]
     fn the_active_view_owns_the_rail_and_files_open_by_type() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/workspace.acf");
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         let p = s.open_path(&acf);
         assert_eq!(
             p["@rail"], "acf",
@@ -7415,7 +7466,9 @@ e
     #[test]
     fn the_core_pushes_to_the_view_and_applies_its_calls_after_it_returns() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/workspace.acf");
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&acf).unwrap();
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         s.graph_view = Some(Box::new(Probe(log.clone())));
@@ -7445,7 +7498,9 @@ e
     #[test]
     fn a_tag_filters_the_view_and_the_tree_and_the_same_tag_clears_it() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/workspace.acf");
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&acf).unwrap();
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         s.graph_view = Some(Box::new(Probe(log.clone())));
@@ -7462,7 +7517,9 @@ e
     #[test]
     fn a_selector_opens_its_file_at_its_anchor_or_says_it_names_none() {
         let mut s = session();
-        let acf = s.roots[0].join("architecture/workspace.acf");
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&acf).unwrap();
         s.open_ref("rust:pw_core::registry::Registry");
         assert!(s
@@ -7481,7 +7538,9 @@ e
     #[test]
     fn back_returns_to_the_place_before_each_jump() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         s.open(&path).unwrap();
         let at = |s: &Session| {
             let d = s.doc.as_ref().unwrap();
@@ -7528,11 +7587,13 @@ e
     #[test]
     fn open_enter_select_stitch_and_go_up() {
         let mut s = session();
-        let path = s.roots[0].join("architecture/workspace.acf");
+        let path = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
         let p = s.open(&path).unwrap();
         assert!(p["status"].contains("workspace.acf"));
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
+        assert_eq!(d.profile, "acf-graph:knowledge-graph");
         // (What each level draws is the `acf` plugin's: its tests. The core enters what the view
         // says is a container, and keeps the level the view reports.)
         assert!(shown_ids(&s).contains(&"sys.patchwork".to_owned()));
@@ -7542,9 +7603,7 @@ e
             Some("sys.patchwork")
         );
         assert!(p["info"].contains("Top") || s.info_html().contains("Top"));
-        assert!(s
-            .info_html()
-            .contains("patchwork-architecture:knowledge-graph"));
+        assert!(s.info_html().contains("acf-graph:knowledge-graph"));
         s.set_focus(Some("grp.surfaces".into()));
 
         // (What Connections lists — related links first, Referenced By tags, a Stitch's Systems

@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 pub fn pack_program() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
-        let manifest =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../patchwork-rust/Cargo.toml");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../Plugins/patchwork-rust/Cargo.toml");
         assert!(
             manifest.is_file(),
             "the Work Space's patchwork-rust root is beside this repository: {}",

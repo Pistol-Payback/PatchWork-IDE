@@ -3,8 +3,8 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
-if (-not $env:PW_WORKSPACE) { $env:PW_WORKSPACE = [IO.Path]::GetFullPath((Join-Path $root '../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json')) }
+# The Work Space definition is at the Work Space root (ADR 0028).
+$env:PW_WORKSPACE = [IO.Path]::GetFullPath((Join-Path $root '../patchwork.workspace.json'))
 $workspace = Get-Content -Raw $env:PW_WORKSPACE | ConvertFrom-Json
 
 $lake = Join-Path $env:USERPROFILE '.elan\bin\lake.exe'
@@ -29,7 +29,7 @@ $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
 Step 'build the Rust pack from its root' {
     $pack = $workspace.groups.roots | Where-Object { $_.id -eq 'patchwork-rust' }
-    $dir = $pack.path
+    $dir = Join-Path (Split-Path -Parent $env:PW_WORKSPACE) $pack.place
     if (-not (Test-Path (Join-Path $dir 'plugin.json'))) { Write-Host "the patchwork-rust root isn't here: $dir"; $global:LASTEXITCODE = 1; return }
     $env:PW_PLUGINS_TARGET = $target
     Push-Location $dir
@@ -44,7 +44,7 @@ Step 'build the Rust pack from its root' {
 }
 Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check --require-pack }
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
-Step 'binary ACF round trip' { cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins | Out-Null }
+Step 'binary ACF round trip' { cargo run -q --locked -p patchwork-cli -- acf convert --check ../architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins | Out-Null }
 # Every plugin loads; the only reports allowed are about native code, which never runs here.
 Step 'patchwork plugins' {
     $out = (cargo run -q --locked -p patchwork-cli -- plugins --plugins examples/plugins) -join "`n" | ConvertFrom-Json

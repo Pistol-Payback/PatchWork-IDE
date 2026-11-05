@@ -29,7 +29,7 @@ stalling the client's `initialize`.
 |---|---|---|
 | Configuration | `.mcp.json` | `.codex/config.toml` (`[mcp_servers.patchwork]`) |
 | Executable | `${PW_BIN:-target/debug/patchwork}` | `target/debug/patchwork` |
-| Work Space | `PW_WORKSPACE` in `.mcp.json`, the definition in the app's data folder (ADR 0027) | The server's cwd; set `PW_WORKSPACE` in the environment |
+| Work Space | The definition at the Work Space root, found by walking up from the server's cwd (ADR 0028) | The server's cwd; set `PW_WORKSPACE` in the environment |
 | Trust | Approved per project on first use; `claude -p` loads without asking | Project config loads only in a trusted project |
 | Reads `instructions` | Yes | Yes; the first 512 characters stand alone |
 | Pre-tool hook | `PreToolUse` | `PreToolUse` (`Bash`, `apply_patch`, MCP tools); a guardrail, not a boundary |
@@ -97,9 +97,11 @@ don't race it: `influence:take` it first, comment on the proposals, then `influe
 
 ## Before finishing
 
-Run `scripts/check.ps1` (Windows) or `scripts/check.sh`. It runs fmt, clippy, cargo tests,
-`patchwork check`, `lake build` and the Bend kernels. Report failures verbatim; do not
-weaken a check to make it pass.
+Test what changed and the Stitches it crosses (`patchwork impact --diff`), with the far side stubbed.
+Before landing, run the repository's own gate once, on the final head: `scripts/check.ps1` (Windows) or
+`scripts/check.sh` here runs fmt, clippy, cargo tests, `patchwork check`, `lake build` and the Bend
+kernels. A change that spans repositories also runs the Work Space gate. Report failures verbatim; do
+not weaken a check to make it pass.
 
 ## Delegation
 

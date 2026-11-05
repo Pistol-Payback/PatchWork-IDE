@@ -12,10 +12,10 @@ import sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent
 index_dir = repo / ".claude" / "skills" / "reference-library" / "index"
-# The reference list is the app's, beside its Work Space definition (ADR 0027).
-definition = pathlib.Path(os.environ.get("PW_WORKSPACE") or repo.parent.parent / "PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json")
+# The reference list is beside the Work Space definition, at the Work Space root (ADR 0028).
+definition = repo.parent / "patchwork.workspace.json"
 library = next(g["referenceManifest"] for g in __import__("json").loads(definition.read_text(encoding="utf-8"))["groups"] if "referenceManifest" in g)
-clones = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PW_REFERENCES_DIR") or library["clones"])
+clones = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PW_REFERENCES_DIR") or definition.parent / library["clones"])
 manifest_ids = {r["id"] for r in __import__("json").loads((definition.parent / library["path"]).read_text(encoding="utf-8"))["repos"]}
 
 heading = re.compile(r"^#{2,3} (\S+)")

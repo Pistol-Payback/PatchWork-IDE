@@ -33,10 +33,6 @@
     { "id": "q.orders", "type": "aws.sqs-queue", "name": "orders",
       "fields": { "semantics": "at-least-once", "fifo": false } },
     { "id": "tbl.orders", "type": "aws.dynamodb-table", "name": "orders",
-      "fields": { "partitionKey": "orderId", "consistency": "eventual" } },
-
-    { "id": "c.enqueue", "type": "evidence.contract", "name": "orders.enqueue-at-least-once",
-      "fields": { "category": "liveness", "statement": "Every accepted order is eventually delivered to ship-order at least once; ship-order is idempotent per orderId." },
-      "links": { "constrains": ["ep.enqueue-order", "fn.ship-order"] } }
+      "fields": { "partitionKey": "orderId", "consistency": "eventual" } }
   ]
 }

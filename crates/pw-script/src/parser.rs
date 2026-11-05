@@ -357,7 +357,7 @@ fn lex(raw: &str, line: usize) -> Result<Vec<Token>, String> {
     Ok(out)
 }
 /// The length of a registered function's qualified name at the start of `s`, when one is
-/// called there (`acf:info(`, `patchwork-architecture:crossings(`); 0 otherwise.
+/// called there (`acf:info(`, `architecture:crossings(`); 0 otherwise.
 fn qualified_name(s: &str) -> usize {
     let part = |from: usize| {
         s.as_bytes()[from..]

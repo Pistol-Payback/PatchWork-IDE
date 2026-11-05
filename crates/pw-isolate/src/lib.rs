@@ -461,7 +461,8 @@ mod tests {
         dirs.push(root.join("examples/plugins"));
         let loaded = pw_plugins::load(&dirs);
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let path = root.ancestors().map(|a| a.join(file)).find(|p| p.is_file());
+        let text = std::fs::read_to_string(path.unwrap()).unwrap();
         (serde_json::from_str(&text).unwrap(), loaded.registry)
     }
 
@@ -598,8 +599,8 @@ mod tests {
         let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
         assert_eq!(
             ws.inbound.len(),
-            12,
-            "twelve Systems call the Workspace Store's Endpoints (the two plugins with code, the Rust pack's qualification and Isolation among them), each through its own Stitch"
+            11,
+            "eleven Systems call the Workspace Store's Endpoints (the ACF graph plugin, the Rust pack's qualification and Isolation among them), each through its own Stitch"
         );
         assert_eq!(
             ids(&ws.outbound),

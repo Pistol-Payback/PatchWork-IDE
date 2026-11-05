@@ -68,7 +68,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
   (S3), compact blocks and selective reads with the binary cutover (S4), islands as a run step
   whose ACF records the mapping (S5, S6), versioned resources, regions and capabilities (S7).
-  The ACF functions move from the `acf` plugin into the IDE (same `acf:*` names). Binary is for
+  The ACF functions move from the `acf-graph` plugin into the IDE (same `acf:*` names). Binary is for
   speed and size; a whole Work Space in one ACF, with expandable externals, AI semantic groups
   and render plugins that choose their traversal; ACFs composed of ACFs, each with its own
   plugins and renderer, references that open the other file, and reference conflicts as
@@ -162,15 +162,15 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   string tables in the header, positional links with permanent keys on every authored block;
   read-only views and mounted sessions (Nif Kit's `DocumentSession`), JSON as lossless
   import/export, typed diff and three-way merge by key, CLI exploration; one ACF per repository;
-  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec, dual reader), E2 (mounted sessions, the `acf` plugin's registered functions).
+  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec, dual reader), E2 (mounted sessions, the `acf-graph` plugin's registered functions).
 
-- [The IDE, its canvas, and the `acf` plugin](design/ide-canvas-and-acf-plugin.md) (accepted
+- [The IDE, its canvas, and the `acf-graph` plugin](design/ide-canvas-and-acf-plugin.md) (accepted
   direction): PatchWork is the IDE (layout, canvas slot, text viewer, code system); the ACF
-  system is the `acf` plugin's (graph engine, block tree and details content, functions, a graph
+  system is the `acf-graph` plugin's (graph engine, block tree and details content, functions, a graph
   API for other plugins). ✅ C1 (the graph renderers and generic profiles moved into `acf`;
   `block-graph` retired); ✅ C2 (canvas protocol: retained display lists, the graph engine in
   `acf`); ✅ C3 (panel API: the Concept Tree and Block Details are `acf` content); ✅ C4
-  highlighters (`acf:highlight`); ✅ C5 marks (`acf:mark` over overlay layers); ✅ C6 code-system
+  highlighters (`acf-graph:highlight`); ✅ C5 marks (`acf-graph:mark` over overlay layers); ✅ C6 code-system
   field roles (`code`, `symbol`, `packages`, `lifecycle`, `contracts`). ACF readers stay independent of the Work Space: it writes its view as an ACF
   (`.patchwork/workspace.view.acf`).
 
@@ -227,7 +227,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 The specs say what is required; the Work Space ACF says where each System stands against them. Don't
 keep a list here: ask it. `acf:tags` gives this repository's tags, and
-`patchwork-architecture:status` (filter by `tag`, `class` or `system`) gives open to-dos, with
+`architecture:status` (filter by `tag`, `class` or `system`) gives open to-dos, with
 document freshness, evidence and conformance reported separately. To-dos start from the six-area audit
 of 2026-11-03; `draft` ones are unverified and say what would verify them.
 
@@ -283,7 +283,7 @@ fails in a tree (10 of `acf`'s 38 unit tests), and the closure can't see that. `
   (refused whole past `MAX_ANCHORS` / `MAX_ITEMS` / `MAX_GROUPS` / `MAX_TEXT_BYTES`), the wire
   format and picking are checked by `pw_render::canvas`'s tests and the native probe's round
   trip; the graph engine's projection rule keeps its Lean model (`Lift.lean`), whose Rust mirror
-  moved to the `acf` plugin. The rail's tree and details content is the renderer's (C3), but the
+  moved to the `acf-graph` plugin. The rail's tree and details content is the renderer's (C3), but the
   desktop still reads the open ACF for its own sections (calls, runs, changes), context menus
   and Back, and what the view shows from `ViewInfo`; the panel API, highlighters (C4) and
   overlay layers (C5) have no Lean model either (bounded and tested in Rust); the core's overlays (run status, stale evidence, blocked
@@ -342,8 +342,7 @@ fails in a tree (10 of `acf`'s 38 unit tests), and the closure can't see that. `
 - Runs (ADR 0008): fuzzing is not coverage-guided; fault points exist only in `serve`; test
   results are attributed per crate, not per Stitch; ZAP scans only `serve`. Session runs
   (ADR 0010) stub outbound Stitches at E1 only (functions, not methods); inbound policies are
-  advisory; `fault` acts as `pass` in E1 builds; runs are stored as `run.json`, not as
-  `evidence.record` blocks; the proofs suite checks that a theorem builds and is declared, not
+  advisory; `fault` acts as `pass` in E1 builds; runs are stored as `run.json`; the proofs suite checks that a theorem builds and is declared, not
   that the model matches the code. Bend numbers are
   24-bit, so the roll-up carries counts, not execution totals.
 

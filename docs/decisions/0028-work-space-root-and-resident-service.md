@@ -1,6 +1,6 @@
 # ADR 0028: A Work Space root, its local version control and a resident service
 
-- **Status:** accepted direction (owner, 2026-11-04). Not built.
+- **Status:** accepted direction (owner, 2026-11-04). Step 1 of the order is built, with ADR 0029. The rest isn't.
 - **Amends:** ADR 0027 (decision 2, the root folder isn't a repository; decision 9, no repository carries the Work Space's files).
 - **Refines:** ADR 0018 (the Work Space definition), ADR 0021 (who publishes facts), ADR 0022 (influence edits), ADR 0026 (the
   grant, step 3 of its order).

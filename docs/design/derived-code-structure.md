@@ -122,7 +122,7 @@ A function block is an Endpoint when a reference from another System reaches it.
 needs no block of its own: `Workspace::primary` is an Endpoint because `sys.ui` calls it.
 
 - **Direction** comes from the observed call, as it does per Endpoint today.
-- **`patchwork-architecture:context`** lists a System's Endpoints from facts, not links.
+- **`architecture:context`** lists a System's Endpoints from facts, not links.
 - **Islands** take a policy by symbol: `<stitch>@<caller>[#<symbol>]`.
 
 ## Intent attached by identity

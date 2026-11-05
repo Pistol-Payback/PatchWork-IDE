@@ -12,17 +12,17 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 
 | You need | Use |
 |---|---|
-| What Systems exist, and how they are placed | `acf:find`, `patchwork-architecture:systems` |
+| What Systems exist, and how they are placed | `acf:find`, `architecture:systems` |
 | What a block is, what links to it | `acf:get`, `acf:links`, `acf:walk` |
-| What may cross between two Systems | `patchwork-architecture:crossings`, then `acf:get` on the Stitch |
+| What may cross between two Systems | `architecture:crossings`, then `acf:get` on the Stitch |
 | What a name is | `patchwork:entities` with `name`: identity, root and owner |
 | What refers to it | `patchwork:references` with `name` or `to`: `rows` are proven, `possible` only spell it |
 | What can reach it | `reach=<its owner>` on `patchwork:references` or `patchwork:search`: Stitch level |
 | Where text is written | `patchwork:grep`, exact or `regex`, by `system` or `reach` when you can; `patchwork:search` for words and file names |
 | What a place is part of | `patchwork:trail` with `at` from a hit: bottom block up to the root, with notes and tags |
 | Where am I, what can I do here | `patchwork:context` |
-| Everything about a System, file or symbol | `patchwork-architecture:context` |
-| What's left, and on which Systems | `acf:tags`, then `patchwork-architecture:status` |
+| Everything about a System, file or symbol | `architecture:context` |
+| What's left, and on which Systems | `acf:tags`, then `architecture:status` |
 | What a person has pending on a file or block | `influence:list`, `influence:get` |
 | What a change would break | `patchwork impact` |
 | Whether a repeat task already exists as a script | `patchwork:scripts`, then `patchwork:script_preview` |
@@ -32,7 +32,7 @@ You have questions, not commands: ask the database until you can walk it yoursel
 ([ai-traversal-and-query](../../../docs/design/ai-traversal-and-query.md)). Start from the System, not
 the text. Find the name, read its owner, bound the question with `reach`, and only then search. Each
 answer gives identities and `ask`, the next questions as exact calls, and offers only what the database
-can answer. `patchwork-architecture:context` on a System is the map: claimed paths, Endpoints, Stitches,
+can answer. `architecture:context` on a System is the map: claimed paths, Endpoints, Stitches,
 specs and to-dos. With that, walk the ACF and read files directly.
 
 If you know nothing yet, grep is fine: `patchwork:grep` needs no context. Then walk up from the hit with
@@ -70,7 +70,7 @@ Docs are the source of truth. The ACF says where each System stands against them
 - **Tags are this repository's own.** Never assume one: read `acf:tags`, then query by key (a name can
   mean two tags in two roots). A tag with a `lifecycle` role changes checks, so a person's use of it
   is held as a proposal.
-- **`patchwork-architecture:status` keeps separate answers.** `document` says a section still reads
+- **`architecture:status` keeps separate answers.** `document` says a section still reads
   as reviewed. `locator` says evidence still resolves. `conformance` is a cited assessment. None
   implies another: `unchanged` doesn't mean the code meets it.
 - **When a change closes a to-do, close it in the same change:** `acf:note --arg block=<sys> --arg

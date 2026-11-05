@@ -132,7 +132,6 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (files, _) = discover(&[root], &[]);
         let rels: Vec<_> = files.iter().map(|f| f.rel.as_str()).collect();
-        assert!(rels.contains(&"architecture/workspace.acf"), "{rels:?}");
         assert!(rels.contains(&"examples/aws-shop.acf"));
         assert!(!rels.iter().any(|r| r.contains("target/")));
         let html = render(&files, false, "AWS shop", None);

@@ -13,7 +13,7 @@ Contract: `docs/contracts/systems-and-stitches.md`, `docs/contracts/block-model.
 cargo run -q -p patchwork-cli -- children                     # roots
 cargo run -q -p patchwork-cli -- children sys.patchwork       # sub-Systems
 cargo run -q -p patchwork-cli -- links sys.workspace          # owned Stitches out; owner/caller in
-cargo run -q -p patchwork-cli -- scene architecture/workspace.acf --focus sys.patchwork
+cargo run -q -p patchwork-cli -- scene ../architecture/workspace.acf --focus sys.patchwork
 ```
 
 Match the file you are changing against each System's `paths` field. If nothing matches,

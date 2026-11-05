@@ -80,7 +80,7 @@ Translates Charon LLBC to F*/Coq/HOL4/**Lean**; OCaml (dune). Apache-2.0.
 - Gotchas: OCaml 5 + opam; a Charon checkout must sit at the commit in `charon-pin` (`7b462d91…`, `make setup-charon`); inputs via `charon cargo --preset=aeneas`.
 
 ## d3-force — force-directed simulation
-JavaScript; ISC. The model for the `acf` plugin's `graph::sim` (the live knowledge graph; `pw_render::sim` until phase C2).
+JavaScript; ISC. The model for the `acf-graph` plugin's `graph::sim` (the live knowledge graph; `pw_render::sim` until phase C2).
 - `src/simulation.js` — alpha cooling (`alphaDecay`, `alphaTarget`, `alphaMin`), velocity decay, pinned `fx`/`fy`, `tick`.
 - `src/{manyBody,link,collide,x,y}.js` — the forces: Barnes–Hut charge, degree-weighted springs with bias, collision radii, axis pulls.
 - `src/{jiggle,lcg}.js` — deterministic jitter for coincident nodes.
