@@ -93,7 +93,7 @@ fn the_registry_types_a_set_at_run_time() {
 
 #[test]
 fn a_known_type_is_checked_when_it_compiles() {
-    let f = "Scope Block where this.Is(\"code.function\")\n";
+    let f = "Scope Block where this.Type == \"code.function\"\n";
     assert_eq!(
         code(&format!("{f}string s = this.GetString(\"nope\")\nend")),
         "script.unknown-field"
@@ -110,7 +110,7 @@ fn a_known_type_is_checked_when_it_compiles() {
     let narrowed = concat!(
         "Scope File\n",
         "block b = this.Block(\"f1\")\n",
-        "if b.Is(\"code.unit\")\n",
+        "if b.Type == \"code.unit\"\n",
         "b.Set(\"declared\", 3)\n",
         "endif\n",
         "end"
@@ -122,7 +122,7 @@ this.Set(\"threshold\", \"text\")
 end";
     assert_eq!(code(tag), "");
     // Past the branch nothing is known, so it's checked when it runs.
-    let after = "Scope File\nblock b = this.Block(\"f1\")\nif b.Is(\"code.unit\")\nendif\nb.Set(\"declared\", 3)\nend";
+    let after = "Scope File\nblock b = this.Block(\"f1\")\nif b.Type == \"code.unit\"\nendif\nb.Set(\"declared\", 3)\nend";
     assert_eq!(code(after), "");
 }
 
@@ -282,4 +282,23 @@ fn a_note_is_written_under_its_owner_and_kept_one_per_kind() {
         file(),
     );
     assert!(bad.error.unwrap().message.contains("not a kind of note"));
+}
+
+#[test]
+fn a_header_names_what_a_script_binds_and_moves_with_it() {
+    let fx = Fixture::new();
+    let source =
+        "Scope Block where this.Type == \"code.function\"\nint n = this.Get(\"threshold\")\nend";
+    let header = pw_script::header(source, &fx.env()).unwrap();
+    assert_eq!(header.types.len(), 1);
+    assert!(header.types.contains_key("code.function"));
+    let other = pw_script::header(&format!("{source}\n"), &fx.env()).unwrap();
+    assert_ne!(header.source, other.source);
+    assert_eq!(header.types, other.types);
+    // `Is` binds nothing, so it depends on no type.
+    let tagged = "Scope Block where this.Is(\"code.function\")\nreport(this.Id)\nend";
+    assert!(pw_script::header(tagged, &fx.env())
+        .unwrap()
+        .types
+        .is_empty());
 }

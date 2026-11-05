@@ -1144,6 +1144,20 @@ fn untagged(r: &mut Reader, strings: &[String], depth: usize) -> R<Value> {
     })
 }
 
+/// `bytes`'s SHA-256 as lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The block type hash of an installed type (`descriptorSha256`) as hex: the one check for a block
+/// type. `None` for a type with no descriptor.
+pub fn block_type_hash(reg: &Registry, ty: &str) -> Option<String> {
+    Some(sha256_hex(&descriptor(reg, ty).ok()?.to_bytes()))
+}
+
 /// Whether a type's change leaves its blocks reading the same way, and the members it added. Only
 /// what changes how a block reads is incompatible: a recorded member removed, renumbered, renamed
 /// or of another kind, a new required member, or a change to `predicate` or `key`. Tags, targets

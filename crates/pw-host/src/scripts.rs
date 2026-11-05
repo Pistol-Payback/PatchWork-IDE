@@ -469,8 +469,22 @@ pub fn run_documents(
                 |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
             )
     };
-    let snapshot =
-        |path: &Path| crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()));
+    // A frozen block keeps offsets the installed type doesn't share, so a script that binds that
+    // type doesn't run on the file. Everything else about it was settled when the session started.
+    let header = pw_script::header(source, env).ok();
+    let snapshot = |path: &Path| -> Result<Mount, String> {
+        let m = crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()))?;
+        let frozen = |key: &String| m.acf.get(key).map(|b| b.ty);
+        let types = header.iter().flat_map(|h| h.types.keys());
+        let mut named = types.filter(|t| m.frozen.iter().any(|k| frozen(k) == Some(t.as_str())));
+        match named.next() {
+            Some(t) => Err(format!(
+                "script.frozen-type: `{t}` is frozen in {}, so this script doesn't run on it",
+                path.display()
+            )),
+            None => Ok(m),
+        }
+    };
     /// What a target needs after its jobs: its mount and its write authority.
     struct Read {
         path: PathBuf,

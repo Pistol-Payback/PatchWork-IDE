@@ -35,7 +35,7 @@ pub mod vm;
 
 use serde::Serialize;
 
-pub use compiler::Namespace;
+pub use compiler::{Namespace, ScriptHeader};
 pub use configure::{configure, Choice, ChoiceOption, Configuration, FileInfo};
 pub use console::{Counts, JobRecord, Message, Outcome, Severity};
 pub use inputs::{
@@ -250,6 +250,11 @@ pub fn validate(source: &str, env: &Env) -> Validation {
         },
         Err(d) => Validation::failed(d),
     }
+}
+
+/// What a script depends on, compiling it: the header a stored copy would be checked by.
+pub fn header(source: &str, env: &Env) -> Result<ScriptHeader, Diagnostic> {
+    compiler::header(source, env)
 }
 
 /// [`validate`], then binds `arguments_json` (the argument wire) and checks an optional form

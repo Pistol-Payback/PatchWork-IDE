@@ -617,6 +617,7 @@ impl Plugin for Patchwork {
                     Param::optional("defaultViews", ParamType::List, "`*.ext=view` entries to set; `*.ext=` clears one."),
                     Param::optional("density", ParamType::Text, "`compact` or `comfortable`."),
                     Param::optional("showDiagnostics", ParamType::Bool, "Show the header's Warnings summary."),
+                    Param::optional("hideInvalidScripts", ParamType::Bool, "Hide scripts that don't compile, rather than list them with why."),
                     Param::optional("autosaveMinutes", ParamType::Int, "Back up unsaved code tabs every 1 to 1440 minutes; 0 turns it off."),
                     Param::optional("influenceEdits", ParamType::Bool, "Influence editing (ADR 0022): Save records a pending proposal; false writes directly."),
                     Param::optional("userName", ParamType::Text, "Your name as edits and decisions record it (`user:<name>`); empty clears it."),
@@ -1066,6 +1067,7 @@ fn preferences(a: &Args) -> Result<Value, String> {
         "defaultViews",
         "density",
         "showDiagnostics",
+        "hideInvalidScripts",
         "autosaveMinutes",
         "influenceEdits",
         "userName",
@@ -1099,6 +1101,9 @@ fn preferences(a: &Args) -> Result<Value, String> {
             }
             if let Some(b) = a.get("showDiagnostics").and_then(|v| v.as_bool()) {
                 p.show_diagnostics = b;
+            }
+            if let Some(b) = a.get("hideInvalidScripts").and_then(|v| v.as_bool()) {
+                p.hide_invalid_scripts = b;
             }
             if let Some(m) = a.get("autosaveMinutes").and_then(|v| v.as_i64()) {
                 p.autosave_minutes =

@@ -488,12 +488,13 @@ impl Session {
                 )
             }),
             query: st.query.clone(),
-            problems: s
-                .catalogue
-                .problems
-                .iter()
-                .map(|p| (p.plugin.clone(), p.message.clone()))
-                .collect(),
+            problems: if pw_store::prefs::load().hide_invalid_scripts {
+                vec![]
+            } else {
+                (s.catalogue.problems.iter())
+                    .map(|p| (p.plugin.clone(), p.message.clone()))
+                    .collect()
+            },
             error,
             total: actions.len(),
             shown: actions.iter().filter(|a| self.passes(a)).count(),

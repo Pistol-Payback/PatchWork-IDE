@@ -3,7 +3,7 @@
 //! registered function calls against the host's signatures, so a script that validates only
 //! fails at run time on values, never on names or types.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::console::Severity;
@@ -107,6 +107,52 @@ impl Namespace {
     pub(crate) fn entry(&self, name: &str) -> Option<(&str, &str)> {
         self.sources.get(name).map(|(o, s)| (o.as_str(), &**s))
     }
+}
+
+/// What a compiled script depends on (ADR 0030): if any of it differs, the script compiles again.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptHeader {
+    /// Block type to its block type hash.
+    pub types: BTreeMap<String, String>,
+    /// Registered function to its signature hash.
+    pub functions: BTreeMap<String, String>,
+    /// The hash of its source and of every `Scope Function` helper it compiles in, so changing a
+    /// helper recompiles its callers.
+    pub source: String,
+    pub format: u16,
+}
+
+/// `source`'s header against `env`, compiling it.
+pub(crate) fn header(source: &str, env: &Env) -> Result<ScriptHeader, Diagnostic> {
+    let program = parser::parse(source)?;
+    let linker = Linker::new(env);
+    if program.function.is_some() {
+        linker.check(program)?;
+    } else {
+        compile(program, &linker)?;
+    }
+    let mut text = source.to_owned();
+    for name in linker.loaded() {
+        text.push_str(linker.library.source(&name).unwrap_or_default());
+    }
+    let types = (linker.bound.borrow().iter())
+        .map(|t| {
+            let hash = pw_core::encoding::block_type_hash(env.registry, t);
+            (t.clone(), hash.unwrap_or_default())
+        })
+        .collect();
+    let hash =
+        |sig: crate::FunctionSig| pw_core::encoding::sha256_hex(format!("{sig:?}").as_bytes());
+    let functions = (linker.called.borrow().iter())
+        .filter_map(|f| Some((f.clone(), hash(env.functions.signature(f)?))))
+        .collect();
+    Ok(ScriptHeader {
+        types,
+        functions,
+        source: pw_core::encoding::sha256_hex(text.as_bytes()),
+        format: pw_core::encoding::FORMAT_VERSION,
+    })
 }
 
 /// Parses and type-checks `source` (a script or a `Scope Function`, with its configuration
@@ -284,6 +330,10 @@ pub(crate) struct Linker<'a> {
     execute: bool,
     /// The block registry, for fields the compiler can resolve.
     registry: &'a pw_core::registry::Registry,
+    /// The block types its accesses resolved against, for the header.
+    bound: RefCell<BTreeSet<String>>,
+    /// The registered functions it calls, for the header.
+    called: RefCell<BTreeSet<String>>,
 }
 /// Functions one run may compile, and how deep their calls may nest.
 const MAX_FUNCTIONS: usize = 64;
@@ -298,6 +348,8 @@ impl<'a> Linker<'a> {
             defaults: RefCell::new(HashMap::new()),
             execute: env.execute,
             registry: env.registry,
+            bound: RefCell::default(),
+            called: RefCell::default(),
         }
     }
     /// A namespace function compiled on its own, with its inputs' defaults.
@@ -770,6 +822,7 @@ impl Compiler<'_, '_> {
         else {
             return Ok(plain);
         };
+        self.namespace.bound.borrow_mut().insert(ty.clone());
         let declared = document::declared_field(self.namespace.registry, &ty, field)?;
         let Some(declared) = declared else {
             return Ok(plain);
@@ -904,6 +957,7 @@ impl Compiler<'_, '_> {
         name: &str,
         args: Vec<Expr>,
     ) -> Result<(NamedArgs, Arc<CallFacts>), Diagnostic> {
+        self.namespace.called.borrow_mut().insert(name.to_owned());
         let signature = self.namespace.functions.signature(name).ok_or_else(|| {
             error(
                 "script.unknown-function",
