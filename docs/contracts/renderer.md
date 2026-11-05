@@ -187,6 +187,12 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
   (`owner_of` names what a sub-System collapses back into). At most `OUTSIDE_MAX` (48) per level; the rest are counted in `outsideCut` and their
   edges omitted. Edges with both ends outside the focus are omitted. The top level has no
   outside.
+- **Containers:** a profile's node rule can name a bool field as `container`
+  (`renderer.container-field`: the type must declare it). Entering a block with that field set
+  draws its members and the links between them, and no outside neighbours: a container holds
+  related things that may not interact, so its outside connections stay hidden until they're
+  asked for. Selecting a member shows that member's outside neighbours by the rules above, and
+  double-clicking enters it as usual.
 - **Merging:** parallel edges between the same pair (and link) become one edge that keeps every
   contributing block id — every Stitch between two Systems is reachable from one arrow.
 - **Colour:** nodes and plain edges are monochrome in the app's tokens — charcoal nodes with a

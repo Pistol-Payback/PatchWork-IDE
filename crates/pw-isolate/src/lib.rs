@@ -479,20 +479,19 @@ mod tests {
         let p = plan(&acf, &reg, &["grp.evidence".into()], Mode::Together);
         assert!(p.ignored.is_empty());
         let members = &p.islands[0].members;
-        for m in [
-            "sys.isolate",
-            "sys.verify",
-            "sys.run",
-            "sys.fuzz",
-            "sys.fault",
-        ] {
+        for m in ["sys.verify", "sys.run", "sys.fuzz", "sys.fault"] {
             assert!(members.iter().any(|x| x == m), "{m} in {members:?}");
         }
         // The group's island equals the island of the Systems it includes.
         let direct = plan(
             &acf,
             &reg,
-            &["sys.isolate".into(), "sys.verify".into()],
+            &[
+                "sys.run".into(),
+                "sys.fuzz".into(),
+                "sys.fault".into(),
+                "sys.verify".into(),
+            ],
             Mode::Together,
         );
         assert_eq!(ids(&p.islands[0].inbound), ids(&direct.islands[0].inbound));
@@ -611,8 +610,8 @@ mod tests {
         let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];
         assert_eq!(
             all.outbound.len(),
-            14,
-            "PatchScript joined the Systems that use External"
+            13,
+            "the Rust pack is a plugin now, so its use of External isn't PatchWork's"
         );
         assert!(all.outbound.iter().all(|c| c.provider == "sys.external"));
     }

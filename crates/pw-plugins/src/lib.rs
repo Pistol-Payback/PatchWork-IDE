@@ -535,6 +535,27 @@ fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<Strin
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_container_rule_names_a_bool_field_of_its_type() {
+        let (reg, diags) = Registry::build(built_in_packs());
+        assert!(diags.is_empty(), "{diags:?}");
+        let rules = |field: &str| {
+            let profile = serde_json::json!({
+                "id": "p", "label": "P", "plugin": "p@1", "admits": ["architecture.group"],
+                "nodes": [{ "type": "architecture.group", "shape": "pill", "container": field }],
+            });
+            let profile: render::RenderProfile = serde_json::from_value(profile).unwrap();
+            let found = render::validate("p", &profile, &reg);
+            found
+                .iter()
+                .filter(|d| d.rule == "renderer.container-field")
+                .count()
+        };
+        assert_eq!(rules("container"), 0);
+        assert_eq!(rules("includes"), 1, "a link isn't a field");
+        assert_eq!(rules("nothing"), 1);
+    }
+
+    #[test]
     fn the_built_in_packs_are_numbered_and_match_their_published_ledgers() {
         for (namespace, pack, ledger) in BUILT_IN_PACKS {
             let pack: BlockPack = serde_json::from_str(pack).unwrap();
