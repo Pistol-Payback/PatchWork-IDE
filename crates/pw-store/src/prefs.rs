@@ -502,7 +502,7 @@ mod tests {
         p.forget(Path::new("ws5"));
         assert!(!p.recent.iter().any(|r| r == Path::new("ws5")));
         p.plugin_dirs = vec!["plugins".into()];
-        p.plugin_order = vec!["acf".into(), "patchwork-architecture".into()];
+        p.plugin_order = vec!["acf-graph".into(), "patchwork-rust".into()];
         p.density = Density::Comfortable;
         p.show_diagnostics = false;
         p.autosave_minutes = 0;

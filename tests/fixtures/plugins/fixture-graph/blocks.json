@@ -2,186 +2,33 @@
   "namespace": "fx",
   "types": [
     {
-      "id": "system", "number": 1,
+      "id": "system",
+      "number": 1,
       "title": "System",
       "description": "A declared boundary: crate, service, module, package or a purely conceptual grouping.",
-      "fields": [
-        {
-          "name": "kind", "number": 1,
-          "type": "string",
-          "description": "crate | service | module | package | abstract | ..."
-        },
-        {
-          "name": "paths", "number": 3,
-          "type": "stringList", "role": "code",
-          "description": "Globs of code that belongs to this System."
-        },
-        {
-          "name": "packages", "number": 4,
-          "type": "stringList", "role": "packages",
-          "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
-        }
-        ],
-      "links": [
-        {
-          "label": "subsystems", "number": 6,
-          "kind": "child",
-          "targets": [
-            "fx.system",
-            "fx.group"
-          ],
-          "role": "forward",
-          "delete": "back",
-          "incoming": "Placed under"
-        },
-        {
-          "label": "owner", "number": 7,
-          "kind": "owner",
-          "targets": [
-            "fx.system"
-          ],
-          "role": "back",
-          "delete": "back",
-          "cardinality": "one",
-          "owner": true,
-          "incoming": "Owns"
-        },
-        {
-          "label": "members", "number": 8,
-          "kind": "child",
-          "targets": [
-            "core.abstract"
-          ],
-          "role": "forward",
-          "delete": "back",
-          "incoming": "Member of"
-        },
-        {
-          "label": "endpoints", "number": 9,
-          "kind": "endpoint",
-          "targets": [
-            "fx.endpoint"
-          ],
-          "role": "forward",
-          "delete": "owned",
-          "incoming": "Owned by"
-        },
-        {
-          "label": "stitches", "number": 10,
-          "kind": "stitch",
-          "targets": [
-            "fx.stitch"
-          ],
-          "role": "forward",
-          "delete": "back",
-          "inline": true,
-          "incoming": "Systems"
-        }
-      ]
+      "extends": "architecture.system"
     },
     {
-      "id": "group", "number": 2,
+      "id": "group",
+      "number": 2,
       "title": "Group",
       "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
-      "fields": [
-        ],
-      "links": [
-        {
-          "label": "includes", "number": 2,
-          "kind": "child",
-          "targets": [
-            "fx.system",
-            "fx.group"
-          ],
-          "role": "forward",
-          "delete": "back",
-          "incoming": "In groups"
-        },
-        {
-          "label": "owner", "number": 3,
-          "kind": "owner",
-          "targets": [
-            "fx.system"
-          ],
-          "role": "back",
-          "delete": "back",
-          "cardinality": "one",
-          "owner": true,
-          "incoming": "Owns"
-        }
-      ]
+      "extends": "architecture.group"
     },
     {
-      "id": "stitch", "number": 3,
+      "id": "stitch",
+      "number": 3,
       "title": "Stitch",
       "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
-      "fields": [
-        {
-          "name": "contracts", "number": 2,
-          "type": "stringList", "role": "contracts",
-          "description": "Ids of architecture contracts on this Stitch."
-        }
-        ],
-      "links": [
-        {
-          "label": "systems", "number": 4,
-          "kind": "side",
-          "targets": [
-            "fx.system"
-          ],
-          "role": "back",
-          "delete": "back",
-          "required": true,
-          "crossing": "sides",
-          "incoming": "Stitches"
-        },
-        {
-          "label": "endpoints", "number": 5,
-          "kind": "reference",
-          "targets": [
-            "fx.endpoint"
-          ],
-          "role": "back",
-          "delete": "back",
-          "crossing": "via",
-          "incoming": "Used through"
-        }
-      ],
-      "concealInSimple": true
+      "concealInSimple": true,
+      "extends": "architecture.stitch"
     },
     {
-      "id": "endpoint", "number": 4,
+      "id": "endpoint",
+      "number": 4,
       "title": "Endpoint",
       "description": "A function or API in a System's code that another System reaches. Owned by the System whose code defines it; Stitches reference it.",
-      "fields": [
-        {
-          "name": "symbol", "number": 1,
-          "type": "string", "role": "symbol",
-          "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
-        },
-        {
-          "name": "signature", "number": 2,
-          "type": "string"
-        },
-        {
-          "name": "contracts", "number": 3,
-          "type": "stringList", "role": "contracts",
-          "description": "Ids of architecture contracts on this Endpoint."
-        }
-        ],
-      "links": [
-        {
-          "label": "implementation", "number": 5,
-          "kind": "reference",
-          "targets": [
-            "core.abstract"
-          ],
-          "role": "back",
-          "delete": "back",
-          "cardinality": "one",
-          "incoming": "Implements"
-        }
-      ]
+      "extends": "architecture.endpoint"
     }
   ]
 }

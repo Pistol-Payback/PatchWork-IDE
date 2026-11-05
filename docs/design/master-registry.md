@@ -94,7 +94,7 @@ dispatches, but cannot replace its drawing or rail.
 ## 4. Functions: registered once, exposed twice
 
 ```text
-FunctionDecl { name: "patchwork-architecture:systems_of", version: 1,
+FunctionDecl { name: "architecture:systems_of", version: 1,
                params: [{ name: "block", type: "BlockRef" }], returns: "List<BlockRef>",
                description: "…", effects: "read" | "write" }
 ```
@@ -186,7 +186,7 @@ exception to the safe-Rust rule).
    it in another (`open_with`). Still in the core for now: drawing (the graph views' primitives
    come from `pw_render::view`) and the default lane input handling, which runs when a view does
    not take the input. (Phase C2 moved the drawing behind the canvas protocol: the graph views'
-   primitives are the `acf` plugin's display list; the core keeps camera, picking, pan and zoom.)
+   primitives are the `acf-graph` plugin's display list; the core keeps camera, picking, pan and zoom.)
 3. **Native loading with admission.** ✅ **3a:** the C-ABI loader (`pw_host::native`,
    `pw-plugin-abi`: JSON over a C ABI), exact-byte admission in the user's data with Allow /
    Deny in the Warnings dropdown and `patchwork plugins allow|deny`, the hash-named library

@@ -166,7 +166,7 @@ fn the_built_in_plugins_are_patchwork_with_the_text_viewer_and_the_console() {
     assert!(!loaded
         .profiles
         .iter()
-        .any(|p| p.id == "patchwork-architecture:knowledge-graph"));
+        .any(|p| p.id == "acf-graph:knowledge-graph"));
     assert!(loaded
         .diagnostics
         .iter()
@@ -502,7 +502,7 @@ struct OldAcf;
 impl Plugin for OldAcf {
     fn info(&self) -> PluginInfo {
         PluginInfo {
-            id: "acf".into(),
+            id: "acf-graph".into(),
             version: "0".into(),
             api: HOST_API,
         }
@@ -523,7 +523,7 @@ impl Plugin for OldAcf {
             output: None,
         };
         r.function(d("acf:get"), Box::new(|_, _| Ok(json!("old"))))?;
-        r.function(d("acf:highlight"), Box::new(|_, _| Ok(json!("mine"))))
+        r.function(d("acf-graph:highlight"), Box::new(|_, _| Ok(json!("mine"))))
     }
 }
 
@@ -543,7 +543,7 @@ fn the_acf_foundation_functions_are_the_ides_and_a_plugin_cannot_take_them() {
             .map(|f| f.plugin)
     };
     assert_eq!(owner("acf:get").as_deref(), Some("patchwork"));
-    assert_eq!(owner("acf:highlight").as_deref(), Some("acf"));
+    assert_eq!(owner("acf-graph:highlight").as_deref(), Some("acf-graph"));
     for name in crate::acf::RESERVED {
         assert_eq!(owner(name).as_deref(), Some("patchwork"), "{name}");
     }

@@ -1,0 +1,236 @@
+{
+  "ledgerVersion": 1,
+  "namespace": "architecture",
+  "types": [
+    {
+      "number": 1,
+      "id": "system",
+      "members": [
+        {
+          "number": 1,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "paths",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "packages",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "subsystems",
+          "kind": "link"
+        },
+        {
+          "number": 7,
+          "name": "owner",
+          "kind": "link"
+        },
+        {
+          "number": 8,
+          "name": "members",
+          "kind": "link"
+        },
+        {
+          "number": 9,
+          "name": "endpoints",
+          "kind": "link"
+        },
+        {
+          "number": 10,
+          "name": "stitches",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 2,
+          "name": "summary",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "status",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "id": "group",
+      "members": [
+        {
+          "number": 2,
+          "name": "includes",
+          "kind": "link"
+        },
+        {
+          "number": 3,
+          "name": "owner",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 1,
+          "name": "summary",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "id": "stitch",
+      "members": [
+        {
+          "number": 2,
+          "name": "contracts",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "systems",
+          "kind": "link"
+        },
+        {
+          "number": 5,
+          "name": "endpoints",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 1,
+          "name": "summary",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "status",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "id": "endpoint",
+      "members": [
+        {
+          "number": 1,
+          "name": "symbol",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "signature",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "contracts",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "implementation",
+          "kind": "link"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 4,
+          "name": "status",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "id": "spec",
+      "members": [
+        {
+          "number": 1,
+          "name": "doc",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "reviewed",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "authority",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "id": "todo",
+      "members": [
+        {
+          "number": 1,
+          "name": "class",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "size",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "evidence",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "receipt",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "next",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "spec",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 7,
+      "id": "assessment",
+      "members": [
+        {
+          "number": 1,
+          "name": "verdict",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "ref",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "inputs",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "spec",
+          "kind": "link"
+        }
+      ]
+    }
+  ]
+}

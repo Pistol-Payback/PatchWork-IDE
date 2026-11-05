@@ -1,0 +1,386 @@
+{
+  "ledgerVersion": 1,
+  "namespace": "code",
+  "types": [
+    {
+      "number": 8,
+      "id": "impl",
+      "members": [
+        {
+          "number": 4,
+          "name": "forType",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "implements",
+          "kind": "field"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 1,
+          "name": "forType",
+          "kind": "link"
+        },
+        {
+          "number": 2,
+          "name": "implements",
+          "kind": "link"
+        },
+        {
+          "number": 3,
+          "name": "members",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 11,
+      "id": "call-site",
+      "members": [
+        {
+          "number": 1,
+          "name": "span",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "resolution",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "target",
+          "kind": "link"
+        }
+      ]
+    },
+    {
+      "number": 13,
+      "id": "segment",
+      "members": [
+        {
+          "number": 1,
+          "name": "scope",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "tier",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "unit",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "pack",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "files",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "unsupported",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "problems",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "supports",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 14,
+      "id": "unit",
+      "members": [
+        {
+          "number": 1,
+          "name": "package",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "version",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "manifest",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "dir",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "workspace",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "targets",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "deps",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "supports",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 15,
+      "id": "entity",
+      "members": [
+        {
+          "number": 1,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "krate",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "name",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "startLine",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "endLine",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "startByte",
+          "kind": "field"
+        },
+        {
+          "number": 9,
+          "name": "endByte",
+          "kind": "field"
+        },
+        {
+          "number": 10,
+          "name": "fingerprint",
+          "kind": "field"
+        },
+        {
+          "number": 11,
+          "name": "signature",
+          "kind": "field"
+        },
+        {
+          "number": 12,
+          "name": "public",
+          "kind": "field"
+        },
+        {
+          "number": 14,
+          "name": "supports",
+          "kind": "field"
+        },
+        {
+          "number": 15,
+          "name": "parent",
+          "kind": "field"
+        },
+        {
+          "number": 16,
+          "name": "visibility",
+          "kind": "field"
+        },
+        {
+          "number": 17,
+          "name": "attrs",
+          "kind": "field"
+        }
+      ],
+      "retiredMembers": [
+        {
+          "number": 5,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 13,
+          "name": "target",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 16,
+      "id": "reference",
+      "members": [
+        {
+          "number": 1,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "line",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "from",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "kind",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "text",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "resolved",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "supports",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 17,
+      "id": "limit",
+      "members": [
+        {
+          "number": 1,
+          "name": "problem",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "krate",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "text",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "supports",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 18,
+      "id": "callable",
+      "members": [
+        {
+          "number": 1,
+          "name": "receiver",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "qualifiers",
+          "kind": "field"
+        }
+      ]
+    },
+    {
+      "number": 19,
+      "id": "reexport",
+      "members": [
+        {
+          "number": 1,
+          "name": "target",
+          "kind": "field"
+        }
+      ]
+    }
+  ],
+  "retiredTypes": [
+    {
+      "number": 1,
+      "id": "symbol"
+    },
+    {
+      "number": 2,
+      "id": "package"
+    },
+    {
+      "number": 3,
+      "id": "module"
+    },
+    {
+      "number": 4,
+      "id": "source-file"
+    },
+    {
+      "number": 5,
+      "id": "function"
+    },
+    {
+      "number": 6,
+      "id": "type"
+    },
+    {
+      "number": 7,
+      "id": "interface"
+    },
+    {
+      "number": 9,
+      "id": "field"
+    },
+    {
+      "number": 10,
+      "id": "constant"
+    },
+    {
+      "number": 12,
+      "id": "test"
+    }
+  ]
+}

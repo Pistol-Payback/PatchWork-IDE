@@ -318,7 +318,7 @@ pending proposals remain on the file.
 - Highlighting is presentation only: JSON (`.json`, `.acf`), HTML, Nif Script / PatchScript
   from the shared editor; over that, a plugin's **highlighter** (the text viewer API, design
   `ide-canvas-and-acf-plugin.md` §4) — a registered function declaring the file patterns it
-  highlights (`FunctionDecl::highlights`, e.g. `acf:highlight` for `*.acf`) — returns spans with
+  highlights (`FunctionDecl::highlights`, e.g. `acf-graph:highlight` for `*.acf`) — returns spans with
   kinds (`key`, `string`, `number`, `literal`, `type`, `id`, `ref`, `comment`) when a tab opens
   and after each save; the desktop converts them to editor offsets and the editor colours them
   with its theme's token classes. Everything else is plain text.
@@ -355,7 +355,7 @@ Block Details, whose content the view fills through the panel API (phase C3: tre
 reveal / roots keys, Block Details' identity, fields, slots and link groups — the `acf`
 plugin's); the desktop renders them with `pw-ui` and adds its own tabs and sections (Calls,
 Changes, Errors, the actions, Testing). Marks other plugins put over the view (overlay layers
-in `.patchwork/overlays/` beside the file, the `acf` graph API's `acf:mark`) reach it with the
+in `.patchwork/overlays/` beside the file, the `acf-graph` API's `acf-graph:mark`) reach it with the
 overlays and are drawn by the view; the text viewer shows the file's facts (path, Work Space group and root, the System
 whose code it is, size) and **Views**: chips for every view registered for the file's type, the
 active one marked, another opening the file in it.
@@ -377,9 +377,9 @@ into it is refused); Open with → Text edits the file, and a changed file reloa
 The render window is handed an **ACF** the way Nif Kit's is handed a NIF, and draws it with a
 render profile ([renderer](renderer.md)). The viewport-settings profile select lists the
 profiles that admit the open ACF (shown only when two or more do); the default is the first
-admitting profile, else the generic `acf:block-graph`.
+admitting profile, else the generic `acf-graph:block-graph`.
 
-With the default `patchwork-architecture:knowledge-graph` profile:
+With the default `acf-graph:knowledge-graph` profile:
 
 ```
        ( System B )

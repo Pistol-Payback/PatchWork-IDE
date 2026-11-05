@@ -13,7 +13,7 @@ concept tree with their own.
 ```json
 {
   "manifestVersion": 1,
-  "id": "patchwork-architecture",
+  "id": "acf-graph",
   "title": "Architecture: Systems and Stitches",
   "version": "0.1.0",
   "context": ["README.md"],
@@ -50,8 +50,8 @@ Script and block plugins run no host code, so they need no enable step.
 Each default plugin is a repository of its own beside PatchWork, all under one plain folder,
 `J:\PatchWork-Root` (ADR 0027). Each is a primary root under the Work Space's **Plugins** group, its
 id the plugin's id, and **Plugins** is only that group. The
-`acf` plugin holds the graph renderers (`block-graph@1`, `knowledge-graph@1`), the generic render
-profile `acf:block-graph` and the Work Space profile `acf:workspace` (groups, repositories, ACF
+`acf-graph` plugin holds the graph renderers (`block-graph@1`, `knowledge-graph@1`), the generic render
+profile `acf-graph:block-graph` and the Work Space profile `acf-graph:workspace` (groups, repositories, ACF
 references and the Stitches between repositories, ADR 0018); other plugins' profiles name its
 renderers ([design](../design/ide-canvas-and-acf-plugin.md), phase C1). They are **real plugins**: PatchWork's production code never links one (ADR 0025). Each repository
 builds against the PatchWork checkout next to it and tests itself: its `check.ps1` /
@@ -66,14 +66,20 @@ Work Space testing ([the next step](../design/cross-repo-testing.md#order)).
 
 | Plugin | Namespace | Concepts |
 |---|---|---|
-| `acf` | — | No block types: the ACF system. Its graph renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf:block-graph` and `acf:workspace` profiles, and its view functions. ACF files' foundation functions (`acf:info`, `get`, `find`, `walk`, `links`, `pull`, `push`, `set`, `remove`, `convert`, `move`, `copy`) are the IDE's own since H1 (`pw_host::acf`, over the host's one session per file), reserved: a plugin registering one is reported (`plugin.function-reserved`) and the rest of it still loads. Its graph engine draws behind the IDE's canvas (C2), it fills the rail's tree and Block Details (C3), highlights ACF text (`acf:highlight`, C4) and marks views for other plugins and agents (`acf:mark` / `acf:unmark` / `acf:layers`, C5) ([design](../design/ide-canvas-and-acf-plugin.md)) |
-| `patchwork-architecture` | `architecture` | `system`, `group`, `stitch` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls; the `knowledge-graph` render profile (drawn by `acf`'s `knowledge-graph@1`) and `patchwork-architecture:*` functions |
-| `patchwork-code` | `code` | The fact predicates (ADR 0021) language packs' facts are written as: `segment`, `unit`, `reference`, `limit`, and `entity` with its shapes `callable`, `impl`, `reexport`, the bases of a language's templates; `call-site` for `flow.*` |
+| `acf-graph` | — | No block types: the graph view of ACF files. Its renderers `block-graph@1` (layered, the generic view) and `knowledge-graph@1` (force-directed, live), the `acf-graph:block-graph`, `acf-graph:knowledge-graph` and `acf-graph:workspace` profiles, and its view functions. ACF files' foundation functions (`acf:info`, `get`, `find`, `walk`, `links`, `pull`, `push`, `set`, `remove`, `convert`, `move`, `copy`) are the IDE's own since H1 (`pw_host::acf`, over the host's one session per file), reserved: a plugin registering one is reported (`plugin.function-reserved`) and the rest of it still loads. Its graph engine draws behind the IDE's canvas (C2), it fills the rail's tree and Block Details (C3), highlights ACF text (`acf-graph:highlight`, C4) and marks views for other plugins and agents (`acf-graph:mark` / `acf-graph:unmark` / `acf-graph:layers`, C5) ([design](../design/ide-canvas-and-acf-plugin.md)) |
 | `patchwork-rust` | `rust` | Rust's primitives as templates over `code.*`, and the `languagePack` program `bin/pw-pack-rust`: `cut`, `symbols`, E1 `build`, `closure` |
-| `patchwork-flow` | `flow` | `cfg`, `basic-block`, `value` — control and data flow |
-| `patchwork-evidence` | `evidence` | `contract`, `record`, `workload`, `observation`, `criticality` — verification and statistics |
-| `patchwork-testing` | `testing` | `session` (selected Systems, mode, suites; owns policies), `stitch-policy` (pass / stub / block / fault on one direction of a Stitch — `stitch`, `from` — or one `endpoint` in it) — ADR 0010, 0013 |
-| `patchwork-distributed` | `distributed` | `zone`, `component`, `service`, `function`, `endpoint`, `channel`, `datastore`, `schedule` |
+| `patchwork-default-scripts` | — | Everyday PatchScript actions for any ACF |
+
+## Built-in block type packs
+
+The concepts the IDE itself works on ship with it (ADR 0029), in `crates/pw-plugins/packs`, and load with no plugin.
+Each stands for itself in a binary ACF's plugin table, as `core` does, and a plugin can't claim its namespace.
+
+| Pack | Concepts |
+|---|---|
+| `code` | The fact predicates (ADR 0021) language packs' facts are written as: `segment`, `unit`, `reference`, `limit`, and `entity` with its shapes `callable`, `impl`, `reexport`, the bases of a language's templates; `call-site` |
+| `architecture` | `system`, `group`, `stitch`, `endpoint`, `spec`, `todo`, `assessment` — boundaries, reader-facing groups of Systems (ADR 0011) and cross-boundary calls. The IDE's `architecture:*` functions (`crossings`, `island`, `systems`, `status`, `context`) work on them, reserved like the ACF foundation functions |
+| `testing` | `session` (selected Systems, mode, suites; owns policies), `stitch-policy` (pass / stub / block / fault on one direction of a Stitch — `stitch`, `from` — or one `endpoint` in it) — ADR 0010, 0013. The isolation system reads these by name |
 
 **The Rust pack, `patchwork-rust`, is a plugin of that repository**, namespace `rust`: its templates and its
 program, with its crate under `native/`. PatchWork's own check needs it, so PatchWork's gate builds the plugins
@@ -84,8 +90,8 @@ PatchWork's own code build the sibling's program and name it with `PW_LANGUAGE_P
 whoever starts the process. Rust on real code is tested there, in `native/qualification`, a crate of tests that
 depends on PatchWork's crates so the pack needn't.
 
-`examples/plugins/aws-shop` shows a user plugin extending `patchwork-distributed` with AWS
-types, and `examples/aws-shop.acf` maps a small backend with it.
+`examples/plugins/aws-shop` shows a user plugin with generic deployment shapes and AWS types
+extending them, and `examples/aws-shop.acf` maps a small backend with it.
 
 ## Load order
 
@@ -139,10 +145,9 @@ type; a render profile naming one this host has not registered is left out
 the text viewer `text@1` and
 `patchwork:validate`, `patchwork:block`, `patchwork:block_types`, `patchwork:search`,
 `patchwork:render_profiles`. **Everything else is plugins' own code** (ADR 0017 phase 3b): the
-`acf` plugin (`native`: `block-graph@1`, `knowledge-graph@1`
-and the `acf:*` functions) and `patchwork-architecture` plugin (`native`:
-`patchwork-architecture:crossings`, `:island`, `:systems`) are crates in their own repositories,
-built by each one's `build.ps1` / `build.sh` into its `bin/`, and loaded as libraries once the user allows
+`acf-graph` plugin (`native`: `block-graph@1`, `knowledge-graph@1`
+and the `acf-graph:*` functions) is a crate in its own repository,
+built by its `build.ps1` / `build.sh` into its `bin/`, and loaded as libraries once the user allows
 them (feature `export`, on only in those builds). PatchWork never links them.
 
 **Native code** (ADR 0017 phase 3a — built): a plugin's `native` component names a library
@@ -177,7 +182,7 @@ there is no `pw_render_layout`. A function declaration may name the file pattern
 (`highlights`, the text viewer API). Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
 `pw_render::canvas::MAX_UPDATE_BYTES` and the canvas bounds, refused whole and reported.
 
-Profiles are plugin data: the generic `acf:block-graph` admits any ACF and
+Profiles are plugin data: the generic `acf-graph:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 plain text (ADR 0016).
 

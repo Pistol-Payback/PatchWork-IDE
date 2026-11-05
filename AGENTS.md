@@ -29,7 +29,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | Derived code structure: templates, Rust primitives, derived Endpoints, authored intent | ADR 0024, [derived-code-structure](docs/design/derived-code-structure.md) | `block-mapping` |
 | How agents query and traverse a Work Space: questions, answers, System scope | [ai-traversal-and-query](docs/design/ai-traversal-and-query.md) (proposed), [cli](docs/contracts/cli.md) | `acf` |
-| What's left on a System: specs, to-dos, tags | `patchwork-architecture:status`, [roadmap](docs/roadmap.md#whats-left-by-system) | `acf` |
+| What's left on a System: specs, to-dos, tags | `architecture:status`, [roadmap](docs/roadmap.md#whats-left-by-system) | `acf` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | `acf` |
 
 ## Hard rules
@@ -40,7 +40,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 2. **Types are plugin data.** Only the registry built from block type packs describes how blocks
    connect. Never hard-code a concept type in Rust or TS; add or extend a plugin type. The one
    exception is a plugin's own code naming its own plugin's types (ADR 0017: the
-   `patchwork-architecture` plugin's functions know `architecture.system`); core code never does.
+   built-in `architecture:*` functions know `architecture.system`); core code never does.
 3. **Contracts move together.** A rule change updates the contract doc, its Rust mirror and
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update

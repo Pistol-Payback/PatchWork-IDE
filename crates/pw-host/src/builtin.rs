@@ -189,7 +189,7 @@ impl Scope {
         };
         let unknown = || {
             crate::Failure::new("system.unknown", format!("no System `{id}`"))
-                .recovery("`acf:find` or `patchwork-architecture:systems` lists them")
+                .recovery("`acf:find` or `architecture:systems` lists them")
                 .text()
         };
         let acf = ctx
@@ -294,6 +294,7 @@ impl Plugin for Patchwork {
     fn load(&self, r: &mut Registrar) -> Result<(), String> {
         // ACF files' foundation functions (`acf:*`, H1): the IDE's own, no native code needed.
         crate::acf::register(r)?;
+        crate::architecture::register(r)?;
         // Bounded reads of the code facts over the Work Space's fact catalogue (A1, ADR 0021).
         crate::facts::register(r)?;
         crate::trail::register(r)?;
@@ -395,7 +396,7 @@ impl Plugin for Patchwork {
                         Param::required("file", ParamType::Path, "The ACF, relative to the caller's folder."),
                         Param::optional("focus", ParamType::Text, "The block to enter: its level is shown. Default: the first selected block's owner."),
                         Param::optional("select", ParamType::List, "Blocks to select."),
-                        Param::optional("marks", ParamType::Text, "JSON array of `{ id, badge?, tone?, halo? }`, as `acf:mark` takes."),
+                        Param::optional("marks", ParamType::Text, "JSON array of `{ id, badge?, tone?, halo? }`, as `acf-graph:mark` takes."),
                         Param::optional("layer", ParamType::Text, "The overlay layer the marks go in, replacing it (default `agent`)."),
                         Param::optional("note", ParamType::Text, "What to say in the status bar: why you're showing it."),
                     ],

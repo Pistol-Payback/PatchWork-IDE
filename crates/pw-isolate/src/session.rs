@@ -1,6 +1,6 @@
 //! Sessions (ADR 0005 V2, ADR 0010): a selection of Systems, an isolation mode, the policy on
 //! each boundary Stitch and the suites to run, stored as ACF blocks of the default
-//! `patchwork-testing` plugin (`testing.session` owning `testing.stitch-policy` blocks).
+//! built-in `testing` pack (`testing.session` owning `testing.stitch-policy` blocks).
 //!
 //! Reading is by shape — a session is a block with a `selects` link, a policy a block with a
 //! `policy` field and a `stitch` link — so a plugin may extend these types. Creating blocks uses
@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::{plan, Mode, Plan};
 
-/// The default plugin's types (`plugins/patchwork-testing`).
+/// The built-in pack's types (`pw_plugins::BUILT_IN_PACKS`).
 pub const SESSION_TYPE: &str = "testing.session";
 pub const POLICY_TYPE: &str = "testing.stitch-policy";
 pub const POLICIES: [&str; 4] = ["pass", "stub", "block", "fault"];
@@ -169,9 +169,7 @@ pub fn session(acf: &ConceptFile, id: &str) -> Option<Session> {
 fn require_types(reg: &Registry) -> Result<(), String> {
     for t in [SESSION_TYPE, POLICY_TYPE] {
         if reg.get(t).is_none() {
-            return Err(format!(
-                "block type `{t}` is not registered (load the patchwork-testing plugin)"
-            ));
+            return Err(format!("block type `{t}` is not registered"));
         }
     }
     Ok(())

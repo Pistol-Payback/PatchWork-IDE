@@ -80,7 +80,7 @@ Step 'patchwork: the Work Space view' { & $cli @('workspace', '--view') | Out-Nu
 $view = Join-Path (Split-Path -Parent $env:PW_WORKSPACE) '.patchwork/workspace.view.acf'
 Step 'patchwork: Work Space scene through the libraries' { & $cli @('scene', $view) | Out-Null }
 Step 'patchwork: example scene through the libraries' { & $cli @('scene', 'examples/aws-shop.acf', '--focus', 'sys.shop', '--plugins', 'examples/plugins') | Out-Null }
-Step 'patchwork: an architecture function' { & $cli @('call', 'patchwork-architecture:systems', '--arg', 'file=architecture/workspace.acf') | Out-Null }
+Step 'patchwork: an architecture function' { & $cli @('call', 'architecture:systems', '--arg', 'file=architecture/workspace.acf') | Out-Null }
 # The acf plugin's registered functions, as an agent reaches them (read-only on PatchWork's files).
 Step 'patchwork: acf functions' {
     & $cli @('call', 'acf:info', '--arg', 'file=architecture/workspace.acf') | Out-Null

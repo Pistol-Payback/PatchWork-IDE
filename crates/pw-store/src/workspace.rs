@@ -1520,7 +1520,7 @@ mod tests {
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
-        assert_eq!(primary[..2], ["patchwork", "acf"]);
+        assert_eq!(primary[..2], ["patchwork", "acf-graph"]);
         assert_eq!(
             primary.len(),
             10,
@@ -1531,7 +1531,7 @@ mod tests {
         assert!(ws.primary().all(|r| r.architecture.is_empty()));
         assert!(ws.is_workspace_acf(&me.path.join("architecture/workspace.acf")));
         // A plugin's repository is itself a plugin folder.
-        let plugin = ws.root("acf").unwrap();
+        let plugin = ws.root("acf-graph").unwrap();
         assert!(ws.plugin_dirs().contains(&plugin.path));
         let scip = ws.root("scip").expect("scip reference root");
         assert!(scip.read_only && scip.role == Role::Reference);
@@ -1558,7 +1558,7 @@ mod tests {
             b("patchwork.architecture").fields["path"],
             "architecture/workspace.acf"
         );
-        assert!(!b("acf").links.contains_key("architecture"));
+        assert!(!b("acf-graph").links.contains_key("architecture"));
         assert!(!b("ws").links.contains_key("stitches"));
         // With `acf`, per-root ACFs and a Stitches ACF are a second source of truth: reported.
         let dir = std::env::temp_dir().join(format!("pw-ws-acf-{}", std::process::id()));
@@ -1850,8 +1850,11 @@ mod tests {
             ws.acf_identity(&me.path.join("architecture/workspace.acf")),
             "patchwork:architecture/workspace.acf"
         );
-        let plugin = ws.root("acf").unwrap();
-        assert_eq!(ws.acf_identity(&plugin.path.join("x.acf")), "acf:x.acf");
+        let plugin = ws.root("acf-graph").unwrap();
+        assert_eq!(
+            ws.acf_identity(&plugin.path.join("x.acf")),
+            "acf-graph:x.acf"
+        );
     }
 
     #[test]
@@ -1912,13 +1915,13 @@ mod tests {
         let (files, truncated, parts) = crate::search::code_files_for(&ws, &acf, &[], 200_000);
         assert!(!truncated);
         let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids[..2], ["patchwork", "acf"], "the home root first");
+        assert_eq!(ids[..2], ["patchwork", "acf-graph"], "the home root first");
         assert_eq!(
             (parts[0].prefix.as_str(), parts[1].prefix.as_str()),
-            ("", "acf:")
+            ("", "acf-graph:")
         );
         assert!(files.iter().any(|f| f.rel == "crates/pw-core/src/acf.rs"));
-        assert!(files.iter().any(|f| f.rel == "acf:native/src/lib.rs"));
+        assert!(files.iter().any(|f| f.rel == "acf-graph:native/src/lib.rs"));
         assert!(parts[1].rels.iter().any(|r| r == "native/src/lib.rs"));
         // Any other ACF describes its own root only.
         let (files, _, parts) =
@@ -1929,12 +1932,16 @@ mod tests {
         let (files, _, parts) = crate::search::code_files_for(
             &ws,
             &repo().join("examples/aws-shop.acf"),
-            &["acf".to_owned(), "scip".to_owned()],
+            &["acf-graph".to_owned(), "scip".to_owned()],
             200_000,
         );
         let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["patchwork", "acf"], "a reference root is never code");
-        assert!(files.iter().any(|f| f.rel == "acf:native/src/lib.rs"));
+        assert_eq!(
+            ids,
+            ["patchwork", "acf-graph"],
+            "a reference root is never code"
+        );
+        assert!(files.iter().any(|f| f.rel == "acf-graph:native/src/lib.rs"));
         // The roots a graph's claims name, read by role.
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({
             "schemaVersion": 1, "roots": ["s"], "blocks": [
@@ -1953,14 +1960,14 @@ mod tests {
     fn an_acf_describes_the_primary_root_that_holds_it() {
         let ws = Workspace::discover(&repo());
         let me = ws.root("patchwork").unwrap();
-        let plugin = ws.root("acf").unwrap();
+        let plugin = ws.root("acf-graph").unwrap();
         let code_root = |p: &Path| ws.code_root(p).map(|r| r.id.as_str());
         assert_eq!(
             code_root(&me.path.join("architecture/workspace.acf")),
             Some("patchwork")
         );
         // Any other ACF in a root describes that root.
-        assert_eq!(code_root(&plugin.path.join("x.acf")), Some("acf"));
+        assert_eq!(code_root(&plugin.path.join("x.acf")), Some("acf-graph"));
         // Outside every primary root (or in a reference root): the first primary root.
         assert_eq!(code_root(Path::new("/nowhere/x.acf")), Some("patchwork"));
         let scip = ws.root("scip").unwrap();

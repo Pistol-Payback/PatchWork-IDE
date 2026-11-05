@@ -1,8 +1,8 @@
-# The IDE, its canvas, and the `acf` plugin (design, owner direction 2026-11-02)
+# The IDE, its canvas, and the `acf-graph` plugin (design, owner direction 2026-11-02)
 
 Status: accepted direction; phases C1–C6 built. **Amended 2026-11-02 (owner):** the ACF
 functions (`acf:info/get/find/walk/links/pull/push/set/remove/convert`) are the IDE's, auto-registered
-because it owns the script language and the ACF foundation; the `acf` plugin keeps the graph
+because it owns the script language and the ACF foundation; the `acf-graph` plugin keeps the graph
 engine, profiles, panel content and its view functions
 ([patchscript-acf-runtime §1](patchscript-acf-runtime.md)). The §1 table's `acf:*` entry reads
 accordingly. Refines [acf-binary-encoding §5](acf-binary-encoding.md)
@@ -19,8 +19,8 @@ registered functions, see §6), and two viewers every file can fall back on:
 | Owner | Owns | Others build on it through |
 |---|---|---|
 | **IDE** | Window layout; the **canvas slot** (the render lane: surface, frames, input, camera); the **text viewer** (`text@1`, a built-in renderer of the same shape as any other) | The canvas protocol (§2); the panel API (§3); the text viewer API (§4) |
-| **`acf` plugin** | The ACF system: the **graph engine** (scene building from an ACF and a render profile, layered and force-directed layout, the live simulation, drawing nodes, edges, labels, halos, focus and explode), the generic profiles (`block-graph`, `workspace`), the block tree's and Block Details' content, the view functions (`acf:highlight`, `mark`, `unmark`, `layers`); *the foundation `acf:*` functions are the IDE's (status note)* | Its **graph API** (§5): profiles of other plugins name its render plugins; functions and overlays let other plugins add visuals |
-| **Other plugins** (`patchwork-architecture`, a ZAP plugin, …) | Their block types, profiles and functions; optionally their own renderer in the canvas | The IDE's and `acf`'s APIs; the registry (functions call functions) |
+| **`acf-graph` plugin** | The ACF system: the **graph engine** (scene building from an ACF and a render profile, layered and force-directed layout, the live simulation, drawing nodes, edges, labels, halos, focus and explode), the generic profiles (`block-graph`, `workspace`), the block tree's and Block Details' content, the view functions (`acf-graph:highlight`, `mark`, `unmark`, `layers`); *the foundation `acf:*` functions are the IDE's (status note)* | Its **graph API** (§5): profiles of other plugins name its render plugins; functions and overlays let other plugins add visuals |
+| **Other plugins** (a language pack, a ZAP plugin, …) | Their block types, profiles and functions; optionally their own renderer in the canvas | The IDE's and `acf`'s APIs; the registry (functions call functions) |
 
 The view a file opens in is chosen per file type (a default the user sets, else the load order,
 later plugins winning: [plugins](../contracts/plugins.md#load-order)); right-click → Open with.
@@ -63,7 +63,7 @@ bursts, shocks, fades) so that neither zoom nor time needs the plugin. The IDE (
 the renderer only while it is live. Everything is bounded and refused whole past a bound
 (reported in Warnings); `pw-render` no longer depends on the block model at all.
 
-**What moved into the `acf` plugin** (`native/src/graph` in its repository):
+**What moved into the `acf-graph` plugin** (`native/src/graph` in its repository):
 `pw_render::scene` (projection, lifting, outside neighbours, explode, breadcrumb; its tests),
 `pw_render::sim` (the d3-force port; its tests), the drawing half of `pw_render::view` (node and
 edge styling, halos and badges, missing rings, activity bursts and streams, inside/under labels,
@@ -101,7 +101,7 @@ The right rail and its panels (a tree view, a details view) are IDE surfaces. Th
 in the canvas fills them: rows for a tree (id, label, depth, badges, expandable), sections of a
 details view (fields, connections, actions), each with commands back to the plugin. Rust
 generates every fragment (ADR 0004): the plugin returns rows and sections, the IDE renders them
-with `pw-ui`. The Concept Tree and Block Details become the `acf` plugin's content in these
+with `pw-ui`. The Concept Tree and Block Details become the `acf-graph` plugin's content in these
 surfaces; nothing in the IDE names an ACF concept.
 
 As built: `pw_render::panel` (`PanelRequest`: `Tree`, `Reveal`, `Roots`, `Details`;
@@ -110,14 +110,14 @@ As built: `pw_render::panel` (`PanelRequest`: `Tree`, `Reveal`, `Roots`, `Detail
 The Concept Tree's rows (occurrences, Simple concealment, search, reveal, roots) and Block
 Details' own sections (identity, fields, slots, link groups with the profile's related links
 first, the crossing split into Calling / Callers, Referenced By tags, filters) are built by the
-`acf` plugin (`acf/native/src/panel.rs`); `pw_ui::tree` and `pw_ui::details` only render the
+`acf-graph` plugin (`acf/native/src/panel.rs`); `pw_ui::tree` and `pw_ui::details` only render the
 models, plus the IDE's own tabs (Calls, Changes, Errors) and sections (actions, Testing,
 context). Commands on rows stay the IDE's (`select_block`, `toggle_row`, `details_toggle`,
 `details_filter`): they change state the IDE keeps and then ask for the panel again. Gap: the
 desktop still reads the open ACF for its own sections (calls, runs, changes, menus) and Back.
 
 Presentation (ADR 0024): what a row, a node or a page says about a block comes from
-`pw_core::present`, the answer `acf:get` gives too; the `acf` plugin decides only how it sits on a
+`pw_core::present`, the answer `acf:get` gives too; the `acf-graph` plugin decides only how it sits on a
 row ([block model](../contracts/block-model.md#presentation)). What a code view of derived
 entities would need: a profile with node rules for `code.entity` and its `enter` link, since entities
 with templates already read through the fallback (their label, classification and `unresolved`
@@ -136,22 +136,22 @@ spans `[from, to, kind]` (bounded, `truncated`); `Host::highlighter_for(path)` p
 latest-loaded plugin's. The desktop calls it in process when a code tab opens and after each
 save, converts the spans to UTF-16 offsets and sends them with the editor message; the editor
 glue lays them over the shared editor's own highlighting as CodeMirror marks with its theme's
-token classes (the vendored editor is unchanged). The `acf` plugin registers `acf:highlight`
+token classes (the vendored editor is unchanged). The `acf-graph` plugin registers `acf-graph:highlight`
 for `*.acf` (JSON tokens with ACF-aware kinds: `type`, `id`, `ref` for link targets). Not yet:
 decorations, code actions, navigation, re-highlighting while typing (spans map through edits
 until the next save).
 
-## 5. The `acf` graph API (C5, built: marks)
+## 5. The `acf-graph` API (C5, built: marks)
 
-- **Profiles name `acf`'s render plugins.** `patchwork-architecture`'s knowledge-graph profile
-  names `knowledge-graph@1`, which the `acf` plugin registers: the architecture plugin brings its
-  types and profile, `acf` draws them (built in C1).
+- **Profiles name `acf`'s render plugins.** The knowledge-graph profile
+  names `knowledge-graph@1`, which the `acf-graph` plugin registers: the built-in `architecture` pack brings
+  the types, and `acf-graph` brings the profile and draws them (built in C1).
 - **Functions and overlays.** `acf` registers functions other plugins call (through the
   registry, so the CLI and agents can too) to add visuals to an open ACF view: highlight blocks,
   attach badges or halos, draw an overlay layer (e.g. a ZAP plugin marking Systems with alerts).
   Overlays are data the graph engine merges into its display list; they never run plugin code
   inside the canvas.
-- As built: `acf:mark` (a layer of marks: id, badge, tone, halo), `acf:unmark`, `acf:layers`.
+- As built: `acf-graph:mark` (a layer of marks: id, badge, tone, halo), `acf-graph:unmark`, `acf-graph:layers`.
   A function runs in its caller's process (the CLI, an agent, another plugin), so marks travel
   as bounded layer files beside the ACF (`.patchwork/overlays/<layer>.json`,
   [renderer](../contracts/renderer.md#overlay-layers-pw_rendercanvas-layers-phase-c5)); the IDE
@@ -165,7 +165,7 @@ Mapping ACF claims to real code, membership, crossings, islands, isolation build
 merge, and impact are one engine in the IDE, exposed as registered functions. It works on generic
 claims and crossings: block type packs declare which fields claim code (`paths`) and name symbols
 (`symbol`) and which links are crossings, by role, so the engine never reads a field by name
-The `acf` plugin draws what it returns; `patchwork-architecture` supplies the vocabulary.
+The `acf-graph` plugin draws what it returns; the built-in `architecture` pack supplies the vocabulary.
 
 As built (C6): block type packs give fields a `role` (`code`, `symbol`, `packages`, `lifecycle`,
 `contracts`; [block model](../contracts/block-model.md)); the registry answers by role
@@ -180,11 +180,11 @@ their members; they need type roles of their own.
 
 | Phase | Delivers |
 |---|---|
-| **C1 Renderers into `acf`** ✅ | `acf` registers `block-graph@1` (layered) and `knowledge-graph@1` (force-directed) and owns the `block-graph` and `workspace` profiles (`acf:block-graph`, `acf:workspace`); the `block-graph` plugin retires; `patchwork-architecture` keeps its types, functions and knowledge-graph profile and no longer registers a renderer |
+| **C1 Renderers into `acf`** ✅ | `acf` registers `block-graph@1` (layered) and `knowledge-graph@1` (force-directed) and owns the `block-graph` and `workspace` profiles (`acf-graph:block-graph`, `acf-graph:workspace`); the `block-graph` plugin retires; `patchwork-architecture` keeps its types, functions and knowledge-graph profile and no longer registers a renderer |
 | **C2 Canvas protocol** ✅ | retained display lists over the ABI (ABI 2), IDE camera, picking, pan and zoom; `pw_render`'s scene, view and simulation moved into `acf`'s graph engine behind it; overlays, place and commands as pushes; the text viewer on the same protocol |
 | **C3 Panel API** ✅ | rail, tree and details surfaces filled by the active renderer; the Concept Tree and Block Details are `acf` content |
-| **C4 Text viewer API** ✅ (highlighters) | highlighters from plugins (`acf:highlight`); decorations, code actions and language-pack highlighters next |
-| **C5 `acf` graph API** ✅ (marks) | `acf:mark` / `unmark` / `layers` over overlay layers; ZAP as the model client next |
+| **C4 Text viewer API** ✅ (highlighters) | highlighters from plugins (`acf-graph:highlight`); decorations, code actions and language-pack highlighters next |
+| **C5 `acf` graph API** ✅ (marks) | `acf-graph:mark` / `unmark` / `layers` over overlay layers; ZAP as the model client next |
 | **C6 Code system contract** ✅ | field roles for claims, symbols, packages, lifecycle and contracts; crossings by link role; `pw_isolate` reads no field by name (sessions next) |
 
 C1 moved ownership of the renderers and profiles; C2 moved their machinery (§2, "As built").

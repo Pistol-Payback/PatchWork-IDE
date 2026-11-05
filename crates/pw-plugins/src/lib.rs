@@ -16,6 +16,38 @@ pub mod render;
 
 use render::RenderProfile;
 
+/// The block type packs PatchWork ships, `(namespace, pack, ledger)`: the concepts the IDE itself
+/// works on, so they load with no plugin (ADR 0029). Each stands for itself in a binary ACF's
+/// plugin table, as `core` does.
+pub const BUILT_IN_PACKS: &[(&str, &str, &str)] = &[
+    (
+        "code",
+        include_str!("../packs/code.json"),
+        include_str!("../packs/code.ledger.json"),
+    ),
+    (
+        "architecture",
+        include_str!("../packs/architecture.json"),
+        include_str!("../packs/architecture.ledger.json"),
+    ),
+    (
+        "testing",
+        include_str!("../packs/testing.json"),
+        include_str!("../packs/testing.ledger.json"),
+    ),
+];
+
+/// [`BUILT_IN_PACKS`] parsed, each under its namespace.
+pub fn built_in_packs() -> Vec<(String, BlockPack)> {
+    BUILT_IN_PACKS
+        .iter()
+        .map(|(namespace, pack, _)| {
+            let pack = serde_json::from_str(pack).expect("a built-in pack is valid");
+            ((*namespace).to_owned(), pack)
+        })
+        .collect()
+}
+
 pub const MANIFEST_VERSION: u32 = 1;
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 pub const MAX_PLUGINS_PER_DIR: usize = 512;
@@ -164,7 +196,7 @@ pub struct RegisteredProfile {
 
 /// Plugins found in `dirs` (each a folder of plugin folders), the registry their packs build
 /// and their valid render profiles: those naming the types they admit first, those that admit
-/// any ACF (`admits` empty, e.g. `acf:block-graph`) last.
+/// any ACF (`admits` empty, e.g. `acf-graph:block-graph`) last.
 pub struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
     pub registry: Registry,
@@ -184,6 +216,12 @@ impl Loaded {
                 pw_core::registry::core_pack_bytes(),
             ),
         );
+        for (namespace, pack, _) in BUILT_IN_PACKS {
+            out.insert(
+                (*namespace).to_owned(),
+                pw_core::encoding::pack_identity(env!("CARGO_PKG_VERSION"), pack.as_bytes()),
+            );
+        }
         for p in &self.plugins {
             if let Some(id) = p.identities.last() {
                 out.insert(p.manifest.id.clone(), id.clone());
@@ -288,7 +326,7 @@ pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
     plugins.sort_by_key(|p: &LoadedPlugin| rank(&p.manifest.id));
     // A pack without permanent numbers, or one that breaks its published ledger, is rejected as
     // a whole like any pack rule (ADR 0019).
-    let mut packs = Vec::new();
+    let mut packs = built_in_packs();
     for p in &plugins {
         for (k, ledger) in p.packs.iter().zip(&p.ledgers) {
             let mut d = pw_core::ledger::check_numbers(&p.manifest.id, k);
@@ -496,6 +534,18 @@ fn diag(rule: &'static str, subject: impl Into<String>, message: impl Into<Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_built_in_packs_are_numbered_and_match_their_published_ledgers() {
+        for (namespace, pack, ledger) in BUILT_IN_PACKS {
+            let pack: BlockPack = serde_json::from_str(pack).unwrap();
+            let ledger: pw_core::ledger::Ledger = serde_json::from_str(ledger).unwrap();
+            assert_eq!(pack.namespace, *namespace);
+            assert!(pw_core::ledger::check_numbers(namespace, &pack).is_empty());
+            assert!(pw_core::ledger::check(&pack, &ledger).is_empty());
+            assert!(pw_core::ledger::unpublished(&pack, Some(&ledger)).is_empty());
+        }
+    }
+
     use super::*;
 
     #[test]

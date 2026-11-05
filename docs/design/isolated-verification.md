@@ -266,7 +266,7 @@ Same Rust functions as the UI; one JSON envelope per command.
 | `sys.stitch-rt` | `pw-stitch` | In-process interposition runtime + `#[pw_stitch]` macro (E2) |
 | `sys.script` | `pw-script` | PatchScript (Nif Script port) incl. `isolate`, `run`, `ping` |
 
-Default plugin `patchwork-testing` (types): `testing.session`, `testing.stitch-policy`,
+Built-in block type pack `testing`: `testing.session`, `testing.stitch-policy`,
 `testing.run`, plus a `session` render profile. Default plugin `patchwork-verify`: the tool
 adapters of §7.
 
@@ -289,7 +289,7 @@ adapters of §7.
 | Phase | Delivers | Exit criteria |
 |---|---|---|
 | **V1 Selection & boundary** ✅ | Multi-select in graph/tree; `pw-isolate` island + boundary; boundary view in the graph; Lean `Isolation.lean` (partition, closure) | Selecting Systems shows inbound/outbound Stitches; Lean theorems build; CLI `session plan` prints the boundary. *Done 2026-10-31; box-select and Shift-range selection deferred to V2.* |
-| **V2 Sessions as ACF** ✅ | `patchwork-testing` types; Sessions panel; policies via Isolation tab; save/load sessions | A session round-trips through ACF and git diff. *Done 2026-10-31 (ADR 0010): sessions live in the Isolation panel; `record`/`observe` policies wait for E2 (V5).* |
+| **V2 Sessions as ACF** ✅ | `testing.*` types; Sessions panel; policies via Isolation tab; save/load sessions | A session round-trips through ACF and git diff. *Done 2026-10-31 (ADR 0010): sessions live in the Isolation panel; `record`/`observe` policies wait for E2 (V5).* |
 | **V3 First runs** ✅ | `pw-run` with `cargo-test` + `lean` adapters at E0/E1; Runs pane; evidence blocks | Running a session over `sys.core` executes its crate tests and the Lean modules its contracts name; evidence appears on the System. *Done 2026-10-31 (ADR 0010) on `session.isolation`; evidence is the stored run, not yet `evidence.record` blocks.* |
 | **V4 PatchScript** | `pw-script` port with `isolate`/`run`/`report`; Scope Run / Block layers | The §6 scripts run headless and in the UI with Nif Kit's budgets and receipts |
 | **V5 In-process stitches** | `pw-stitch` E2 (block/stub/fault/record/observe), `ping`, leak detection | Blocking a Rust Stitch makes calls fail inside the island; a leak is reported |

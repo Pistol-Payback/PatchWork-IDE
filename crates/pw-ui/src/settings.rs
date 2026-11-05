@@ -864,7 +864,7 @@ mod tests {
                 roots: vec![RootView {
                     id: "acf".into(),
                     name: "ACF".into(),
-                    path: "J:/PatchWork-Root/acf".into(),
+                    path: "J:/PatchWork-Root/Plugins/acf-graph".into(),
                     role: "primary".into(),
                     exists: true,
                     vcs: Some("jj".into()),
@@ -975,12 +975,12 @@ mod tests {
         let rows = vec![
             ViewRow {
                 pattern: "*.acf".into(),
-                chosen: Some("acf:block-graph".into()),
+                chosen: Some("acf-graph:block-graph".into()),
                 options: vec![
-                    ("acf:block-graph".into(), "Block graph".into()),
+                    ("acf-graph:block-graph".into(), "Block graph".into()),
                     ("text@1".into(), "Text".into()),
                 ],
-                winner: Some("acf:workspace".into()),
+                winner: Some("acf-graph:workspace".into()),
             },
             ViewRow {
                 pattern: "*.md".into(),
@@ -991,10 +991,10 @@ mod tests {
         ];
         let html = default_views(&rows);
         assert!(
-            html.contains(r#"<option value="acf:block-graph" selected>"#),
+            html.contains(r#"<option value="acf-graph:block-graph" selected>"#),
             "{html}"
         );
-        assert!(html.contains("Load order: acf:workspace"));
+        assert!(html.contains("Load order: acf-graph:workspace"));
         assert!(html.contains("gone@1 (not loaded)"));
         assert_eq!(html.matches(">Clear<").count(), 2);
         assert!(html.contains("default_view_choose"));

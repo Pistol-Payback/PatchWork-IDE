@@ -5732,8 +5732,8 @@ mod tests {
     fn rust_pack() -> &'static Path {
         static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         PROGRAM.get_or_init(|| {
-            let manifest =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../patchwork-rust/Cargo.toml");
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../Plugins/patchwork-rust/Cargo.toml");
             assert!(manifest.is_file(), "{}", manifest.display());
             let exe = std::env::current_exe().unwrap();
             let debug = exe.parent().and_then(Path::parent).unwrap();
@@ -5964,24 +5964,27 @@ mod tests {
         assert!(s.last_error.is_none(), "{:?}", s.last_error);
         drop(p);
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "acf:workspace");
+        assert_eq!(d.profile, "acf-graph:workspace");
         assert!(d.problems.is_empty(), "{:?}", d.problems);
         // Read-only: nothing is written into the config.
         assert!(s.save_session().is_err_and(|e| e.contains("read-only")));
         // (What each level draws is the `acf` plugin's, tested in its repository; the stand-in
         // shows a level's `enter` targets.) A group shows its repository.
         s.set_focus(Some("grp.plugins".into()));
-        assert!(shown_ids(&s).contains(&"acf".to_owned()));
+        assert!(shown_ids(&s).contains(&"acf-graph".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
+        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
-        assert!(m.contains(&esc(r#""repos":["acf"]"#)), "{m}");
-        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf".into()];
-        let m = s.context_menu(&MenuTarget::Pick("acf".into()));
-        assert!(m.contains(&esc(r#""repos":["patchwork","acf"]"#)), "{m}");
+        assert!(m.contains(&esc(r#""repos":["acf-graph"]"#)), "{m}");
+        s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf-graph".into()];
+        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
+        assert!(
+            m.contains(&esc(r#""repos":["patchwork","acf-graph"]"#)),
+            "{m}"
+        );
         // Settings opens another Work Space and shows its groups and repositories read-only;
         // its Plugins section chooses the plugin folders, the load order and default views.
         s.tab = MainTab::Settings;
@@ -6069,7 +6072,7 @@ mod tests {
             "{}",
             d.path.display()
         );
-        assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
+        assert_eq!(d.profile, "acf-graph:knowledge-graph");
         // Back at its top returns to the Work Space (reopened at its top level).
         s.back();
         let d = s.doc.as_ref().unwrap();
@@ -6368,7 +6371,7 @@ mod tests {
             "the Snapshot Stitch and the Rust pack's qualification stay live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("19 inbound"),
             "{}",
             p["info"]
         );
@@ -7296,7 +7299,7 @@ e
         std::fs::copy(s.roots[0].join("architecture/workspace.acf"), &path).unwrap();
         s.open(&path).unwrap();
         assert!(s.overlays(std::time::Instant::now()).layers.is_empty());
-        // Another plugin (or an agent, through `acf:mark`) writes a layer beside the file.
+        // Another plugin (or an agent, through `acf-graph:mark`) writes a layer beside the file.
         let mark = canvas::Mark {
             id: "sys.isolate".into(),
             badge: Some("2 alerts".into()),
@@ -7532,7 +7535,7 @@ e
         let p = s.open(&path).unwrap();
         assert!(p["status"].contains("workspace.acf"));
         let d = s.doc.as_ref().unwrap();
-        assert_eq!(d.profile, "patchwork-architecture:knowledge-graph");
+        assert_eq!(d.profile, "acf-graph:knowledge-graph");
         // (What each level draws is the `acf` plugin's: its tests. The core enters what the view
         // says is a container, and keeps the level the view reports.)
         assert!(shown_ids(&s).contains(&"sys.patchwork".to_owned()));
@@ -7542,9 +7545,7 @@ e
             Some("sys.patchwork")
         );
         assert!(p["info"].contains("Top") || s.info_html().contains("Top"));
-        assert!(s
-            .info_html()
-            .contains("patchwork-architecture:knowledge-graph"));
+        assert!(s.info_html().contains("acf-graph:knowledge-graph"));
         s.set_focus(Some("grp.surfaces".into()));
 
         // (What Connections lists — related links first, Referenced By tags, a Stitch's Systems

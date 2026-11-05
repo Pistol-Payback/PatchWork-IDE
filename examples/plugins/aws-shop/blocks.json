@@ -1,13 +1,301 @@
 {
   "namespace": "aws",
   "types": [
-    { "id": "region", "number": 1, "title": "AWS Region", "description": "An AWS region: where its components are deployed.", "extends": "distributed.zone", "fields": [{ "name": "regionCode", "number": 1, "type": "string", "required": true }] },
-    { "id": "lambda", "number": 2, "title": "Lambda function", "description": "An AWS Lambda function.", "extends": "distributed.function",
-      "fields": [{ "name": "memoryMb", "number": 1, "type": "int" }, { "name": "timeoutSeconds", "number": 2, "type": "int" }] },
-    { "id": "sqs-queue", "number": 3, "title": "SQS queue", "description": "An SQS queue.", "extends": "distributed.channel",
-      "fields": [{ "name": "fifo", "number": 1, "type": "bool" }, { "name": "deadLetterQueue", "number": 2, "type": "string" }] },
-    { "id": "dynamodb-table", "number": 4, "title": "DynamoDB table", "description": "A DynamoDB table.", "extends": "distributed.datastore",
-      "fields": [{ "name": "partitionKey", "number": 1, "type": "string", "required": true }] },
-    { "id": "api-route", "number": 5, "title": "API Gateway route", "description": "An API Gateway route: a method and path on an API.", "extends": "distributed.endpoint" }
+    {
+      "id": "zone",
+      "number": 11,
+      "title": "Deployment zone",
+      "description": "Account, region, cluster, VPC, namespace — any placement boundary. Nest freely.",
+      "fields": [
+        {
+          "name": "provider",
+          "number": 1,
+          "type": "string"
+        }
+      ],
+      "links": [
+        {
+          "label": "contains",
+          "number": 2,
+          "kind": "child",
+          "targets": [
+            "aws.zone",
+            "aws.component"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        }
+      ]
+    },
+    {
+      "id": "component",
+      "number": 12,
+      "title": "Component",
+      "description": "Base of every deployed thing.",
+      "fields": [
+        {
+          "name": "provider",
+          "number": 1,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 2,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 3,
+          "kind": "reference",
+          "targets": [
+            "core.abstract"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
+      ]
+    },
+    {
+      "id": "service",
+      "number": 13,
+      "title": "Service",
+      "description": "A running component: what it calls, publishes, subscribes to, reads, writes and exposes.",
+      "extends": "aws.component",
+      "links": [
+        {
+          "label": "calls",
+          "number": 1,
+          "kind": "call",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "publishes",
+          "number": 2,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "subscribes",
+          "number": 3,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "reads",
+          "number": 4,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "writes",
+          "number": 5,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "exposes",
+          "number": 6,
+          "kind": "child",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        }
+      ]
+    },
+    {
+      "id": "function",
+      "number": 14,
+      "title": "Serverless function",
+      "description": "A service that runs on demand, started by what triggers it.",
+      "extends": "aws.service",
+      "fields": [
+        {
+          "name": "runtime",
+          "number": 1,
+          "type": "string"
+        }
+      ],
+      "links": [
+        {
+          "label": "triggeredBy",
+          "number": 2,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel",
+            "aws.endpoint",
+            "aws.schedule"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
+      ]
+    },
+    {
+      "id": "endpoint",
+      "number": 15,
+      "title": "Endpoint",
+      "description": "An HTTP route, RPC method or gateway integration.",
+      "fields": [
+        {
+          "name": "protocol",
+          "number": 1,
+          "type": "string"
+        },
+        {
+          "name": "route",
+          "number": 2,
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "channel",
+      "number": 16,
+      "title": "Channel",
+      "description": "Queue, topic, stream or event bus.",
+      "extends": "aws.component",
+      "fields": [
+        {
+          "name": "semantics",
+          "number": 1,
+          "type": "string",
+          "description": "at-most-once | at-least-once | exactly-once"
+        },
+        {
+          "name": "ordering",
+          "number": 2,
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "datastore",
+      "number": 17,
+      "title": "Datastore",
+      "description": "A component that stores data.",
+      "extends": "aws.component",
+      "fields": [
+        {
+          "name": "consistency",
+          "number": 1,
+          "type": "string",
+          "description": "strong | eventual | ..."
+        }
+      ]
+    },
+    {
+      "id": "schedule",
+      "number": 18,
+      "title": "Schedule",
+      "description": "When something runs: a time expression that can trigger it.",
+      "fields": [
+        {
+          "name": "expression",
+          "number": 1,
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "region",
+      "number": 1,
+      "title": "AWS Region",
+      "description": "An AWS region: where its components are deployed.",
+      "extends": "aws.zone",
+      "fields": [
+        {
+          "name": "regionCode",
+          "number": 1,
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "lambda",
+      "number": 2,
+      "title": "Lambda function",
+      "description": "An AWS Lambda function.",
+      "extends": "aws.function",
+      "fields": [
+        {
+          "name": "memoryMb",
+          "number": 1,
+          "type": "int"
+        },
+        {
+          "name": "timeoutSeconds",
+          "number": 2,
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "id": "sqs-queue",
+      "number": 3,
+      "title": "SQS queue",
+      "description": "An SQS queue.",
+      "extends": "aws.channel",
+      "fields": [
+        {
+          "name": "fifo",
+          "number": 1,
+          "type": "bool"
+        },
+        {
+          "name": "deadLetterQueue",
+          "number": 2,
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "dynamodb-table",
+      "number": 4,
+      "title": "DynamoDB table",
+      "description": "A DynamoDB table.",
+      "extends": "aws.datastore",
+      "fields": [
+        {
+          "name": "partitionKey",
+          "number": 1,
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "api-route",
+      "number": 5,
+      "title": "API Gateway route",
+      "description": "An API Gateway route: a method and path on an API.",
+      "extends": "aws.endpoint"
+    }
   ]
 }

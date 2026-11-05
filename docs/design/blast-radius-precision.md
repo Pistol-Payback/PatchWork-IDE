@@ -29,7 +29,7 @@ hidden.
 | `pw_ui::panels::warnings`, `Session::poll_runs`, `pw_core::acf::ownerships` / `owners`, `Registry::owner_slot` | new or method-reached items: same cause |
 | `glue.js`, `index.html`, `style.css` | no JavaScript / markup pack; only a generic "5 source files in other languages… e.g. `reach.bend`" |
 | `tauri.conf.json` (`transparent: true`) | configuration: not modelled |
-| `plugins/patchwork-architecture/blocks.json` (owner slot) | pack data that changed what ownership means for every ACF: not modelled |
+| `crates/pw-plugins/packs/architecture.json` (owner slot) | pack data that changed what ownership means for every ACF: not modelled |
 | `architecture/patchwork.acf` (owners, placement) | architecture data: not modelled |
 | `invoke('render_input')` ↔ `#[tauri::command] fn render_input`; `data-cmd="dismiss_warnings"` ↔ the command table | calls that cross languages by name: no edge |
 

@@ -3,7 +3,7 @@
 Normative for the ACF codec (ADR 0019; [design](../design/acf-binary-encoding.md)).
 **Status:** built (E1): `pw_core::encoding` (`encode`, `decode`, `read_acf`, `descriptor`,
 `pack_identity`), `patchwork acf convert`; editable sessions over it in `pw_store::mount` and the
-`acf` plugin's functions (E2). Every ACF reader accepts both encodings (the **dual
+`acf-graph` plugin's functions (E2). Every ACF reader accepts both encodings (the **dual
 reader**); ACF files stay JSON on disk ([block model](block-model.md#acf-files)) until the cutover.
 Lean: none (byte decoding is a named proof gap, ADR 0019).
 

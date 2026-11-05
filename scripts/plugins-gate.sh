@@ -82,7 +82,7 @@ cli scene "$view" > /dev/null
 step "patchwork: example scene through the libraries"
 cli scene examples/aws-shop.acf --focus sys.shop --plugins examples/plugins > /dev/null
 step "patchwork: an architecture function"
-cli call patchwork-architecture:systems --arg file=architecture/workspace.acf > /dev/null
+cli call architecture:systems --arg file=architecture/workspace.acf > /dev/null
 # The acf plugin's registered functions, as an agent reaches them (read-only on PatchWork's files).
 step "patchwork: acf functions"
 cli call acf:info --arg file=architecture/workspace.acf > /dev/null

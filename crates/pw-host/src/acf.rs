@@ -21,9 +21,14 @@ use serde_json::{json, Value};
 
 use crate::{list, text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
 
-/// The host's functions in the `acf:` and `influence:` namespaces: no plugin may register these
-/// names.
+/// The host's functions in the `acf:`, `architecture:` and `influence:` namespaces: no plugin may
+/// register these names.
 pub const RESERVED: &[&str] = &[
+    "architecture:crossings",
+    "architecture:island",
+    "architecture:systems",
+    "architecture:status",
+    "architecture:context",
     "acf:info",
     "acf:get",
     "acf:find",

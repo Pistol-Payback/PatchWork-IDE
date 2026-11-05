@@ -325,7 +325,7 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         }
     }
     if kind == Kind::Entities && f.name.is_some() {
-        let ask = next_questions(ctx, &v);
+        let ask = next_questions(&v);
         if !ask.is_empty() {
             v["ask"] = json!(ask);
         }
@@ -354,7 +354,7 @@ pub fn question(text: String, function: &str, args: Value) -> Value {
 
 /// What can be asked next about a name's matches: only what the database can answer for that
 /// row, so a method's references are offered as name matches, reached through its owner.
-fn next_questions(ctx: &Context, page: &Value) -> Vec<Value> {
+fn next_questions(page: &Value) -> Vec<Value> {
     let Some(row) = page["rows"].as_array().and_then(|r| r.first()) else {
         return vec![];
     };
@@ -383,17 +383,11 @@ fn next_questions(ctx: &Context, page: &Value) -> Vec<Value> {
         ));
     }
     if let Some(owner) = row["owner"].as_str() {
-        if ctx
-            .plugins
-            .pack_identities()
-            .contains_key("patchwork-architecture")
-        {
-            out.push(question(
-                format!("How does {owner} fit together?"),
-                "patchwork-architecture:context",
-                json!({ "target": owner }),
-            ));
-        }
+        out.push(question(
+            format!("How does {owner} fit together?"),
+            "architecture:context",
+            json!({ "target": owner }),
+        ));
     }
     out
 }
