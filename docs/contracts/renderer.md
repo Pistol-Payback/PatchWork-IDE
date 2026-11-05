@@ -18,9 +18,9 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
-| `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block of a listed type (subtypes count) |
+| `admits(header, coverage)` → `full` / `none` + reason | `admits` = the ACF contains a block matching a listed type or block type tag |
 | Default: Work Space template profile, else NifSkope, else `flat` | Default: user preference if it admits, else first admitting profile (later plugins first), else `acf-graph:block-graph` |
-| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf-graph:block-graph` (the `acf-graph` plugin in its own repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as **plain text** in a code tab, with a notice naming why (ADR 0016) |
+| Plugin failure → revert, diagnostic, `flat` fallback | Same; the generic `acf-graph:block-graph` (the `acf-graph` plugin in its own repository) admits any ACF and sorts last. With no admitting profile loaded, the ACF opens as its **text outline** (ADR 0019) in a code tab, with a notice naming why (ADR 0016) |
 | Core owns picking and selection; shading modules do not | The IDE's canvas owns the camera and picking (hit-test on the retained display list, by the id each item stands for) and the core owns selection; renderers own what is drawn |
 
 ## Render profiles
@@ -40,7 +40,7 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
 }
 ```
 
-- `nodes[]`: blocks of `type` (and subtypes) drawn as `circle | box | pill | hidden` (a `hidden`
+- `nodes[]`: blocks matching `type` (a type or a block type tag) drawn as `circle | box | pill | hidden` (a `hidden`
   rule says why in `reason`: nothing vanishes unexplained); `enter`
   is the forward link whose targets become the nodes on double-click; `related` /
   `relatedIncoming` are the outgoing / incoming link labels Block Details' Connections lists
@@ -59,8 +59,8 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   It reads tags, never a language, so any language pack's code draws.
 - `edges[]`: a **block edge** (`type`, `from`, `to`: one arrow per block of that type, between
   the targets of two single-target links), a **link edge** (`source`, `link`: one arrow per
-  target of that link) or a **crossing edge** (`type` only, a crossing type or a type whose
-  subtypes are crossings — `core.abstract` draws every crossing; each block by its own type's
+  target of that link) or a **crossing edge** (`type` only, a crossing type or a block type
+  tag crossing types carry; each block by its own type's
   `sides` and `via` — ADR 0013: one
   arrow per direction of each Stitch, from the System that calls to the System whose Endpoints
   it calls; rule `renderer.edge-crossing`). A crossing edge records its directions in `keys`
@@ -306,7 +306,7 @@ process keeps decoded segments. Moving it off the view's thread is open.
 | `renderer.link-declared` | `enter`, `related`, `from`, `to`, `link` name links that exist (`relatedIncoming`: some type has that link and it can target the node type). |
 | `renderer.enter-is-forward` | `enter` is a forward link. |
 | `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
-| `renderer.edge-crossing` | A crossing edge's type, or a subtype of it, is a crossing type. |
+| `renderer.edge-crossing` | A crossing edge's `type` matches at least one crossing type. |
 | `renderer.open-field` | `open` names a field the node type declares. |
 | `renderer.code-claim` | A node rule with `code` is on a type with a field of the `code` role, in a profile with `code` rules. |
 | `renderer.hidden-reason` | A `hidden` node rule says why, in `reason`; a `code` rule can't hide. |
@@ -320,7 +320,7 @@ An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 | `block-graph@1` | Any ACF: every block but context (notes, tags) a node with its name and what it's shown as, forward links as edges, layered layout. The fallback. |
 | `knowledge-graph@1` | Profile-driven nodes and edges, entering, breadcrumbs, lifted and merged edges, force-directed layout. |
 
-Both are the `acf-graph` plugin's (`native` in its repository; its knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as plain text. Done today: profile validation, admission, default choice and the canvas (camera, picking,
+Both are the `acf-graph` plugin's (`native` in its repository; its knowledge-graph profile names `knowledge-graph@1`). A profile whose render plugin is not loaded is left out (`renderer.plugin-known`); with none left the ACF opens as its text outline. Done today: profile validation, admission, default choice and the canvas (camera, picking,
 realization, wgpu drawing in `gpu`, the overlay-mode surface, ADR 0004/0015) in PatchWork; scene
 projection, layouts, the simulation and drawing in the `acf-graph` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.

@@ -314,8 +314,8 @@ pending proposals remain on the file.
 - Closing a tab with unsaved changes asks once (status bar); closing again discards them.
   Closing the active tab activates its left neighbour, else the render window.
 - Binary files, non-UTF-8 files and files over 4 MiB are refused with a message, never
-  opened lossily.
-- Highlighting is presentation only: JSON (`.json`, `.acf`), HTML, Nif Script / PatchScript
+  opened lossily. A binary ACF opens as its text outline (block, type, name, then its members), read-only (ADR 0019).
+- Highlighting is presentation only: JSON (`.json`), HTML, Nif Script / PatchScript
   from the shared editor; over that, a plugin's **highlighter** (the text viewer API, design
   `ide-canvas-and-acf-plugin.md` §4) — a registered function declaring the file patterns it
   highlights (`FunctionDecl::highlights`, e.g. `acf-graph:highlight` for `*.acf`) — returns spans with
@@ -331,7 +331,7 @@ pending proposals remain on the file.
   two-way Stitch is two rows).
   Sessions (ADR 0010): the ACF's sessions at the top (click to load: selection, mode, suites,
   policies); a pass / stub / block / fault control on every inbound and outbound row; **Save
-  session** (writes the session and its policies into the ACF, line-preserving) and **Run
+  session** (writes the session and its policies into the ACF) and **Run
   session** (saves, then runs in the background; the result appears in the Runs panel, the
   halos and the Errors tab). **Detach** starts a new session from the next save.
 
@@ -550,7 +550,7 @@ their own.
   it; only **Allow native code** records an allow, for those exact bytes; Cancel changes
   nothing. **Deny** records a refusal. Either reloads plugins. PatchWork's own built-in plugins
   are listed read-only. Then the **load order** (drag a row, or ↑ / ↓; later wins; a pending
-  change offers Restart), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
+  change offers Restart; each row shows its version, and an order [plugin info](plugins.md#plugin-info) corrected says why), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
   `PW_PLUGIN_DIRS` overrides them) and **default views**: every file pattern a view declares,
   plus any saved one, with a select of the views that open it (or the load order's winner) and
   Clear. Load problems are listed last.
@@ -567,14 +567,14 @@ is shown and back after (`glue.js`), so open editors, undo history and console r
   scripts; **Filters** (plugins and Saved copies by union, affected block types by union with
   `All`, and the search, by intersection; filters never change what a script runs on); **New**
   (a saved copy from a template). **Recommended Scripts**: scripts tagged for the block types of
-  the Workspace selection (subtypes match through the registry), or tagged `All` when nothing is
+  the Workspace selection (matching by block type tag), or tagged `All` when nothing is
   selected; they are left out of the sections below. **All Scripts**: the user's categories
   (`pw_store::script_categories`; the plugins' packs are seeded once), then **Uncategorized**.
   Sections and categories collapse; a script in several categories shows its count; a reference
   that went away stays, marked unavailable. Right-click a script (Configure, View script, Add to
   a category, Remove from this category, Copy id), a category (Rename…, Move up / down, New
   category…, Delete category) or a section (New category…, Categories from plugins, New script).
-  Naming opens a row under the toolbar. Scripts that could not be used are listed with why.
+  Naming opens a row under the toolbar. Scripts that could not be used are listed with why, including any that no longer compile when a plugin session starts ([patchscript](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented)), unless `hideInvalidScripts` hides them. The header's Warnings show the whole [environment validation](plugins.md#environment-validation) report.
 - **Right: Batch Configuration** — the script's title, pack and scope; **Scope**: what Run
   captures (the selected blocks of the open ACF, else the open ACF, else every ACF of the
   Concepts list; a `Scope Run` script runs once) and Show selection; **Inputs**: the script's

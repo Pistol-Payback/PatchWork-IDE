@@ -1,7 +1,7 @@
 # ADR 0003 — ACF files and render profiles
 
-- **Status:** accepted; **amended by ADR 0019** (ACF becomes a binary encoding from the
-  cutover on; until then ACF stays JSON as below)
+- **Status:** accepted; **amended by ADR 0019**: ACF is a binary encoding, and JSON is import and
+  export only. Decision 1's "JSON" no longer holds.
 - **Date:** 2026-10-31
 
 ## Context

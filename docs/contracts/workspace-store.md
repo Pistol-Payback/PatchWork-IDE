@@ -76,9 +76,8 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   definition is opened and again when the definition changes, and opens that ACF.
 - **Retired form.** A folder with no `patchwork.workspace.json` still loads its
   `patchwork.workspace.acf` (ADR 0018 W1a: an ACF of the `core.*` types, groups placing roots,
-  Stitches owned by `core.workspace`), reported as `workspace.definition` until it is converted
-  by `patchwork workspace --migrate` (writes the config and the Stitches ACF, overwriting
-  neither). A preference or argument naming a missing `patchwork.workspace.acf` opens the
+  Stitches owned by `core.workspace`), reported as `workspace.definition` until
+  `patchwork.workspace.json` replaces it. A preference or argument naming a missing `patchwork.workspace.acf` opens the
   definition in that folder.
 - **Rebuild and Launch** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
   recipe, and nothing else knows what a repository builds. `steps` (`run` argv, per-platform
@@ -115,8 +114,9 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   discovery; `PW_PLUGIN_DIRS` overrides it), `pluginOrder` (the load order, at most 512
   distinct ids without spaces, [plugins](plugins.md#load-order)), `defaultViews` (at most 128:
   a lowercase pattern `*.ext` → the render plugin it opens in), and the General settings:
-  `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary) and
-  `autosaveMinutes` (0 off, else 1 to 1440). Every field is checked on load and on save: a file
+  `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary),
+  `autosaveMinutes` (0 off, else 1 to 1440) and `hideInvalidScripts` (scripts that don't compile are
+  hidden, not listed with why). Every field is checked on load and on save: a file
   that breaks a rule is not used (defaults stand in, Settings reports why) and a change that
   breaks one is not written. Version 1 is migrated on load (the General settings take their
   defaults: compact, shown, 20 minutes); any other version is not used. Beside it:
@@ -210,17 +210,19 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 The session machinery every reader and editor of ACF files shares (the desktop, the CLI, the
 `acf-graph` plugin's registered functions); Nif Kit's `DocumentSession` for ACF files.
 
-- **View:** a bounded read-only look at an ACF (either encoding), indexed by key with incoming
-  links; never the basis of a save.
-- **Mount:** an editable session. A binary file is promoted only if it re-encodes to its exact
-  bytes (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
+- **View:** a bounded read-only look at an ACF in rows (ADR 0030), with incoming links; never the
+  basis of a save.
+- **Mount:** an editable session holding rows (ADR 0030). An edit works on a draft, laid out in rows
+  before it is validated. A file is promoted only if it re-encodes to its exact bytes under its
+  recorded pack identities (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
   revision it is based on, is validated as a whole candidate (the block model with the
-  repositories its links reach, `mounts_for`), and is admitted atomically or not at all. Blocks the
+  repositories its links reach, `mounts_for`), and is admitted atomically or not at all. A mount runs its part of
+  [environment validation](plugins.md#environment-validation). Blocks the
   installed plugins cannot interpret are frozen: never upserted, and nothing is removed while any
   exist (they pin the block order). Session handles (slot, generation) survive saves and other
   blocks' removal and go stale when their own block is removed.
-- **Save:** two-phase. `prepare_save` encodes the current revision in the file's encoding (JSON
-  line-preserving against the text last read, binary with its recorded tables) into a token bound
+- **Save:** two-phase. `prepare_save` encodes the current revision with its recorded
+  tables into a token bound
   to that revision and the disk baseline; `complete_save` writes only if the file on disk is still
   that baseline, through a temporary file and a rename, never in a reference root, then makes the
   bytes the new baseline. Edits made after the prepare stay unsaved.

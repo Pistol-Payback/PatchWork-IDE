@@ -121,7 +121,7 @@ ACF would stop being hand-editable. What stays an ACF:
 
 `patchwork.workspace.acf` becomes a retired form: still read when a folder has no
 `patchwork.workspace.json` (reported as `workspace.definition`), converted by
-`patchwork workspace --migrate`, and removed one release later. Design:
+`patchwork workspace --migrate` *(since removed: AGENTS rule 10)*, and removed one release later. Design:
 [clone-merge-build §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf).
 
 ## Amendment 2 (2026-11-02, owner decision): one Work Space ACF across repositories

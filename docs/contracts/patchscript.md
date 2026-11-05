@@ -4,7 +4,9 @@ Normative for `sys.script` (`crates/pw-script`, built; the first scripts plugin 
 `patchwork-default-scripts`, in its own repository). PatchScript is Nif Script
 (Nif Kit `docs/specs/builtin-scripts.md`, syntax revision 2) over ACF block trees: NIF blocks
 become ACF blocks whose types are plugin data. Grammar, typing and VM rules carry over unchanged
-unless listed here.
+unless listed here. The accepted field-access specification below (owner, 2026-11-05) is not
+implemented yet; the existing accessor table describes the current engine. Implementation and
+proof gaps are tracked in [the roadmap](../roadmap.md#known-gaps).
 
 ## Carried over from Nif Script
 
@@ -24,7 +26,7 @@ unless listed here.
 | Nif Script | PatchScript |
 |---|---|
 | `Scope Block` / `File` / `Run` / `Function` | same; `Scope Block where this.Is("architecture.system")` replaces per-type scopes |
-| NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.callable")` (subtype-aware) |
+| NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.callable")` (matches block type tags) |
 | `walk(root, "sceneChildren" \| "allReferences")` | `walk(root, "tree" \| "allReferences" \| <link label>)`; `tree` follows forward links, the ones the Concept Tree is built from |
 | typed NIF field access, `rawJSON` | `Field(name)` (`json`), `SetField(name, value)`, registry-typed accessors (`Has`, `Size`, `Get`, `Set`, …), link members, `Rename(id)` ([Handles](#handles-blocks-and-files-over-a-candidate)) |
 | engine commands | registered functions (ADR 0017), by qualified name: `read` always, `execute` when the action declares it |
@@ -93,7 +95,7 @@ other access to the document and no JSON write-back.
 | block | `Id` | string | read-only |
 | block | `Name` | string | read/write (`""` clears it) |
 | block | `Type` | string | read-only, qualified (`architecture.system`) |
-| block | `Is(t)` | bool | subtype-aware, through the registry's ancestry |
+| block | `Is(t)` | bool | whether the block's type tags include `t` (ADR 0031) |
 | block | `Field(name)` | json | `null` when absent |
 | block | `SetField(name, value)` | — | value: any scalar, array or `json`; `null` removes it |
 | block | `GetLinkFields()` | array<string> | link labels present on the block |
@@ -132,11 +134,165 @@ links the registry marks as ownership (placement), `"allReferences"` every link,
 string that link label; bounded by the run's walk budget, on `pw_core::traversal`, as `acf:walk`
 is. Types are plugin data: nothing in the engine names a concept type.
 
-With a literal field and a known block type (from `where this.Is("t")` or inside `if b.Is("t")`),
-the compiler checks the accessor against the registry: an unknown name is
+With a literal field and a known block type (from `where this.Type == "t"` or inside
+`if b.Type == "t"`), the compiler checks the accessor against the registry: an unknown name is
 `script.unknown-field`, a value of the wrong type `script.field-type`, and `Get` has the field's
 own type. Otherwise the same checks run at run time. `Field` and `SetField` stay the explicit JSON
 form.
+
+**`Is` classifies; `Type` narrows.** A block type tag promises no fields (ADR 0031), so `Is` never gives
+a block a known type: another flat type can carry the same tag with different fields. A literal
+`B.Type == "t"` does, and because `Type` is always the base type, it covers `t`'s templates, whose layout
+is `t`'s. A set of possible types has a known type only if it is exactly one type; otherwise the block is
+a plain `block` and its fields resolve at run time against its concrete layout.
+
+### Direct fields and nullable values (accepted, not yet implemented)
+
+**Owner decision, 2026-11-05.** Declared block fields use property syntax. Given a block handle
+`myBlock`, a required string field `title`, an optional string field `label`, and an optional
+boolean field `enabled`:
+
+```pws
+string title = myBlock.title
+myBlock.title = "Updated"
+
+string? label = myBlock.label
+string displayLabel = myBlock.label ?? "Untitled"
+
+if myBlock.Has("label") {
+    print(myBlock.label)
+}
+
+if myBlock.Has("enabled") && myBlock.enabled == true {
+    print("This block is enabled")
+}
+
+myBlock.label = null
+```
+
+These examples are specification examples, not runnable tests of the current parser. `B.Name` stays
+the block's display name, so a field called `name` is a separate member, read as `B.name`. Braced
+`if condition { ... }` is accepted alongside the existing `if ... endif` spelling, with the
+same condition and narrowing rules. Built-in names remain as documented (`block`, `print`).
+
+Keep the explicit `Has`, `Get` and `Set` operations. Dot syntax is shorthand for the same
+field operations, with identical typing, nullability, validation, authority and compiled bindings:
+
+| Spelling | Equivalent operation |
+|---|---|
+| `B.label` | `B.Get("label")` |
+| `B.label = value` | `B.Set("label", value)` |
+| `B.Has("label")` | Explicit presence predicate; there is no implicit dot-condition equivalent |
+
+In this accepted specification, no-index `Get(name)` reads the whole field and no-index
+`Set(name, value)` replaces it, including a whole list. Optional reads return `T?`; this replaces
+the current engine's missing-value failure for no-index `Get`, described in the table above.
+An explicit indexed operation (`Get(name, i)`, `Set(name, value, i)`) accesses an element and
+retains its bounds/missing-element checks; `i == Size` appends on an indexed list write.
+The explicit typed `GetString`/`GetInt`/`GetFloat`/`GetBool` accessors remain strict operations.
+
+- **Required and optional.** A required field exposes `T`; an optional field exposes `T?`.
+  Fields should normally be declared required (`required: true`); choose optionality only
+  when absence has a meaningful purpose, rather than making every field nullable.
+  For `stringList`, `T` is `array<string>`: an absent list is null, a present empty list is
+  empty. Null means absence, never `0`, `false`, `""` or the string `"null"`. The runtime
+  invents no primitive default. A required field missing in an invalid record produces a
+  diagnostic, not a default or a nullable result.
+- **Use and fallback.** `null` can be assigned to a nullable type. Assigning or passing `T?`
+  where `T` is required needs a presence check or `??`. `x ?? fallback` evaluates `x` once
+  and evaluates the fallback only when `x` is null; the fallback must have a compatible type.
+  `x == null` and `x != null` test absence and presence explicitly.
+- **Presence and conditions.** `B.Has("field")` explicitly tests whether the field has a
+  value on this block, not merely whether the type declares it. A present empty string, zero,
+  false or empty list returns true. `!= null` is also an explicit presence check for a typed
+  nullable value. `??` supplies a fallback; it is not a field-existence operator. Conditions
+  require `bool`; there is no implicit presence or truthiness conversion from `T?`, strings
+  or numbers. An unguarded `if myBlock.enabled` is a type error when `enabled` is `bool?`.
+  Use `if myBlock.Has("enabled")` for presence, or
+  `if myBlock.Has("enabled") && myBlock.enabled == true` for present-and-true. The explicit
+  fallback `if myBlock.enabled ?? false` also produces a boolean value condition.
+- **Narrowing.** `B.Has("field")` with a literal name and `B.field != null` narrow the
+  checked field from `T?` to `T` in the successful branch. A successful local-value null check
+  does the same for that value. Short-circuit `&&` carries a left-hand presence check into its
+  right-hand operand. A computed-name `Has` does not narrow an unrelated literal field.
+  A repeated field read is narrowed only while the receiver and field remain unchanged;
+  an assignment, possible
+  aliasing write or call that could change them invalidates that knowledge. Capture a local
+  value when it must stay narrowed across an edit or call.
+- **Writes.** `B.field = value` checks the declared type; assigning `null` clears an optional
+  field and is an error for a required field. Known violations are compile errors
+  (`script.field-type`); unresolved ones fail at run time. Writes still go through the private
+  candidate, budgets, scope checks, validation and admission. A compiled offset grants no
+  additional write authority.
+- **Resolution.** Dot access names a field, never a byte offset. A known block type resolves
+  the field and its requiredness at compile time; an unknown name is `script.unknown-field`.
+  With an unknown concrete type, resolution and type checks occur against the actual block
+  at run time; an unknown field is an error, not an absent optional value. Existing named
+  accessors remain available for computed names, open fields and names that conflict with
+  built-in handle members. Built-in members keep their existing meaning; direct fields do
+  not shadow them. Dot and literal-name `Get`/`Set` accesses share one resolution path;
+  shorthand must not bypass checks or introduce different missing-value behavior.
+- **Stored data outside its slot.** Nullability describes a declared field's absence. A value in
+  a row's spill is never read as absent, so a binding checks the spill whenever the present bit is
+  clear and the block has one. Two spilled values are valid and read as their field's kind: an
+  integer in a `float` field reads as that `float`, and an `int` above `i64::MAX` is a valid record
+  whose typed read fails with `script.int-range`, because `int` is a checked `i64`; `Field(name)`
+  still returns it. Raw JSON nulls and wrong-kind values stay governed by the encoding and
+  validation contracts: typed field access diagnoses them rather than treating them as missing. A declared `json` field may hold a JSON-null payload: that is
+  a present `json` value, distinct from nullable absence. Explicit JSON access remains
+  available for inspection.
+
+Required fields are the normal choice; optional scalars are appropriate when absence is
+meaningful. A related group with its own structure or lifecycle belongs in linked blocks
+(for example `core.note` and the types tagged with it).
+A template classifies an existing type; it does not add field slots. Optional inline fields
+still reserve their row space; removing optional declarations alone does not remove the
+current presence bitmap.
+
+### Compiled field bindings (accepted, not yet implemented)
+
+A binding depends on one thing: the [block type hash](acf-encoding.md#in-memory-adr-0030) it was
+resolved against. Block types have no version number. Changing a type changes its hash, no other
+type's change can reach it (ADR 0031), and a change a binding doesn't read costs a recompile and
+nothing else.
+
+The compiler interns field names in a bounded FixedString pool and resolves
+`(block type hash, name handle)` to the full permanent member identity and a typed binding:
+offset, kind and presence information. A name alone cannot map to one global offset. It finds the
+handle with `find`, never `intern`, and compares it against the layout's
+[name list](acf-encoding.md#in-memory-adr-0030); `Field(name)` does the same at runtime. Handles
+belong to their pool; compiled artifacts crossing sessions re-intern names by text rather than
+reuse another pool's numeric handles.
+
+**A compiled script starts with the hashes it needs.** Its header lists the block type hash of every
+type its accesses depend on, with the format version.
+
+**Every script is validated when a plugin session starts**, as part of
+[environment validation](plugins.md#environment-validation). The IDE compares every script's header
+with the installed types and recompiles each one that differs, so nothing is checked when a script
+runs. A script that doesn't compile can't run: it is listed with why, or hidden with the
+`hideInvalidScripts` preference. A script saved during a session is validated when it's saved. Skipping
+plugin releases does not skip this, and a plugin-wide boolean is not the invalidation mechanism. The CLI
+and MCP load one script per call, so a process validates only the script it runs.
+
+**Frozen blocks are the one per-file result.** A frozen block keeps offsets the installed type doesn't
+share, so a script whose header names a type frozen in a file doesn't run on that file:
+`script.frozen-type` names the type, before any block is read. A file with no frozen blocks needs
+nothing: every layout in it is an installed one.
+
+**No read checks a hash.** A validated script stays good for the session, so a statically bound access is an
+offset and nothing else. A polymorphic or computed-name access uses the hash as a key to find its
+binding, not as a check: such accesses resolve
+against the concrete layout and cache by its block type hash and name/member, never by name or type
+name alone. Offsets, presence locations, stride and arenas all come from that concrete layout;
+only the common members sit at one offset on every type. Dynamic access to a frozen record resolves through
+its recorded descriptor; installed layouts cannot be assumed to describe it.
+
+The host continues to compute layouts. Because a binding keeps the hash it was compiled against, two
+branches that changed a type differently can't share offsets, even in a process that has only ever
+seen one of them. A block type hash
+is not authorization and does not replace script source, function, capability or semantic
+dependency checks. Compiler, VM and Lean support for hash bindings remain implementation work.
 
 ### Registered functions
 
@@ -210,8 +366,9 @@ a **read** (`reads`: function, generation, `complete`); an answer saying `trunca
 `complete: false` is incomplete, and in v1 a change made in a run that read an incomplete answer
 is refused (`script.incomplete-read`).
 
-Proposed next (not normative until accepted): [patchscript-acf-runtime](../design/patchscript-acf-runtime.md)
-— slot access over compact blocks and islands as a run step.
+Further runtime design: [patchscript-acf-runtime](../design/patchscript-acf-runtime.md).
+Direct fields, nullable values and hash-bound offset access above are accepted; the remaining
+proposals, including islands as a run step, are not normative until accepted.
 
 ### Not carried over (yet)
 

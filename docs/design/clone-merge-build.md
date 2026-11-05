@@ -161,13 +161,10 @@ working unchanged.
 
 - PatchWork's own Work Space is converted in the same change: `patchwork.workspace.json` and
   `architecture/workspace.acf` (the seven Stitches) replace `patchwork.workspace.acf`.
-- `patchwork workspace --migrate [--workspace <dir|file>]` converts any other one: it reads a
-  `patchwork.workspace.acf` with the W1a reader and writes the two files, refusing to overwrite
-  either.
-- Until then the loader still reads a `patchwork.workspace.acf` when a folder has no
-  `patchwork.workspace.json`, and reports `workspace.definition`: *retired form; run
-  `patchwork workspace --migrate`*. The fallback and the W1a reader are removed one release
-  later (roadmap).
+- The loader still reads a `patchwork.workspace.acf` when a folder has no
+  `patchwork.workspace.json`, and reports `workspace.definition`: *retired form*. The fallback and
+  the W1a reader are removed one release later (roadmap). *(`workspace --migrate` is gone: AGENTS
+  rule 10, 2026-11-05.)*
 - A saved preference or `-Workspace` argument naming a missing `patchwork.workspace.acf` opens
   the definition in that folder, so test copies installed before the change keep opening.
 

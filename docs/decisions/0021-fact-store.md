@@ -62,7 +62,7 @@ analyses, crashes mid-publication, and caches that trust metadata over bytes.
    **`predicate: true` classifies; it does not authorize.** A type says it is a predicate in its
    pack (today types carry no kind, only links do), and the flag is **part of the effective
    descriptor identity** (so changing it is a descriptor change, never a reinterpretation of
-   existing data) and is inherited by subtypes. With it: `acf:set`, `acf:push` and script edits
+   existing data). With it: `acf:set`, `acf:push` and script edits
    refuse to author one; render profiles and the Work Space view skip them; the claim-specific
    rules (ownership, placement, code membership) do not run on them, while generic schema and link
    validation still does. A block carrying the flag is **not** an observation: facts become

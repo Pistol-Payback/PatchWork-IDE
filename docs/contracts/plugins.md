@@ -93,11 +93,39 @@ depends on PatchWork's crates so the pack needn't.
 `examples/plugins/aws-shop` shows a user plugin with generic deployment shapes and AWS types
 extending them, and `examples/aws-shop.acf` maps a small backend with it.
 
+## Plugin info
+
+**Accepted, not yet implemented (ADR 0032; Plugins Plus's `KitInfo`).** Every plugin describes itself to the
+registry in one struct, which load order and [environment validation](#environment-validation) read:
+
+```rust
+pub struct PluginInfo {
+    pub id: String,
+    pub version: PluginVersion,     // major u16, minor u8, patch u8, compared field by field
+    pub api: u32,                   // the HOST_API it was built against
+    pub masters: Vec<PluginMaster>, // required plugins, each with a minimum version
+    pub conflicts: Vec<String>,     // plugins it can't run beside, at any version
+    pub load_after: Vec<String>,    // order only: an uninstalled plugin here is ignored
+    pub load_before: Vec<String>,
+}
+
+pub struct PluginMaster {
+    pub id: String,
+    pub min_version: PluginVersion,
+}
+```
+
+A plugin with code passes it at query (`Plugin::info`, `pw_plugin_query`). A plugin with no code has no query,
+so its manifest carries the same fields under `info`. A plugin with code leaves `info` out, and its manifest's
+`id` and `version` must agree with the struct (`plugin.info-mismatch`). A native plugin waiting for consent has
+no info yet: it isn't loaded, and a master naming it reports that it's waiting, not missing.
+
 ## Load order
 
 Plugins load in an order the user sets on the Plugins page (↑ / ↓; saved as `pluginOrder` in the
 copy's preferences, [workspace-store](workspace-store.md); applied on restart). Plugins it does
-not list load after it, in discovery order. **A plugin later in the order wins** where several
+not list load after it, in discovery order. [Plugin info](#plugin-info) can correct it: a master always
+loads before what needs it. **A plugin later in the order wins** where several
 offer the same thing, as in a mod load order:
 
 - the view a file opens in (`Host::views_for`: later plugin first, then the render plugin's
@@ -107,7 +135,43 @@ offer the same thing, as in a mod load order:
 - the render profile an ACF is drawn with (a later plugin's admitting profiles are tried
   first; **Open with** a render plugin uses its admitting profile, or says it has none).
 
-Not yet: block types one plugin extends from another by load order (they still merge as packs).
+A plugin reuses another's block type through a template, and groups types with block type tags. No
+block type extends another (ADR 0031).
+
+## Environment validation
+
+**Accepted, not yet implemented.** One validation answers "does this environment hold together?", so
+nothing has to ask again while reading or running. It runs in the background whenever a **plugin
+session** starts: one loaded set of plugins, begun when the IDE boots. Reordering, updating or saving
+plugins applies on the Restart the IDE offers, which starts a new one, and a native consent decision
+reloads plugins in place, which does too. It checks, in order:
+
+1. **Plugins:** the host queries every plugin, then works through [plugin info](#plugin-info) before
+   loading any:
+   - **Conflicts:** a plugin naming an installed plugin stays out (`plugin.conflict`).
+   - **Masters:** a plugin whose master is missing, or older than its minimum, stays out
+     (`plugin.master-missing`, `plugin.master-version`). A master loading after what needs it moves
+     ahead of it.
+   - **Positions:** `loadAfter` and `loadBefore` move a plugin.
+   A plugin left out is checked for again in everything that named it. Masters in a cycle all stay out
+   (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning. A corrected order is
+   saved to `pluginOrder` and reported. Then manifests, packs, ledgers and native consent, and what
+   crosses plugins: a template's base, a link target or a block type tag that no installed plugin
+   provides, and conflicting ids or numbers.
+2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
+   That finds its missing, changed and grown types, so a frozen type is known before the file opens.
+3. **Scripts:** every script's hash header. One that differs recompiles, which also finds a function or
+   field that's gone ([patchscript](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented)).
+
+**A file is validated again when it mounts**, for what the session can't have seen: a file outside the Work
+Space, one changed on disk, and open data a new member claims, which takes reading its blocks. Only
+step 2 and that open-data check run, for that file.
+
+The result is one report: the header's Warnings, and `patchwork:environment` for agents and the CLI, which
+validates only what a call needs. **A finding disables only what it names.** A plugin that fails stays out. A script that doesn't compile
+can't run. A script whose header names a type frozen in a file doesn't run on that file, and a run
+that tries gets `script.frozen-type`. A frozen block stays locked. Everything else keeps working: nothing
+here stops the IDE from opening.
 
 ## Native packages (explicit enable, later)
 
@@ -161,7 +225,7 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 (`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
 `patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
 `plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
-`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 2: the canvas
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 4: the canvas
 protocol, below); plugin authors implement
 `pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
@@ -184,7 +248,18 @@ there is no `pw_render_layout`. A function declaration may name the file pattern
 
 Profiles are plugin data: the generic `acf-graph:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
-plain text (ADR 0016).
+its text outline, read-only (ADR 0016, ADR 0019).
+
+A native plugin reads an ACF's blocks by offset (ADR 0030): `RenderCore::rows` gives a `RowReader`,
+`slot` resolves a member once by its permanent identity (plugin, type number, member number), and
+`RowSlot` reads it from the block's bytes. A plugin keeps a slot with the block type hash it was resolved
+against. A read gives `Set`, `Absent` or `Spilled`: a clear present bit with a non-zero spill index
+means the value may be in the spill, so `RowReader::spilled` (`doc_spill`) answers, and only it can say
+absent. Layouts are the host's: a plugin never passes one.
+
+Reading a block never needs a member's name. To show one, `doc_names` gives a layout's name handles in
+slot order and `doc_text` turns a handle into text. A template's `labels` come the same way: `doc_labels`
+gives a list that lines up with the names, 0 meaning the real name. Handles last for the session.
 
 ## Extension points
 

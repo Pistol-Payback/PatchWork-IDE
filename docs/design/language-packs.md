@@ -37,8 +37,7 @@ defines the protocol and the shared block types.
 
 ### What an entity is
 
-An entity names a **template** (`rust.struct`) and its **base**, the block type it's stored as: `code.entity`
-or a subtype. The plugin declares both ([block-model](../contracts/block-model.md#templates)), so the pack
+An entity names a **template** (`rust.struct`) and its **base**, the block type it's stored as. The plugin declares both ([block-model](../contracts/block-model.md#templates)), so the pack
 emits what the registry resolves. Its tags are how the host reads it without knowing the language; these are
 the protocol's classes (`pw_index::class`):
 

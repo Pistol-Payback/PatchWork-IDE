@@ -38,8 +38,7 @@ changes in a pack. Structural changes stay pending, so the real ACF's mapping on
 while the AI uses the intended structure.
 
 **D12. Block types say what is edited directly (owner; shape revised by the D12 review).** A block
-pack declares on a **type** `"edit": "direct" | "influence"` (default `influence`; inherited, and a
-subtype may declare its own). A block of a direct type is written at once, even in influence mode:
+pack declares on a **type** `"edit": "direct" | "influence"` (default `influence`). *(ADR 0031: types no longer inherit it.)* A block of a direct type is written at once, even in influence mode:
 context with no structural implication on the code, such as the Summary, Intent and Reason notes
 (N1), which declare `direct`. Saving it applies it immediately with no separate human diff: the
 block records who last edited it and when (N1's block-level `author` and `updated`), and the

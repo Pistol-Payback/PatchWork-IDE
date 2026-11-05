@@ -32,7 +32,7 @@ attaches to it (below). Whether a Stitch needs more than that is open in ADR 002
 
 ## Templates
 
-A template supplies registry-resolved presentation and classification for an existing block type. The ACF
+A template reuses an existing type's layout, and supplies registry-resolved presentation and classification for an existing block type. The ACF
 retains its base type and template identity. Missing presentation falls back gracefully; missing semantics
 remain explicitly unresolved.
 

@@ -26,6 +26,7 @@ the Lean proofs named by contracts were never run as part of a run.
    line byte for byte, so a session or policy change is a small git diff (new block lines, the
    roots line). A file in another layout is rewritten in the one-block-per-line layout once.
    The CLI, the desktop and `pw-isolate` reach it through declared `Stitch_EditAcf` Stitches.
+   *(Retired by ADR 0019: an ACF is binary, so there are no lines to preserve.)*
 3. **Session runs** (`pw_run::run_session`, `patchwork session run <id>`): the session's
    Systems, mode and suites (default tests and proofs). Per island:
    - **tests** build every crate owned inside the island in an E1 projection. Stitches to

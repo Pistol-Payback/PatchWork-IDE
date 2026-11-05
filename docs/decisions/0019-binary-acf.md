@@ -4,7 +4,7 @@
   Astra, 2026-11-01), [encoding contract](../contracts/acf-encoding.md).
 - **Date:** 2026-11-01
 - **Amends:** ADR 0003 (ACF is JSON), AGENTS.md rule 4 (one block per line) and ADR 0016 (an ACF
-  no profile admits opens as plain text) — each from the **cutover** on (decision 8).
+  no profile admits opens as plain text).
 - **Model:** Nif Kit's NIF encoding and working model (`J:\NifKit\NifKit`:
   `crates/nif-codec`, `crates/nif-core`, `crates/nif-workspace/src/session.rs`,
   `docs/specs/working-model.md`), which moved from JSON to NIF encoding because JSON was too heavy
@@ -12,7 +12,7 @@
 
 ## Context
 
-ACF files are JSON (ADR 0003): readable, but large, slow to parse and edit, and every type name,
+ACF files were JSON (ADR 0003): readable, but large, slow to parse and edit, and every type name,
 field name and id repeated as a string. Nif Kit hit the same wall with JSON and moved to the NIF
 encoding, with files mounted in memory to be read and edited and JSON kept as an on-demand
 projection. ACF differs from NIF in two ways that shape the encoding: its block types come from
@@ -45,12 +45,13 @@ file — other repositories' ACFs (ADR 0018), merges, isolation policy keys, evi
    revisions, two-phase save).
 7. **Typed diff and a three-way merge by key**, with previews, typed conflicts and git / jj
    drivers; a block never exported to a narrowed clone is outside the merge domain.
-8. **One coordinated cutover.** Every ACF in the Work Space's repositories converts in one change,
-   after the codec (with a dual reader), sessions, a minimum CLI and merge drivers pass the gates in
-   the design (§8). Until then ACFs stay JSON and the amended rules still hold.
+8. **Binary is the only stored form (amended, owner, 2026-11-05).** Every ACF in the Work Space's
+   repositories is binary, converted in one change that waits on nothing. There is no dual reader
+   and no JSON-on-disk phase. Merge drivers follow in their own phase, and the design's §8
+   qualification tests binary ACFs: a failure is a bug to fix, never a reason to store JSON.
 9. **One ACF per repository; mounts only across repositories.** A repository's architecture is
    one file (a derived code ACF is its own file). Cross-repository references (ADR 0018) stay on
-   condition that they pass every cutover gate.
+   condition that they pass the design's qualification.
    *(Amended 2026-11-02, owner decision; ADR 0018 Amendment 2: a Work Space whose definition names
    one Work Space ACF (`acf`) keeps its whole architecture, across repositories, in that one file,
    and its Systems claim other roots' files by root-qualified paths. "One ACF per repository"
@@ -61,7 +62,7 @@ file — other repositories' ACFs (ADR 0018), merges, isolation policy keys, evi
 ## Consequences
 
 - Block type packs change: numbers on every type and member, an optional ledger per pack (phase E0).
-- After the cutover, `git diff` on an ACF needs PatchWork's text converter; GitHub's web view shows
+- `git diff` on an ACF needs PatchWork's text converter; GitHub's web view shows
   a binary file. `patchwork acf pull` gives JSON whenever a person or tool needs text.
 - The plain-text fallback for ACFs becomes a bounded text projection PatchWork's core can produce
   without any plugin.

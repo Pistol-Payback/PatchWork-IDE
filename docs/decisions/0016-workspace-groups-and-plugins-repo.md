@@ -5,8 +5,8 @@
 - **Refines:** ADR 0007 (Work Spaces), ADR 0003 (ACF and render profiles), ADR 0004 (render
   plugins as a closed registry).
 - **Amended by:** ADR 0027 — decision 2 is replaced: each default plugin is a repository of its
-  own, and Plugins is only a Work Space group. ADR 0019 — from the cutover to binary ACF, an ACF no profile admits opens as a
-  bounded text projection PatchWork's core produces, not as its raw bytes.
+  own, and Plugins is only a Work Space group. ADR 0019 — ACF is binary, so an ACF no profile admits opens as a
+  bounded text outline PatchWork's core produces, not as its raw bytes.
 
 ## Context
 
@@ -33,7 +33,7 @@ repository — or external dependencies — the way a person would arrange them.
    Work Space's, and a folder named twice loads once. The render plugin *code* stays in
    PatchWork's registry (ADR 0004); only data moved.
 4. **Nothing is hidden.** No profile is compiled in. Profiles that admit any ACF sort after
-   those naming their types. With no admitting profile, an ACF opens as **plain text** in a
+   those naming their types. With no admitting profile, an ACF opens as its **text outline** (ADR 0019) in a
    code tab, with a notice naming why.
 5. **Missing data is shown where it is.** Data the open ACF names that the Work Space cannot
    place — a built System's code (`system.code-present`, new), a type no loaded plugin defines,
@@ -45,7 +45,7 @@ repository — or external dependencies — the way a person would arrange them.
 
 - Building and testing PatchWork needs the plugins repository beside it (`../PatchWork-Plugins`)
   — the Work Space says so, and CI must check out both.
-- Without the Plugins group, PatchWork still opens every ACF (as text) and says what it cannot
+- Without the Plugins group, PatchWork still opens every ACF (as its text outline) and says what it cannot
   place, rather than drawing a guess.
 - Next: render plugins for any file type, with the text viewer as the default and render
   plugins owning the right rail — [design](../design/render-plugins-for-files.md).

@@ -2,7 +2,7 @@
 
 Normative. Rust: `crates/pw-core/src/registry.rs` (types), `document.rs` (instances),
 `core-blocks.json` (built-in types). Schemas: `schemas/block-pack.schema.json`,
-`schemas/acf.schema.json`. CLI: `patchwork blocks [type]`, `patchwork validate <doc>`.
+`schemas/acf.schema.json` (an ACF's JSON projection, not its stored form). CLI: `patchwork blocks [type]`, `patchwork validate <doc>`.
 
 PatchWork is Nif Kit's block graph (`nif-core`: blocks, typed link fields with
 `Role`/`DeletePolicy`, derived incoming edges, `graph.rs` projection, `traversal.rs` bounded
@@ -19,23 +19,44 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 1. **Abstract blocks always work.** `core.abstract` can be instantiated directly with any
    fields and `children`/`references` links to any block. A concept nobody has modelled yet
    is never blocked on writing a plugin.
-2. **Promote when it repeats.** Once a concept recurs, declare a type for it in a plugin
-   (`extends` the closest existing type) and get field validation, typed links and UI.
-3. **Extend, don't fork.** Provider- or language-specific types extend the default plugins'
-   types (`aws.lambda` extends `distributed.function`), so walks, scripts and impact rules
-   written against the general type keep working.
+2. **Promote when it repeats.** Once a concept recurs, give it a template if anything should keep
+   reading it as an existing type, and otherwise declare a block type for it in a plugin
+   ([template or block type](#template-or-block-type)). Either way it gets field validation, typed
+   links and UI.
+3. **Types are flat (ADR 0031).** There is no inheritance: a block type declares every member it
+   has. A template reuses a type's layout, and a shared **block type tag** makes types count as one
+   kind, so walks, scripts and impact rules written against a tag keep working on new types.
+
+## Required and optional fields in scripts
+
+**Accepted specification, not yet implemented in PatchScript (owner, 2026-11-05).** A required
+field exposes `T`, an optional field `T?`; absence is null, distinct from zero, false, an empty
+string or an empty list. Optionality does not remove a field's reserved bytes from a struct row.
+Declare normal fields required (`required: true`); reserve optional scalars for meaningful
+absence, and use linked blocks for groups with their own structure
+or lifecycle (such as notes). Templates classify existing types and do not add slots.
+See [PatchScript's field semantics](patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
+for `Has`, `Get`, `Set`, dot shorthand, fallback and explicit presence checks. Conditions require
+`bool`, so nullable fields have no implicit presence conversion. This does not change raw-value preservation
+or invalid-record diagnostics in the encoding contract.
+
+Compiled scripts bind to a [block type hash](acf-encoding.md#in-memory-adr-0030). Types have no version
+number to declare or bump: changing a type changes its hash, and no other type's change can reach it
+(ADR 0031), so a script recompiles only when a hash it needs differs. See
+[compiled field bindings](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented).
 
 ## Built-in types (`core.*`)
 
 | Type | Purpose |
 |---|---|
-| `core.abstract` | Root of the type hierarchy; open fields; `children` (forward, owned), `references` (back). |
-| `core.note`, `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link (`core.abstract`): `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`, and says how they read ([Presentation](#presentation)). |
-| `core.tag` | A label a repository declares in its ACF (`description`, `color` as `#rgb` or `#rrggbb`, `root`, `lifecycle`), applied by a block's `tags` link (`core.abstract`, a direct reference link). PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
+| `core.abstract` | The free-form type: open fields, for a concept nobody has modelled yet. Not a root: no type descends from it. |
+| Common members | Every block has `children` (forward, owned), `references` (back), `notes` (owned) and `tags` (reference), at the same offsets on every type. They belong to the block format (ADR 0031): no pack or descriptor declares them, and their identity is `(core, 0, 1…4)` ([acf-encoding](acf-encoding.md#common-members)). |
+| `core.note`, and its templates `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link: `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`, and says how they read ([Presentation](#presentation)). |
+| `core.tag` | A label a repository declares in its ACF (`description`, `color` as `#rgb` or `#rrggbb`, `root`, `lifecycle`), applied by a block's `tags` link (a common member, a direct reference link). These are **block tags**, assigned at runtime; [block type tags](#block-type-tags) are something else. PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
 | Tag roles | `lifecycle: planned` on a tag means blocks carrying it aren't built yet, so their code isn't expected, **whatever the tag is called**: the role decides, never the name. `check` lists each role-bearing tag and how many blocks it suppresses. Because such a tag changes checks and islands, applying it, or changing a shared tag's role, is an influence, not a direct edit. `deprecated` and `legacy` roles are specified in §14b and stay deferred. |
 | `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
 | `core.root` | A folder in the Work Space: `path`, `role` (`primary` / `reference`), `exclude`; its own ACFs (`architecture` → `core.acf`). |
-| `core.repo` | A repository: extends `core.root` with `vcs` and `remote`. |
+| `core.repo` | A repository: a root's fields plus `vcs` and `remote`, carrying the block type tag `core.root`. |
 | `core.group` | Placement only, for any block (`includes`); owns nothing. |
 | `core.acf` | A reference to another ACF, loaded lazily (`path`, `format`: `acf` or `reference-manifest`). |
 | `core.folder`, `core.file` | Physical structure under a root; a file's identity is `sha256` + `byteLength`. |
@@ -51,7 +72,9 @@ machine-checked behaviour ([derived-code-structure](../design/derived-code-struc
 
 ### Templates
 
-A **template** supplies registry-resolved presentation and classification for an existing block type. The ACF
+A **template** reuses an existing block type's layout under another name, and adds presentation and
+classification. What it guarantees is the layout: a tag says a block counts as a kind, while a template says it
+has exactly its base's members at its base's offsets. The ACF
 retains its base type and template identity. Missing presentation falls back gracefully; missing semantics
 remain explicitly unresolved. Any plugin declares them in its block type pack:
 
@@ -62,11 +85,12 @@ remain explicitly unresolved. Any plugin declares them in its block type pack:
 ```
 
 - `id` is qualified like a type's (`rust.struct`) and shares its namespace with the pack's types. `base` is a
-  registered type of any pack; a block of it or a subtype can name the template.
+  registered type of any pack; a block of that type can name the template.
 - `label` replaces the type's title wherever a block is shown (`Registry::label`). `labels` override members
   the base already has. `tags` are what it means to a check: CLI, MCP, scripts and render plugins read the same
   ones (`Registry::classification`), and a render plugin never owns them. A tag is a string, not a `core.tag`.
-- **The test:** a template sets tags and labels on what its base has. A new field or link slot is a real type.
+- A template sets tags and labels on what its base has. A new field or link slot is a real type.
+- If the base type changes, its templates change with it: a template holds no layout of its own.
 - **Storage:** a block holds `type`, always the base, and `template`, its id. Labels and tags are read at
   runtime and never copied, so a changed label rewrites nothing. In a binary ACF a block names an entry of the
   template table, one small number however many blocks use it ([acf-encoding](acf-encoding.md)).
@@ -78,14 +102,44 @@ remain explicitly unresolved. Any plugin declares them in its block type pack:
 | The stored block | Keeps its type and template through every read and save, binary included |
 | `check` | `unresolvedTemplates` lists them with counts, the claims file's and the facts' together. Not a violation |
 
+#### Template or block type
+
+**Use a template when anything should keep reading the block as its base type:** another plugin, a generic
+tool or a shared script. **Use a new block type when the plugin owns the fields and nothing outside needs
+to read them as the base**, even if another type has the same fields.
+
+| | Template | Block type |
+|---|---|---|
+| Read by what knows only the base | Yes, at one layout | No: a tag promises no members |
+| Its plugin is missing | Fields read and edit through the base's layout; classified `Unresolved` | Its blocks freeze |
+| Changing a block's kind | The template number changes | The block moves to another layout |
+| Field names in scripts | The base's: `labels` are display only | Its own |
+| When another plugin changes its base | Changes with it | Unaffected |
+| Own required fields and link targets | No | Yes |
+
+`core.summary`, `core.intent`, `core.reason` and the Rust kinds are templates, because note and code tools
+read them all. Display alone is no reason for a template: a block type has labels too.
+
+### Block type tags
+
+A **block type tag** groups block types at compile time (ADR 0031). Any block type or template declares
+them in a pack with `tags`. Every type also carries its own qualified id as one, and a block's type tags
+are its type's plus its template's. A tag is a string, not a `core.tag`.
+
+A block **matches** a name when its type tags include it. That one rule is what link `targets`, `Is(t)`, a
+render profile's `type` and a plugin's `accepts` mean, so `architecture.todo` with `tags: ["core.note"]` fits
+a `notes` link that targets `core.note`. Tags never affect layout, and adding one moves no offset.
+
+**Block tags** are different: `core.tag` blocks a repository declares and puts on a block at runtime. Nothing
+structural reads them.
+
 ### Presentation
 
 How a block reads comes from the registry and from nothing else: `pw_core::present` is the one answer the render
 plugins, `acf:get` (`presentation`), the CLI, MCP and scripts all read, so a render plugin owns drawing and never
 meaning (ADR 0024). Nothing in it names a plugin's type.
 
-- `show` on a **note kind** says how the kind reads on its block; inherited, a subtype may declare its own, and with
-  none it's `row`.
+- `show` on a **note kind** says how the kind reads on its block; with none it's `row`.
 
 | `show` | Reads | Built-in or shipped |
 |---|---|---|
@@ -113,13 +167,14 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 
 ```json
 { "namespace": "architecture",
-  "types": [{ "id": "endpoint", "title": "Endpoint", "extends": "core.abstract",
+  "types": [{ "id": "endpoint", "title": "Endpoint",
     "fields": [{ "name": "symbol", "type": "string" }],
     "links": [{ "label": "implementation", "kind": "reference", "targets": ["core.abstract"],
                 "role": "back", "delete": "back", "cardinality": "one" }] }] }
 ```
 
-- Type ids are qualified `<namespace>.<id>`; `extends` defaults to `core.abstract`.
+- Type ids are qualified `<namespace>.<id>`. A type declares every member it has: there is no
+  `extends` (ADR 0031), and only the common members are shared.
 - Fields: `string | int | float | bool | stringList | json`, optional `required`, optional
   `role` — what the code system reads the field as (phase C6 of
   [ide-canvas-and-acf-plugin](../design/ide-canvas-and-acf-plugin.md)): `code` (globs of code
@@ -129,10 +184,10 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   finds these by role (`Registry::field_for`, `role_value`, `planned`), never by field name;
   crossings likewise by their links' `crossing` role. One field per role per type
   (`type.field-role-unique`), of the role's type (`field.role-type`).
-  Fields and links are inherited. `openFields` accepts undeclared fields (not inherited).
+  `openFields` accepts undeclared fields.
 - Link fields (Nif Kit `LinkField`): `label`; `kind` (edge class for UI/walks: `child`,
   `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
-  `targets` (a target may be any subtype); `role` (`forward` builds the tree, `back` is
+  `targets` (each a block type or a block type tag, matching as [below](#block-type-tags)); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
   `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
 - **Placement and ownership are separate facts** (ADR 0014). Forward links *place* a block in
@@ -143,12 +198,12 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   places (`subsystems`, a Group's `includes`) owns nothing. Rust reads ownership through
   `pw_core::acf::ownerships` / `owners` only.
 - `distinctLinks`: groups of `one` links whose targets must differ on a block (e.g. a
-  plugin's `from` and `to`). Inherited.
+  plugin's `from` and `to`).
 - `concealInSimple`: the Concept Tree's Simple mode abstracts blocks of the type away (Nif Kit
-  `concealSupporting`): no row, their forward-link children in their place. Inherited.
+  `concealSupporting`): no row, their forward-link children in their place.
 - `edit: "direct" | "influence"` (ADR 0022 D12) on a type or a link: how a person's edit of it lands
   with influence editing on. `direct` (notes, tags: context with no structural implication) is
-  written at once; `influence`, the default, is held as a proposal the AI reads. Inherited; a
+  written at once; `influence`, the default, is held as a proposal the AI reads. A
   frozen type is an influence; behaviour, not interpretation (not in the effective descriptor).
 - `predicate: true` (ADR 0021): the type's blocks are **facts**, derived by an analysis and
   published by the fact catalogue, never claims. A claims file holding one is invalid
@@ -156,8 +211,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   one; fact segments are checked by every other document rule (`validate_facts`). The flag
   classifies, never authorizes: a fact is visible only once the publisher admits it. `key`: the
   predicate's key fields, which with the type, root and tier are a fact's logical identity (its
-  block key in a segment). Both are part of the effective descriptor and inherited (`key` unless a
-  subtype declares its own).
+  block key in a segment). Both are part of the effective descriptor.
 - `incoming` on a link: its name seen from its targets (`subsystems` → `Placed under`, `owner`
   → `Owns`, `includes` →
   `In groups`, `systems` → `Stitches`). Block Details tags each row of its **Referenced By**
@@ -180,21 +234,20 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `pack.namespace-valid` | Namespace matches `[a-z][a-z0-9-]*`. |
 | `pack.namespace-reserved` | `core` is reserved for built-ins. |
 | `pack.namespace-unique` | One plugin per namespace. |
-| `pack.references-resolve` | Every `extends`/`targets` type and every template's `base` exists once all packs are loaded. |
+| `pack.references-resolve` | Every `targets` entry names a type or a block type tag some type carries, and every template's `base` exists once all packs are loaded. |
 | `type.id-valid`, `type.unique-id` | Local ids are well formed and unique in the pack. |
-| `type.extends-acyclic` | Every type reaches `core.abstract`. |
-| `type.link-label-unique`, `type.field-name-unique` | No redeclaration, including inherited ones. |
+| `type.link-label-unique`, `type.field-name-unique` | No redeclaration, and none of the common members. |
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |
 | `link.has-targets` | Every link names at least one target type. |
 | `link.owner-slot` | An owner slot is a `back` link of cardinality `one`. |
-| `type.one-owner-slot` | A type has at most one owner slot, including inherited ones. |
+| `type.one-owner-slot` | A type has at most one owner slot. |
 | `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
-| `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, inherited included, and that field has the role's type. |
+| `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, and that field has the role's type. |
 | `block.notes-bound` | At most 256 notes of one kind on a block, on every write path. |
 | `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
 | `type.show-note`, `field.present-type` | Only a note kind declares `show`; `present` is `text`, `chip` or `doc` on a `string`, `locators` on a `string` or `stringList`, `hidden` on anything. |
-| `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields (inherited included). |
+| `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields. |
 | `template.id-valid`, `template.unique-id` | A template's local id is well formed, and unique among the pack's types and templates. |
 | `template.label-member` | A template labels only members its base has: it adds none. |
 
@@ -203,9 +256,8 @@ every other pack still loads.
 
 ### Permanent numbers and the allocation ledger (ADR 0019)
 
-Every type in a pack has a permanent `number` (≥ 1, unique in the pack), and every field and link
-a type declares has one (≥ 1, unique among that type's own fields and links; inherited members
-keep their declaring type's number). Every template has one too, in a number space of its own. A binary ACF names a type as `(plugin index << 32) | number`
+Every type in a pack has a permanent `number` (≥ 1, unique in the pack; 0 is the block format's), and every field and link
+a type declares has one (≥ 1, unique among that type's own fields and links). Every template has one too, in a number space of its own. A binary ACF names a type as `(plugin index << 32) | number`
 and a member by its number, so numbers never follow declaration order: moving a declaration
 changes nothing.
 
@@ -232,16 +284,18 @@ ledger does not know yet are new allocations, reported as unpublished, not viola
 
 ## ACF files
 
-An **ACF (Abstract Concept File)**, extension `.acf`, is a JSON file of blocks — what a NIF is
+An **ACF (Abstract Concept File)**, extension `.acf`, is a binary file of blocks ([encoding](acf-encoding.md), ADR 0019) — what a NIF is
 to Nif Kit. The render window draws ACFs ([renderer](renderer.md)); the Concept Tree and Block
 Details show and edit them.
 
-ACF is a general format, as JSON is: one file format for any abstraction a user models (an
+ACF is a general format: one file format for any abstraction a user models (an
 architecture, a domain, a deployment, a plan), each ACF using whichever plugins' block types fit
 it. A Work Space has exactly **one dedicated ACF**, the one its definition names (`acf`, created
 with the Work Space: [workspace-store](workspace-store.md#work-space-definition-built)), which
 maps its code; every other ACF in it is the user's, free in purpose, and opened, edited and
 checked with the same tools.
+
+A block's JSON projection, as `acf:pull` gives it (JSON is import and export only; the file is binary):
 
 ```json
 { "schemaVersion": 1, "roots": ["sys.shop"],
@@ -260,10 +314,10 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `acf.schema-version`, `acf.roots-exist` | Supported version; roots are blocks. |
 | `block.unique-id` | Block ids are unique. |
 | `block.type-registered` | The block's type is registered. |
-| `block.template-base` | A registered template names a base the block's type is, or extends. An unregistered one isn't a violation: `check` lists it. |
+| `block.template-base` | A registered template names the block's type as its base. An unregistered one isn't a violation: `check` lists it. |
 | `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). |
 | `block.link-declared`, `block.link-cardinality` | Link labels exist on the type; `one` links have ≤ 1 target. |
-| `block.link-target-exists`, `block.link-target-type` | Targets exist and are a subtype of an allowed target. |
+| `block.link-target-exists`, `block.link-target-type` | Targets exist and carry a block type tag the link allows. |
 | `block.required-link` | Every `required` link is set. |
 | `block.links-distinct` | Links in a `distinctLinks` group point at different blocks. |
 | `block.single-owner` | A block has at most one owner (its owner slot or an `owned` link). |
