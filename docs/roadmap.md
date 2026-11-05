@@ -266,18 +266,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 - **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Frozen bytes.** Fidelity compares documents, so a frozen block's meaning is checked and its exact bytes aren't: `encoding::encode` writes it through a rebuilt string table, whose indices can move. Bytes values (wire tag 7) can't be told from numeric arrays.
-- **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Typed script writes need row candidates, so overlays come before compiled bindings.
-- **PatchScript named fields and nullability (owner, 2026-11-05; ADR 0030 amendment).** The
-  [accepted contract](contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
-  has no Rust implementation or Lean model yet: direct field reads/assignments, `T?`, `null`,
-  lazy `??`, braced `if`, explicit `Has`/null presence checks, bool-only conditions, and sound
-  narrowing with alias/write/call invalidation need parser, type checker, VM, access analysis
-  and diagnostics work. Dot reads/assignments and no-index `Get`/`Set` must share semantics
-  (whole-field/list operations, nullable optional reads); explicit indexed access stays checked.
-  Required fields must never silently default; malformed spill values
-  must remain diagnosable. Named accessors exist, but script candidates still use field maps.
-  The compiler's plugin session pool and typed row bindings are pending.
-  `script-cache/` isn't built: every script compiles from source when it loads and when it runs, so there's nothing to cache until compiled offsets exist. Run-pinned layouts remain to implement and verify.
+- **Compiled offsets (ADR 0030 amendment): accepted, not built.** Scripts resolve every field by name on a draft: `Op::Read` is the one path, with the type checks, nullability and narrowing the contract specifies, but no offsets. Offsets need script candidates in rows, so overlays come first. `script-cache/` waits on the same work: every script compiles from source when it loads and when it runs, so there is nothing to cache yet. PatchScript has no Lean model of nullability or narrowing.
   The plugin info pass has no Lean model yet.
  Scripts load lazily. Dynamic/frozen records
   need concrete-layout bindings, including presence locations.

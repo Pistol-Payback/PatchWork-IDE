@@ -3,7 +3,7 @@
 //! registered function calls against the host's signatures, so a script that validates only
 //! fails at run time on values, never on names or types.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::console::Severity;
@@ -460,6 +460,16 @@ struct Compiler<'n, 'a> {
     scope: Option<parser::Scope>,
     /// Slots whose block type is known here.
     narrowed: HashMap<usize, String>,
+    /// What's known to be present here: `B.Has("f")` and `x != null` narrow `T?` to `T` until
+    /// anything could change it.
+    present: RefCell<HashSet<Present>>,
+}
+
+/// Something a presence check established.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Present {
+    Slot(usize),
+    Field(usize, String),
 }
 fn failure(msg: impl Into<String>) -> Diagnostic {
     error("script.type", msg)
@@ -470,7 +480,11 @@ fn expression_result(
     node: ExpressionNode,
     expected: Option<&Type>,
 ) -> Result<Expression, Diagnostic> {
-    if expected.is_some_and(|e| *e != ty) {
+    let fits = |e: &Type| match e {
+        Type::Nullable(inner) => ty == Type::Untyped || ty == *e || compatible(&ty, inner),
+        _ => *e == ty,
+    };
+    if expected.is_some_and(|e| !fits(e)) {
         return Err(failure(format!(
             "Expected {:?}, found {:?}",
             expected.unwrap(),
@@ -498,6 +512,8 @@ fn compatible(actual: &Type, expected: &Type) -> bool {
         )
         || match (actual, expected) {
             (Type::Array(a), Type::Array(b)) => compatible(a, b),
+            (Type::Untyped, Type::Nullable(_)) => true,
+            (a, Type::Nullable(b)) => compatible(a, b),
             _ => false,
         }
 }
@@ -598,7 +614,15 @@ impl Compiler<'_, '_> {
                 if !b.initialized {
                     return Err(failure(format!("Variable {name} is uninitialized")));
                 }
-                (b.ty.clone(), ExpressionNode::Slot(b.slot))
+                let ty = match &b.ty {
+                    Type::Nullable(inner)
+                        if self.present.borrow().contains(&Present::Slot(b.slot)) =>
+                    {
+                        (**inner).clone()
+                    }
+                    ty => ty.clone(),
+                };
+                (ty, ExpressionNode::Slot(b.slot))
             }
             Expr::Array(items) => {
                 let expected_item = match expected {
@@ -650,6 +674,23 @@ impl Compiler<'_, '_> {
                         return Err(failure(format!(
                             "json {name} takes one JSON Pointer path string, such as {name}(\"\")"
                         )));
+                    }
+                    // A name no member has is a field: `B.label` is `B.Get("label")`.
+                    if receiver.ty == Type::Block && !document::is_member(&name) {
+                        let (ty, op) = self.read(&receiver, &name)?;
+                        let field = Expression {
+                            ty: Type::String,
+                            node: ExpressionNode::Literal(RuntimeValue::Str(name)),
+                        };
+                        return expression_result(
+                            ty,
+                            ExpressionNode::Member {
+                                receiver: Box::new(receiver),
+                                op,
+                                args: vec![field],
+                            },
+                            expected,
+                        );
                     }
                     let member = member(&receiver.ty, &name)?;
                     if !member.property {
@@ -723,15 +764,32 @@ impl Compiler<'_, '_> {
                 };
                 (ty, ExpressionNode::Unary(op, Box::new(value)))
             }
+            Expr::Binary(left, op, right) if op == "??" => {
+                let left = self.expr(*left, None)?;
+                let Type::Nullable(inner) = left.ty.clone() else {
+                    return Err(failure("?? needs a nullable value on its left"));
+                };
+                let right = self.expr(*right, Some(&inner))?;
+                (
+                    *inner,
+                    ExpressionNode::Binary(Box::new(left), op, Box::new(right)),
+                )
+            }
             Expr::Binary(left, op, right) => {
                 let left = self.expr(*left, None)?;
-                let right = if matches!(op.as_str(), "*" | "/")
-                    && matches!(left.ty, Type::Int | Type::Float)
-                {
-                    self.expr(*right, None)?
+                // Short-circuit `&&` carries a left-hand presence check into its right.
+                let carried = if op == "&&" {
+                    let facts = self.presence(&left);
+                    let mut present = self.present.borrow_mut();
+                    facts.into_iter().filter(|f| present.insert(f.clone())).collect()
                 } else {
-                    self.expr(*right, Some(&left.ty))?
+                    vec![]
                 };
+                let right = self.binary_right(*right, &op, &left);
+                for f in carried {
+                    self.present.borrow_mut().remove(&f);
+                }
+                let right = right?;
                 if let (
                     ExpressionNode::Member { op: Op::Type, .. },
                     ExpressionNode::Literal(RuntimeValue::Str(t)),
@@ -817,6 +875,13 @@ impl Compiler<'_, '_> {
         ) {
             return Ok(plain);
         }
+        // A literal-name `Get` is `B.field`: one resolution path.
+        if member.op == Op::Get && args.len() == 1 {
+            if let ExpressionNode::Literal(RuntimeValue::Str(field)) = &args[0].node {
+                let (ty, op) = self.read(receiver, field)?;
+                return Ok((op, Some(ty)));
+            }
+        }
         let (Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) =
             (self.static_type(receiver), args.first().map(|a| &a.node))
         else {
@@ -829,6 +894,18 @@ impl Compiler<'_, '_> {
         };
         if matches!(member.op, Op::Set | Op::Append) {
             let given = &args[1].ty;
+            let fields = self.namespace.registry.fields(&ty);
+            let required = fields.iter().any(|f| f.name == *field && f.required);
+            if required && matches!(given, Type::Untyped | Type::Nullable(_)) {
+                return Err(error(
+                    "script.field-type",
+                    format!("{field} is required, so it can't be null"),
+                ));
+            }
+            let given = match given {
+                Type::Nullable(inner) => inner.as_ref(),
+                other => other,
+            };
             let item = match declared {
                 F::String | F::StringList => given == &Type::String,
                 F::Int => given == &Type::Int,
@@ -862,6 +939,104 @@ impl Compiler<'_, '_> {
         };
         self.narrowed.get(&slot).cloned()
     }
+    /// The right operand of a binary operator, typed against its left.
+    fn binary_right(
+        &self,
+        right: Expr,
+        op: &str,
+        left: &Expression,
+    ) -> Result<Expression, Diagnostic> {
+        if matches!(op, "*" | "/") && matches!(left.ty, Type::Int | Type::Float) {
+            self.expr(right, None)
+        } else {
+            self.expr(right, Some(&left.ty))
+        }
+    }
+
+    /// What reading `field` of `receiver` gives, and the op that reads it: the declared type when
+    /// the block's type is known (`T` required, `T?` optional), else `json?` from its concrete block.
+    fn read(&self, receiver: &Expression, field: &str) -> Result<(Type, Op), Diagnostic> {
+        let unknown = (Type::Nullable(Box::new(Type::Json)), Op::ReadJson);
+        let present = matches!(receiver.node, ExpressionNode::Slot(s)
+            if self.present.borrow().contains(&Present::Field(s, field.to_owned())));
+        let Some(ty) = self.static_type(receiver) else {
+            return Ok(if present {
+                (Type::Json, Op::ReadJson)
+            } else {
+                unknown
+            });
+        };
+        self.namespace.bound.borrow_mut().insert(ty.clone());
+        let registry = self.namespace.registry;
+        if document::declared_field(registry, &ty, field)?.is_none() {
+            return Ok(if present {
+                (Type::Json, Op::ReadJson)
+            } else {
+                unknown
+            });
+        }
+        let fields = registry.fields(&ty);
+        let Some(decl) = fields.iter().find(|f| f.name == field) else {
+            return Ok(unknown);
+        };
+        use pw_core::registry::FieldType as F;
+        let value = match decl.ty {
+            F::String => Type::String,
+            F::Int => Type::Int,
+            F::Float => Type::Float,
+            F::Bool => Type::Bool,
+            F::StringList => Type::Array(Box::new(Type::String)),
+            F::Json => Type::Json,
+        };
+        Ok(if decl.required || present {
+            (value, Op::Read)
+        } else {
+            (Type::Nullable(Box::new(value)), Op::Read)
+        })
+    }
+
+    /// What a condition establishes when it's true: `x != null`, `B.f != null` and a literal
+    /// `B.Has("f")`, through `&&`.
+    fn presence(&self, condition: &Expression) -> Vec<Present> {
+        let field = |e: &Expression| -> Option<Present> {
+            let ExpressionNode::Member { receiver, args, .. } = &e.node else {
+                return None;
+            };
+            let ExpressionNode::Slot(slot) = receiver.node else {
+                return None;
+            };
+            match &args.first()?.node {
+                ExpressionNode::Literal(RuntimeValue::Str(f)) => {
+                    Some(Present::Field(slot, f.clone()))
+                }
+                _ => None,
+            }
+        };
+        match &condition.node {
+            ExpressionNode::Binary(l, op, r) if op == "&&" => {
+                let mut out = self.presence(l);
+                out.extend(self.presence(r));
+                out
+            }
+            ExpressionNode::Binary(l, op, r)
+                if op == "!=" && matches!(r.node, ExpressionNode::Literal(RuntimeValue::Null)) =>
+            {
+                match &l.node {
+                    ExpressionNode::Slot(s) => vec![Present::Slot(*s)],
+                    ExpressionNode::Member {
+                        op: Op::Read | Op::ReadJson,
+                        ..
+                    } => field(l).into_iter().collect(),
+                    _ => vec![],
+                }
+            }
+            ExpressionNode::Member {
+                op: Op::HasField, ..
+            } => field(condition).into_iter().collect(),
+            _ => vec![],
+        }
+    }
+
     /// `x.Type == "t"` as (slot, type), when a branch can narrow on it. `Is` classifies and narrows
     /// nothing: a flat type can carry a tag with other fields (ADR 0031). `Type` is always the base,
     /// so this covers `t`'s templates, whose layout is `t`'s.
@@ -1181,6 +1356,13 @@ impl Compiler<'_, '_> {
             let Some(statement) = self.lower_call(statement, &mut out)? else {
                 continue;
             };
+            // A write or a call could change what a presence check established.
+            if matches!(
+                statement,
+                Statement::Assign { .. } | Statement::Method { .. } | Statement::Expression(_)
+            ) {
+                self.present.borrow_mut().clear();
+            }
             out.push(match statement {
                 Statement::Line(line) => Instruction::Line(line),
                 Statement::Return(value) => {
@@ -1257,6 +1439,18 @@ impl Compiler<'_, '_> {
                     }
                     Expr::Property(receiver, name) => {
                         let receiver = self.expr(*receiver, None)?;
+                        // A name no member has is a field: `B.label = x` is `B.Set("label", x)`.
+                        if receiver.ty == Type::Block && !document::is_member(&name) {
+                            let field = Expr::Literal(parser::Literal::Str(name));
+                            let call = self.member_call(receiver, "Set", vec![field, value])?;
+                            self.present.borrow_mut().clear();
+                            out.push(Instruction::Member {
+                                receiver: call.receiver,
+                                op: call.op,
+                                args: call.args,
+                            });
+                            continue;
+                        }
                         let member = member(&receiver.ty, &name)?;
                         let op = member
                             .setter
@@ -1323,7 +1517,8 @@ impl Compiler<'_, '_> {
                     let value = self.expr(args.pop().unwrap(), None)?;
                     if !matches!(
                         value.ty,
-                        Type::Int
+                        Type::Nullable(_)
+                            | Type::Int
                             | Type::Float
                             | Type::Bool
                             | Type::String
@@ -1481,12 +1676,15 @@ impl Compiler<'_, '_> {
                 } => {
                     let condition = self.expr(condition, Some(&Type::Bool))?;
                     let before: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
+                    let known_before = self.present.borrow().clone();
+                    self.present.borrow_mut().extend(self.presence(&condition));
                     // `if b.Type == "t"` narrows `b` inside the branch, unless the branch reassigns.
                     let narrowing = self.narrowing(&condition);
                     let known = narrowing.as_ref().and_then(|(slot, t)| {
                         self.narrowed.insert(*slot, t.clone()).map(|old| (*slot, old))
                     });
                     let then_body = self.body(then_body)?;
+                    *self.present.borrow_mut() = known_before.clone();
                     if let Some((slot, _)) = narrowing {
                         self.narrowed.remove(&slot);
                     }
@@ -1554,6 +1752,7 @@ fn compiler<'n, 'a>(
         configure: None,
         scope: None,
         narrowed: HashMap::new(),
+        present: RefCell::default(),
     };
     if let Some(ty) = this {
         c.bindings.push(Binding {
@@ -1799,6 +1998,7 @@ fn zero(ty: &Type, structs: &HashMap<String, Arc<StructInfo>>) -> RuntimeValue {
         Type::Float => RuntimeValue::Float(0.0),
         Type::Bool => RuntimeValue::Bool(false),
         Type::Array(_) => RuntimeValue::Array(Vec::new()),
+        Type::Nullable(_) => RuntimeValue::Null,
         _ => RuntimeValue::Str(String::new()),
     }
 }

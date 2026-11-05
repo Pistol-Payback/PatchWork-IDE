@@ -34,6 +34,8 @@ pub enum Type {
     Untyped,
     /// The script-visible `json` type: an immutable parsed JSON value.
     Json,
+    /// `T?`: `T` or null, where null means absent.
+    Nullable(Box<Type>),
     /// A script-declared struct, by name (checked against the declarations by the compiler).
     Struct(String),
 }
@@ -336,9 +338,9 @@ fn lex(raw: &str, line: usize) -> Result<Vec<Token>, String> {
             });
         } else {
             let pair = s.get(..2).unwrap_or("");
-            if ["==", "!=", "<=", ">=", "&&", "||"].contains(&pair) {
+            if ["==", "!=", "<=", ">=", "&&", "||", "??"].contains(&pair) {
                 n = 2;
-            } else if b"()[],:.=<>!+-*/%&|^~".contains(&b) {
+            } else if b"()[],:.=<>!+-*/%&|^~?{}".contains(&b) {
                 n = 1;
             } else {
                 return Err(err(
@@ -457,7 +459,7 @@ impl<'a> Cursor<'a> {
         if depth > 8 {
             return Err(err(self.line, "Type nesting exceeds 8"));
         }
-        Ok(match self.ident()?.as_str() {
+        let ty = match self.ident()?.as_str() {
             "block" => Type::Block,
             "file" => Type::File,
             "int" => Type::Int,
@@ -485,6 +487,11 @@ impl<'a> Cursor<'a> {
             }
             name if RESERVED.contains(&name) => return Err(err(self.line, "Unknown type")),
             name => Type::Struct(name.to_string()),
+        };
+        Ok(if self.eat("?") {
+            Type::Nullable(Box::new(ty))
+        } else {
+            ty
         })
     }
     /// A declared type with optional array bounds: `array<T, N>` or `array<T, a..b>`.
@@ -624,6 +631,7 @@ impl<'a> Cursor<'a> {
                 other => (other.to_string(), 1),
             };
             let prec = match op.as_str() {
+                "??" => 0,
                 "||" => 1,
                 "&&" => 2,
                 "|" => 3,
@@ -855,8 +863,19 @@ impl Parser {
             }
             if c.eat("if") {
                 let condition = c.expr(0, 0)?;
+                let braced = c.eat("{");
                 c.done()?;
                 self.pos += 1;
+                if braced {
+                    let then_body = self.body(depth + 1, &["}"])?;
+                    let else_body = self.close_brace(depth)?;
+                    out.push(Statement::If {
+                        condition,
+                        then_body,
+                        else_body,
+                    });
+                    continue;
+                }
                 let then_body = self.body(depth + 1, &["else", "endif"])?;
                 let else_body = if self.head("else") {
                     self.close("else")?;
@@ -985,6 +1004,33 @@ impl Parser {
         self.lines
             .get(self.pos)
             .is_some_and(|l| matches!(l.tokens.first(),Some(Token::Id(v)) if v==s))
+    }
+    /// The line ending a braced `if`: `}`, or `} else {` and the else body through its own `}`.
+    fn close_brace(&mut self, depth: usize) -> Result<Vec<Statement>, String> {
+        let Some(l) = self.lines.get(self.pos) else {
+            return Err(err(
+                self.lines.last().map_or(1, |l| l.number),
+                "Missing `}`",
+            ));
+        };
+        let mut c = Cursor {
+            tokens: &l.tokens,
+            pos: 0,
+            line: l.number,
+        };
+        c.expect("}")?;
+        let otherwise = c.eat("else");
+        if otherwise {
+            c.expect("{")?;
+        }
+        c.done()?;
+        self.pos += 1;
+        if !otherwise {
+            return Ok(vec![]);
+        }
+        let body = self.body(depth + 1, &["}"])?;
+        self.close("}")?;
+        Ok(body)
     }
     fn close(&mut self, s: &str) -> Result<(), String> {
         let Some(l) = self.lines.get(self.pos) else {
@@ -1280,7 +1326,12 @@ mod tests {
         }
         assert_eq!(one("null").unwrap(), Literal::Null);
         // Object literals are not part of the language.
-        assert!(lex(r#"{"a": 1}"#, 1).is_err());
+        assert!(parse(
+            "Scope File
+json j = {\"a\": 1}
+end"
+        )
+        .is_err());
     }
     #[test]
     fn constructs() {

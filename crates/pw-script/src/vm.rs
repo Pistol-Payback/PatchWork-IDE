@@ -598,7 +598,13 @@ impl<'a> Script<'a> {
             }
             ExpressionNode::Binary(left, op, right) => {
                 let lhs = self.resolve(left)?;
-                if op == "&&" && !lhs.boolean()? {
+                if op == "??" {
+                    if lhs == RuntimeValue::Null {
+                        self.resolve(right)?
+                    } else {
+                        lhs
+                    }
+                } else if op == "&&" && !lhs.boolean()? {
                     RuntimeValue::Bool(false)
                 } else if op == "||" && lhs.boolean()? {
                     RuntimeValue::Bool(true)

@@ -104,6 +104,10 @@ pub enum Op {
     GetBlock,
     GetIndex,
     Unresolved,
+    /// `B.field` on a known type: the field as its declared type, null when absent.
+    Read,
+    /// `B.field` otherwise: the field as `json`, null when absent.
+    ReadJson,
     IsEquivalent,
     ReplaceEquivalent,
 }
@@ -149,7 +153,9 @@ impl Op {
             | Op::GetScopeKind
             | Op::GetBlock
             | Op::GetIndex
-            | Op::Unresolved => Reach::Read,
+            | Op::Unresolved
+            | Op::Read
+            | Op::ReadJson => Reach::Read,
             Op::Incoming
             | Op::Notes
             | Op::Note
@@ -804,6 +810,30 @@ impl Document {
                 };
                 typed(op, found, &field)?
             }
+            Op::Read => {
+                let field = text(0)?;
+                read_field(registry, self.block(this)?, &field)?
+            }
+            Op::ReadJson => {
+                let field = text(0)?;
+                match self.block(this)?.fields.get(&field) {
+                    Some(v) => crate::functions::json_value(v.clone())?,
+                    None => RuntimeValue::Null,
+                }
+            }
+            Op::Set if args[1] == RuntimeValue::Null => {
+                let field = text(0)?;
+                let ty = self.block(this)?.ty.clone();
+                if (registry.fields(&ty).iter()).any(|f| f.name == field && f.required) {
+                    return Err(error(
+                        "script.field-type",
+                        format!("{field} is required, so it can't be null"),
+                    ));
+                }
+                self.charge(field.len())?;
+                self.block_mut(this)?.fields.remove(&field);
+                RuntimeValue::Null
+            }
             Op::Set => {
                 let field = text(0)?;
                 let i = index_of_arg(&args, 2)?;
@@ -1344,6 +1374,61 @@ pub(crate) fn declared_field(
         "script.unknown-field",
         format!("{ty} has no field {field}"),
     ))
+}
+
+/// A field as its declared type: null when an optional one is absent, and a diagnostic when a
+/// required one is, or the stored value isn't its kind. A value outside its slot still reads.
+fn read_field(registry: &Registry, block: &Block, field: &str) -> Result<RuntimeValue, Diagnostic> {
+    use serde_json::Value as V;
+    let fields = registry.fields(&block.ty);
+    let decl = fields.iter().find(|f| f.name == field);
+    let invalid = |why: &str| {
+        error(
+            "script.invalid-value",
+            format!("{} {field}: {why}", block.id),
+        )
+    };
+    let Some(found) = block.fields.get(field) else {
+        return match decl {
+            Some(d) if d.required => Err(invalid("a required field is missing")),
+            _ => Ok(RuntimeValue::Null),
+        };
+    };
+    let Some(d) = decl else {
+        return crate::functions::json_value(found.clone());
+    };
+    Ok(match (d.ty, found) {
+        (FieldType::String, V::String(s)) => RuntimeValue::Str(s.clone()),
+        (FieldType::Bool, V::Bool(b)) => RuntimeValue::Bool(*b),
+        (FieldType::Int, V::Number(n)) if n.is_i64() => {
+            RuntimeValue::Int(n.as_i64().unwrap_or_default())
+        }
+        (FieldType::Int, V::Number(n)) if n.is_u64() => {
+            return Err(error(
+                "script.int-range",
+                format!("{} {field}: {n} doesn't fit an int", block.id),
+            ))
+        }
+        // An integer in a `float` field reads as that float.
+        (FieldType::Float, V::Number(n)) => RuntimeValue::Float(n.as_f64().unwrap_or_default()),
+        (FieldType::StringList, V::Array(items)) if items.iter().all(V::is_string) => {
+            RuntimeValue::Array(
+                (items.iter().filter_map(V::as_str))
+                    .map(|s| RuntimeValue::Str(s.to_owned()))
+                    .collect(),
+            )
+        }
+        (FieldType::Json, v) => crate::functions::json_value(v.clone())?,
+        _ => return Err(invalid("the stored value isn't of its kind")),
+    })
+}
+
+/// Whether `name` is a member of `block`: a built-in keeps its meaning, and any other name after a
+/// dot is a field.
+pub(crate) fn is_member(name: &str) -> bool {
+    MEMBERS
+        .iter()
+        .any(|m| m.receiver == Receiver::Block && m.name == name)
 }
 
 /// Whether `value` is what a field of type `declared` holds, one item of it for a list.

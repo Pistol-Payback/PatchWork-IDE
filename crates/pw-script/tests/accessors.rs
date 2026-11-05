@@ -102,9 +102,9 @@ fn a_known_type_is_checked_when_it_compiles() {
         code(&format!("{f}this.Set(\"threshold\", \"text\")\nend")),
         "script.field-type"
     );
-    // `Get` has the field's type, so this assigns without a conversion.
+    // `Get` has the field's type, nullable when it's optional, so this needs no conversion.
     assert_eq!(
-        code(&format!("{f}int n = this.Get(\"threshold\")\nend")),
+        code(&format!("{f}int? n = this.Get(\"threshold\")\nend")),
         ""
     );
     let narrowed = concat!(
@@ -288,7 +288,7 @@ fn a_note_is_written_under_its_owner_and_kept_one_per_kind() {
 fn a_header_names_what_a_script_binds_and_moves_with_it() {
     let fx = Fixture::new();
     let source =
-        "Scope Block where this.Type == \"code.function\"\nint n = this.Get(\"threshold\")\nend";
+        "Scope Block where this.Type == \"code.function\"\nint? n = this.Get(\"threshold\")\nend";
     let header = pw_script::header(source, &fx.env()).unwrap();
     assert_eq!(header.types.len(), 1);
     assert!(header.types.contains_key("code.function"));
@@ -301,4 +301,73 @@ fn a_header_names_what_a_script_binds_and_moves_with_it() {
         .unwrap()
         .types
         .is_empty());
+}
+
+#[test]
+fn direct_fields_are_get_and_set_with_nullable_reads() {
+    let f = "Scope Block where this.Type == \"code.function\"\n";
+    // An optional field is `T?`: it needs a check or a fallback before it's a `T`.
+    assert_eq!(
+        code(&format!("{f}int n = this.threshold\nend")),
+        "script.type"
+    );
+    assert_eq!(code(&format!("{f}int? n = this.threshold\nend")), "");
+    assert_eq!(code(&format!("{f}int n = this.threshold ?? 7\nend")), "");
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"threshold\") {{\nint n = this.threshold\n}}\nend"
+        )),
+        ""
+    );
+    assert_eq!(
+        code(&format!(
+            "{f}if this.threshold != null {{\nint n = this.threshold\n}}\nend"
+        )),
+        ""
+    );
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"threshold\") && this.threshold == 1 {{\npass()\n}}\nend"
+        )),
+        ""
+    );
+    // A write could change it, so the check doesn't survive one.
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"threshold\") {{\nthis.threshold = 2\nint n = this.threshold\n}}\nend"
+        )),
+        "script.type"
+    );
+    assert_eq!(
+        code(&format!("{f}this.threshold = \"text\"\nend")),
+        "script.field-type"
+    );
+    assert_eq!(
+        code(&format!("{f}this.nope = 1\nend")),
+        "script.unknown-field"
+    );
+    // A condition is a bool: an optional one isn't.
+    assert_eq!(
+        code(&format!("{f}if this.declared {{\npass()\n}}\nend")),
+        "script.type"
+    );
+    assert_eq!(
+        code(&format!("{f}if this.declared ?? false {{\npass()\n}}\nend")),
+        ""
+    );
+    // A plain block's field is `json?`.
+    assert_eq!(code("Scope Block\njson? v = this.threshold\nend"), "");
+}
+
+#[test]
+fn a_direct_field_reads_writes_and_clears_at_run_time() {
+    let body = concat!(
+        "block f = this.Block(\"f1\")\n",
+        "report(f.Has(\"label\"))\n",
+        "f.Set(\"label\", \"x\")\n",
+        "report(f.Has(\"label\"))\n",
+        "f.Set(\"label\", null)\n",
+        "report(f.Has(\"label\"))",
+    );
+    assert_eq!(reports(body), ["false", "true", "false"]);
 }
