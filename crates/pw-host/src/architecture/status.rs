@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use pw_core::acf::{Block, ConceptFile};
+use pw_core::document::Document;
 use pw_core::registry::Registry;
+use pw_core::view::BlockRef;
 use pw_store::influence as inf;
 use serde_json::{json, Value};
 
@@ -49,7 +50,7 @@ fn file_param() -> Param {
     )
 }
 
-fn load(ctx: &Context, a: &Args) -> Result<ConceptFile, String> {
+fn load(ctx: &Context, a: &Args) -> Result<Document, String> {
     match text(a, "file") {
         Some(f) => ctx.acf(f),
         None => {
@@ -63,36 +64,36 @@ fn load(ctx: &Context, a: &Args) -> Result<ConceptFile, String> {
     }
 }
 
-fn str_of<'a>(b: &'a Block, k: &str) -> Option<&'a str> {
-    b.fields.get(k).and_then(Value::as_str)
+fn str_of<'a>(b: BlockRef<'a>, k: &str) -> Option<&'a str> {
+    b.fields.get(k).and_then(|v| v.as_str())
 }
 
-fn index(acf: &ConceptFile) -> BTreeMap<&str, &Block> {
-    acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect()
+fn index(acf: &Document) -> BTreeMap<&str, BlockRef<'_>> {
+    acf.blocks().map(|b| (b.id, b)).collect()
 }
 
 fn notes_of<'a>(
-    b: &Block,
-    by: &BTreeMap<&str, &'a Block>,
+    b: BlockRef<'_>,
+    by: &BTreeMap<&str, BlockRef<'a>>,
     reg: &Registry,
     ty: &str,
-) -> Vec<&'a Block> {
+) -> Vec<BlockRef<'a>> {
     b.links
         .get("notes")
         .into_iter()
         .flatten()
-        .filter_map(|n| by.get(n.as_str()).copied())
-        .filter(|n| reg.is_a(&n.ty, ty))
+        .filter_map(|n| by.get(n).copied())
+        .filter(|n| reg.is_a(n.ty, ty))
         .collect()
 }
 
-fn tags_of(b: &Block) -> Vec<String> {
-    b.links.get("tags").cloned().unwrap_or_default()
+fn tags_of(b: BlockRef<'_>) -> Vec<String> {
+    b.links.get("tags").map(|t| t.to_vec()).unwrap_or_default()
 }
 
 /// One spec, each dimension separately. `unchanged` says only that the section still reads as
 /// reviewed.
-fn spec_row(ctx: &Context, s: &Block, assessed: &[&Block]) -> Value {
+fn spec_row(ctx: &Context, s: BlockRef<'_>, assessed: &[BlockRef<'_>]) -> Value {
     let doc = str_of(s, "doc").unwrap_or_default();
     let file = doc.split('#').next().unwrap_or(doc);
     let resolved = inf::resolve(ctx.workspace, file);
@@ -113,17 +114,17 @@ fn spec_row(ctx: &Context, s: &Block, assessed: &[&Block]) -> Value {
     };
     let verdict = assessed
         .iter()
-        .filter(|x| x.links.get("spec").is_some_and(|l| l.contains(&s.id)))
-        .max_by_key(|x| str_of(x, "updated").map(str::to_owned));
+        .filter(|x| x.links.get("spec").is_some_and(|l| l.contains(s.id)))
+        .max_by_key(|x| str_of(**x, "updated").map(str::to_owned));
     json!({
         "key": s.id, "doc": doc,
         "authority": over.or(declared),
         "authorityMismatch": over.is_some() && declared.is_some() && over != declared,
         "document": fresh.name(), "reason": reason, "basisNow": now,
-        "conformance": verdict.and_then(|v| str_of(v, "verdict")).unwrap_or("none"),
-        "assessment": verdict.map(|v| v.id.clone()),
+        "conformance": verdict.and_then(|v| str_of(*v, "verdict")).unwrap_or("none"),
+        "assessment": verdict.map(|v| v.id.to_owned()),
         "evidence": verdict.map(|v| {
-            if str_of(v, "inputs").is_some() && str_of(v, "inputs") == now.as_deref() {
+            if str_of(*v, "inputs").is_some() && str_of(*v, "inputs") == now.as_deref() {
                 "current"
             } else {
                 "needs-reassessment"
@@ -165,14 +166,14 @@ fn locate(ctx: &Context, selector: &str) -> &'static str {
     }
 }
 
-fn todo_row(ctx: &Context, t: &Block) -> Value {
+fn todo_row(ctx: &Context, t: BlockRef<'_>) -> Value {
     let evidence: Vec<Value> = t
         .fields
         .get("evidence")
-        .and_then(Value::as_array)
+        .and_then(|v| v.as_array())
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        .filter_map(|v| v.as_str())
         .map(|s| json!({ "selector": s, "locator": locate(ctx, s) }))
         .collect();
     json!({
@@ -185,9 +186,9 @@ fn todo_row(ctx: &Context, t: &Block) -> Value {
 /// Open to-dos under each block: Systems through ownership, Groups through `includes`, since a
 /// Group owns nothing. Bounded by the walk's `seen` sets.
 fn rollup(
-    acf: &ConceptFile,
+    acf: &Document,
     reg: &Registry,
-    by: &BTreeMap<&str, &Block>,
+    by: &BTreeMap<&str, BlockRef<'_>>,
     own: &BTreeMap<&str, usize>,
 ) -> BTreeMap<String, usize> {
     let owners = pw_core::acf::owners(reg, acf);
@@ -201,30 +202,24 @@ fn rollup(
         }
     }
     let systems = out.clone();
-    for g in acf.blocks.iter().filter(|b| reg.is_a(&b.ty, GROUP)) {
+    for g in acf.blocks().filter(|b| reg.is_a(b.ty, GROUP)) {
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<&str> = vec![g.id.as_str()];
+        let mut stack: Vec<&str> = vec![g.id];
         let mut total = 0;
         while let Some(x) = stack.pop() {
             if !seen.insert(x) {
                 continue;
             }
             if let Some(b) = by.get(x) {
-                if reg.is_a(&b.ty, GROUP) {
-                    stack.extend(
-                        b.links
-                            .get("includes")
-                            .into_iter()
-                            .flatten()
-                            .map(String::as_str),
-                    );
+                if reg.is_a(b.ty, GROUP) {
+                    stack.extend(b.links.get("includes").into_iter().flatten());
                     total += own.get(x).copied().unwrap_or(0);
                 } else {
                     total += systems.get(x).copied().unwrap_or(0);
                 }
             }
         }
-        out.insert(g.id.clone(), total);
+        out.insert(g.id.to_owned(), total);
     }
     out
 }
@@ -281,7 +276,7 @@ fn strip_home<'a>(ctx: &Context, file: &'a str) -> &'a str {
 
 fn resolve_target(
     ctx: &Context,
-    acf: &ConceptFile,
+    acf: &Document,
     reg: &Registry,
     claims: &[(String, Vec<String>)],
     target: &str,
@@ -292,15 +287,14 @@ fn resolve_target(
         candidates: vec![],
         limit: None,
     };
-    if acf.blocks.iter().any(|b| b.id == target) {
+    if acf.blocks().any(|b| b.id == target) {
         return found(vec![target.to_owned()], "block");
     }
     let owners = pw_core::acf::owners(reg, acf);
     let by_symbol: Vec<String> = acf
-        .blocks
-        .iter()
-        .filter(|b| reg.is_a(&b.ty, ENDPOINT) && str_of(b, "symbol") == Some(target))
-        .filter_map(|b| owners.get(b.id.as_str()).map(|o| (*o).to_owned()))
+        .blocks()
+        .filter(|b| reg.is_a(b.ty, ENDPOINT) && str_of(*b, "symbol") == Some(target))
+        .filter_map(|b| owners.get(b.id).map(|o| (*o).to_owned()))
         .collect();
     if !by_symbol.is_empty() {
         return found(by_symbol, "endpoint symbol");
@@ -349,9 +343,9 @@ struct Resolved {
 
 fn system_context(
     ctx: &Context,
-    acf: &ConceptFile,
+    acf: &Document,
     reg: &Registry,
-    by: &BTreeMap<&str, &Block>,
+    by: &BTreeMap<&str, BlockRef<'_>>,
     claims: &[(String, Vec<String>)],
     id: &str,
 ) -> Value {
@@ -364,50 +358,50 @@ fn system_context(
         .get("stitches")
         .into_iter()
         .flatten()
-        .filter_map(|s| by.get(s.as_str()))
+        .filter_map(|s| by.get(s))
         .take(MAX_LISTED)
         .map(|s| {
-            let with: Vec<&String> = s
+            let with: Vec<&str> = s
                 .links
                 .get("systems")
                 .into_iter()
                 .flatten()
-                .filter(|x| x.as_str() != id)
+                .filter(|x| *x != id)
                 .collect();
             let symbols: Vec<&str> = s
                 .links
                 .get("endpoints")
                 .into_iter()
                 .flatten()
-                .filter_map(|e| by.get(e.as_str()).and_then(|e| str_of(e, "symbol")))
+                .filter_map(|e| by.get(e).and_then(|e| str_of(*e, "symbol")))
                 .collect();
             json!({ "id": s.id, "with": with, "endpoints": symbols })
         })
         .collect();
-    let stitch_count = b.links.get("stitches").map_or(0, Vec::len);
+    let stitch_count = b.links.get("stitches").map_or(0usize, |t| t.len());
     let assessed = notes_of(b, by, reg, ASSESSMENT);
     let specs: Vec<Value> = notes_of(b, by, reg, SPEC)
         .iter()
         .take(MAX_LISTED)
-        .map(|s| spec_row(ctx, s, &assessed))
+        .map(|s| spec_row(ctx, *s, &assessed))
         .collect();
     let all_todos = notes_of(b, by, reg, TODO);
     let todos: Vec<Value> = all_todos
         .iter()
         .take(MAX_LISTED)
-        .map(|t| todo_row(ctx, t))
+        .map(|t| todo_row(ctx, *t))
         .collect();
     let summary = notes_of(b, by, reg, pw_core::registry::NOTE)
         .iter()
         .find(|n| n.ty == "core.summary")
-        .and_then(|n| str_of(n, "text"))
+        .and_then(|n| str_of(*n, "text"))
         .map(str::to_owned);
     let endpoints: Vec<&str> = b
         .links
         .get("endpoints")
         .into_iter()
         .flatten()
-        .filter_map(|e| by.get(e.as_str()).and_then(|e| str_of(e, "symbol")))
+        .filter_map(|e| by.get(e).and_then(|e| str_of(*e, "symbol")))
         .take(MAX_LISTED)
         .collect();
     json!({
@@ -441,16 +435,15 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let by = index(&acf);
             let max = a
                 .get("max")
-                .and_then(Value::as_u64)
+                .and_then(|v| v.as_u64())
                 .map_or(200, |n| n.clamp(1, MAX_ROWS as u64)) as usize;
-            let subjects: Vec<&Block> = acf
-                .blocks
-                .iter()
-                .filter(|b| reg.is_a(&b.ty, SYSTEM) || reg.is_a(&b.ty, GROUP))
+            let subjects: Vec<BlockRef<'_>> = acf
+                .blocks()
+                .filter(|b| reg.is_a(b.ty, SYSTEM) || reg.is_a(b.ty, GROUP))
                 .collect();
             let own: BTreeMap<&str, usize> = subjects
                 .iter()
-                .map(|b| (b.id.as_str(), notes_of(b, &by, reg, TODO).len()))
+                .map(|b| (b.id, notes_of(*b, &by, reg, TODO).len()))
                 .collect();
             let rolled = rollup(&acf, reg, &by, &own);
             let mut rows = Vec::new();
@@ -460,7 +453,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 if text(a, "system").is_some_and(|s| s != b.id)
                     || text(a, "tag").is_some_and(|t| !tags_of(b).iter().any(|x| x == t))
                     || text(a, "class")
-                        .is_some_and(|c| !todos.iter().any(|t| str_of(t, "class") == Some(c)))
+                        .is_some_and(|c| !todos.iter().any(|t| str_of(*t, "class") == Some(c)))
                 {
                     continue;
                 }
@@ -470,19 +463,19 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 }
                 let mut by_class: BTreeMap<&str, usize> = BTreeMap::new();
                 for t in &todos {
-                    *by_class.entry(str_of(t, "class").unwrap_or("?")).or_default() += 1;
+                    *by_class.entry(str_of(*t, "class").unwrap_or("?")).or_default() += 1;
                 }
                 let assessed = notes_of(b, &by, reg, ASSESSMENT);
                 let specs: Vec<Value> = notes_of(b, &by, reg, SPEC)
                     .iter()
-                    .map(|s| spec_row(ctx, s, &assessed))
+                    .map(|s| spec_row(ctx, *s, &assessed))
                     .collect();
-                let listed: Vec<Value> = todos.iter().map(|t| todo_row(ctx, t)).collect();
+                let listed: Vec<Value> = todos.iter().map(|t| todo_row(ctx, *t)).collect();
                 rows.push(json!({
                     "id": b.id, "name": b.name, "type": b.ty, "tags": tags_of(b),
                     "open": todos.len(), "byClass": by_class,
-                    "rollup": rolled.get(&b.id).copied().unwrap_or(0),
-                    "rollupVia": if reg.is_a(&b.ty, GROUP) { "includes" } else { "ownership" },
+                    "rollup": rolled.get(b.id).copied().unwrap_or(0),
+                    "rollupVia": if reg.is_a(b.ty, GROUP) { "includes" } else { "ownership" },
                     "specs": specs, "todos": listed,
                 }));
             }

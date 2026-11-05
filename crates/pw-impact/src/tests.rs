@@ -5,7 +5,7 @@ use pw_isolate::code::{membership, SourceFile};
 /// `run`, which `main` calls; plus a JS file A owns.
 pub(crate) struct Fixture {
     pub dir: std::path::PathBuf,
-    pub acf: ConceptFile,
+    pub acf: pw_core::document::Document,
     pub membership: Membership,
     pub facts: Facts,
 }
@@ -31,7 +31,7 @@ impl Fixture {
             "crates/b/src/lib.stub",
             "fn write body=x\nfn hidden\nstruct Store\nmethod Store::save\nfn names_write ?call:write\n",
         );
-        let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
+        let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
             { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
             { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["crates/a/**"] } },
             { "id": "sys.b", "type": "fx.system", "name": "B", "fields": { "kind": "crate", "paths": ["crates/b/**"] }, "links": { "endpoints": ["ep.b.write"] } },
@@ -63,6 +63,7 @@ impl Fixture {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
         ])
         .registry;
+        let acf = acf.document(&reg).unwrap();
         let membership = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
         Fixture {
             dir,

@@ -26,7 +26,7 @@ use crate::registry::{
 
 pub const MAGIC: [u8; 4] = *b"ACF\0";
 pub const FORMAT_VERSION: u16 = 1;
-pub const DESCRIPTOR_ENCODING_VERSION: u16 = 2;
+pub const DESCRIPTOR_ENCODING_VERSION: u16 = 3;
 const HEADER_BYTES: usize = 24;
 const DIRECTORY_ENTRY_BYTES: usize = 28;
 
@@ -123,18 +123,72 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
 }
 
-/// The dual reader (until the cutover, ADR 0019): a binary ACF or the JSON form, as an ACF.
+/// An ACF file's bytes as an ACF. An ACF is binary (ADR 0019): JSON comes in only through
+/// [`import_json`].
 pub fn read_acf(bytes: &[u8]) -> Result<ConceptFile, String> {
-    if is_binary(bytes) {
-        decode(bytes, None).map(|d| d.acf).map_err(|d| {
-            d.iter()
-                .map(|x| format!("{}: {}", x.rule, x.message))
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
-    } else {
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())
-    }
+    decode(bytes, None).map(|d| d.acf).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// An ACF file's bytes in rows.
+pub fn read_document(bytes: &[u8]) -> Result<crate::document::Document, String> {
+    let d = decode(bytes, None).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    crate::document::Document::of(&d)
+}
+
+/// A JSON projection (`acf:pull`, `acf:convert`) as an ACF: import, never a stored form.
+pub fn parse_json(text: &[u8]) -> Result<ConceptFile, String> {
+    serde_json::from_slice(text).map_err(|e| e.to_string())
+}
+
+/// A JSON projection encoded as a new binary ACF.
+pub fn import_json(
+    text: &[u8],
+    reg: &Registry,
+    packs: &BTreeMap<String, PackIdentity>,
+) -> Result<Vec<u8>, String> {
+    let acf = parse_json(text)?;
+    encode(&acf, reg, packs, None).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// An ACF of `core.*` blocks only, as the IDE writes before any plugin loads: the Work Space's
+/// empty ACFs and its view. The recorded pack is unstamped until a session saves the file.
+pub fn encode_core(acf: &ConceptFile) -> Result<Vec<u8>, String> {
+    encode(acf, &Registry::with_core(), &BTreeMap::new(), None).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// A JSON projection of `core.*` blocks as a binary ACF.
+pub fn import_core(text: &[u8]) -> Result<Vec<u8>, String> {
+    encode_core(&parse_json(text)?)
+}
+
+/// An empty ACF: no roots, no blocks, valid under any plugins.
+pub fn empty_acf() -> Vec<u8> {
+    encode_core(&ConceptFile {
+        schema_version: ACF_SCHEMA_VERSION,
+        roots: vec![],
+        blocks: vec![],
+    })
+    .expect("an ACF with no blocks encodes")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -356,6 +410,9 @@ pub struct Member {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Descriptor {
     pub ancestors: Vec<String>,
+    /// The type's line as `(plugin, type number)`, root first and itself last: what lays out its
+    /// struct, a parent's members before a child's.
+    pub lineage: Vec<(String, u32)>,
     pub members: Vec<Member>,
     pub open_fields: bool,
     pub distinct: Vec<Vec<String>>,
@@ -367,11 +424,24 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
+    /// A type no registry describes: all of its blocks' members are spill.
+    pub fn empty() -> Descriptor {
+        Descriptor {
+            ancestors: vec![],
+            lineage: vec![],
+            members: vec![],
+            open_fields: true,
+            distinct: vec![],
+            predicate: false,
+            key: vec![],
+        }
+    }
+
     pub fn is_link(&self, i: usize) -> bool {
         matches!(self.members[i].shape, MemberShape::Link { .. })
     }
 
-    /// Canonical bytes (`descriptorEncodingVersion` 2): strings inline, independent of any
+    /// Canonical bytes (`descriptorEncodingVersion` 3): strings inline, independent of any
     /// file. What the type entry's hash covers.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::default();
@@ -392,6 +462,11 @@ impl Descriptor {
         w.varuint(self.ancestors.len() as u64);
         for a in &self.ancestors {
             put(w, a);
+        }
+        w.varuint(self.lineage.len() as u64);
+        for (plugin, number) in &self.lineage {
+            put(w, plugin);
+            w.u32(*number);
         }
         w.varuint(self.members.len() as u64);
         for m in &self.members {
@@ -457,6 +532,11 @@ impl Descriptor {
     fn read_with(r: &mut Reader, get: &mut dyn FnMut(&mut Reader) -> R<String>) -> R<Descriptor> {
         let n = r.count(limits::TYPES, "ancestors")?;
         let ancestors = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
+        let n = r.count(limits::TYPES, "lineage")?;
+        let mut lineage = Vec::with_capacity(n);
+        for _ in 0..n {
+            lineage.push((get(r)?, r.u32()?));
+        }
         let n = r.count(limits::MEMBERS, "members")?;
         let mut members = Vec::with_capacity(n);
         for _ in 0..n {
@@ -510,6 +590,7 @@ impl Descriptor {
         let key = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         Ok(Descriptor {
             ancestors,
+            lineage,
             members,
             open_fields,
             distinct,
@@ -539,6 +620,7 @@ pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
         .ok_or_else(|| format!("type `{ty}` is not registered"))?;
     let mut chain = reg.ancestry(ty);
     let mut members = Vec::new();
+    let mut lineage = Vec::new();
     for t in &chain {
         let declaring = reg
             .get(t)
@@ -547,6 +629,7 @@ pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
             .decl
             .number
             .ok_or_else(|| format!("type `{t}` has no permanent number (ADR 0019)"))?;
+        lineage.insert(0, (declaring.plugin.clone(), number));
         let member_number = |n: Option<u32>, name: &str| {
             n.ok_or_else(|| format!("member `{name}` of `{t}` has no permanent number (ADR 0019)"))
         };
@@ -605,6 +688,7 @@ pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
     chain.remove(0);
     Ok(Descriptor {
         ancestors: chain.into_iter().map(str::to_owned).collect(),
+        lineage,
         members,
         open_fields: rt.decl.open_fields,
         distinct: reg.distinct_links(ty).into_iter().cloned().collect(),
@@ -1513,8 +1597,10 @@ mod tests {
             bytes
         );
         assert_eq!(read_acf(&bytes).unwrap(), doc());
+        // JSON is not an ACF: it comes in through `parse_json`.
         let json = serde_json::to_vec(&doc()).unwrap();
-        assert_eq!(read_acf(&json).unwrap(), doc());
+        assert!(read_acf(&json).is_err());
+        assert_eq!(parse_json(&json).unwrap(), doc());
         // The type is the owner's u64: plugin index (core is 0, `arch` 1) << 32 | number.
         let sys = d
             .types

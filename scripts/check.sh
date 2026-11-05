@@ -33,7 +33,7 @@ dir="$(echo "$pack" | head -n 1)"
 echo "$pack" | tail -n +2 | while read -r run; do (cd "$dir" && PW_PLUGINS_TARGET="$target" sh -c "$run"); done
 cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-rust > /dev/null
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
-# Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
+# Every ACF round-trips through the binary encoding exactly (ADR 0019).
 step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check ../architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
 # Every plugin loads; the only reports allowed are about native code, which never runs here.
 step "patchwork plugins"

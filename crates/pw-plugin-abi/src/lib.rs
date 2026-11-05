@@ -1,6 +1,8 @@
 //! The C ABI between PatchWork and a native plugin library (ADR 0017, design
 //! `docs/design/master-registry.md` §6). Plain `#[repr(C)]` tables and byte strings; every
-//! value crossing is JSON, so the two sides share no Rust layout and may be built apart.
+//! value crossing is JSON, so the two sides share no Rust layout and may be built apart. A
+//! document's blocks are the exception (ADR 0030): a plugin reads their structs by offset, through
+//! layouts the host computes, and still shares no Rust type.
 //!
 //! A plugin library exports (see [`symbols`]):
 //!
@@ -29,8 +31,9 @@ use serde::{Deserialize, Serialize};
 /// The ABI version (the host's `HOST_API`): a library built for another is refused.
 /// 2: the canvas protocol (`pw_render_canvas`; pointer, overlay, place and command pushes;
 /// the view context; the rail panels, `pw_render_panel`); layout and simulation are the
-/// renderer's own (no `pw_render_layout`).
-pub const ABI_VERSION: u32 = 2;
+/// renderer's own (no `pw_render_layout`). 3: a document's blocks read by offset ([`PwCore`]'s
+/// `doc_*`, ADR 0030).
+pub const ABI_VERSION: u32 = 4;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.
@@ -124,6 +127,71 @@ pub struct PwCore {
     pub ctx: *mut c_void,
     pub request: unsafe extern "C" fn(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32,
     pub free: unsafe extern "C" fn(buf: PwBuf),
+    /// Open a document for this call: `out` is its handle. [`OK`], or [`ERR`] if it can't be read.
+    pub doc_open: unsafe extern "C" fn(path: PwStr, out: *mut u32) -> i32,
+    /// A block's struct, borrowed for this call.
+    pub doc_row: unsafe extern "C" fn(doc: u32, key: PwStr, out: *mut PwRow) -> i32,
+    /// Where a member sits in the layout `hash` (32 bytes) names, by permanent identity.
+    pub doc_slot: unsafe extern "C" fn(
+        doc: u32,
+        hash: *const u8,
+        plugin: PwStr,
+        ty: u32,
+        number: u32,
+        out: *mut PwSlot,
+    ) -> i32,
+    /// The text of a string handle, borrowed for this call.
+    pub doc_text: unsafe extern "C" fn(doc: u32, handle: u32, out: *mut PwStr) -> i32,
+    /// A member's value in the block's spill, by its permanent identity. `ERR`: it isn't there,
+    /// so the member is absent.
+    pub doc_spill: unsafe extern "C" fn(
+        doc: u32,
+        key: PwStr,
+        plugin: PwStr,
+        ty: u32,
+        number: u32,
+        out: *mut PwValue,
+    ) -> i32,
+}
+
+/// A block's struct and its layout's 32-byte hash, borrowed for the call.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PwRow {
+    pub ptr: *const u8,
+    pub len: usize,
+    pub layout: *const u8,
+}
+
+/// Where a member sits in a struct.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PwSlot {
+    pub offset: u32,
+    pub present_offset: u32,
+    pub present_bit: u32,
+    /// Where the struct holds its spill index: a clear present bit with a non-zero index means
+    /// the value may be in the spill, not that it's absent.
+    pub spill_offset: u32,
+}
+
+/// [`PwValue`] tags.
+pub const VALUE_NULL: u32 = 0;
+pub const VALUE_BOOL: u32 = 1;
+pub const VALUE_INT: u32 = 2;
+pub const VALUE_UINT: u32 = 3;
+pub const VALUE_FLOAT: u32 = 4;
+/// `bits` is a string handle.
+pub const VALUE_STR: u32 = 5;
+/// An array or object.
+pub const VALUE_OTHER: u32 = 6;
+
+/// A value out of a block's spill.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PwValue {
+    pub tag: u32,
+    pub bits: u64,
 }
 
 /// A plugin about itself (NVSE `PluginInfo`).

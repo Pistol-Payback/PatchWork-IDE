@@ -60,7 +60,16 @@ fn rejected(json: &str) -> Vec<&'static str> {
 fn a_template_labels_and_classifies_from_the_registry() {
     let reg = registry(true);
     let b = block("s", "code.symbol", Some("lang.struct"));
-    assert_eq!(reg.label(&b), "Struct");
+    assert_eq!(
+        reg.label(
+            acf(vec![b.clone()])
+                .document(&reg)
+                .unwrap()
+                .get("s")
+                .unwrap()
+        ),
+        "Struct"
+    );
     assert_eq!(
         reg.classification(b.template.as_deref()),
         Classification::Resolved(&["lang.value".to_owned()])
@@ -76,7 +85,17 @@ fn a_template_labels_and_classifies_from_the_registry() {
 fn a_missing_template_falls_back_in_presentation_and_stays_unresolved() {
     let reg = registry(false);
     let b = block("s", "code.symbol", Some("lang.struct"));
-    assert_eq!(reg.label(&b), "Symbol", "the base type's title");
+    assert_eq!(
+        reg.label(
+            acf(vec![b.clone()])
+                .document(&reg)
+                .unwrap()
+                .get("s")
+                .unwrap()
+        ),
+        "Symbol",
+        "the base type's title"
+    );
     assert_eq!(
         reg.classification(b.template.as_deref()),
         Classification::Unresolved,
@@ -94,7 +113,7 @@ fn a_missing_template_falls_back_in_presentation_and_stays_unresolved() {
     ]);
     assert!(file.validate(&reg).is_empty(), "reported, not a violation");
     assert_eq!(
-        file.unresolved_templates(&reg),
+        file.document(&reg).unwrap().unresolved_templates(&reg),
         BTreeMap::from([("lang.struct".to_owned(), 2)])
     );
 }

@@ -304,28 +304,23 @@ pub fn rollup_rust(ctx: &Context, stats: &[SystemStats]) -> Vec<Rollup> {
 /// System reached through two paths counts once. Computed in Rust only: the Bend kernel folds
 /// the ownership tree, where every System has one parent.
 pub fn group_rollups(
-    acf: &pw_core::acf::ConceptFile,
+    acf: &pw_core::document::Document,
     reg: &pw_core::registry::Registry,
     stats: &[SystemStats],
 ) -> Vec<Rollup> {
     let by: BTreeMap<&str, &SystemStats> = stats.iter().map(|s| (s.system.as_str(), s)).collect();
     let systems: BTreeSet<&str> = acf
-        .blocks
-        .iter()
-        .filter(|b| reg.is_crossing_side(&b.ty))
-        .map(|b| b.id.as_str())
+        .blocks()
+        .filter(|b| reg.is_crossing_side(b.ty))
+        .map(|b| b.id)
         .collect();
     let mut out = Vec::new();
-    for b in acf
-        .blocks
-        .iter()
-        .filter(|b| !systems.contains(b.id.as_str()))
-    {
-        let inside: Vec<String> = pw_isolate::island(acf, reg, &[b.id.as_str()])
+    for b in acf.blocks().filter(|b| !systems.contains(b.id)) {
+        let inside: Vec<String> = pw_isolate::island(acf, reg, &[b.id])
             .into_iter()
             .filter(|x| systems.contains(x.as_str()))
             .collect();
-        if inside.is_empty() || !pw_isolate::is_group(acf, reg, &b.id) {
+        if inside.is_empty() || !pw_isolate::is_group(acf, reg, b.id) {
             continue;
         }
         let mut v = [0; FIELDS];
@@ -335,7 +330,7 @@ pub fn group_rollups(
                 v[i] += o[i];
             }
         }
-        out.push(to_rollup(&b.id, v));
+        out.push(to_rollup(b.id, v));
     }
     out
 }
@@ -494,7 +489,11 @@ mod tests {
                 info: 0,
             },
         };
-        let g = group_rollups(&acf, &reg, &[errors("sys.a", 1), errors("sys.b", 2)]);
+        let g = group_rollups(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &[errors("sys.a", 1), errors("sys.b", 2)],
+        );
         let of = |id: &str| g.iter().find(|r| r.system == id).map(|r| r.errors);
         assert_eq!(of("grp.inner"), Some(3));
         assert_eq!(of("grp.outer"), Some(3), "B reached twice counts once");

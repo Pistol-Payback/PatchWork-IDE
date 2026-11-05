@@ -1,7 +1,7 @@
 //! Smaller panes: left-rail tools (block types, render profiles), Plugins tab, the render
 //! window's Information bar and the status bar.
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_plugins::render::Admission;
 use pw_plugins::Loaded;
 use pw_render::canvas::ViewInfo;
@@ -102,7 +102,7 @@ pub fn plugins(loaded: &Loaded) -> String {
 /// Render window → Information bar: breadcrumb (clickable), counts, the profile and selection.
 /// `view`: what the active renderer says it shows.
 pub fn info(
-    acf: Option<&ConceptFile>,
+    acf: Option<&Document>,
     reg: &pw_core::registry::Registry,
     view: Option<&ViewInfo>,
     profile: &str,
@@ -114,7 +114,7 @@ pub fn info(
     let name = |id: &str| {
         let said = scene.labels.iter().find(|(i, _)| i == id);
         said.map(|(_, l)| l.as_str())
-            .or_else(|| acf.blocks.iter().find(|b| b.id == id).map(label))
+            .or_else(|| acf.blocks().find(|b| b.id == id).map(label))
             .unwrap_or(id)
             .to_owned()
     };
@@ -130,7 +130,7 @@ pub fn info(
         ));
     }
     let sel = selected
-        .and_then(|id| acf.blocks.iter().find(|b| b.id == id))
+        .and_then(|id| acf.blocks().find(|b| b.id == id))
         .map(|b| {
             format!(
                 " · selected <b>{}</b> <span class=\"dim\">{}</span>",

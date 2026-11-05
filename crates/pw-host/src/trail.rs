@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::{FieldRole, NOTE, TAG};
 use serde_json::{json, Value};
 
@@ -32,42 +32,41 @@ fn split_at(at: &str) -> (&str, Option<u32>) {
 }
 
 /// The block above `id`: its owner, else what places it.
-fn parent<'a>(ctx: &Context, acf: &'a ConceptFile, id: &str) -> Option<&'a str> {
+fn parent<'a>(ctx: &Context, acf: &'a Document, id: &str) -> Option<&'a str> {
     let reg = &ctx.plugins.registry;
     if let Some(o) = pw_core::acf::owners(reg, acf).get(id) {
         return Some(o);
     }
-    acf.blocks
-        .iter()
+    acf.blocks()
         .find(|b| {
-            reg.links(&b.ty).iter().any(|l| {
+            reg.links(b.ty).iter().any(|l| {
                 l.kind == "child"
                     && b.links
                         .get(&l.label)
                         .is_some_and(|t| t.iter().any(|x| x == id))
             })
         })
-        .map(|b| b.id.as_str())
+        .map(|b| b.id)
 }
 
 /// One level: what the block is, and what's been written on it.
-fn level(ctx: &Context, acf: &ConceptFile, id: &str) -> Value {
+fn level(ctx: &Context, acf: &Document, id: &str) -> Value {
     let reg = &ctx.plugins.registry;
-    let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
+    let Some(b) = acf.blocks().find(|b| b.id == id) else {
         return json!({ "key": id, "missing": true });
     };
-    let linked = |label: &str| b.links.get(label).map(Vec::as_slice).unwrap_or_default();
-    let of = |id: &String| acf.blocks.iter().find(|x| x.id == *id);
+    let linked = |label: &str| b.links.get(label).map(|t| t.to_vec()).unwrap_or_default();
+    let of = |id: &String| acf.get(id);
     let tags: Vec<&str> = linked("tags")
         .iter()
         .filter_map(of)
-        .filter(|t| reg.is_a(&t.ty, TAG))
-        .map(|t| t.name.as_deref().unwrap_or(t.id.as_str()))
+        .filter(|t| reg.is_a(t.ty, TAG))
+        .map(|t| t.name.unwrap_or(t.id))
         .collect();
-    let notes: Vec<&pw_core::acf::Block> = linked("notes")
+    let notes: Vec<pw_core::view::BlockRef<'_>> = linked("notes")
         .iter()
         .filter_map(of)
-        .filter(|n| reg.is_a(&n.ty, NOTE))
+        .filter(|n| reg.is_a(n.ty, NOTE))
         .collect();
     let shown: Vec<Value> = notes
         .iter()
@@ -76,7 +75,7 @@ fn level(ctx: &Context, acf: &ConceptFile, id: &str) -> Value {
             let body: String = n
                 .fields
                 .get("text")
-                .and_then(Value::as_str)
+                .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .chars()
                 .take(MAX_NOTE_CHARS)
@@ -91,12 +90,15 @@ fn level(ctx: &Context, acf: &ConceptFile, id: &str) -> Value {
 }
 
 /// The block an Endpoint-like role names `symbol` on, if one does.
-fn symbol_block<'a>(ctx: &Context, acf: &'a ConceptFile, symbol: &str) -> Option<&'a str> {
+fn symbol_block<'a>(ctx: &Context, acf: &'a Document, symbol: &str) -> Option<&'a str> {
     let reg = &ctx.plugins.registry;
-    acf.blocks
-        .iter()
-        .find(|b| reg.role_value(b, FieldRole::Symbol).and_then(Value::as_str) == Some(symbol))
-        .map(|b| b.id.as_str())
+    acf.blocks()
+        .find(|b| {
+            reg.role_value(*b, FieldRole::Symbol)
+                .and_then(|v| v.as_str())
+                == Some(symbol)
+        })
+        .map(|b| b.id)
 }
 
 fn trail(ctx: &Context, a: &Args) -> Result<Value, String> {
@@ -117,12 +119,12 @@ fn trail(ctx: &Context, a: &Args) -> Result<Value, String> {
     let mut candidates = Vec::new();
     let (file, line) = split_at(at);
     let claims = crate::builtin::claims(ctx);
-    let mut start: Vec<String> = if acf.blocks.iter().any(|b| b.id == at) {
+    let mut start: Vec<String> = if acf.blocks().any(|b| b.id == at) {
         vec![at.to_owned()]
     } else {
         crate::builtin::owners_of(&claims, file)
     };
-    if !acf.blocks.iter().any(|b| b.id == at) {
+    if !acf.blocks().any(|b| b.id == at) {
         if start.is_empty() && !file.contains(['/', '.']) {
             // Not a path: a name. It may be several things, and each has its own trail.
             candidates = crate::facts::named(ctx, at)?;

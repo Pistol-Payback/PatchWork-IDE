@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use schemars::JsonSchema;
 
-use crate::acf::Block;
+use crate::document::Document;
+use crate::view::{BlockRef, ValueRef};
 use serde::{Deserialize, Serialize};
 
 /// Namespace reserved for the built-in base types.
@@ -401,6 +402,15 @@ impl Registry {
         reg
     }
 
+    /// A registry that holds nothing.
+    pub fn empty() -> Self {
+        Registry {
+            types: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            namespaces: BTreeMap::new(),
+        }
+    }
+
     /// Core types plus every pack that validates. Packs may reference each other's types in
     /// any order; a pack whose references never resolve, or that is invalid, is rejected as a
     /// whole and reported, and the other packs still load (Nif Kit per-plugin diagnostics).
@@ -466,13 +476,12 @@ impl Registry {
 
     /// How a block is shown: its template's label, else its type's title, else its type's id. A
     /// missing template falls back to the base type; presentation is never an error.
-    pub fn label<'a>(&'a self, b: &'a Block) -> &'a str {
+    pub fn label<'a>(&'a self, b: BlockRef<'a>) -> &'a str {
         b.template
-            .as_deref()
             .and_then(|t| self.template(t))
             .map(|t| t.decl.label.as_str())
-            .or_else(|| self.get(&b.ty).map(|t| t.decl.title.as_str()))
-            .unwrap_or(&b.ty)
+            .or_else(|| self.get(b.ty).map(|t| t.decl.title.as_str()))
+            .unwrap_or(b.ty)
     }
 
     /// Parent chain from `id` (inclusive) up to `core.abstract`.
@@ -523,8 +532,8 @@ impl Registry {
 
     /// What `member` of block `b` is called: its template's label, else `None` (the view names it
     /// from the member itself). A missing template labels nothing.
-    pub fn member_label<'a>(&'a self, b: &Block, member: &str) -> Option<&'a str> {
-        self.template(b.template.as_deref()?)?
+    pub fn member_label<'a>(&'a self, b: BlockRef<'_>, member: &str) -> Option<&'a str> {
+        self.template(b.template?)?
             .decl
             .labels
             .get(member)
@@ -626,23 +635,23 @@ impl Registry {
     }
 
     /// Block `b`'s value for the field its type gives `role`.
-    pub fn role_value<'a>(&self, b: &'a Block, role: FieldRole) -> Option<&'a serde_json::Value> {
-        b.fields.get(self.field_for(&b.ty, role)?)
+    pub fn role_value<'a>(&self, b: BlockRef<'a>, role: FieldRole) -> Option<ValueRef<'a>> {
+        b.fields.get(self.field_for(b.ty, role)?)
     }
 
     /// Block `b`'s string value for `role` (a symbol, a lifecycle).
-    pub fn role_str<'a>(&self, b: &'a Block, role: FieldRole) -> Option<&'a str> {
+    pub fn role_str<'a>(&self, b: BlockRef<'a>, role: FieldRole) -> Option<&'a str> {
         self.role_value(b, role)?.as_str()
     }
 
     /// Block `b`'s string-list value for `role` (code globs, packages, contracts); empty when
     /// unset.
-    pub fn role_strings(&self, b: &Block, role: FieldRole) -> Vec<String> {
+    pub fn role_strings(&self, b: BlockRef<'_>, role: FieldRole) -> Vec<String> {
         self.role_value(b, role)
-            .and_then(serde_json::Value::as_array)
+            .and_then(|v| v.as_array())
             .map(|a| {
                 a.iter()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(|v| v.as_str())
                     .map(str::to_owned)
                     .collect()
             })
@@ -651,47 +660,52 @@ impl Registry {
 
     /// The blocks that aren't built yet: those carrying a tag whose lifecycle role is `planned`,
     /// whatever the tag is called (never by name). Their code and symbols aren't expected.
-    pub fn planned(&self, acf: &crate::acf::ConceptFile) -> std::collections::HashSet<String> {
+    pub fn planned(&self, acf: &Document) -> std::collections::HashSet<String> {
         let tags: std::collections::HashSet<&str> = acf
-            .blocks
-            .iter()
-            .filter(|b| self.role_str(b, FieldRole::Lifecycle) == Some("planned"))
-            .map(|b| b.id.as_str())
+            .blocks()
+            .filter(|b| self.role_str(*b, FieldRole::Lifecycle) == Some("planned"))
+            .map(|b| b.id)
             .collect();
         if tags.is_empty() {
             return Default::default();
         }
-        acf.blocks
-            .iter()
+        acf.blocks()
             .filter(|b| {
                 b.links
                     .get(TAGS)
-                    .is_some_and(|t| t.iter().any(|t| tags.contains(t.as_str())))
+                    .is_some_and(|t| t.iter().any(|t| tags.contains(t)))
             })
-            .map(|b| b.id.clone())
+            .map(|b| b.id.to_owned())
             .collect()
     }
 
     /// The tags carrying a lifecycle role, each with how many blocks carry it: what `check`
     /// reports, because a tag with this role silences findings on every block it marks.
-    pub fn lifecycle_tags(&self, acf: &crate::acf::ConceptFile) -> Vec<(String, String, usize)> {
-        acf.blocks
-            .iter()
+    pub fn lifecycle_tags(&self, acf: &Document) -> Vec<(String, String, usize)> {
+        acf.blocks()
             .filter_map(|t| {
                 let role = self.role_str(t, FieldRole::Lifecycle)?;
                 let n = acf
-                    .blocks
-                    .iter()
-                    .filter(|b| b.links.get(TAGS).is_some_and(|l| l.contains(&t.id)))
+                    .blocks()
+                    .filter(|b| b.links.get(TAGS).is_some_and(|l| l.contains(t.id)))
                     .count();
-                Some((t.id.clone(), role.to_owned(), n))
+                Some((t.id.to_owned(), role.to_owned(), n))
             })
             .collect()
     }
 
     /// Whether a tag block carries a role: then applying it changes checks, so it isn't context.
-    pub fn role_bearing(&self, b: &Block) -> bool {
-        self.is_a(&b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
+    pub fn role_bearing(&self, b: BlockRef<'_>) -> bool {
+        self.is_a(b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
+    }
+
+    /// [`role_bearing`](Self::role_bearing) on a draft block.
+    pub fn draft_role_bearing(&self, b: &crate::acf::Block) -> bool {
+        self.is_a(&b.ty, TAG)
+            && self
+                .field_for(&b.ty, FieldRole::Lifecycle)
+                .and_then(|f| b.fields.get(f))
+                .is_some_and(serde_json::Value::is_string)
     }
 
     /// Whether `id` accepts fields it doesn't declare.
@@ -1285,12 +1299,19 @@ mod tests {
             "inherited"
         );
         assert_eq!(reg.field_for("r.sys", FieldRole::Symbol), None);
-        let b: Block = serde_json::from_str(
+        let b: crate::acf::Block = serde_json::from_str(
             r#"{"id":"x","type":"r.sub","fields":{"globs":["a/**"],"phase":"planned","fn":"a::run","paths":["ignored"]}}"#,
         )
         .unwrap();
-        assert_eq!(reg.role_strings(&b, FieldRole::Code), ["a/**"]);
-        assert_eq!(reg.role_str(&b, FieldRole::Symbol), Some("a::run"));
+        let draft = crate::acf::ConceptFile {
+            schema_version: 1,
+            roots: vec![],
+            blocks: vec![b],
+        };
+        let doc = draft.document(&reg).unwrap();
+        let b = doc.get("x").unwrap();
+        assert_eq!(reg.role_strings(b, FieldRole::Code), ["a/**"]);
+        assert_eq!(reg.role_str(b, FieldRole::Symbol), Some("a::run"));
         assert!(reg.has_role(FieldRole::Code) && !reg.has_role(FieldRole::Packages));
     }
 
@@ -1308,6 +1329,7 @@ mod tests {
             ]
         }))
         .unwrap();
+        let acf = acf.document(&reg).unwrap();
         let planned = reg.planned(&acf);
         assert!(planned.contains("a"), "any name, with the role");
         assert!(!planned.contains("b"), "the name alone means nothing");
@@ -1317,8 +1339,8 @@ mod tests {
             [("tag.wip".to_owned(), "planned".to_owned(), 1)],
             "what it suppresses is reported"
         );
-        assert!(reg.role_bearing(&acf.blocks[0]));
-        assert!(!reg.role_bearing(&acf.blocks[1]));
+        assert!(reg.role_bearing(acf.get("tag.wip").unwrap()));
+        assert!(!reg.role_bearing(acf.get("tag.named").unwrap()));
     }
 
     #[test]

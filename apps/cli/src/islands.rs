@@ -446,7 +446,8 @@ fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
         cut: Some(CutFile {
             root: acf_root.clone(),
             path: acf_rel,
-            bytes: pw_core::edit::canonical(&cut.file).into_bytes(),
+            bytes: pw_core::encoding::encode(&cut.file, reg, &ctx.plugins.pack_identities(), None)
+                .map_err(|d| format!("the cut ACF: {d:?}"))?,
         }),
         made,
         stubs: cut.stubs,

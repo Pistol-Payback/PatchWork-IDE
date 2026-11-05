@@ -15,10 +15,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::acf::{Block, ConceptFile};
+use crate::document::Document;
 use crate::registry::{
     Classification, FieldPresent, FieldRole, NoteShow, Registry, Role, NOTES, TAG, TAGS,
 };
+use crate::view::BlockRef;
 
 /// Most notes one block's view carries (`block.notes-bound` allows 256 of each kind).
 pub const MAX_NOTES: usize = 512;
@@ -126,53 +127,53 @@ pub fn tag_color(s: &str) -> Option<String> {
 }
 
 /// A block's name, else its id.
-pub fn block_name(b: &Block) -> &str {
-    b.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&b.id)
+pub fn block_name(b: BlockRef<'_>) -> &str {
+    b.name.filter(|n| !n.is_empty()).unwrap_or(b.id)
 }
 
 /// What a file's blocks read as: built once per file, in one pass.
 pub struct Presenter<'a> {
     reg: &'a Registry,
-    by_id: HashMap<&'a str, &'a Block>,
+    by_id: HashMap<&'a str, BlockRef<'a>>,
     open: HashMap<&'a str, usize>,
     within: HashMap<&'a str, usize>,
     /// Tag id → how many blocks carry it.
     uses: HashMap<&'a str, usize>,
-    tags: Vec<&'a Block>,
+    tags: Vec<BlockRef<'a>>,
     cut: bool,
 }
 
 impl<'a> Presenter<'a> {
-    pub fn new(reg: &'a Registry, acf: &'a ConceptFile) -> Presenter<'a> {
-        let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+    pub fn new(reg: &'a Registry, acf: &'a Document) -> Presenter<'a> {
+        let by_id: HashMap<&str, BlockRef<'a>> = acf.blocks().map(|b| (b.id, b)).collect();
         let mut forward: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut open: HashMap<&str, usize> = HashMap::new();
         let mut uses: HashMap<&str, usize> = HashMap::new();
-        for b in &acf.blocks {
-            let labels = forward.entry(b.ty.as_str()).or_insert_with(|| {
-                reg.links(&b.ty)
+        for b in acf.blocks() {
+            let labels = forward.entry(b.ty).or_insert_with(|| {
+                reg.links(b.ty)
                     .into_iter()
                     .filter(|l| l.role == Role::Forward)
                     .map(|l| l.label.as_str())
                     .collect()
             });
             for label in labels.iter() {
-                for t in b.links.get(*label).into_iter().flatten() {
-                    parents.entry(t.as_str()).or_default().push(b.id.as_str());
+                for t in b.links.get(label).into_iter().flatten() {
+                    parents.entry(t).or_default().push(b.id);
                 }
             }
             for t in b.links.get(TAGS).into_iter().flatten() {
-                *uses.entry(t.as_str()).or_default() += 1;
+                *uses.entry(t).or_default() += 1;
             }
             let work = b.links.get(NOTES).into_iter().flatten().filter(|n| {
                 by_id
-                    .get(n.as_str())
-                    .is_some_and(|n| reg.note_show(&n.ty) == Some(NoteShow::Work))
+                    .get(n)
+                    .is_some_and(|n| reg.note_show(n.ty) == Some(NoteShow::Work))
             });
             let n = work.count();
             if n > 0 {
-                open.insert(b.id.as_str(), n);
+                open.insert(b.id, n);
             }
         }
         // Each block's work counts once on everything holding it, however many paths lead there.
@@ -196,7 +197,7 @@ impl<'a> Presenter<'a> {
                 }
             }
         }
-        let tags = acf.blocks.iter().filter(|b| reg.is_a(&b.ty, TAG)).collect();
+        let tags = acf.blocks().filter(|b| reg.is_a(b.ty, TAG)).collect();
         Presenter {
             reg,
             by_id,
@@ -208,7 +209,7 @@ impl<'a> Presenter<'a> {
         }
     }
 
-    pub fn block(&self, id: &str) -> Option<&'a Block> {
+    pub fn block(&self, id: &str) -> Option<BlockRef<'a>> {
         self.by_id.get(id).copied()
     }
 
@@ -232,16 +233,16 @@ impl<'a> Presenter<'a> {
         self.tags
             .iter()
             .map(|t| {
-                let uses = self.uses.get(t.id.as_str()).copied().unwrap_or(0);
-                (self.tag(t), uses)
+                let uses = self.uses.get(t.id).copied().unwrap_or(0);
+                (self.tag(*t), uses)
             })
             .collect()
     }
 
     /// What a block is called on a row: its name; a note has none, so what it says (bounded);
     /// else its id.
-    pub fn name(&self, b: &Block) -> String {
-        if b.name.as_deref().is_some_and(|n| !n.is_empty()) {
+    pub fn name(&self, b: BlockRef<'_>) -> String {
+        if b.name.is_some_and(|n| !n.is_empty()) {
             return block_name(b).to_owned();
         }
         let said = self.note(b).and_then(|n| {
@@ -255,15 +256,15 @@ impl<'a> Presenter<'a> {
                 format!("{}…", cut.trim_end())
             }
             Some(t) => t,
-            None => b.id.clone(),
+            None => b.id.to_owned(),
         }
     }
 
     /// A tag block as it reads.
-    pub fn tag(&self, t: &Block) -> TagView {
-        let field = |name: &str| t.fields.get(name).and_then(Value::as_str);
+    pub fn tag(&self, t: BlockRef<'_>) -> TagView {
+        let field = |name: &str| t.fields.get(name).and_then(|v| v.as_str());
         TagView {
-            id: t.id.clone(),
+            id: t.id.to_owned(),
             name: block_name(t).to_owned(),
             description: field("description").unwrap_or_default().to_owned(),
             color: field("color").and_then(tag_color),
@@ -277,32 +278,31 @@ impl<'a> Presenter<'a> {
 
     /// The tags `b` carries. One named but not there, or not a tag, is left out: `check` reports
     /// the link.
-    pub fn tags_of(&self, b: &Block) -> Vec<TagView> {
+    pub fn tags_of(&self, b: BlockRef<'_>) -> Vec<TagView> {
         b.links
             .get(TAGS)
             .into_iter()
             .flatten()
             .filter_map(|t| self.block(t))
-            .filter(|t| self.reg.is_a(&t.ty, TAG))
+            .filter(|t| self.reg.is_a(t.ty, TAG))
             .map(|t| self.tag(t))
             .collect()
     }
 
     /// Whether `b` carries the tag named `query`: its id, or its name.
-    pub fn carries(&self, b: &Block, query: &str) -> bool {
-        b.links.get(TAGS).into_iter().flatten().any(|t| {
-            t == query
-                || self
-                    .block(t)
-                    .is_some_and(|t| t.name.as_deref() == Some(query))
-        })
+    pub fn carries(&self, b: BlockRef<'_>, query: &str) -> bool {
+        b.links
+            .get(TAGS)
+            .into_iter()
+            .flatten()
+            .any(|t| t == query || self.block(t).is_some_and(|t| t.name == Some(query)))
     }
 
-    pub fn template(&self, b: &Block) -> Option<TemplateView> {
-        let id = b.template.as_ref()?;
+    pub fn template(&self, b: BlockRef<'_>) -> Option<TemplateView> {
+        let id = b.template?;
         let classification = self.reg.classification(Some(id));
         Some(TemplateView {
-            id: id.clone(),
+            id: id.to_owned(),
             label: self.reg.template(id).map(|t| t.decl.label.clone()),
             tags: match classification {
                 Classification::Resolved(tags) => tags.to_vec(),
@@ -314,7 +314,7 @@ impl<'a> Presenter<'a> {
 
     /// `b`'s notes as they read: by how their kind reads (glance, work, pointer, row), then in the
     /// order the block lists them.
-    pub fn notes(&self, b: &Block) -> Vec<NoteView> {
+    pub fn notes(&self, b: BlockRef<'_>) -> Vec<NoteView> {
         let mut notes: Vec<NoteView> = b
             .links
             .get(NOTES)
@@ -329,32 +329,32 @@ impl<'a> Presenter<'a> {
     }
 
     /// What a block says at a glance: its first glance note's text.
-    pub fn glance(&self, b: &Block) -> Option<&'a str> {
+    pub fn glance(&self, b: BlockRef<'_>) -> Option<&'a str> {
         b.links
             .get(NOTES)
             .into_iter()
             .flatten()
             .filter_map(|n| self.block(n))
-            .filter(|n| self.reg.note_show(&n.ty) == Some(NoteShow::Glance))
+            .filter(|n| self.reg.note_show(n.ty) == Some(NoteShow::Glance))
             .find_map(|n| self.text(n))
     }
 
-    fn text(&self, n: &'a Block) -> Option<&'a str> {
+    fn text(&self, n: BlockRef<'a>) -> Option<&'a str> {
         let f = self
             .reg
-            .fields(&n.ty)
+            .fields(n.ty)
             .into_iter()
             .find(|f| f.present == Some(FieldPresent::Text))?;
         n.fields.get(&f.name)?.as_str().filter(|t| !t.is_empty())
     }
 
     /// One note as it reads; `None` when `n` is not a note.
-    pub fn note(&self, n: &Block) -> Option<NoteView> {
-        let show = self.reg.note_show(&n.ty)?;
+    pub fn note(&self, n: BlockRef<'_>) -> Option<NoteView> {
+        let show = self.reg.note_show(n.ty)?;
         let mut view = NoteView {
-            id: n.id.clone(),
+            id: n.id.to_owned(),
             kind: self.reg.label(n).to_owned(),
-            kind_id: n.ty.clone(),
+            kind_id: n.ty.to_owned(),
             show,
             text: None,
             chips: vec![],
@@ -363,7 +363,7 @@ impl<'a> Presenter<'a> {
             lines: vec![],
             slots: vec![],
         };
-        let declared = self.reg.fields(&n.ty);
+        let declared = self.reg.fields(n.ty);
         for f in &declared {
             let Some(v) = n.fields.get(&f.name) else {
                 continue;
@@ -380,14 +380,14 @@ impl<'a> Presenter<'a> {
                         .or_else(|| {
                             v.as_array().map(|a| {
                                 a.iter()
-                                    .filter_map(Value::as_str)
+                                    .filter_map(|v| v.as_str())
                                     .map(str::to_owned)
                                     .collect()
                             })
                         })
                         .unwrap_or_default(),
                 ),
-                _ => view.lines.push((f.name.clone(), v.clone())),
+                _ => view.lines.push((f.name.clone(), v.to_json())),
             }
         }
         // Fields no declaration names (an open kind): lines too, in the block's order.
@@ -395,16 +395,16 @@ impl<'a> Presenter<'a> {
         view.lines.extend(
             n.fields
                 .iter()
-                .filter(|(k, _)| !names.contains_key(k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone())),
+                .filter(|(k, _)| !names.contains_key(k))
+                .map(|(k, v)| (k.to_owned(), v.to_json())),
         );
-        for l in self.reg.links(&n.ty) {
+        for l in self.reg.links(n.ty) {
             if l.cardinality == crate::registry::Cardinality::One {
                 for t in n.links.get(&l.label).into_iter().flatten() {
                     view.slots.push(NoteSlot {
                         link: l.label.clone(),
-                        id: t.clone(),
-                        name: self.block(t).map_or(t.as_str(), block_name).to_owned(),
+                        id: t.to_owned(),
+                        name: self.block(t).map_or(t, block_name).to_owned(),
                     });
                 }
             }
@@ -413,14 +413,14 @@ impl<'a> Presenter<'a> {
     }
 
     /// Everything about one block.
-    pub fn view(&self, b: &Block) -> BlockView {
+    pub fn view(&self, b: BlockRef<'_>) -> BlockView {
         BlockView {
             label: self.reg.label(b).to_owned(),
             template: self.template(b),
             tags: self.tags_of(b),
             notes: self.notes(b),
-            open: self.open(&b.id),
-            open_within: self.open_within(&b.id),
+            open: self.open(b.id),
+            open_within: self.open_within(b.id),
         }
     }
 }
@@ -462,7 +462,7 @@ mod tests {
         reg
     }
 
-    fn file() -> ConceptFile {
+    fn file() -> crate::acf::ConceptFile {
         serde_json::from_value(json!({ "schemaVersion": 1, "blocks": [
             { "id": "top", "type": "p.thing", "links": { "parts": ["a", "b"] } },
             { "id": "other", "type": "p.thing", "links": { "parts": ["b"] } },
@@ -487,7 +487,8 @@ mod tests {
 
     #[test]
     fn open_work_counts_once_on_everything_holding_it() {
-        let (reg, acf) = (registry(), file());
+        let reg = registry();
+        let acf = file().document(&reg).unwrap();
         let p = Presenter::new(&reg, &acf);
         assert_eq!(p.open("a"), 2, "a kind extending a work kind is work");
         assert_eq!(p.open("b"), 1);
@@ -500,9 +501,10 @@ mod tests {
 
     #[test]
     fn a_note_reads_by_its_declarations_and_a_new_kind_needs_none() {
-        let (reg, acf) = (registry(), file());
+        let reg = registry();
+        let acf = file().document(&reg).unwrap();
         let p = Presenter::new(&reg, &acf);
-        let a = acf.blocks.iter().find(|b| b.id == "a").unwrap();
+        let a = acf.get("a").unwrap();
         let notes = p.notes(a);
         let order: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(order, ["s", "w1", "w2", "d", "c"], "by how they read");
@@ -523,9 +525,10 @@ mod tests {
 
     #[test]
     fn tags_read_with_their_colour_and_role_and_a_template_states_what_it_is() {
-        let (reg, acf) = (registry(), file());
+        let reg = registry();
+        let acf = file().document(&reg).unwrap();
         let p = Presenter::new(&reg, &acf);
-        let by = |id: &str| acf.blocks.iter().find(|b| b.id == id).unwrap();
+        let by = |id: &str| acf.get(id).unwrap();
         let v = p.view(by("a"));
         assert_eq!(v.label, "Function");
         let t = v.template.unwrap();

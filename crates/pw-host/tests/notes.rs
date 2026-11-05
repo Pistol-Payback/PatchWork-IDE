@@ -31,7 +31,7 @@ fn notes_and_tags_land_at_once_and_structure_is_held() {
         pw_store::mount::View::open(&ws_dir.join(acf))
             .unwrap()
             .get(key)
-            .cloned()
+            .map(|b| b.to_block())
     };
 
     // An agent lays out a group and a tag (structure lands directly for it).

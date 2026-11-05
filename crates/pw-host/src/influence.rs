@@ -254,20 +254,26 @@ pub fn person_edit(
     let ws = ctx.workspace;
     let before_bytes = std::fs::read(&path).unwrap_or_default();
     let ((s, bytes, revision), log) =
-        sessions().edit(&path, reg, &packs, actor_, note, |m: &mut Mount| {
+        sessions().edit(&path, reg, actor_, note, |m: &mut Mount| {
             crate::acf::check_base(m, &path, base)?;
-            let before = m.acf.clone();
-            let e = crate::acf::stamp_notes(reg, &before, e)?;
+            let before = m.acf.to_concept_file();
+            let e = crate::acf::stamp_notes(reg, &m.acf, e)?;
             let s = split(reg, &before, &edited(&before, &e));
             if !s.direct.is_empty() {
                 let direct = s.direct.applied_to(&before);
                 let keys = inf::changed_keys(&before, &direct);
                 crate::acf::admit_here(ws, &path, &keys, considered, None)?;
-                m.admit(m.revision, direct, |acf: &ConceptFile| {
-                    let mut d = acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
-                    d.extend(crate::acf::notes_bound(acf));
-                    d
-                })
+                m.admit(
+                    m.revision,
+                    direct,
+                    reg,
+                    |acf: &pw_core::document::Document| {
+                        let mut d =
+                            acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
+                        d.extend(crate::acf::notes_bound(acf));
+                        d
+                    },
+                )
                 .map_err(|d| {
                     d.iter()
                         .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
@@ -349,7 +355,7 @@ fn changes_a_role(
         .any(|t| {
             new.get(t.as_str())
                 .or(old.get(t.as_str()))
-                .is_some_and(|x| reg.role_bearing(x))
+                .is_some_and(|x| reg.draft_role_bearing(x))
         })
 }
 
@@ -445,6 +451,10 @@ pub fn mapping_report(
     candidate: &ConceptFile,
 ) -> Value {
     let reg = &ctx.plugins.registry;
+    let (Ok(current), Ok(candidate)) = (current.document(reg), candidate.document(reg)) else {
+        return json!({ "unknowns": ["the ACF could not be laid out"] });
+    };
+    let (current, candidate) = (&current, &candidate);
     let mut claimed = pw_store::search::claimed_roots(current, reg);
     for r in pw_store::search::claimed_roots(candidate, reg) {
         if !claimed.contains(&r) {
@@ -1237,7 +1247,7 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
 
 /// The ACF at `target` now, and with an `acf` change made.
 fn acf_candidate(target: &Path, change: &Value) -> Result<(ConceptFile, ConceptFile), String> {
-    let current = View::open(target)?.acf;
+    let current = View::open(target)?.acf.to_concept_file();
     let candidate = AcfChange::from_value(change)?.applied_to(&current);
     Ok((current, candidate))
 }
@@ -1423,7 +1433,7 @@ fn apply_acf(
                 revision,
                 &target,
                 &r.anchor.base,
-                inf::Expected::Acf(inf::content_digest(acf)?),
+                inf::Expected::Acf(inf::content_digest(&acf.to_concept_file())?),
                 who,
             )?);
             Ok(())

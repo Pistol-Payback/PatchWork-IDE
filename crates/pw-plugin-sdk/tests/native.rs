@@ -210,3 +210,50 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     assert_eq!(Host::with_plugins(&dirs).natives()[0].state, "pending");
     drop(view);
 }
+
+/// A plugin reads a block of a type it knows by offset, through the C ABI, with no JSON and no
+/// member name: the struct the host laid out.
+#[test]
+fn a_library_reads_a_blocks_struct_by_offset() {
+    use pw_render::RowReader;
+    let dir = std::env::temp_dir().join(format!("pw-sdk-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rows.acf");
+    let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
+        { "name": "label", "number": 1, "type": "string" },
+        { "name": "weight", "number": 2, "type": "int" },
+        { "name": "ratio", "number": 3, "type": "float" } ] }] }"#;
+    let (reg, problems) =
+        pw_core::registry::Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
+        { "id": "a", "type": "p.t", "fields": { "label": "hello", "weight": 42 } },
+        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615, "ratio": 2 } }
+        ] }"#;
+    let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    pw_host::native::with_table(std::ptr::null_mut(), |core| {
+        use pw_render::{Member, Spilled};
+        let rows = pw_plugin_sdk::remote_rows(core, &path).unwrap();
+        let (row, layout) = rows.row("a").unwrap();
+        let weight = rows.slot(&layout, "p", 9, 2).unwrap();
+        assert_eq!(weight.int(row), Member::Set(42));
+        let label = rows.slot(&layout, "p", 9, 1).unwrap();
+        assert_eq!(rows.text(label.handle(row).set().unwrap()), Some("hello"));
+        // A clear present bit isn't absence while the block has a spill.
+        let ratio = rows.slot(&layout, "p", 9, 3).unwrap();
+        assert_eq!(ratio.float(row), Member::Absent);
+        let (big, _) = rows.row("big").unwrap();
+        assert_eq!(weight.int(big), Member::Spilled);
+        let spilled = rows.spilled("big", "p", 9, 2);
+        assert_eq!(spilled, Some(Spilled::UInt(u64::MAX)));
+        assert_eq!(ratio.float(big), Member::Spilled);
+        let spilled = rows.spilled("big", "p", 9, 3).unwrap();
+        assert_eq!((spilled, spilled.float()), (Spilled::Int(2), Some(2.0)));
+        // Only the spill can say a member is absent.
+        assert_eq!(label.handle(big), Member::Spilled);
+        assert_eq!(rows.spilled("big", "p", 9, 1), None);
+        assert!(rows.row("nope").is_none() && rows.slot(&layout, "p", 9, 99).is_none());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

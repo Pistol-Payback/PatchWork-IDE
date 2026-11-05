@@ -3,8 +3,7 @@
 //! `convert`, registered by the IDE itself, so the CLI, PatchScript and agents reach them with no
 //! native plugin loaded. Reads see what this process sees: a running script's candidate (S0),
 //! else the file's open session ([`sessions`]), else the file. Writes go through that one
-//! session per file and save two-phase, keeping the file's encoding; a JSON file stays one block
-//! per line. Walks, finds and pulls are bounded and say when they were cut (rule 6). The names
+//! session per file and save two-phase. Walks, finds and pulls are bounded and say when they were cut (rule 6). The names
 //! are reserved ([`RESERVED`]): a plugin registering one is reported (`plugin.function-reserved`) and
 //! keeps the rest of what it registers, so the `acf` plugin's renderers load either way.
 
@@ -13,10 +12,12 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use pw_core::acf::{Block, ConceptFile};
+use pw_core::document::Document;
 use pw_core::present::Presenter;
 use pw_core::registry::{Registry, Role};
+use pw_core::view::BlockRef;
 use pw_store::changes::Actor;
-use pw_store::mount::{mounts_for, Edit, Encoding, Mount, Sessions, View};
+use pw_store::mount::{mounts_for, Edit, Mount, Sessions, View};
 use serde_json::{json, Value};
 
 use crate::{list, text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
@@ -70,6 +71,12 @@ pub const MAX_RESULTS: usize = 10_000;
 pub const MAX_DEPTH: u64 = 64;
 
 /// This process's sessions: one per file, shared by every writer in it.
+/// Every document read as rows in this process (ADR 0030).
+pub fn documents() -> &'static pw_store::mount::Documents {
+    static DOCUMENTS: OnceLock<pw_store::mount::Documents> = OnceLock::new();
+    DOCUMENTS.get_or_init(Default::default)
+}
+
 pub fn sessions() -> &'static Sessions {
     static SESSIONS: OnceLock<Sessions> = OnceLock::new();
     SESSIONS.get_or_init(Sessions::new)
@@ -86,7 +93,7 @@ pub fn current(path: &Path) -> Result<View, String> {
     }
     let v = sessions().read(path)?;
     match crate::candidate::of(path) {
-        Some(acf) => Ok(View::of(path, v.encoding, acf, v.bytes)),
+        Some(acf) => Ok(View::of(path, Document::of_candidate(&acf)?, v.bytes)),
         None => Ok(v),
     }
 }
@@ -123,7 +130,7 @@ fn file_param() -> Param {
 
 fn int(a: &Args, name: &str, default: u64, max: u64) -> u64 {
     a.get(name)
-        .and_then(Value::as_u64)
+        .and_then(|v| v.as_u64())
         .unwrap_or(default)
         .min(max)
 }
@@ -132,7 +139,7 @@ fn view(ctx: &Context, a: &Args) -> Result<View, String> {
     current(&ctx.path(text(a, "file").unwrap_or_default()))
 }
 
-fn block_json(b: &Block) -> Value {
+fn block_json(b: BlockRef<'_>) -> Value {
     serde_json::to_value(b).unwrap_or(Value::Null)
 }
 
@@ -218,7 +225,7 @@ pub const MAX_NOTE_BYTES: usize = 4096;
 /// A note's stamps, set here and never taken from the caller (N1): `author` is the caller,
 /// `updated` now, `created` kept (or now), `status` `current` unless the edit sets it. An
 /// unchanged note is left alone.
-pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<Edit, String> {
+pub(crate) fn stamp_notes(reg: &Registry, acf: &Document, e: Edit) -> Result<Edit, String> {
     let Edit::Upsert { mut blocks, roots } = e else {
         return Ok(e);
     };
@@ -227,11 +234,11 @@ pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<
         .iter_mut()
         .filter(|b| reg.is_a(&b.ty, pw_core::registry::NOTE))
     {
-        let old = acf.blocks.iter().find(|x| x.id == b.id);
+        let old = acf.blocks().find(|x| x.id == b.id);
         let bytes = b
             .fields
             .get("text")
-            .and_then(Value::as_str)
+            .and_then(|v| v.as_str())
             .map_or(0, str::len);
         if bytes > MAX_NOTE_BYTES {
             return Err(format!(
@@ -240,18 +247,23 @@ pub(crate) fn stamp_notes(reg: &Registry, acf: &ConceptFile, e: Edit) -> Result<
             ));
         }
         // Everything but the host's own stamps: a new `class` or `doc` is a change too.
-        let payload = |x: &Block| {
-            let mut f = x.fields.clone();
+        let payload = |f: &serde_json::Map<String, Value>| {
+            let mut f = f.clone();
             for k in ["author", "created", "updated"] {
                 f.remove(k);
             }
             f
         };
-        if let Some(o) = old.filter(|o| payload(o) == payload(b)) {
+        let old = old.map(|o| o.to_block());
+        if let Some(o) = old
+            .as_ref()
+            .filter(|o| payload(&o.fields) == payload(&b.fields))
+        {
             b.fields = o.fields.clone();
             continue;
         }
         let created = old
+            .as_ref()
             .and_then(|o| o.fields.get("created"))
             .cloned()
             .unwrap_or_else(|| json!(now));
@@ -272,10 +284,9 @@ fn ambiguous_tag(v: &View, reg: &Registry, tag: &str) -> Vec<String> {
     }
     let same: Vec<String> = v
         .acf
-        .blocks
-        .iter()
-        .filter(|b| reg.is_a(&b.ty, pw_core::registry::TAG) && b.name.as_deref() == Some(tag))
-        .map(|b| b.id.clone())
+        .blocks()
+        .filter(|b| reg.is_a(b.ty, pw_core::registry::TAG) && b.name == Some(tag))
+        .map(|b| b.id.to_owned())
         .collect();
     if same.len() > 1 {
         same
@@ -285,10 +296,10 @@ fn ambiguous_tag(v: &View, reg: &Registry, tag: &str) -> Vec<String> {
 }
 
 /// `block.notes-bound`: refused when `acf` would have too many notes of one kind on a block.
-pub(crate) fn notes_bound(acf: &ConceptFile) -> Vec<pw_core::registry::Diagnostic> {
-    let by_id: BTreeMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+pub(crate) fn notes_bound(acf: &Document) -> Vec<pw_core::registry::Diagnostic> {
+    let by_id: BTreeMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     let mut out = Vec::new();
-    for b in &acf.blocks {
+    for b in acf.blocks() {
         let Some(notes) = b.links.get("notes") else {
             continue;
         };
@@ -297,15 +308,15 @@ pub(crate) fn notes_bound(acf: &ConceptFile) -> Vec<pw_core::registry::Diagnosti
         }
         let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
         for n in notes {
-            if let Some(x) = by_id.get(n.as_str()) {
-                *kinds.entry(x.ty.as_str()).or_default() += 1;
+            if let Some(x) = by_id.get(n) {
+                *kinds.entry(x.ty).or_default() += 1;
             }
         }
         for (k, n) in kinds {
             if n > pw_core::acf::MAX_NOTES_PER_KIND {
                 out.push(pw_core::registry::Diagnostic {
                     rule: "block.notes-bound",
-                    subject: b.id.clone(),
+                    subject: b.id.to_owned(),
                     message: format!(
                         "{n} `{k}` notes, over the {} on one block: close some",
                         pw_core::acf::MAX_NOTES_PER_KIND
@@ -318,10 +329,10 @@ pub(crate) fn notes_bound(acf: &ConceptFile) -> Vec<pw_core::registry::Diagnosti
 }
 
 /// Whether `b` carries the tag `tag` (a tag block's key or name).
-fn tagged(v: &View, b: &Block, tag: &str) -> bool {
+fn tagged(v: &View, b: BlockRef<'_>, tag: &str) -> bool {
     b.links.get("tags").is_some_and(|ts| {
         ts.iter()
-            .any(|t| t == tag || v.get(t).and_then(|x| x.name.as_deref()) == Some(tag))
+            .any(|t| t == tag || v.get(t).and_then(|x| x.name) == Some(tag))
     })
 }
 
@@ -349,12 +360,12 @@ pub(crate) fn transact(
     actor: Actor,
     note: Option<&str>,
     build: impl FnOnce(&ConceptFile) -> Result<ConceptFile, String>,
-    before_save: impl FnOnce(&ConceptFile) -> Result<(), String>,
+    before_save: impl FnOnce(&Document) -> Result<(), String>,
 ) -> Result<Value, String> {
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
     let ws = ctx.workspace;
-    let (mut done, log) = sessions().edit(path, reg, &packs, actor, note, |m: &mut Mount| {
+    let (mut done, log) = sessions().edit(path, reg, actor, note, |m: &mut Mount| {
         check_base(m, path, g.base)?;
         if let Some(d) = g.digest {
             let now = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -365,10 +376,11 @@ pub(crate) fn transact(
                 ));
             }
         }
-        let candidate = build(&m.acf)?;
-        let keys = pw_store::influence::changed_keys(&m.acf, &candidate);
+        let before = m.acf.to_concept_file();
+        let candidate = build(&before)?;
+        let keys = pw_store::influence::changed_keys(&before, &candidate);
         admit_here(ws, path, &keys, g.considered, g.except)?;
-        m.admit(m.revision, candidate, |acf: &ConceptFile| {
+        m.admit(m.revision, candidate, reg, |acf: &Document| {
             let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
             d.extend(notes_bound(acf));
             d
@@ -377,7 +389,7 @@ pub(crate) fn transact(
         before_save(&m.acf)?;
         m.save(ws, reg, &packs)?;
         Ok(json!({
-            "file": path, "encoding": m.encoding, "revision": m.revision, "blocks": m.acf.blocks.len(),
+            "file": path, "revision": m.revision, "blocks": m.acf.len(),
         }))
     })?;
     if let Some(e) = log {
@@ -389,7 +401,7 @@ pub(crate) fn transact(
 /// Apply one edit through the file's session, validated against the block model (with the
 /// repositories its links reach), and save; the change is logged beside the file (L1) as made
 /// by `actor`, with `note` (why) when given. With `base`, refused unless the file is still the
-/// one pulled. Returns the revision saved and the file's encoding.
+/// one pulled. Returns the revision saved.
 ///
 /// An edit of blocks a pending influence proposal anchors (ADR 0022 D10) is refused unless
 /// `considered` names that proposal's current revision. A person's edit with influence editing
@@ -416,19 +428,19 @@ pub fn edit(
     let before = crate::influence::logs_saves(ctx, &path)
         .then(|| std::fs::read(&path).ok())
         .flatten();
-    let (mut done, log) = sessions().edit(&path, reg, &packs, actor, note, |m: &mut Mount| {
+    let (mut done, log) = sessions().edit(&path, reg, actor, note, |m: &mut Mount| {
         check_base(m, &path, base)?;
         let e = stamp_notes(reg, &m.acf, e)?;
         let keys: std::collections::BTreeSet<String> = match &e {
             Edit::Upsert { blocks, roots } => blocks
                 .iter()
-                .map(|b| b.id.clone())
+                .map(|b| b.id.to_owned())
                 .chain(roots.iter().cloned())
                 .collect(),
             Edit::Remove { keys } => keys.iter().cloned().collect(),
         };
         admit_here(ws, &path, &keys, considered, None)?;
-        m.apply(m.revision, e, |acf: &ConceptFile| {
+        m.apply(m.revision, e, reg, |acf: &Document| {
             let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
             d.extend(notes_bound(acf));
             d
@@ -436,7 +448,7 @@ pub fn edit(
         .map_err(invalid)?;
         m.save(ws, reg, &packs)?;
         Ok(json!({
-            "file": path, "encoding": m.encoding, "revision": m.revision, "blocks": m.acf.blocks.len(),
+            "file": path, "revision": m.revision, "blocks": m.acf.len(),
         }))
     })?;
     if let Some(e) = log {
@@ -448,21 +460,14 @@ pub fn edit(
     Ok(done)
 }
 
-fn encoding_name(e: Encoding) -> &'static str {
-    match e {
-        Encoding::Json => "json",
-        Encoding::Binary => "binary",
-    }
-}
-
 /// Register the foundation functions (the built-in `patchwork` plugin calls this).
 pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "acf:info",
-            "An ACF at a glance: its encoding, size, blocks by type, roots, and (binary) the plugins it was written with and its frozen blocks.",
+            "An ACF at a glance: its size, blocks by type, roots, and (binary) the plugins it was written with and its frozen blocks.",
             vec![file_param()],
-            "{ encoding, bytes, base, blocks, roots, types, plugins, frozen, notes }",
+            "{ bytes, base, blocks, roots, types, plugins, frozen, notes }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -470,33 +475,25 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let v = view(ctx, a)?;
             let mut types: BTreeMap<&str, usize> = BTreeMap::new();
-            for b in &v.acf.blocks {
-                *types.entry(b.ty.as_str()).or_default() += 1;
+            for b in v.acf.blocks() {
+                *types.entry(b.ty).or_default() += 1;
             }
-            let (plugins, frozen, notes) = match v.encoding {
-                Encoding::Binary => {
-                    let d = pw_core::encoding::decode(&bytes, Some(&ctx.plugins.registry))
-                        .map_err(|d| format!("{d:?}"))?;
-                    let mut notes = d.notes.clone();
-                    notes.extend(pw_core::encoding::pack_notes(
-                        &d,
-                        &ctx.plugins.pack_identities(),
-                    ));
-                    (
-                        d.plugins
+            let d = pw_core::encoding::decode(&bytes, Some(&ctx.plugins.registry))
+                .map_err(|d| format!("{d:?}"))?;
+            let mut notes = d.notes.clone();
+            notes.extend(pw_core::encoding::pack_notes(
+                &d,
+                &ctx.plugins.pack_identities(),
+            ));
+            let plugins = d.plugins
                             .iter()
                             .map(|p| json!({ "id": p.id, "version": p.pack.version, "byteLength": p.pack.byte_length }))
-                            .collect::<Vec<_>>(),
-                        d.frozen,
-                        notes,
-                    )
-                }
-                Encoding::Json => (vec![], vec![], vec![]),
-            };
+                            .collect::<Vec<_>>();
+            let frozen = d.frozen;
             Ok(json!({
-                "file": path, "encoding": encoding_name(v.encoding), "bytes": bytes.len(),
+                "file": path, "bytes": bytes.len(),
                 "base": format!("{:016x}", pw_store::files::fingerprint(&bytes)),
-                "blocks": v.acf.blocks.len(), "roots": v.acf.roots, "types": types,
+                "blocks": v.acf.len(), "roots": v.acf.roots(), "types": types,
                 "plugins": plugins, "frozen": frozen, "notes": notes,
             }))
         }),
@@ -549,9 +546,9 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let max = int(a, "max", 50, MAX_RESULTS as u64) as usize;
             let mut hits = Vec::new();
             let mut truncated = false;
-            for b in &v.acf.blocks {
-                let name = b.name.as_deref().unwrap_or_default();
-                if [b.id.as_str(), name, b.ty.as_str()]
+            for b in v.acf.blocks() {
+                let name = b.name.unwrap_or_default();
+                if [b.id, name, b.ty]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&q))
                     && text(a, "tag").is_none_or(|t| tagged(&v, b, t))
@@ -598,18 +595,21 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     v.get(k).ok_or_else(|| format!("no block `{k}`"))?;
                     vec![k.to_owned()]
                 }
-                None => v.acf.roots.clone(),
+                None => v.acf.roots().into_iter().map(str::to_owned).collect(),
             };
-            let by_key: std::collections::HashMap<&str, &Block> =
-                v.acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-            let follow = |b: &Block, label: &str| match reg.link(&b.ty, label) {
-                Some(decl) if kinds.is_empty() => decl.role == Role::Forward,
-                Some(decl) => kinds.contains(&decl.kind),
-                None => false,
+            let follow = |key: &str, label: &str| {
+                let Some(b) = v.acf.get(key) else {
+                    return false;
+                };
+                match reg.link(b.ty, label) {
+                    Some(decl) if kinds.is_empty() => decl.role == Role::Forward,
+                    Some(decl) => kinds.contains(&decl.kind),
+                    None => false,
+                }
             };
             let walked = pw_core::traversal::walk(
                 starts.iter().map(String::as_str),
-                |k| by_key.get(k).copied(),
+                |k| pw_core::traversal::links_in(&v.acf, k),
                 follow,
                 pw_core::traversal::Bounds {
                     visits: max,
@@ -677,7 +677,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 return Ok(json!({ "base": base, "acf": v.acf, "truncated": false }));
             };
             let root = v.get(key).ok_or_else(|| format!("no block `{key}`"))?;
-            if a.get("subtree").and_then(Value::as_bool) != Some(true) {
+            if a.get("subtree").and_then(|v| v.as_bool()) != Some(true) {
                 return Ok(
                     json!({ "base": base, "blocks": [block_json(root)], "truncated": false }),
                 );
@@ -698,8 +698,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 }
                 blocks.push(block_json(b));
                 for (l, ts) in &b.links {
-                    if reg.link(&b.ty, l).is_some_and(|d| d.role == Role::Forward) {
-                        queue.extend(ts.iter().cloned());
+                    if reg.link(b.ty, l).is_some_and(|d| d.role == Role::Forward) {
+                        queue.extend(ts.iter().map(str::to_owned));
                     }
                 }
             }
@@ -717,7 +717,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
                 considered_param(),
             ],
-            "{ file, encoding, revision, blocks }",
+            "{ file, revision, blocks }",
             Effects::Write,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -739,7 +739,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "acf:set",
-            "Create or replace blocks by key (and add roots); refused if the result is invalid. The file keeps its encoding; a JSON file stays one block per line.",
+            "Create or replace blocks by key (and add roots); refused if the result is invalid. ",
             vec![
                 file_param(),
                 Param::required("blocks", ParamType::Text, "JSON: one block or an array."),
@@ -748,7 +748,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
                 considered_param(),
             ],
-            "{ file, encoding, revision, blocks }",
+            "{ file, revision, blocks }",
             Effects::Write,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -797,19 +797,17 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 })?)?,
             };
             let reg = &ctx.plugins.registry;
-            let field = |b: &Block, k: &str| b.fields.get(k).cloned().unwrap_or(Value::Null);
+            let field = |b: BlockRef<'_>, k: &str| b.fields.get(k).map_or(Value::Null, |v| v.to_json());
             let tags: Vec<Value> = v
                 .acf
-                .blocks
-                .iter()
-                .filter(|t| reg.is_a(&t.ty, pw_core::registry::TAG))
+                .blocks()
+                .filter(|t| reg.is_a(t.ty, pw_core::registry::TAG))
                 .take(MAX_RESULTS)
                 .map(|t| {
                     let n = v
                         .acf
-                        .blocks
-                        .iter()
-                        .filter(|b| b.links.get("tags").is_some_and(|l| l.contains(&t.id)))
+                        .blocks()
+                        .filter(|b| b.links.get("tags").is_some_and(|l| l.contains(t.id)))
                         .count();
                     json!({
                         "key": t.id, "name": t.name, "description": field(t, "description"),
@@ -855,13 +853,13 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 return Err(format!("`{ty}` is not a note type"));
             }
             let v = view(ctx, a)?;
-            let mut o = v.get(owner).ok_or_else(|| format!("no block `{owner}`"))?.clone();
+            let mut o = v.get(owner).ok_or_else(|| format!("no block `{owner}`"))?.to_block();
             let short = ty.rsplit('.').next().unwrap_or(&ty);
             let key = match text(a, "slug") {
                 Some(s) => format!("{owner}.{short}.{s}"),
                 None => format!("{owner}.{short}"),
             };
-            if a.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+            if a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false) {
                 let resolution = match text(a, "resolution") {
                     Some(r @ ("fixed" | "duplicate" | "not-required" | "withdrawn")) => r,
                     _ => {
@@ -873,7 +871,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 };
                 let path = ctx.path(file);
                 let k = key.clone();
-                let closing = v.get(&key).cloned();
+                let closing = v.get(&key).map(|b| b.to_block());
                 let mut done = transact(
                     ctx,
                     &path,
@@ -914,7 +912,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 }
                 return Ok(done);
             }
-            let mut fields = v.get(&key).map(|n| n.fields.clone()).unwrap_or_default();
+            let mut fields = v.get(&key).map(|n| n.to_block().fields).unwrap_or_default();
             match text(a, "text") {
                 Some(t) => {
                     fields.insert("text".into(), json!(t));
@@ -984,14 +982,14 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let v = view(ctx, a)?;
             if !v
                 .get(tag)
-                .is_some_and(|t| ctx.plugins.registry.is_a(&t.ty, pw_core::registry::TAG))
+                .is_some_and(|t| ctx.plugins.registry.is_a(t.ty, pw_core::registry::TAG))
             {
                 return Err(format!("no tag `{tag}`: declare a `core.tag` block first"));
             }
-            let mut b = v.get(key).ok_or_else(|| format!("no block `{key}`"))?.clone();
+            let mut b = v.get(key).ok_or_else(|| format!("no block `{key}`"))?.to_block();
             let tags = b.links.entry("tags".into()).or_default();
             tags.retain(|t| t != tag);
-            if !a.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+            if !a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false) {
                 tags.push(tag.to_owned());
             }
             if tags.is_empty() {
@@ -1022,7 +1020,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Param::optional("note", ParamType::Text, "Why: recorded with the change in the file's change log (`<name>.changes.jsonl`)."),
                 considered_param(),
             ],
-            "{ file, encoding, revision, blocks }",
+            "{ file, revision, blocks }",
             Effects::Write,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -1042,7 +1040,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "acf:convert",
-            "Write an ACF in the other encoding (or the one named) to a new file; never in place before the cutover.",
+            "Export an ACF as its JSON projection, or import a JSON projection as a binary ACF, to a new file.",
             vec![
                 file_param(),
                 Param::required("out", ParamType::Path, "Where to write it."),
@@ -1362,8 +1360,8 @@ pub fn copy_acf(
     Ok(json!({ "file": to, "from": from, "copied": copied }))
 }
 
-/// The bytes of `path` in the other encoding (or `to`), written to `out`; never in place.
-/// Returns the encoding written and the bytes.
+/// `path` exported or imported (default: the other form), written to `out`; never in place.
+/// Returns the form written and the bytes.
 pub fn convert(
     ctx: &Context,
     path: &Path,
@@ -1371,37 +1369,37 @@ pub fn convert(
     to: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
     if out == path {
-        return Err(
-            "give another `out`: ACFs are not converted in place until the cutover (ADR 0019)"
-                .into(),
-        );
+        return Err("give another `out`: a conversion writes a new file".into());
     }
     let (to, bytes) = encode_as(ctx, path, to)?;
     std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok((to, bytes))
 }
 
-/// `path` encoded as `to` (default: the other encoding), in memory.
+/// `path` as `to` (default: the other form), in memory: a binary ACF exports to JSON, a JSON
+/// projection imports to a binary ACF.
 pub fn encode_as(
     ctx: &Context,
     path: &Path,
     to: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
+    use pw_core::encoding as enc;
     let reg = &ctx.plugins.registry;
     let packs = ctx.plugins.pack_identities();
-    let m = Mount::open(path, reg, &packs)?;
-    let to = to.unwrap_or(match m.encoding {
-        Encoding::Json => "binary",
-        Encoding::Binary => "json",
-    });
-    let bytes = match to {
-        "binary" => {
-            let mut binary = m.clone();
-            binary.encoding = Encoding::Binary;
-            binary.prepare_save(reg, &packs)?.bytes
+    let file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let binary = enc::is_binary(&file);
+    let to = to.unwrap_or(if binary { "json" } else { "binary" });
+    let at = |e: String| format!("{}: {e}", path.display());
+    let bytes = match (to, binary) {
+        ("binary", true) => Mount::open(path, reg)?.prepare_save(reg, &packs)?.bytes,
+        ("binary", false) => enc::import_json(&file, reg, &packs).map_err(at)?,
+        ("json", true) => {
+            pw_core::edit::canonical(&Mount::open(path, reg)?.acf.to_concept_file()).into_bytes()
         }
-        "json" => pw_core::edit::canonical(&m.acf).into_bytes(),
-        other => return Err(format!("to `{other}`: expected binary or json")),
+        ("json", false) => {
+            pw_core::edit::canonical(&enc::parse_json(&file).map_err(at)?).into_bytes()
+        }
+        (other, _) => return Err(format!("to `{other}`: expected binary or json")),
     };
     Ok((to.to_owned(), bytes))
 }

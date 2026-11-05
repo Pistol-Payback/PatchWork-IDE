@@ -43,7 +43,7 @@ Step 'build the Rust pack from its root' {
     cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-rust | Out-Null
 }
 Step 'patchwork check' { cargo run -q --locked -p patchwork-cli -- check --require-pack }
-# Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
+# Every ACF round-trips through the binary encoding exactly (ADR 0019).
 Step 'binary ACF round trip' { cargo run -q --locked -p patchwork-cli -- acf convert --check ../architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins | Out-Null }
 # Every plugin loads; the only reports allowed are about native code, which never runs here.
 Step 'patchwork plugins' {

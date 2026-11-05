@@ -357,7 +357,101 @@ impl RemoteCore<'_> {
     }
 }
 
+/// A document as a library reads it: structs by offset, across the C ABI (ADR 0030).
+pub struct RemoteRows<'a> {
+    core: &'a PwCore,
+    doc: u32,
+}
+
+/// Open `path` for the rest of this call.
+pub fn remote_rows<'a>(core: &'a PwCore, path: &Path) -> Option<RemoteRows<'a>> {
+    let path = path.to_string_lossy();
+    let mut doc = 0;
+    // SAFETY: the host's core table, valid for the call this runs inside.
+    let code = unsafe { (core.doc_open)(PwStr::from_bytes(path.as_bytes()), &mut doc) };
+    (code == abi::OK).then_some(RemoteRows { core, doc })
+}
+
+impl pw_render::RowReader for RemoteRows<'_> {
+    fn row(&self, key: &str) -> Option<(&[u8], [u8; 32])> {
+        let mut out = abi::PwRow {
+            ptr: std::ptr::null(),
+            len: 0,
+            layout: std::ptr::null(),
+        };
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code =
+            unsafe { (self.core.doc_row)(self.doc, PwStr::from_bytes(key.as_bytes()), &mut out) };
+        if code != abi::OK {
+            return None;
+        }
+        // SAFETY: the host pins the document for the call: `len` bytes at `ptr`, 32 at `layout`.
+        let (row, hash) = unsafe {
+            (
+                std::slice::from_raw_parts(out.ptr, out.len),
+                std::slice::from_raw_parts(out.layout, 32),
+            )
+        };
+        Some((row, hash.try_into().ok()?))
+    }
+
+    fn slot(
+        &self,
+        layout: &[u8; 32],
+        plugin: &str,
+        ty: u32,
+        number: u32,
+    ) -> Option<pw_render::RowSlot> {
+        let mut out = abi::PwSlot::default();
+        let name = PwStr::from_bytes(plugin.as_bytes());
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code =
+            unsafe { (self.core.doc_slot)(self.doc, layout.as_ptr(), name, ty, number, &mut out) };
+        (code == abi::OK).then_some(pw_render::RowSlot {
+            offset: out.offset,
+            present_offset: out.present_offset,
+            present_bit: out.present_bit,
+            spill_offset: out.spill_offset,
+        })
+    }
+
+    fn spilled(&self, key: &str, plugin: &str, ty: u32, number: u32) -> Option<pw_render::Spilled> {
+        use pw_render::Spilled;
+        let mut out = abi::PwValue::default();
+        let (k, p) = (
+            PwStr::from_bytes(key.as_bytes()),
+            PwStr::from_bytes(plugin.as_bytes()),
+        );
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code = unsafe { (self.core.doc_spill)(self.doc, k, p, ty, number, &mut out) };
+        (code == abi::OK).then_some(match out.tag {
+            abi::VALUE_NULL => Spilled::Null,
+            abi::VALUE_BOOL => Spilled::Bool(out.bits != 0),
+            abi::VALUE_INT => Spilled::Int(out.bits as i64),
+            abi::VALUE_UINT => Spilled::UInt(out.bits),
+            abi::VALUE_FLOAT => Spilled::Float(f64::from_bits(out.bits)),
+            abi::VALUE_STR => Spilled::Str(out.bits as u32),
+            _ => Spilled::Other,
+        })
+    }
+
+    fn text(&self, handle: u32) -> Option<&str> {
+        let mut out = PwStr::from_bytes(&[]);
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code = unsafe { (self.core.doc_text)(self.doc, handle, &mut out) };
+        if code != abi::OK {
+            return None;
+        }
+        // SAFETY: the host pins the document for the call: `len` bytes at `ptr`.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(out.ptr, out.len) }).ok()
+    }
+}
+
 impl RenderCore for RemoteCore<'_> {
+    fn rows(&self, path: &Path) -> Option<Box<dyn pw_render::RowReader + '_>> {
+        remote_rows(self.core, path).map(|r| Box::new(r) as Box<dyn pw_render::RowReader + '_>)
+    }
+
     fn select(&mut self, id: &str) {
         self.request(&abi::CoreRequest::Select {
             id: id.to_owned(),

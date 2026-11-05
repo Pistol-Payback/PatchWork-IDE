@@ -14,8 +14,10 @@ pub mod session;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use pw_core::acf::{Block, ConceptFile};
+use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::{Registry, Role};
+use pw_core::view::BlockRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -132,8 +134,8 @@ pub struct Plan {
 /// A System placing a System it does not own does not bring it in: placement is for people. Over
 /// Systems this is exactly Lean's `Isolation.inIsland` (ownership only; an orphan enters only if
 /// selected: `orphan_not_in_island`).
-pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
-    let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+pub fn island(acf: &Document, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
+    let by_id: HashMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     let owners = pw_core::acf::owners(reg, acf);
     let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
     for (x, o) in &owners {
@@ -146,25 +148,23 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
         .filter(|r| by_id.contains_key(r))
         .collect();
     while let Some(id) = queue.pop_front() {
-        if members.len() > acf.blocks.len() || !members.insert(id.to_owned()) {
+        if members.len() > acf.len() || !members.insert(id.to_owned()) {
             continue;
         }
         let b = by_id[id];
         queue.extend(owned.get(id).into_iter().flatten().copied());
-        let group = !reg.is_crossing_side(&b.ty);
+        let group = !reg.is_crossing_side(b.ty);
         for (label, targets) in &b.links {
             if reg
-                .link(&b.ty, label)
+                .link(b.ty, label)
                 .is_some_and(|l| l.role == Role::Forward)
             {
                 queue.extend(
                     targets
                         .iter()
-                        .map(String::as_str)
                         .filter(|t| by_id.contains_key(t))
                         .filter(|t| {
-                            group
-                                || (!owners.contains_key(t) && !reg.is_crossing_side(&by_id[t].ty))
+                            group || (!owners.contains_key(t) && !reg.is_crossing_side(by_id[t].ty))
                         }),
                 );
             }
@@ -174,10 +174,11 @@ pub fn island(acf: &ConceptFile, reg: &Registry, roots: &[&str]) -> BTreeSet<Str
 }
 
 /// The two sides of crossing block `b`, if it names exactly two (`block.crossing-two-sides`).
-pub fn sides(reg: &Registry, b: &Block) -> Option<[String; 2]> {
-    let (s, _) = reg.crossing(&b.ty)?;
-    match b.links.get(&s.label).map(Vec::as_slice) {
-        Some([x, y]) if x != y => Some([x.clone(), y.clone()]),
+pub fn sides(reg: &Registry, b: BlockRef<'_>) -> Option<[String; 2]> {
+    let (s, _) = reg.crossing(b.ty)?;
+    let ends: Vec<&str> = b.links.get(&s.label)?.iter().collect();
+    match ends[..] {
+        [x, y] if x != y => Some([x.to_owned(), y.to_owned()]),
         _ => None,
     }
 }
@@ -185,7 +186,7 @@ pub fn sides(reg: &Registry, b: &Block) -> Option<[String; 2]> {
 /// Which of `sides` owns `item` (`block.crossing-via-owned`; ownership as
 /// [`pw_core::acf::owners`] reads it).
 pub fn owning_side<'a>(
-    acf: &ConceptFile,
+    acf: &Document,
     reg: &Registry,
     sides: &'a [String; 2],
     item: &str,
@@ -200,11 +201,11 @@ pub fn owning_side<'a>(
 /// Every direction of every crossing: per crossing block, one direction for each side that
 /// owns items it references, from the other side to it. A crossing with no items yet has no
 /// direction (nothing to call).
-pub fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<Direction> {
+pub fn crossings(acf: &Document, reg: &Registry) -> Vec<Direction> {
     let mut out = Vec::new();
     let owner = pw_core::acf::owners(reg, acf);
-    for b in &acf.blocks {
-        let (Some((_, via)), Some(sides)) = (reg.crossing(&b.ty), sides(reg, b)) else {
+    for b in acf.blocks() {
+        let (Some((_, via)), Some(sides)) = (reg.crossing(b.ty), sides(reg, b)) else {
             continue;
         };
         for (i, provider) in sides.iter().enumerate() {
@@ -213,18 +214,23 @@ pub fn crossings(acf: &ConceptFile, reg: &Registry) -> Vec<Direction> {
                 .get(&via.label)
                 .into_iter()
                 .flatten()
-                .filter(|item| owner.get(item.as_str()) == Some(&provider.as_str()))
-                .cloned()
+                .filter(|item| owner.get(item) == Some(&provider.as_str()))
+                .map(str::to_owned)
                 .collect();
             if !items.is_empty() {
-                out.push((b.id.clone(), provider.clone(), sides[1 - i].clone(), items));
+                out.push((
+                    b.id.to_owned(),
+                    provider.clone(),
+                    sides[1 - i].clone(),
+                    items,
+                ));
             }
         }
     }
     out
 }
 
-fn island_plan(acf: &ConceptFile, reg: &Registry, roots: &[&str], all: &[Direction]) -> IslandPlan {
+fn island_plan(acf: &Document, reg: &Registry, roots: &[&str], all: &[Direction]) -> IslandPlan {
     let members = island(acf, reg, roots);
     let (mut inbound, mut outbound, mut internal, mut external) = (vec![], vec![], vec![], 0);
     for (block, provider, consumer, via) in all {
@@ -258,25 +264,23 @@ fn island_plan(acf: &ConceptFile, reg: &Registry, roots: &[&str], all: &[Directi
 /// A **group** (ADR 0011): a block that is not itself a crossing end (it owns no code and no
 /// Stitch names it) but contains crossing ends through forward links — e.g. a container of
 /// Systems owned elsewhere. Its code, crossings and evidence are those of what it contains.
-pub fn is_group(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
-    let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
+pub fn is_group(acf: &Document, reg: &Registry, id: &str) -> bool {
+    let Some(b) = acf.blocks().find(|b| b.id == id) else {
         return false;
     };
-    !reg.is_crossing_side(&b.ty)
+    !reg.is_crossing_side(b.ty)
         && island(acf, reg, &[id]).iter().any(|m| {
             m != id
                 && acf
-                    .blocks
-                    .iter()
-                    .any(|x| &x.id == m && reg.is_crossing_side(&x.ty))
+                    .blocks()
+                    .any(|x| x.id == m && reg.is_crossing_side(x.ty))
         })
 }
 
 /// Whether `id` can root an island: a crossing end (a System) or a group of them.
-pub fn can_root(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
-    acf.blocks
-        .iter()
-        .any(|b| b.id == id && reg.is_crossing_side(&b.ty))
+pub fn can_root(acf: &Document, reg: &Registry, id: &str) -> bool {
+    acf.blocks()
+        .any(|b| b.id == id && reg.is_crossing_side(b.ty))
         || is_group(acf, reg, id)
 }
 
@@ -294,7 +298,7 @@ pub struct Cut {
 /// leaving the island the far side and the items it goes through. A far side is a stub: it's
 /// there to show a caller exists, so it claims no code and links only to what's kept. An owner
 /// past the edge stays as a stub too, so nothing kept is an orphan.
-pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
+pub fn cut(acf: &Document, reg: &Registry, systems: &[String]) -> Cut {
     let roots: Vec<&str> = systems.iter().map(String::as_str).collect();
     let plan = island_plan(acf, reg, &roots, &crossings(acf, reg));
     let members: BTreeSet<&str> = plan.members.iter().map(String::as_str).collect();
@@ -313,14 +317,14 @@ pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
     // Upward: an owner, and whatever places a block, so everything kept keeps its place.
     let owners = pw_core::acf::owners(reg, acf);
     let mut placed_by: HashMap<&str, Vec<&str>> = HashMap::new();
-    for b in &acf.blocks {
+    for b in acf.blocks() {
         for (label, targets) in &b.links {
             if reg
-                .link(&b.ty, label)
+                .link(b.ty, label)
                 .is_some_and(|l| l.role == Role::Forward)
             {
                 for t in targets {
-                    placed_by.entry(t).or_default().push(&b.id);
+                    placed_by.entry(t).or_default().push(b.id);
                 }
             }
         }
@@ -338,21 +342,21 @@ pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
     let mut stubs = Vec::new();
     let mut documents = BTreeSet::new();
     let mut blocks = Vec::new();
-    for b in acf.blocks.iter().filter(|b| kept.contains(b.id.as_str())) {
-        let mut b = b.clone();
-        if reg.is_crossing_side(&b.ty) && !members.contains(b.id.as_str()) {
-            stubs.push(b.id.clone());
-            if let Some(code) = reg.field_for(&b.ty, pw_core::registry::FieldRole::Code) {
+    for r in acf.blocks().filter(|b| kept.contains(b.id)) {
+        let mut b = r.to_block();
+        if reg.is_crossing_side(r.ty) && !members.contains(r.id) {
+            stubs.push(r.id.to_owned());
+            if let Some(code) = reg.field_for(r.ty, pw_core::registry::FieldRole::Code) {
                 b.fields.remove(code);
             }
-        } else if !crossing.contains(b.id.as_str()) {
+        } else if !crossing.contains(r.id) {
             for f in reg
-                .fields(&b.ty)
+                .fields(r.ty)
                 .iter()
                 .filter(|f| f.present == Some(pw_core::registry::FieldPresent::Doc))
             {
                 documents.extend(
-                    b.fields
+                    r.fields
                         .get(&f.name)
                         .and_then(|v| v.as_str())
                         .map(str::to_owned),
@@ -369,10 +373,10 @@ pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
         file: ConceptFile {
             schema_version: acf.schema_version,
             roots: acf
-                .roots
-                .iter()
-                .filter(|r| kept.contains(r.as_str()))
-                .cloned()
+                .roots()
+                .into_iter()
+                .filter(|r| kept.contains(r))
+                .map(str::to_owned)
                 .collect(),
             blocks,
         },
@@ -381,8 +385,8 @@ pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
     }
 }
 
-pub fn plan(acf: &ConceptFile, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
-    let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+pub fn plan(acf: &Document, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
+    let by_id: HashMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     let mut roots = Vec::new();
     let mut ignored = Vec::new();
     for id in selection {
@@ -423,7 +427,7 @@ mod tests {
     #[test]
     fn a_cut_keeps_its_island_and_stubs_what_crosses_the_edge() {
         let (acf, reg) = fixture("architecture/workspace.acf");
-        let c = cut(&acf, &reg, &["sys.core".to_owned()]);
+        let c = cut(&acf.document(&reg).unwrap(), &reg, &["sys.core".to_owned()]);
         let ids: BTreeSet<&str> = c.file.blocks.iter().map(|b| b.id.as_str()).collect();
         assert!(ids.contains("sys.core"));
         assert!(c.file.blocks.len() < acf.blocks.len());
@@ -434,13 +438,15 @@ mod tests {
         // A caller past the edge is there, says it's a stub, and claims no code.
         assert!(c.stubs.contains(&"sys.cli".to_owned()), "{:?}", c.stubs);
         for id in &c.stubs {
-            let b = c.file.blocks.iter().find(|b| &b.id == id).unwrap();
+            let file = c.file.document(&reg).unwrap();
+            let b = file.get(id).unwrap();
             assert!(reg
                 .role_strings(b, pw_core::registry::FieldRole::Code)
                 .is_empty());
         }
         // The island's own keeps its claims, and what it opens comes along.
-        let core = c.file.blocks.iter().find(|b| b.id == "sys.core").unwrap();
+        let file = c.file.document(&reg).unwrap();
+        let core = file.get("sys.core").unwrap();
         assert!(!reg
             .role_strings(core, pw_core::registry::FieldRole::Code)
             .is_empty());
@@ -450,7 +456,7 @@ mod tests {
             c.documents
         );
         // Everything owned or placed still has its place.
-        for (owned, owner) in pw_core::acf::ownerships(&reg, &c.file) {
+        for (owned, owner) in pw_core::acf::ownerships(&reg, &file) {
             assert!(ids.contains(owned) && ids.contains(owner));
         }
     }
@@ -462,8 +468,11 @@ mod tests {
         let loaded = pw_plugins::load(&dirs);
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         let path = root.ancestors().map(|a| a.join(file)).find(|p| p.is_file());
-        let text = std::fs::read_to_string(path.unwrap()).unwrap();
-        (serde_json::from_str(&text).unwrap(), loaded.registry)
+        let bytes = std::fs::read(path.unwrap()).unwrap();
+        (
+            pw_core::encoding::read_acf(&bytes).unwrap(),
+            loaded.registry,
+        )
     }
 
     fn ids(cs: &[Crossing]) -> Vec<&str> {
@@ -473,10 +482,25 @@ mod tests {
     #[test]
     fn a_group_roots_an_island_of_the_systems_it_includes() {
         let (acf, reg) = fixture("architecture/workspace.acf");
-        assert!(is_group(&acf, &reg, "grp.evidence") && can_root(&acf, &reg, "grp.evidence"));
-        assert!(!is_group(&acf, &reg, "sys.core") && can_root(&acf, &reg, "sys.core"));
-        assert!(!can_root(&acf, &reg, "stitch.cli.isolate"));
-        let p = plan(&acf, &reg, &["grp.evidence".into()], Mode::Together);
+        assert!(
+            is_group(&acf.document(&reg).unwrap(), &reg, "grp.evidence")
+                && can_root(&acf.document(&reg).unwrap(), &reg, "grp.evidence")
+        );
+        assert!(
+            !is_group(&acf.document(&reg).unwrap(), &reg, "sys.core")
+                && can_root(&acf.document(&reg).unwrap(), &reg, "sys.core")
+        );
+        assert!(!can_root(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            "stitch.cli.isolate"
+        ));
+        let p = plan(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &["grp.evidence".into()],
+            Mode::Together,
+        );
         assert!(p.ignored.is_empty());
         let members = &p.islands[0].members;
         for m in ["sys.verify", "sys.run", "sys.fuzz", "sys.fault"] {
@@ -484,7 +508,7 @@ mod tests {
         }
         // The group's island equals the island of the Systems it includes.
         let direct = plan(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             &[
                 "sys.run".into(),
@@ -514,7 +538,7 @@ mod tests {
             .links
             .insert("subsystems".into(), vec!["sys.fulfilment".into()]);
         assert!(acf.validate(&reg).is_empty(), "{:?}", acf.validate(&reg));
-        let of = |root: &str| island(&acf, &reg, &[root]);
+        let of = |root: &str| island(&acf.document(&reg).unwrap(), &reg, &[root]);
         assert!(!of("sys.orders").contains("sys.fulfilment"));
         assert!(
             of("sys.orders").contains("ep.enqueue-order"),
@@ -535,10 +559,20 @@ mod tests {
     #[test]
     fn owner_island_sees_an_entry_point_and_caller_island_a_dependency() {
         let (acf, reg) = fixture("examples/aws-shop.acf");
-        let orders = plan(&acf, &reg, &["sys.orders".into()], Mode::Together);
+        let orders = plan(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &["sys.orders".into()],
+            Mode::Together,
+        );
         assert_eq!(ids(&orders.islands[0].inbound), ["st.fulfilment-orders"]);
         assert!(orders.islands[0].outbound.is_empty());
-        let fulfilment = plan(&acf, &reg, &["sys.fulfilment".into()], Mode::Together);
+        let fulfilment = plan(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &["sys.fulfilment".into()],
+            Mode::Together,
+        );
         assert_eq!(
             ids(&fulfilment.islands[0].outbound),
             ["st.fulfilment-orders"]
@@ -549,10 +583,10 @@ mod tests {
     fn together_keeps_crossings_between_selected_blocks_internal_separately_splits() {
         let (acf, reg) = fixture("examples/aws-shop.acf");
         let sel = vec!["sys.orders".into(), "sys.fulfilment".into()];
-        let t = plan(&acf, &reg, &sel, Mode::Together);
+        let t = plan(&acf.document(&reg).unwrap(), &reg, &sel, Mode::Together);
         assert_eq!(t.islands.len(), 1);
         assert_eq!(ids(&t.islands[0].internal), ["st.fulfilment-orders"]);
-        let s = plan(&acf, &reg, &sel, Mode::Separately);
+        let s = plan(&acf.document(&reg).unwrap(), &reg, &sel, Mode::Separately);
         assert_eq!(s.islands.len(), 2);
         assert_eq!(ids(&s.islands[0].inbound), ["st.fulfilment-orders"]);
         assert_eq!(ids(&s.islands[1].outbound), ["st.fulfilment-orders"]);
@@ -563,7 +597,7 @@ mod tests {
         let (acf, reg) = fixture("examples/aws-shop.acf");
         // sys.shop contains both Systems, so the Stitch between them is internal.
         let p = plan(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             &["sys.shop".into(), "fn.place-order".into(), "nope".into()],
             Mode::Together,
@@ -582,20 +616,26 @@ mod tests {
     fn every_crossing_is_classified_exactly_once() {
         // Contract isolate.boundary-partition, checked on PatchWork's own architecture.
         let (acf, reg) = fixture("architecture/workspace.acf");
-        let total = crossings(&acf, &reg).len();
+        let total = crossings(&acf.document(&reg).unwrap(), &reg).len();
         for sel in [
             vec!["sys.workspace"],
             vec!["sys.ui", "sys.cli"],
             vec!["sys.patchwork"],
         ] {
             let sel: Vec<String> = sel.into_iter().map(Into::into).collect();
-            let i = &plan(&acf, &reg, &sel, Mode::Together).islands[0];
+            let i = &plan(&acf.document(&reg).unwrap(), &reg, &sel, Mode::Together).islands[0];
             assert_eq!(
                 i.inbound.len() + i.outbound.len() + i.internal.len() + i.external,
                 total
             );
         }
-        let ws = &plan(&acf, &reg, &["sys.workspace".into()], Mode::Together).islands[0];
+        let ws = &plan(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &["sys.workspace".into()],
+            Mode::Together,
+        )
+        .islands[0];
         assert_eq!(
             ws.inbound.len(),
             11,
@@ -607,7 +647,13 @@ mod tests {
             "outside the Work Space, and the block model (to read binary ACFs, ADR 0019)"
         );
         // PatchWork as a whole depends only on external Systems.
-        let all = &plan(&acf, &reg, &["sys.patchwork".into()], Mode::Together).islands[0];
+        let all = &plan(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &["sys.patchwork".into()],
+            Mode::Together,
+        )
+        .islands[0];
         assert_eq!(
             all.outbound.len(),
             13,

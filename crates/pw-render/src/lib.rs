@@ -175,6 +175,125 @@ pub trait RenderCore {
     fn call(&self, name: &str, _args: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err(format!("this core can't call `{name}`"))
     }
+    /// An ACF's blocks, as structs read by offset (ADR 0030), for the rest of this call.
+    fn rows(&self, _path: &Path) -> Option<Box<dyn RowReader + '_>> {
+        None
+    }
+}
+
+/// Where a member sits in a block's struct. Good for the layout it was resolved against: an
+/// external keeps it with that layout's hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSlot {
+    pub offset: u32,
+    pub present_offset: u32,
+    pub present_bit: u32,
+    pub spill_offset: u32,
+}
+
+/// A member as a block's struct has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Member<T> {
+    /// The block doesn't set it.
+    Absent,
+    Set(T),
+    /// Not in the struct, and the block has a spill: [`RowReader::spilled`] says whether it's
+    /// there. Not absent until that says so.
+    Spilled,
+}
+
+impl<T> Member<T> {
+    /// The value, if the struct holds it.
+    pub fn set(self) -> Option<T> {
+        match self {
+            Member::Set(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Member<U> {
+        match self {
+            Member::Absent => Member::Absent,
+            Member::Set(v) => Member::Set(f(v)),
+            Member::Spilled => Member::Spilled,
+        }
+    }
+}
+
+/// A value out of a block's spill: one its member's slot couldn't hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spilled {
+    Null,
+    Bool(bool),
+    Int(i64),
+    /// An `int` above `i64::MAX`: valid, and no `i64` holds it.
+    UInt(u64),
+    Float(f64),
+    /// A string handle: [`RowReader::text`] reads it.
+    Str(u32),
+    /// An array or object.
+    Other,
+}
+
+impl Spilled {
+    /// As a `float` field reads it: an integer there is that float.
+    pub fn float(self) -> Option<f64> {
+        match self {
+            Spilled::Int(x) => Some(x as f64),
+            Spilled::UInt(x) => Some(x as f64),
+            Spilled::Float(x) => Some(x),
+            _ => None,
+        }
+    }
+}
+
+impl RowSlot {
+    fn bytes<const N: usize>(&self, row: &[u8]) -> Member<[u8; N]> {
+        let bit = self.present_offset as usize + (self.present_bit / 8) as usize;
+        if row
+            .get(bit)
+            .is_some_and(|b| b & (1 << (self.present_bit % 8)) != 0)
+        {
+            let at = self.offset as usize;
+            let bytes = row.get(at..at + N).and_then(|b| b.try_into().ok());
+            return bytes.map_or(Member::Absent, Member::Set);
+        }
+        let at = self.spill_offset as usize;
+        let spill = row.get(at..at + 4).and_then(|b| b.try_into().ok());
+        match spill.map(u32::from_ne_bytes) {
+            None | Some(0) => Member::Absent,
+            Some(_) => Member::Spilled,
+        }
+    }
+
+    /// A string member's handle: [`RowReader::text`] reads it.
+    pub fn handle(&self, row: &[u8]) -> Member<u32> {
+        self.bytes(row).map(u32::from_ne_bytes)
+    }
+
+    pub fn int(&self, row: &[u8]) -> Member<i64> {
+        self.bytes(row).map(i64::from_ne_bytes)
+    }
+
+    pub fn float(&self, row: &[u8]) -> Member<f64> {
+        self.bytes(row).map(f64::from_ne_bytes)
+    }
+
+    pub fn flag(&self, row: &[u8]) -> Member<bool> {
+        self.bytes::<1>(row).map(|b| b[0] != 0)
+    }
+}
+
+/// A document's blocks as an external reads them: no JSON and no member names.
+pub trait RowReader {
+    /// The block's struct and its layout's hash.
+    fn row(&self, key: &str) -> Option<(&[u8], [u8; 32])>;
+    /// A member of that layout, by its permanent identity.
+    fn slot(&self, layout: &[u8; 32], plugin: &str, ty: u32, number: u32) -> Option<RowSlot>;
+    /// The text of a string handle.
+    fn text(&self, handle: u32) -> Option<&str>;
+    /// A member's value in the block's spill. `None`: it isn't there, so the member is absent.
+    fn spilled(&self, key: &str, plugin: &str, ty: u32, number: u32) -> Option<Spilled>;
 }
 
 /// What a render plugin puts in the right rail while its view is active (it owns the slot).

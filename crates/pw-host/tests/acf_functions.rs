@@ -9,6 +9,11 @@ use pw_host::{Context, Host};
 use pw_store::workspace::Workspace;
 use serde_json::{json, Value};
 
+/// Whether `text` is in a binary ACF's bytes: a saved file's string table holds what it uses.
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
 fn patchwork() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -70,7 +75,6 @@ impl Fx {
 fn reads_explore_an_acf_without_loading_it_whole_into_json() {
     let f = fx("read");
     let info = f.call("acf:info", json!({ "file": "arch.acf" })).unwrap();
-    assert_eq!(info["encoding"], "json");
     assert!(info["blocks"].as_u64().unwrap() > 150);
     assert!(info["types"]["architecture.system"].as_u64().unwrap() > 20);
 
@@ -136,15 +140,13 @@ fn writes_are_validated_saved_and_refused_on_conflict() {
     let path = f.dir.join("arch.acf");
     let added = json!({ "id": "sys.extra", "type": "architecture.system", "name": "Extra",
                         "fields": { "kind": "abstract" } });
-    let set = f
-        .call(
-            "acf:set",
-            json!({ "file": "arch.acf", "blocks": added.to_string(), "roots": ["sys.extra"] }),
-        )
-        .unwrap();
-    assert_eq!(set["encoding"], "json");
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains(r#""id": "sys.extra""#));
+    f.call(
+        "acf:set",
+        json!({ "file": "arch.acf", "blocks": added.to_string(), "roots": ["sys.extra"] }),
+    )
+    .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(holds(&bytes, "sys.extra"));
     // An invalid edit is refused and leaves the file alone.
     let dangling = json!({ "id": "sys.bad", "type": "architecture.system",
                            "links": { "subsystems": ["sys.nowhere"] } });
@@ -155,7 +157,7 @@ fn writes_are_validated_saved_and_refused_on_conflict() {
         )
         .unwrap_err();
     assert!(err.contains("block.link-target-exists"), "{err}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
     // A push names the base it pulled; a stale base is a conflict.
     let pull = f
         .call(
@@ -183,35 +185,37 @@ fn writes_are_validated_saved_and_refused_on_conflict() {
         json!({ "file": "arch.acf", "keys": ["sys.extra"] }),
     )
     .unwrap();
-    assert!(!std::fs::read_to_string(&path)
-        .unwrap()
-        .contains("sys.extra"));
+    assert!(!holds(&std::fs::read(&path).unwrap(), "sys.extra"));
 }
 
 #[test]
 fn a_converted_binary_file_is_read_and_edited_and_stays_binary() {
     let f = fx("binary");
+    let exported = f
+        .call(
+            "acf:convert",
+            json!({ "file": "arch.acf", "out": "arch.json" }),
+        )
+        .unwrap();
+    assert_eq!(exported["to"], "json");
     let conv = f
         .call(
             "acf:convert",
-            json!({ "file": "arch.acf", "out": "arch.bin.acf" }),
+            json!({ "file": "arch.json", "out": "arch.bin.acf" }),
         )
         .unwrap();
     assert_eq!(conv["to"], "binary");
     let info = f
         .call("acf:info", json!({ "file": "arch.bin.acf" }))
         .unwrap();
-    assert_eq!(info["encoding"], "binary");
     assert!(info["frozen"].as_array().unwrap().is_empty(), "{info}");
     let added = json!({ "id": "sys.extra", "type": "architecture.system", "name": "Extra",
                         "fields": { "kind": "abstract" } });
-    let set = f
-        .call(
-            "acf:set",
-            json!({ "file": "arch.bin.acf", "blocks": added.to_string(), "roots": ["sys.extra"] }),
-        )
-        .unwrap();
-    assert_eq!(set["encoding"], "binary");
+    f.call(
+        "acf:set",
+        json!({ "file": "arch.bin.acf", "blocks": added.to_string(), "roots": ["sys.extra"] }),
+    )
+    .unwrap();
     let get = f
         .call(
             "acf:get",

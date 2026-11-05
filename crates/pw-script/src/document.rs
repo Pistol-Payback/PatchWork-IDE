@@ -1187,17 +1187,27 @@ impl Document {
         limits: WalkLimits,
     ) -> Result<Vec<String>, Diagnostic> {
         self.position(root)?;
-        let follow = |block: &Block, label: &str| match kind {
-            "tree" => registry
-                .links(&block.ty)
-                .iter()
-                .any(|l| l.role == Role::Forward && l.label == label),
+        let follow = |key: &str, label: &str| match kind {
+            "tree" => self.index.get(key).is_some_and(|i| {
+                registry
+                    .links(&self.at(*i).ty)
+                    .iter()
+                    .any(|l| l.role == Role::Forward && l.label == label)
+            }),
             "allReferences" => true,
             wanted => wanted == label,
         };
         let walked = traversal::walk(
             [root],
-            |key| self.index.get(key).map(|i| self.at(*i)),
+            |key| {
+                let links = &self.at(*self.index.get(key)?).links;
+                Some(
+                    links
+                        .iter()
+                        .map(|(l, ts)| (l.as_str(), ts.iter().map(String::as_str).collect()))
+                        .collect(),
+                )
+            },
             follow,
             traversal::Bounds {
                 visits: limits.visits,

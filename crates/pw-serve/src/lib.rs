@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pw_core::acf::ConceptFile;
 use pw_plugins::Loaded;
 use pw_store::workspace::{Role, Workspace};
 use serde_json::{json, Value};
@@ -96,13 +95,13 @@ pub struct State {
     pub ws: Workspace,
     pub loaded: Loaded,
     pub acf_path: PathBuf,
-    pub acf: ConceptFile,
+    pub acf: pw_core::document::Document,
 }
 
 impl State {
     pub fn load(ws: Workspace, plugin_dirs: &[PathBuf], acf_path: &Path) -> Result<State, String> {
         let bytes = std::fs::read(acf_path).map_err(|e| format!("{}: {e}", acf_path.display()))?;
-        let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
+        let acf = pw_core::encoding::read_document(&bytes)
             .map_err(|e| format!("{}: {e}", acf_path.display()))?;
         Ok(State {
             ws,
@@ -286,8 +285,7 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
             let ty = req.param("type");
             let blocks: Vec<Value> = state
                 .acf
-                .blocks
-                .iter()
+                .blocks()
                 .filter(|b| ty.is_none_or(|t| b.ty == t))
                 .map(|b| json!({ "id": b.id, "type": b.ty, "name": b.name }))
                 .collect();
@@ -297,8 +295,7 @@ fn route(state: &State, req: &Request) -> Result<Response, Response> {
             let id = need("id")?;
             let b = state
                 .acf
-                .blocks
-                .iter()
+                .blocks()
                 .find(|b| b.id == id)
                 .ok_or_else(|| error(404, &format!("no block `{id}`")))?;
             ok(json!(b))

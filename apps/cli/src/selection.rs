@@ -57,11 +57,11 @@ fn repository(ctx: &Context, asked: Option<&str>, home: &str) -> Result<Reposito
             "argument.invalid",
             format!("`{}` is no primary root", asked.unwrap_or(home)),
         )
-        .allowed(ws.primary().map(|r| r.id.clone()).collect())
+        .allowed(ws.primary().map(|r| r.id.to_owned()).collect())
         .text()
     })?;
     Ok(Repository {
-        id: root.id.clone(),
+        id: root.id.to_owned(),
         path: root.path.clone(),
         prefix: if root.id == home {
             String::new()
@@ -219,7 +219,7 @@ fn repositories(m: &Membership, facts: &pw_index::Facts, home: &str) -> BTreeMap
 struct Runner<'a> {
     ctx: &'a Context<'a>,
     acf_path: &'a Path,
-    acf: &'a pw_core::acf::ConceptFile,
+    acf: &'a pw_core::document::Document,
     repo: &'a Repository,
     membership: &'a Membership,
     repository_of: &'a BTreeMap<String, String>,
@@ -625,7 +625,7 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         .clone();
     let repo = repository(ctx, text(a, "root"), &home)?;
     let rev = text(a, "diff").unwrap_or("HEAD");
-    let execute = a.get("run").and_then(Value::as_bool).unwrap_or(true);
+    let execute = a.get("run").and_then(|v| v.as_bool()).unwrap_or(true);
 
     let (m, facts, _, _) = crate::code_facts_in(ws, &acf, &acf_path, reg, false)?;
     let facts = facts.ok_or_else(|| {

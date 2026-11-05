@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::Diagnostic;
 use pw_plugins::Loaded;
 use pw_store::workspace::Workspace;
@@ -34,7 +34,7 @@ pub mod trail;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
-pub const HOST_API: u32 = 2;
+pub const HOST_API: u32 = 4;
 /// Functions one plugin may register (bounded, as every registry is).
 pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
 /// The largest ACF a function reads.
@@ -163,9 +163,8 @@ pub fn health(
     if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a)) {
         let unknown: std::collections::BTreeSet<&str> = view
             .acf
-            .blocks
-            .iter()
-            .map(|b| b.ty.as_str())
+            .blocks()
+            .map(|b| b.ty)
             .filter(|t| loaded.registry.get(t).is_none())
             .collect();
         if !unknown.is_empty() {
@@ -493,10 +492,10 @@ impl Context<'_> {
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
     /// function, the run's own document reads as the run's candidate (S0), never the saved
     /// file.
-    pub fn acf(&self, rel: &str) -> Result<ConceptFile, String> {
+    pub fn acf(&self, rel: &str) -> Result<Document, String> {
         let path = self.path(rel);
         if let Some(acf) = candidate::of(&path) {
-            return Ok(acf);
+            return Document::of_candidate(&acf);
         }
         // An edit through this process's session is what it reads next (H1).
         if acf::sessions().revision(&path).is_some() {
@@ -512,7 +511,7 @@ impl Context<'_> {
             ));
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        pw_core::encoding::read_document(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -931,7 +930,7 @@ impl Host {
         }
         let mut r = Registrar {
             host: self,
-            plugin: info.id.clone(),
+            plugin: info.id.to_owned(),
             functions: 0,
         };
         if let Err(e) = p.load(&mut r) {
@@ -1116,7 +1115,7 @@ impl Host {
         self.renderers
             .iter()
             .map(|r| RenderPluginInfo {
-                id: r.decl.id.clone(),
+                id: r.decl.id.to_owned(),
                 label: r.decl.label.clone(),
                 plugin: r.plugin.clone(),
                 files: r.decl.files.clone(),
@@ -1203,12 +1202,12 @@ impl Host {
 
 /// An argument the declaration says is there (required, or optional and given).
 pub fn text<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
-    args.get(name).and_then(Value::as_str)
+    args.get(name).and_then(|v| v.as_str())
 }
 
 pub fn list(args: &Args, name: &str) -> Vec<String> {
     args.get(name)
-        .and_then(Value::as_array)
+        .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))

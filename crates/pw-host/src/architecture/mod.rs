@@ -5,7 +5,7 @@
 
 mod status;
 
-use pw_core::acf::Block;
+use pw_core::view::BlockRef;
 use serde_json::{json, Value};
 
 use crate::{list, text, Args, Context, Effects, FunctionDecl, Param, ParamType, Registrar};
@@ -34,7 +34,7 @@ fn file_param() -> Param {
     )
 }
 
-fn block_summary(b: &Block) -> Value {
+fn block_summary(b: BlockRef<'_>) -> Value {
     json!({ "id": b.id, "type": b.ty, "name": b.name })
 }
 
@@ -89,19 +89,17 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let reg = &ctx.plugins.registry;
             let owners = pw_core::acf::owners(reg, &acf);
             Ok(acf
-                .blocks
-                .iter()
-                .filter(|b| reg.is_a(&b.ty, "architecture.system"))
+                .blocks()
+                .filter(|b| reg.is_a(b.ty, "architecture.system"))
                 .map(|b| {
                     let groups: Vec<&str> = acf
-                        .blocks
-                        .iter()
-                        .filter(|g| reg.is_a(&g.ty, "architecture.group"))
-                        .filter(|g| g.links.get("includes").is_some_and(|ts| ts.contains(&b.id)))
-                        .map(|g| g.id.as_str())
+                        .blocks()
+                        .filter(|g| reg.is_a(g.ty, "architecture.group"))
+                        .filter(|g| g.links.get("includes").is_some_and(|ts| ts.contains(b.id)))
+                        .map(|g| g.id)
                         .collect();
                     let mut v = block_summary(b);
-                    v["owner"] = json!(owners.get(b.id.as_str()));
+                    v["owner"] = json!(owners.get(b.id));
                     v["groups"] = json!(groups);
                     v
                 })

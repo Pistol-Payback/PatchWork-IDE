@@ -317,7 +317,8 @@ impl DocumentRun {
         let Some(m) = &self.mount else {
             return String::new();
         };
-        let (changed, added, removed) = diff_counts(&m.acf, &self.result.candidate);
+        let (changed, added, removed) =
+            diff_counts(&m.acf.to_concept_file(), &self.result.candidate);
         let mut parts = vec![];
         if changed > 0 {
             parts.push(format!("{changed} changed"));
@@ -468,10 +469,8 @@ pub fn run_documents(
                 |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
             )
     };
-    let packs = loaded.pack_identities();
-    let snapshot = |path: &Path| {
-        crate::acf::sessions().with(path, &loaded.registry, &packs, |m| Ok(m.clone()))
-    };
+    let snapshot =
+        |path: &Path| crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()));
     /// What a target needs after its jobs: its mount and its write authority.
     struct Read {
         path: PathBuf,
@@ -495,7 +494,7 @@ pub fn run_documents(
                 RunOn::Blocks { path, selected } => {
                     let m = snapshot(path)?;
                     let t = pw_script::Target::Blocks {
-                        acf: m.acf.clone(),
+                        acf: m.acf.to_concept_file(),
                         path: rel(path),
                         selected: selected.to_vec(),
                     };
@@ -512,8 +511,8 @@ pub fn run_documents(
                 RunOn::AllBlocks { path } => {
                     let m = snapshot(path)?;
                     let t = pw_script::Target::Blocks {
-                        selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
-                        acf: m.acf.clone(),
+                        selected: m.acf.blocks().map(|b| b.id.to_owned()).collect(),
+                        acf: m.acf.to_concept_file(),
                         path: rel(path),
                     };
                     (
@@ -528,7 +527,7 @@ pub fn run_documents(
                 RunOn::File { path, selected } => {
                     let m = snapshot(path)?;
                     let t = pw_script::Target::File {
-                        acf: m.acf.clone(),
+                        acf: m.acf.to_concept_file(),
                         path: rel(path),
                         selected: selected.to_vec(),
                     };
@@ -572,7 +571,7 @@ pub fn run_documents(
             if let (Some(m), true) = (&mount, result.changed) {
                 refused = scope_violations(
                     &loaded.registry,
-                    &m.acf,
+                    &m.acf.to_concept_file(),
                     &result,
                     scope.as_ref(),
                     structural,
@@ -1105,7 +1104,11 @@ pub fn scope_violations(
         .map(|b| final_of(&b.id))
         .collect();
     let back: HashMap<String, String> = fwd.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-    let owners = pw_core::acf::owners(reg, cand);
+    let rows = cand.document(reg);
+    let owners = rows
+        .as_ref()
+        .map(|r| pw_core::acf::owners(reg, r))
+        .unwrap_or_default();
     for c in cand.blocks.iter().filter(|c| !from_base.contains(&c.id)) {
         if !structural {
             push(
@@ -1205,7 +1208,7 @@ pub fn apply(
     let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &m.acf));
     let before = pw_script::vm::problem_identities(&base_problems, &run.result.renames);
     let mounts = cache.mounts_for(ws, &run.result.candidate);
-    let check = |acf: &ConceptFile| -> Vec<Diagnostic> {
+    let check = |acf: &pw_core::document::Document| -> Vec<Diagnostic> {
         acf.validate_mounted(reg, &mounts)
             .into_iter()
             .filter(|x| !before.contains(&(x.rule, x.subject.clone(), x.message.clone())))
@@ -1215,13 +1218,14 @@ pub fn apply(
     // the file since the run read it (another revision), or another process did (the save's
     // baseline check).
     // Pending influence proposals on the blocks the run changes must be decided first (D10).
-    pending_admits(ws, &m.path, &m.acf, &run.result.candidate)?;
+    let base = m.acf.to_concept_file();
+    pending_admits(ws, &m.path, &base, &run.result.candidate)?;
     let packs = loaded.pack_identities();
     let read_at = m.revision;
-    let candidate = stamped(reg, &m.acf, &run.result.candidate)?;
+    let candidate = stamped(reg, &base, &run.result.candidate)?;
     let actor = pw_store::changes::Actor::Script(run.label.clone());
-    let (saved, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
-        s.admit(read_at, candidate, check).map_err(|d| {
+    let (saved, log) = crate::acf::sessions().edit(&m.path, reg, actor, None, |s| {
+        s.admit(read_at, candidate, reg, check).map_err(|d| {
             d.iter()
                 .take(5)
                 .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
@@ -1248,8 +1252,9 @@ fn stamped(
     candidate: &ConceptFile,
 ) -> Result<ConceptFile, String> {
     let mut out = candidate.clone();
+    let rows = base.document(reg)?;
     for edit in edit_between(base, candidate) {
-        if let Edit::Upsert { blocks, .. } = crate::acf::stamp_notes(reg, base, edit)? {
+        if let Edit::Upsert { blocks, .. } = crate::acf::stamp_notes(reg, &rows, edit)? {
             for b in blocks {
                 if let Some(slot) = out.blocks.iter_mut().find(|x| x.id == b.id) {
                     *slot = b;

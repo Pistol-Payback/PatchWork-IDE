@@ -336,6 +336,160 @@ enum CoreRef<'a> {
     Read(&'a dyn RenderCore),
 }
 
+thread_local! {
+    /// The documents this call opened: what its rows and strings borrow from.
+    static PINNED: std::cell::RefCell<Vec<std::sync::Arc<pw_core::document::Document>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn pinned(doc: u32) -> Option<std::sync::Arc<pw_core::document::Document>> {
+    PINNED.with(|p| p.borrow().get(doc as usize).cloned())
+}
+
+unsafe extern "C" fn doc_open(path: PwStr, out: *mut u32) -> i32 {
+    // SAFETY: the library passes `len` bytes at `ptr` for the call.
+    let bytes = unsafe { str_bytes(path) };
+    let Ok(path) = std::str::from_utf8(bytes) else {
+        return abi::ERR;
+    };
+    let Ok(doc) = crate::acf::documents().open(Path::new(path)) else {
+        return abi::ERR;
+    };
+    PINNED.with(|p| {
+        let mut p = p.borrow_mut();
+        p.push(doc);
+        // SAFETY: `out` points at the library's `u32`.
+        unsafe { *out = p.len() as u32 - 1 };
+    });
+    abi::OK
+}
+
+unsafe extern "C" fn doc_row(doc: u32, key: PwStr, out: *mut abi::PwRow) -> i32 {
+    // SAFETY: the library passes `len` bytes at `ptr` for the call.
+    let key = std::str::from_utf8(unsafe { str_bytes(key) }).unwrap_or_default();
+    let Some(d) = pinned(doc) else {
+        return abi::ERR;
+    };
+    let Some(b) = d.find(key) else {
+        return abi::ERR;
+    };
+    let row = d.row(b);
+    // The pin keeps the document, and so these bytes, until the call ends.
+    // SAFETY: `out` points at the library's `PwRow`.
+    unsafe {
+        *out = abi::PwRow {
+            ptr: row.as_ptr(),
+            len: row.len(),
+            layout: d.layout(b).hash.as_ptr(),
+        }
+    };
+    abi::OK
+}
+
+unsafe extern "C" fn doc_slot(
+    doc: u32,
+    hash: *const u8,
+    plugin: PwStr,
+    ty: u32,
+    number: u32,
+    out: *mut abi::PwSlot,
+) -> i32 {
+    // SAFETY: the library passes `len` bytes at `ptr` for the call.
+    let plugin = std::str::from_utf8(unsafe { str_bytes(plugin) }).unwrap_or_default();
+    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
+    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
+    let Some(d) = pinned(doc) else {
+        return abi::ERR;
+    };
+    let Some(slot) = d.slot_by_ref(hash, plugin, ty, number) else {
+        return abi::ERR;
+    };
+    let present_offset = d.present_offset(hash).unwrap_or(0);
+    // SAFETY: `out` points at the library's `PwSlot`.
+    unsafe {
+        *out = abi::PwSlot {
+            offset: slot.offset,
+            present_offset,
+            present_bit: slot.present,
+            spill_offset: pw_core::document::SPILL_AT,
+        }
+    };
+    abi::OK
+}
+
+unsafe extern "C" fn doc_spill(
+    doc: u32,
+    key: PwStr,
+    plugin: PwStr,
+    ty: u32,
+    number: u32,
+    out: *mut abi::PwValue,
+) -> i32 {
+    use pw_core::document::Tagged;
+    // SAFETY: the library passes `len` bytes at `ptr` for the call.
+    let (key, plugin) = unsafe { (str_bytes(key), str_bytes(plugin)) };
+    let key = std::str::from_utf8(key).unwrap_or_default();
+    let plugin = std::str::from_utf8(plugin).unwrap_or_default();
+    let Some(d) = pinned(doc) else {
+        return abi::ERR;
+    };
+    let Some(b) = d.find(key) else {
+        return abi::ERR;
+    };
+    let hash = d.layout(b).hash;
+    let value = d
+        .slot_by_ref(&hash, plugin, ty, number)
+        .and_then(|s| d.spilled(b, s));
+    let Some(value) = value else {
+        return abi::ERR;
+    };
+    let (tag, bits) = match value {
+        Tagged::Null => (abi::VALUE_NULL, 0),
+        Tagged::Bool(x) => (abi::VALUE_BOOL, x as u64),
+        Tagged::Int(x) => (abi::VALUE_INT, x as u64),
+        Tagged::UInt(x) => (abi::VALUE_UINT, x),
+        Tagged::Float(x) => (abi::VALUE_FLOAT, x),
+        Tagged::Str(x) => (abi::VALUE_STR, x.raw() as u64),
+        Tagged::Array(_) | Tagged::Object(_) => (abi::VALUE_OTHER, 0),
+    };
+    // SAFETY: `out` points at the library's `PwValue`.
+    unsafe { *out = abi::PwValue { tag, bits } };
+    abi::OK
+}
+
+unsafe extern "C" fn doc_text(doc: u32, handle: u32, out: *mut PwStr) -> i32 {
+    let Some(d) = pinned(doc) else {
+        return abi::ERR;
+    };
+    let Some(text) = pw_core::strings::FixedStringPtr::from_raw(handle)
+        .filter(|_| handle as usize <= d.strings.len())
+        .map(|p| d.strings.get(p))
+    else {
+        return abi::ERR;
+    };
+    // SAFETY: `out` points at the library's `PwStr`; the pin keeps the text until the call ends.
+    unsafe { *out = PwStr::from_bytes(text.as_bytes()) };
+    abi::OK
+}
+
+/// The core table with `ctx`, and the documents the call pinned released when it ends.
+pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    let table = PwCore {
+        ctx,
+        request: core_request,
+        free: host_free,
+        doc_open,
+        doc_row,
+        doc_slot,
+        doc_text,
+        doc_spill,
+    };
+    let before = PINNED.with(|p| p.borrow().len());
+    let out = f(&table);
+    PINNED.with(|p| p.borrow_mut().truncate(before));
+    out
+}
+
 unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `ctx` is the `CoreRef` the push or rail call passed, alive for the call.
@@ -411,12 +565,7 @@ unsafe extern "C" fn host_free(buf: PwBuf) {
 impl NativeRender {
     fn with_core<T>(&self, core: CoreRef, f: impl FnOnce(&PwCore) -> T) -> T {
         let mut core = core;
-        let table = PwCore {
-            ctx: &mut core as *mut CoreRef as *mut c_void,
-            request: core_request,
-            free: host_free,
-        };
-        f(&table)
+        with_table(&mut core as *mut CoreRef as *mut c_void, f)
     }
 }
 

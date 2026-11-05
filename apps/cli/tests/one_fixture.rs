@@ -33,7 +33,18 @@ fn fixture() -> PathBuf {
         "crates/b/src/lib.rs",
         "pub fn write(x: u8) -> u8 { x + 1 }\npub struct S;\nimpl S { pub fn go(&self) {} }\n",
     );
-    w(
+    let acf_at = |rel: &str, body: &str| {
+        let reg = pw_plugins::load(&[
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+        ])
+        .registry;
+        let bytes =
+            pw_core::encoding::import_json(body.as_bytes(), &reg, &Default::default()).unwrap();
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    acf_at(
         "architecture.acf",
         &serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root", "session.a"], "blocks": [
             { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["Cargo.toml"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },

@@ -54,7 +54,7 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
 }
 
 /// The roots `acf` describes, with their files as discovery finds them now.
-fn discover(ctx: &Context, acf: &Path, file: &pw_core::acf::ConceptFile) -> Discovery {
+fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::Document) -> Discovery {
     let claimed = pw_store::search::claimed_roots(file, &ctx.plugins.registry);
     let (_, truncated, parts) = pw_store::search::code_files_for(
         ctx.workspace,
@@ -79,7 +79,7 @@ fn discover(ctx: &Context, acf: &Path, file: &pw_core::acf::ConceptFile) -> Disc
 /// found, and the claims files the ACF binds (it and every file its mounts read, decision 5).
 struct Scope {
     store: Result<Store, String>,
-    file: pw_core::acf::ConceptFile,
+    file: pw_core::document::Document,
     found: Discovery,
     claims: Vec<ClaimFile>,
 }
@@ -234,7 +234,7 @@ fn source(ctx: &Context, a: &Args, cursor: Option<&Cursor>) -> Result<Source, St
 }
 
 fn int(a: &Args, name: &str) -> Option<usize> {
-    a.get(name).and_then(Value::as_u64).map(|n| n as usize)
+    a.get(name).and_then(|v| v.as_u64()).map(|n| n as usize)
 }
 
 fn filter(a: &Args) -> Result<Filter, String> {
@@ -269,7 +269,7 @@ fn filter(a: &Args) -> Result<Filter, String> {
         krate: text(a, "crate").map(str::to_owned),
         to: text(a, "to").map(str::to_owned),
         within: None,
-        parts: a.get("parts").and_then(Value::as_bool).unwrap_or(false),
+        parts: a.get("parts").and_then(|v| v.as_bool()).unwrap_or(false),
     })
 }
 

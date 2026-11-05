@@ -235,7 +235,7 @@ impl Loaded {
     /// admits it: the ACF is then shown as plain text.
     pub fn admissions(
         &self,
-        acf: &pw_core::acf::ConceptFile,
+        acf: &pw_core::document::Document,
     ) -> (Vec<render::Admission>, Option<String>) {
         let list: Vec<_> = self
             .profiles
@@ -743,6 +743,7 @@ mod tests {
             "schemaVersion": 1, "blocks": [{ "id": "a", "type": "core.abstract" }]
         }))
         .unwrap();
+        let acf = acf.document(&none.registry).unwrap();
         assert_eq!(none.admissions(&acf).1, None);
         let _ = std::fs::remove_dir_all(&empty);
     }
@@ -756,9 +757,10 @@ mod tests {
             }))
             .unwrap()
         };
-        let (_, default) = loaded.admissions(&acf("fx.system"));
+        let (_, default) = loaded.admissions(&acf("fx.system").document(&loaded.registry).unwrap());
         assert_eq!(default.as_deref(), Some("fixture-graph:graph"));
-        let (list, default) = loaded.admissions(&acf("core.abstract"));
+        let (list, default) =
+            loaded.admissions(&acf("core.abstract").document(&loaded.registry).unwrap());
         assert_eq!(default.as_deref(), Some("fixture-graph:any"));
         assert_eq!(list[0].admits, "none");
     }

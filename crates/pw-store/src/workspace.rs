@@ -25,9 +25,9 @@ pub const FILE_NAME: &str = "patchwork.workspace.json";
 /// data folder, and a tool built from a repository has another data folder (ADR 0027).
 pub const WORKSPACE_ENV: &str = "PW_WORKSPACE";
 /// The retired W1a form, an ACF of the built-in `core.*` types: still read when a folder has no
-/// `patchwork.workspace.json` (reported), converted by `patchwork workspace --migrate`.
+/// `patchwork.workspace.json` (reported).
 pub const RETIRED_ACF_NAME: &str = "patchwork.workspace.acf";
-/// Where `--migrate` puts the Stitches between repositories, relative to the definition.
+/// Where the Stitches between repositories live, relative to the definition.
 pub const STITCHES_FILE: &str = "architecture/workspace.acf";
 /// Separates a root id from a root-relative path in a Work Space ACF's `paths`
 /// (`acf-graph:native/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
@@ -510,7 +510,7 @@ impl Workspace {
             let (mut def, mut problems) = definition_from_acf_bytes(&bytes)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
             problems.insert(0, format!(
-                "{RETIRED_ACF_NAME} is the retired form of the Work Space definition (ADR 0018 amendment 1): run `patchwork workspace --migrate` to write {FILE_NAME}"
+                "{RETIRED_ACF_NAME} is the retired form of the Work Space definition (ADR 0018 amendment 1): replace it with `patchwork.workspace.json`"
             ));
             // Its Stitches are still where W1c put them: in the file itself.
             def.stitches = file.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -1189,9 +1189,6 @@ pub const ACF_FILE: &str = "architecture/workspace.acf";
 /// Where a new Work Space's edits ACF goes (ADR 0022), beside its dedicated ACF.
 pub const EDITS_FILE: &str = "architecture/workspace.edits.acf";
 
-/// An empty ACF: no roots, no blocks, valid under any plugins.
-pub const EMPTY_ACF: &str = "{\n  \"schemaVersion\": 1,\n  \"roots\": [],\n  \"blocks\": []\n}\n";
-
 /// What [`create`] made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1256,12 +1253,12 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         if let Some(parent) = acf.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        write_new(&acf, EMPTY_ACF)?;
+        write_new(&acf, &pw_core::encoding::empty_acf())?;
     }
     let edits = dir.join(EDITS_FILE);
     let made_edits = !edits.exists();
     if made_edits {
-        if let Err(e) = write_new(&edits, EMPTY_ACF) {
+        if let Err(e) = write_new(&edits, &pw_core::encoding::empty_acf()) {
             if !adopted {
                 let _ = std::fs::remove_file(&acf);
             }
@@ -1298,7 +1295,7 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         reference_manifest: None,
     };
     let text = serde_json::to_string_pretty(&def).map_err(|e| e.to_string())? + "\n";
-    write_new(&definition, &text).inspect_err(|_| {
+    write_new(&definition, text.as_bytes()).inspect_err(|_| {
         if !adopted {
             let _ = std::fs::remove_file(&acf);
         }
@@ -1317,14 +1314,14 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
 }
 
 /// Write a file that must not exist yet (never overwriting one another process made meanwhile).
-fn write_new(path: &Path, text: &str) -> Result<(), String> {
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(text.as_bytes())
+    f.write_all(bytes)
         .and_then(|()| f.sync_all())
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -1360,64 +1357,13 @@ impl Workspace {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let text = serde_json::to_string_pretty(&acf).map_err(|e| e.to_string())?;
+        let bytes = pw_core::encoding::encode_core(&acf)?;
         // Rewrite only when it changed, so a reader watching it reloads only on real changes.
-        if std::fs::read_to_string(&out).ok().as_deref() != Some(text.as_str()) {
-            std::fs::write(&out, text + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+        if std::fs::read(&out).ok().as_deref() != Some(bytes.as_slice()) {
+            std::fs::write(&out, bytes).map_err(|e| format!("{}: {e}", out.display()))?;
         }
         Ok((out, unread))
     }
-}
-
-/// A retired Work Space ACF converted (`patchwork workspace --migrate`): the definition, and the
-/// Stitches ACF when it declares any (written to [`STITCHES_FILE`], which `definition` names).
-pub struct Migrated {
-    pub definition: Definition,
-    pub stitches: Option<ConceptFile>,
-    /// What the W1a reader could not place.
-    pub problems: Vec<String>,
-}
-
-/// Convert a retired `patchwork.workspace.acf` (either encoding).
-pub fn migrate(acf_file: &Path) -> Result<Migrated, String> {
-    let bytes = crate::mount::read_bounded(acf_file)?;
-    let (mut definition, problems) =
-        definition_from_acf_bytes(&bytes).map_err(|e| format!("{}: {e}", acf_file.display()))?;
-    let acf =
-        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", acf_file.display()))?;
-    let ws = acf
-        .roots
-        .iter()
-        .filter_map(|r| acf.blocks.iter().find(|b| &b.id == r))
-        .chain(acf.blocks.iter())
-        .find(|b| b.ty == WORKSPACE);
-    let stitches = ws
-        .and_then(|w| {
-            w.links
-                .get("stitches")
-                .filter(|s| !s.is_empty())
-                .map(|s| (w, s))
-        })
-        .map(|(w, s)| {
-            let mut owner = w.clone();
-            owner.fields.clear();
-            owner.links = BTreeMap::from([("stitches".to_owned(), s.clone())]);
-            let mut blocks = vec![owner];
-            blocks.extend(acf.blocks.iter().filter(|b| !is_view_type(&b.ty)).cloned());
-            ConceptFile {
-                schema_version: acf.schema_version,
-                roots: vec![w.id.clone()],
-                blocks,
-            }
-        });
-    if stitches.is_some() {
-        definition.stitches = Some(STITCHES_FILE.to_owned());
-    }
-    Ok(Migrated {
-        definition,
-        stitches,
-        problems,
-    })
 }
 
 /// [`definition_from_acf`] on either encoding (ADR 0019's dual reader): the binary one decodes
@@ -1623,10 +1569,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let c = create(&dir.join("My Shop"), None).unwrap();
         assert!(!c.adopted);
-        assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), EMPTY_ACF);
+        assert_eq!(
+            std::fs::read(&c.acf).unwrap(),
+            pw_core::encoding::empty_acf()
+        );
         assert!(c.workspace.is_workspace_acf(&c.acf));
         assert!(c.workspace.is_edits_acf(&c.edits) && !c.workspace.is_edits_acf(&c.acf));
-        assert_eq!(std::fs::read_to_string(&c.edits).unwrap(), EMPTY_ACF);
+        assert_eq!(
+            std::fs::read(&c.edits).unwrap(),
+            pw_core::encoding::empty_acf()
+        );
         let def: Definition =
             serde_json::from_str(&std::fs::read_to_string(&c.definition).unwrap()).unwrap();
         assert_eq!(def.name, "My Shop");
@@ -1644,11 +1596,11 @@ mod tests {
         // An ACF already there is adopted, not overwritten.
         let other = dir.join("kept");
         std::fs::create_dir_all(other.join("architecture")).unwrap();
-        let mine = "{\"schemaVersion\":1,\"roots\":[],\"blocks\":[]}";
-        std::fs::write(other.join(ACF_FILE), mine).unwrap();
+        let mine = pw_core::encoding::empty_acf();
+        std::fs::write(other.join(ACF_FILE), &mine).unwrap();
         let c = create(&other, Some("Kept")).unwrap();
         assert!(c.adopted);
-        assert_eq!(std::fs::read_to_string(&c.acf).unwrap(), mine);
+        assert_eq!(std::fs::read(&c.acf).unwrap(), mine);
         // Concurrent creators of one folder: one wins, the rest are refused, and the winner's
         // definition and ACF are both there.
         let race = dir.join("race");
@@ -1774,12 +1726,23 @@ mod tests {
                    { "name": "References", "referenceManifest": { "path": "refs.json", "clones": "refs" } } ] }"#,
         )
         .unwrap();
+        let pack = r#"{ "namespace": "architecture", "types": [{ "id": "stitch", "number": 1, "title": "Stitch" }] }"#;
+        let (reg, _) = pw_core::registry::Registry::build([(
+            "architecture".to_owned(),
+            serde_json::from_str(pack).unwrap(),
+        )]);
         std::fs::write(
             dir.join(STITCHES_FILE),
-            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
+            pw_core::encoding::import_json(
+                            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
                  { "id": "ws", "type": "core.workspace", "links": { "stitches": ["st.a", "st.b"] } },
                  { "id": "st.a", "type": "architecture.stitch", "links": { "systems": ["plugins/sys.p", "patchwork/sys.core"] } },
-                 { "id": "st.b", "type": "architecture.stitch", "links": { "systems": ["plugins/sys.q", "patchwork/sys.core"] } } ] }"#,
+                 { "id": "st.b", "type": "architecture.stitch", "links": { "systems": ["plugins/sys.q", "patchwork/sys.core"] } } ] }"#
+                    .as_bytes(),
+                &reg,
+                &BTreeMap::new(),
+            )
+            .unwrap(),
         )
         .unwrap();
         dir
@@ -1794,7 +1757,8 @@ mod tests {
         }
         std::fs::write(
             dir.join(RETIRED_ACF_NAME),
-            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
+            pw_core::encoding::import_core(
+                            r#"{ "schemaVersion": 1, "roots": ["ws"], "blocks": [
                 { "id": "ws", "type": "core.workspace", "name": "T",
                   "links": { "roots": ["app", "lib", "loose", "notes"], "groups": ["g.code", "g.docs", "g.bad"] } },
                 { "id": "g.code", "type": "core.group", "name": "Code", "links": { "includes": ["app", "g.inner"] } },
@@ -1808,7 +1772,10 @@ mod tests {
                 { "id": "loose", "type": "core.root", "name": "Loose", "fields": { "path": "loose" } },
                 { "id": "notes", "type": "core.root", "fields": { "path": "notes", "role": "reference" } },
                 { "id": "mounted", "type": "core.acf", "fields": { "path": "other.acf" } }
-            ] }"#,
+            ] }"#
+                    .as_bytes(),
+            )
+            .unwrap(),
         )
         .unwrap();
         let ws = Workspace::discover(&dir);
@@ -1838,7 +1805,7 @@ mod tests {
         assert!(app.architecture[0].ends_with("architecture/app.acf"));
         assert!(ws.root("notes").unwrap().read_only);
         assert_eq!(ws.problems.len(), 4, "{:?}", ws.problems);
-        assert!(ws.problems[0].contains("--migrate"), "{:?}", ws.problems);
+        assert!(ws.problems[0].contains("retired"), "{:?}", ws.problems);
         assert!(ws
             .problems
             .iter()
@@ -1911,7 +1878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_acf_migrates_to_the_same_workspace_and_loads_in_binary() {
+    fn a_retired_acf_loads_as_the_same_workspace() {
         let dir = per_repo_fixture("migrate");
         let ws = Workspace::discover(&dir);
         let (view, _) = ws.view();
@@ -1934,22 +1901,6 @@ mod tests {
         assert_eq!(ids(&bin), ids(&ws));
         assert_eq!(bin.groups, ws.groups);
         assert!(bin.problems[0].contains("retired"));
-        // Migrating the JSON view (Stitches included) gives back the definition and Stitches.
-        let file = dir.join(format!(".ws-mig-{}.acf", std::process::id()));
-        std::fs::write(&file, pw_core::edit::canonical(&view)).unwrap();
-        let m = migrate(&file);
-        let _ = std::fs::remove_file(&file);
-        let m = m.unwrap();
-        assert!(m.problems.is_empty(), "{:?}", m.problems);
-        assert_eq!(m.definition.stitches.as_deref(), Some(STITCHES_FILE));
-        assert_eq!(m.definition.groups, ws.definition.as_ref().unwrap().groups);
-        assert_eq!(m.definition.tests, ws.definition.as_ref().unwrap().tests);
-        let st = m.stitches.unwrap();
-        let on_disk: ConceptFile =
-            pw_core::encoding::read_acf(&std::fs::read(ws.stitches.as_ref().unwrap()).unwrap())
-                .unwrap();
-        assert_eq!(st.blocks.len(), on_disk.blocks.len());
-        assert_eq!(st.roots, on_disk.roots);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1966,9 +1917,10 @@ mod tests {
         assert!(file.ends_with(VIEW_FILE));
         // An ACF of core.* blocks, read by the ACF tools like any ACF; root paths absolute.
         let view = crate::mount::View::open(&file).unwrap();
-        let repo = view.acf.blocks.iter().find(|b| b.id == "a").unwrap();
+        let repo = view.acf.get("a").unwrap();
         assert_eq!(repo.ty, REPO);
-        let path = repo.fields["path"].as_str().unwrap();
+        let path = repo.fields.get("path").unwrap();
+        let path = path.as_str().unwrap();
         assert!(Path::new(path).is_absolute(), "{path}");
         // The definition itself is not an ACF to the ACF tools.
         assert!(crate::mount::View::open(&dir.join(FILE_NAME)).is_err());
@@ -2160,6 +2112,7 @@ mod tests {
         .unwrap();
         let (reg, diags) = pw_core::registry::Registry::build([("t".to_owned(), pack)]);
         assert!(diags.is_empty(), "{diags:?}");
+        let acf = acf.document(&reg).unwrap();
         assert_eq!(crate::search::claimed_roots(&acf, &reg), ["acf"]);
     }
 

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_index::{class, Facts};
 use pw_isolate::code::Membership;
 use schemars::JsonSchema;
@@ -74,7 +74,7 @@ pub struct Report {
 
 /// What an impact analysis reads.
 pub struct Input<'a> {
-    pub acf: &'a ConceptFile,
+    pub acf: &'a Document,
     pub membership: &'a Membership,
     pub facts: &'a Facts,
     /// `architecture/contracts` (contracts constraining what is reached), when there is one.
@@ -295,7 +295,7 @@ pub fn report(
     let mut potential: Vec<Reached> = Vec::new();
     let mut systems: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
     let mut stitches: BTreeMap<String, (u32, Vec<String>, Option<String>)> = BTreeMap::new();
-    let blocks: BTreeSet<&str> = input.acf.blocks.iter().map(|b| b.id.as_str()).collect();
+    let blocks: BTreeSet<&str> = input.acf.blocks().map(|b| b.id).collect();
     for (item, d, via) in &items {
         let owner = m.entity_owner.get(item).cloned();
         potential.push(Reached {
@@ -444,7 +444,7 @@ pub fn blast_radius(
         .filter_map(|c| m.entity_owner.get(c))
         .collect();
     let (items, _) = reach(input, changed, 4, 2000);
-    let blocks: BTreeSet<&str> = input.acf.blocks.iter().map(|b| b.id.as_str()).collect();
+    let blocks: BTreeSet<&str> = input.acf.blocks().map(|b| b.id).collect();
     let mut systems: BTreeMap<String, u32> = BTreeMap::new();
     let mut stitches: BTreeMap<String, u32> = BTreeMap::new();
     let nearer = |map: &mut BTreeMap<String, u32>, k: &str, d: u32| {

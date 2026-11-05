@@ -245,7 +245,7 @@ fn a_tampered_revision_is_reported_and_blocks_apply() {
     let b = acf.blocks.iter_mut().find(|b| b.ty == REVISION).unwrap();
     b.fields
         .insert("change".into(), json!({ "text": "rm -rf" }));
-    std::fs::write(&path, serde_json::to_vec(&acf).unwrap()).unwrap();
+    std::fs::write(&path, pw_core::encoding::encode_core(&acf).unwrap()).unwrap();
     let p = one(&w);
     assert!(
         p.state()

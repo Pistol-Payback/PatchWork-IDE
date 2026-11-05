@@ -91,7 +91,7 @@ fn assemble(ctx: &Context) -> Value {
         .acf
         .as_ref()
         .and_then(|a| pw_store::mount::View::open(a).ok())
-        .map(|v| v.acf.blocks.len());
+        .map(|v| v.acf.len());
     json!({
         "workspace": ws.definition.as_ref().map(|d| d.name.clone()),
         "definition": ws.file,

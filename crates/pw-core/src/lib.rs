@@ -12,13 +12,17 @@
 //! are modelled in `proofs/PatchWorkProofs/SystemGraph.lean`.
 
 pub mod acf;
+pub mod document;
 pub mod edit;
 pub mod encoding;
+pub mod layout;
 pub mod ledger;
 pub mod present;
 pub mod registry;
+pub mod strings;
 pub mod synthetic;
 pub mod traversal;
+pub mod view;
 
 #[cfg(test)]
 mod templates_tests;

@@ -141,7 +141,7 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
     let view = pw_store::mount::View::open(&ws_dir.join(acf)).unwrap();
     assert!(view.get("grp.pay").is_some());
     assert!(
-        view.acf.roots.iter().any(|r| r == "grp.pay"),
+        view.acf.roots().contains(&"grp.pay"),
         "the root was applied"
     );
     let again = call(&host, &ctx, "influence:apply", args).unwrap();
@@ -288,7 +288,14 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
     )
     .unwrap();
     // (The process dies here, after the document was written and before the event.)
-    std::fs::write(&target, serde_json::to_vec(&candidate).unwrap()).unwrap();
+    let written = pw_core::encoding::encode(
+        &candidate,
+        &loaded.registry,
+        &loaded.pack_identities(),
+        None,
+    )
+    .unwrap();
+    std::fs::write(&target, written).unwrap();
     drop(res);
     let rec = call(&host, &ctx, "influence:recover", json!({})).unwrap();
     assert_eq!(rec["recovered"][0]["outcome"], "committed", "{rec}");

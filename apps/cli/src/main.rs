@@ -14,9 +14,9 @@ mod selection;
 mod symbols;
 
 use clap::{Parser, Subcommand};
-use pw_core::acf::Block;
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::{BlockPack, Diagnostic, Registry, Role};
+use pw_core::view::BlockRef;
 use pw_plugins::render::RenderProfile;
 use pw_plugins::Manifest;
 use serde_json::{json, Value};
@@ -66,7 +66,7 @@ struct Cli {
 /// (function-level ownership, exact symbols, call crossings). `save` remembers this snapshot's
 /// bindings for the next one.
 fn code_membership(
-    acf: &ConceptFile,
+    acf: &Document,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
@@ -90,7 +90,7 @@ fn root_files(parts: &[pw_store::search::CodeRoot]) -> Vec<pw_index::RootFiles> 
 /// Code membership plus the language pack's facts, the primary root they were read from, and
 /// what the ACF's binding history said (`code.bindingHistory`).
 fn code_facts(
-    acf: &ConceptFile,
+    acf: &Document,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
@@ -110,7 +110,7 @@ fn code_facts(
 /// [`code_facts`] in a Work Space already loaded, which keeps a worktree standing in for its root.
 fn code_facts_in(
     ws: &pw_store::workspace::Workspace,
-    acf: &ConceptFile,
+    acf: &Document,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     save: bool,
@@ -453,18 +453,14 @@ enum Command {
     /// The Work Space: its roots (primary: the code being built; reference: read-only material
     /// such as the reference library), with paths, roles and whether each exists.
     Workspace {
-        /// Convert a retired `patchwork.workspace.acf` into `patchwork.workspace.json` and its
-        /// Stitches ACF (`architecture/workspace.acf`); never overwrites either.
-        #[arg(long)]
-        migrate: bool,
         /// Write the Work Space view (an ACF of `core.*` blocks built from the definition) to
         /// `.patchwork/workspace.view.acf` beside it, for the ACF tools (`scene`, `acf:*`).
-        #[arg(long, conflicts_with = "migrate")]
+        #[arg(long)]
         view: bool,
         /// Create a Work Space in the folder (`--workspace`, else the current one): its
         /// definition and its one dedicated ACF (`architecture/workspace.acf`, adopted if it
         /// exists). Refused where a definition already is.
-        #[arg(long, conflicts_with_all = ["migrate", "view"])]
+        #[arg(long, conflicts_with = "view")]
         init: bool,
         /// The new Work Space's name (default: the folder's).
         #[arg(long, requires = "init")]
@@ -568,14 +564,13 @@ enum AcfCommand {
         #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
-    /// Convert between the JSON and binary ACF encodings (ADR 0019). With `--check`, round-trip
-    /// each file through the binary encoding (exact decode, byte-identical re-encode) and report
-    /// both sizes, writing nothing. Otherwise convert one file to `--out` (never in place until
-    /// the cutover).
+    /// Export an ACF as its JSON projection, or import one as a binary ACF (ADR 0019). With
+    /// `--check`, round-trip each file through the encoding (exact decode, byte-identical
+    /// re-encode) and report both sizes, writing nothing. Otherwise convert one file to `--out`.
     Convert {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// `binary` or `json`; default: the other encoding than the file's.
+        /// `binary` or `json`; default: the other form than the file's.
         #[arg(long)]
         to: Option<String>,
         #[arg(long)]
@@ -666,7 +661,9 @@ fn edit_acf(
             roots: roots.to_vec(),
         },
     )?;
-    Ok(json!({ "file": file, "blocks": blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>() }))
+    Ok(
+        json!({ "file": file, "blocks": blocks.iter().map(|b| b.id.to_owned()).collect::<Vec<_>>() }),
+    )
 }
 
 /// [`Command::InfluenceHook`]: block a tool's write to a file pending proposals anchor.
@@ -795,7 +792,10 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
 }
 
 /// Each tag with a lifecycle role, and how many blocks it suppresses checks on.
-fn reg_lifecycle(acf: &pw_core::acf::ConceptFile, reg: &pw_core::registry::Registry) -> Vec<Value> {
+fn reg_lifecycle(
+    acf: &pw_core::document::Document,
+    reg: &pw_core::registry::Registry,
+) -> Vec<Value> {
     reg.lifecycle_tags(acf)
         .into_iter()
         .map(|(tag, role, blocks)| json!({ "tag": tag, "role": role, "blocks": blocks }))
@@ -902,13 +902,20 @@ fn emit(status: &str, data: Value) {
     println!("{envelope}");
 }
 
-/// An ACF in either encoding (ADR 0019's dual reader, until the cutover).
-fn load_acf(path: &Path) -> Result<ConceptFile, String> {
+/// A draft of an ACF file.
+fn load_draft(path: &Path) -> Result<pw_core::acf::ConceptFile, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `patchwork acf convert`: JSON ⇄ binary ACF (ADR 0019), or a round-trip check of many files.
+/// An ACF file.
+fn load_acf(path: &Path) -> Result<Document, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    pw_core::encoding::read_document(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `patchwork acf convert`: export or import a JSON projection (ADR 0019), or a round-trip check
+/// of many files.
 fn convert_acf(
     files: &[PathBuf],
     to: Option<&str>,
@@ -919,7 +926,14 @@ fn convert_acf(
     use pw_core::encoding;
     let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
     let packs = loaded.pack_identities();
-    let read = |f: &Path| -> Result<(Vec<u8>, ConceptFile, Option<encoding::Decoded>), String> {
+    let read = |f: &Path| -> Result<
+        (
+            Vec<u8>,
+            pw_core::acf::ConceptFile,
+            Option<encoding::Decoded>,
+        ),
+        String,
+    > {
         let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
         if encoding::is_binary(&bytes) {
             let d = encoding::decode(&bytes, Some(&loaded.registry)).map_err(|d| {
@@ -939,7 +953,7 @@ fn convert_acf(
             Ok((bytes, acf, None))
         }
     };
-    let encode = |acf: &ConceptFile, prev: Option<&encoding::Decoded>| {
+    let encode = |acf: &pw_core::acf::ConceptFile, prev: Option<&encoding::Decoded>| {
         encoding::encode(acf, &loaded.registry, &packs, prev).map_err(|d| {
             d.iter()
                 .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
@@ -982,8 +996,7 @@ fn convert_acf(
     let [file] = files else {
         return Err("convert one file at a time (or use --check for many)".into());
     };
-    let out =
-        out.ok_or("give --out: ACFs are not converted in place until the cutover (ADR 0019)")?;
+    let out = out.ok_or("give --out: a conversion writes a new file")?;
     let (_, _, prev) = read(file)?;
     // The write is the IDE's own `acf:convert` (H1); this command only reports.
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -1063,10 +1076,10 @@ fn ledger_command(
 
 /// A root's own ACFs (its `architecture` in the Work Space definition) as one file: what mounting the
 /// root names `root/<id>` (ADR 0018). `None` when the root declares none.
-fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, String> {
-    let mut out: Option<ConceptFile> = None;
+fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<pw_core::acf::ConceptFile>, String> {
+    let mut out: Option<pw_core::acf::ConceptFile> = None;
     for path in &root.architecture {
-        let file: ConceptFile = load_acf(path)?;
+        let file = load_draft(path)?;
         match &mut out {
             None => out = Some(file),
             Some(acc) => {
@@ -1076,53 +1089,6 @@ fn root_acf(root: &pw_store::workspace::Root) -> Result<Option<ConceptFile>, Str
         }
     }
     Ok(out)
-}
-
-/// `patchwork workspace --migrate`: a retired `patchwork.workspace.acf` (the `--workspace` file,
-/// or the one in the `--workspace` / current folder) written as `patchwork.workspace.json` beside
-/// it, with its Stitches in `architecture/workspace.acf`. Refuses to overwrite either file.
-fn migrate_workspace(ws_arg: &Option<PathBuf>) -> Result<(bool, Value), String> {
-    use pw_store::workspace::{migrate, FILE_NAME, RETIRED_ACF_NAME, STITCHES_FILE};
-    let at = match ws_arg {
-        Some(p) => p.clone(),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    let acf = if at.is_dir() {
-        at.join(RETIRED_ACF_NAME)
-    } else {
-        at
-    };
-    if !acf.is_file() {
-        return Err(format!("{}: no Work Space ACF to migrate", acf.display()));
-    }
-    let dir = acf.parent().unwrap_or(Path::new("."));
-    let m = migrate(&acf)?;
-    let def_path = dir.join(FILE_NAME);
-    let st_path = dir.join(STITCHES_FILE);
-    for p in std::iter::once(&def_path).chain(m.stitches.as_ref().map(|_| &st_path)) {
-        if p.exists() {
-            return Err(format!("{} already exists; not overwritten", p.display()));
-        }
-    }
-    if let Some(st) = &m.stitches {
-        if let Some(parent) = st_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::write(&st_path, pw_core::edit::canonical(st))
-            .map_err(|e| format!("{}: {e}", st_path.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&m.definition).map_err(|e| e.to_string())?;
-    std::fs::write(&def_path, format!("{text}\n"))
-        .map_err(|e| format!("{}: {e}", def_path.display()))?;
-    Ok((
-        m.problems.is_empty(),
-        json!({
-            "from": acf, "definition": def_path,
-            "stitches": m.stitches.as_ref().map(|_| &st_path),
-            "violations": m.problems,
-            "next": format!("check the result with `patchwork check`, then delete {RETIRED_ACF_NAME}"),
-        }),
-    ))
 }
 
 /// What checking the Work Space found: its violations, the crate names each primary root
@@ -1159,7 +1125,11 @@ fn check_workspace(
         })
         .collect();
     // Each primary root with an architecture, mapped onto its own files (globs; no facts).
-    let mut repos: Vec<(String, ConceptFile, pw_isolate::code::Membership)> = Vec::new();
+    let mut repos: Vec<(
+        String,
+        pw_core::acf::ConceptFile,
+        pw_isolate::code::Membership,
+    )> = Vec::new();
     for root in ws.primary() {
         let Some(acf) = root_acf(root)? else { continue };
         let (files, truncated) =
@@ -1171,8 +1141,9 @@ fn check_workspace(
                 abs: f.abs,
             })
             .collect();
-        let m = pw_isolate::code::membership(&acf, reg, &files, truncated, None, &BTreeMap::new());
-        repos.push((root.id.clone(), acf, m));
+        let rows = acf.document(reg)?;
+        let m = pw_isolate::code::membership(&rows, reg, &files, truncated, None, &BTreeMap::new());
+        repos.push((root.id.to_owned(), acf, m));
     }
     let provided: BTreeMap<String, BTreeSet<String>> = repos
         .iter()
@@ -1193,7 +1164,7 @@ fn check_workspace(
         message: p,
     }));
     // Lazy: only the mounts the view names (its Stitches' qualifiers) are composed.
-    let all: BTreeMap<String, ConceptFile> = repos
+    let all: BTreeMap<String, pw_core::acf::ConceptFile> = repos
         .iter()
         .map(|(q, a, _)| (q.clone(), a.clone()))
         .collect();
@@ -1222,7 +1193,8 @@ fn check_workspace(
         .zip(taken)
         .map(|((q, _, m), t)| (q.clone(), m, t))
         .collect();
-    let crossings = pw_isolate::code::repo_crossings(&inputs, &acf.compose(&all), reg);
+    let composed = acf.compose(&all).document(reg)?;
+    let crossings = pw_isolate::code::repo_crossings(&inputs, &composed, reg);
     violations.extend(pw_isolate::code::repo_crossing_diagnostics(&crossings));
     let summary = json!({
         "file": file, "stitches": ws.stitches, "acf": ws.acf, "roots": ws.roots.len(),
@@ -1258,15 +1230,14 @@ fn contract_ids(dir: &Path) -> Result<HashSet<String>, String> {
     Ok(ids)
 }
 
-fn find<'a>(acf: &'a ConceptFile, id: &str) -> Result<&'a Block, String> {
-    acf.blocks
-        .iter()
+fn find<'a>(acf: &'a Document, id: &str) -> Result<BlockRef<'a>, String> {
+    acf.blocks()
         .find(|b| b.id == id)
         .ok_or_else(|| format!("unknown block `{id}`"))
 }
 
-fn summary(acf: &ConceptFile, id: &str) -> Value {
-    match acf.blocks.iter().find(|b| b.id == id) {
+fn summary(acf: &Document, id: &str) -> Value {
+    match acf.blocks().find(|b| b.id == id) {
         Some(b) => json!({ "id": b.id, "type": b.ty, "name": b.name }),
         None => json!({ "id": id, "missing": true }),
     }
@@ -1332,7 +1303,7 @@ fn run(
             allow_new,
             require_pack,
         } => {
-            let file: ConceptFile = load_acf(&path)?;
+            let file: Document = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             // Whether a profile's render plugin is loaded depends on what the user allowed (ADR
             // 0017), not on the document: it is reported by `plugins` and the Warnings dropdown.
@@ -1345,16 +1316,16 @@ fn run(
             violations.extend(file.validate(&loaded.registry));
             let contracts_dir = path.parent().unwrap_or(Path::new(".")).join("contracts");
             let known = contract_ids(&contracts_dir)?;
-            for b in &file.blocks {
+            for b in file.blocks() {
                 let ids = loaded
                     .registry
                     .role_value(b, pw_core::registry::FieldRole::Contracts)
-                    .and_then(Value::as_array);
-                for c in ids.into_iter().flatten().filter_map(Value::as_str) {
+                    .and_then(|v| v.as_array());
+                for c in ids.into_iter().flatten().filter_map(|v| v.as_str()) {
                     if !known.contains(c) {
                         violations.push(Diagnostic {
                             rule: "block.contract-exists",
-                            subject: b.id.clone(),
+                            subject: b.id.to_owned(),
                             message: format!(
                                 "contract `{c}` has no file in {}",
                                 contracts_dir.display()
@@ -1369,13 +1340,13 @@ fn run(
             let ws_check = check_workspace(&ws, &loaded.registry)?;
             violations.extend(ws_check.violations.iter().cloned());
             let mut types: BTreeMap<&str, usize> = BTreeMap::new();
-            for b in &file.blocks {
-                *types.entry(b.ty.as_str()).or_default() += 1;
+            for b in file.blocks() {
+                *types.entry(b.ty).or_default() += 1;
             }
             // Templates no plugin registers (ADR 0024): kept, and listed here with their counts.
             let mut unresolved_templates = file.unresolved_templates(&loaded.registry);
             // Code membership, when the ACF maps blocks to code (`paths`).
-            let code = if file.blocks.iter().any(|b| {
+            let code = if file.blocks().any(|b| {
                 loaded
                     .registry
                     .role_value(b, pw_core::registry::FieldRole::Code)
@@ -1387,7 +1358,7 @@ fn run(
                 // repositories (checked above), not externals.
                 let own = ws
                     .code_root(&path)
-                    .map(|r| r.id.clone())
+                    .map(|r| r.id.to_owned())
                     .unwrap_or_default();
                 let others: BTreeSet<String> = ws_check
                     .provided
@@ -1505,7 +1476,10 @@ fn run(
         }
         Command::Schema { name } => match name.as_str() {
             "block-pack" => Ok((true, json!(schemars::schema_for!(BlockPack)))),
-            "acf" => Ok((true, json!(schemars::schema_for!(ConceptFile)))),
+            "acf" => Ok((
+                true,
+                json!(schemars::schema_for!(pw_core::acf::ConceptFile)),
+            )),
             "plugin-manifest" => Ok((true, json!(schemars::schema_for!(Manifest)))),
             "language-pack" => Ok((true, json!(schemars::schema_for!(pw_index::Facts)))),
             "render-profile" => Ok((true, json!(schemars::schema_for!(RenderProfile)))),
@@ -1610,10 +1584,10 @@ fn run(
             ))
         }
         Command::Validate { path } => {
-            let doc: ConceptFile = load_acf(&path)?;
+            let doc: Document = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
             let violations = doc.validate(&loaded.registry);
-            let data = json!({ "blocks": doc.blocks.len(), "pluginDiagnostics": loaded.diagnostics,
+            let data = json!({ "blocks": doc.len(), "pluginDiagnostics": loaded.diagnostics,
                                "violations": violations });
             Ok((violations.is_empty(), data))
         }
@@ -1622,7 +1596,7 @@ fn run(
             let Some(path) = acf else {
                 return Ok((true, json!({ "profiles": loaded.profiles })));
             };
-            let file: ConceptFile = load_acf(&path)?;
+            let file: Document = load_acf(&path)?;
             let (admissions, default) = loaded.admissions(&file);
             Ok((
                 true,
@@ -1637,7 +1611,7 @@ fn run(
             let host = pw_host::Host::with_plugins(plugin_dirs);
             let loaded = host.load_plugins(plugin_dirs);
             let ws = workspace(ws_arg)?;
-            let file: ConceptFile = load_acf(&acf)?;
+            let file: Document = load_acf(&acf)?;
             let id = match profile {
                 Some(id) => id,
                 None => loaded.admissions(&file).1.ok_or(
@@ -1653,7 +1627,7 @@ fn run(
                 format!("render plugin `{}` is not registered", reg.profile.plugin)
             })?;
             let mut core = HeadlessCore {
-                profile: reg.id.clone(),
+                profile: reg.id.to_owned(),
                 plugin_dirs: plugin_dirs.to_vec(),
                 status: None,
                 host: &host,
@@ -1705,18 +1679,18 @@ fn run(
             ))
         }
         Command::Children { block, file } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
             let Some(id) = block else {
-                let roots: Vec<_> = acf.roots.iter().map(|r| summary(&acf, r)).collect();
+                let roots: Vec<_> = acf.roots().iter().map(|r| summary(&acf, r)).collect();
                 return Ok((true, json!({ "block": null, "children": roots })));
             };
             let b = find(&acf, &id)?;
             let mut children = Vec::new();
             for (label, targets) in &b.links {
-                if is_forward(&reg, &b.ty, label) {
+                if is_forward(&reg, b.ty, label) {
                     for t in targets {
                         children.push(json!({ "via": label, "block": summary(&acf, t) }));
                     }
@@ -1853,7 +1827,6 @@ fn run(
                 None => Ok((true, json!({ "runs": pw_run::list(&dir) }))),
             }
         }
-        Command::Workspace { migrate: true, .. } => migrate_workspace(ws_arg),
         Command::Workspace {
             init: true, name, ..
         } => {
@@ -1928,7 +1901,7 @@ fn run(
             max,
             file,
         } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -1969,7 +1942,7 @@ fn run(
         Command::Session {
             action: SessionCommand::List { file },
         } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             Ok((
                 true,
                 json!({ "sessions": pw_isolate::session::sessions(&acf) }),
@@ -1986,7 +1959,7 @@ fn run(
                     file,
                 },
         } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -2022,7 +1995,7 @@ fn run(
                     file,
                 },
         } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -2066,7 +2039,7 @@ fn run(
             let mode = pw_isolate::Mode::parse(&mode).ok_or_else(|| {
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
@@ -2090,20 +2063,17 @@ fn run(
             Ok((true, data))
         }
         Command::Links { block, file } => {
-            let acf: ConceptFile = load_acf(&file)?;
+            let acf: Document = load_acf(&file)?;
             let b = find(&acf, &block)?;
             let mut outgoing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
             for (label, targets) in &b.links {
                 outgoing.insert(label, targets.iter().map(|t| summary(&acf, t)).collect());
             }
             let mut incoming: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-            for o in &acf.blocks {
+            for o in acf.blocks() {
                 for (label, targets) in &o.links {
                     if targets.contains(&block) {
-                        incoming
-                            .entry(label)
-                            .or_default()
-                            .push(summary(&acf, &o.id));
+                        incoming.entry(label).or_default().push(summary(&acf, o.id));
                     }
                 }
             }

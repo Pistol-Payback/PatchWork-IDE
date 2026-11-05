@@ -190,7 +190,7 @@ pub fn run_tests(
             continue;
         }
         for e in &c.via {
-            let Some(b) = ctx.acf.blocks.iter().find(|b| &b.id == e) else {
+            let Some(b) = ctx.acf.get(e) else {
                 continue;
             };
             if planned(e) {

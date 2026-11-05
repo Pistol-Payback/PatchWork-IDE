@@ -1,0 +1,1066 @@
+//! An ACF in memory: blocks as real structs, one fixed-stride table per layout, strings as
+//! handles (design `patchscript-acf-runtime.md` §5, `acf-binary-encoding.md` §2).
+//!
+//! A block is a row of its layout's table: a header, its members at the offsets
+//! [`BlockLayout`] gives, and its present bits. Absent is a clear bit, so absent, empty and null
+//! stay distinct. What a row can't hold goes to the block's **spill** rather than being refused,
+//! so a file that doesn't match its descriptor still round-trips and validation reports it: an
+//! undeclared member, a value of the wrong kind, a null. Variable data sits in arenas the rows
+//! hold spans into.
+//!
+//! Rows are read by offset. Nothing here names a member by string except [`BlockLayout::slot`],
+//! for callers that hold only a name.
+
+use std::sync::Arc;
+
+use serde_json::{Map, Number, Value};
+
+use crate::acf::{Block, ConceptFile};
+use crate::encoding::{Decoded, Descriptor, PackIdentity, PluginEntry, TemplateEntry, TypeEntry};
+use crate::layout::{BlockLayout, MemberSlot, SlotKind};
+use crate::registry::{Diagnostic, Registry};
+use crate::strings::{FixedStringIdMap, FixedStringPool, FixedStringPtr};
+use crate::view::{BlockRef, FieldsRef, LinksRef, Repr, TargetsRef, ValueRef};
+
+/// A block of a document: its stable index.
+pub type BlockIx = u32;
+
+/// A run of an arena, as it sits in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub at: u32,
+    pub len: u32,
+}
+
+/// A link target: a block of this document, or a key it doesn't hold (a mounted block `q/key`, or
+/// a dangling key of an invalid document).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Local(BlockIx),
+    Key(FixedStringPtr),
+}
+
+/// A value outside a row (16 bytes, Plugins Plus's `AuxValue`): every wire value tag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tagged {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    /// Exact bits.
+    Float(u64),
+    Str(FixedStringPtr),
+    Array(Span),
+    Object(Span),
+}
+
+/// What a block's row couldn't hold.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Spill {
+    fields: Vec<(FixedStringPtr, Tagged)>,
+    links: Vec<(FixedStringPtr, Span)>,
+}
+
+/// A layout's rows.
+#[derive(Debug, Clone, PartialEq)]
+struct Table {
+    layout: Arc<BlockLayout>,
+    rows: Vec<u8>,
+}
+
+impl Table {
+    fn row(&self, row: u32) -> &[u8] {
+        let (stride, at) = (self.layout.stride as usize, row as usize);
+        &self.rows[at * stride..(at + 1) * stride]
+    }
+}
+
+/// An ACF in memory.
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub strings: Arc<FixedStringPool>,
+    pub schema_version: u32,
+    pub plugins: Vec<PluginEntry>,
+    pub types: Vec<TypeEntry>,
+    pub templates: Vec<TemplateEntry>,
+    /// Keys of frozen blocks.
+    pub frozen: Vec<String>,
+    pub notes: Vec<Diagnostic>,
+    tables: Vec<Table>,
+    /// Which type-table entry's table, and which row.
+    blocks: Vec<(u32, u32)>,
+    keys: FixedStringIdMap<BlockIx>,
+    roots: Vec<Target>,
+    targets: Vec<Target>,
+    lists: Vec<FixedStringPtr>,
+    values: Vec<Tagged>,
+    entries: Vec<(FixedStringPtr, Tagged)>,
+    spills: Vec<Spill>,
+}
+
+fn write(row: &mut [u8], at: u32, bytes: &[u8]) {
+    let at = at as usize;
+    row[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn u32_at(row: &[u8], at: u32) -> u32 {
+    let at = at as usize;
+    u32::from_ne_bytes(row[at..at + 4].try_into().expect("four bytes"))
+}
+
+fn u64_at(row: &[u8], at: u32) -> u64 {
+    let at = at as usize;
+    u64::from_ne_bytes(row[at..at + 8].try_into().expect("eight bytes"))
+}
+
+const KEY_AT: u32 = 0;
+const NAME_AT: u32 = 4;
+const TEMPLATE_AT: u32 = 8;
+/// Where a row holds its spill index: 0 is none.
+pub const SPILL_AT: u32 = 12;
+
+impl Document {
+    /// A document with nothing in it.
+    pub fn empty(schema_version: u32, strings: Arc<FixedStringPool>) -> Document {
+        Document {
+            strings,
+            schema_version,
+            plugins: Vec::new(),
+            types: Vec::new(),
+            templates: Vec::new(),
+            frozen: Vec::new(),
+            notes: Vec::new(),
+            tables: Vec::new(),
+            blocks: Vec::new(),
+            keys: FixedStringIdMap::new(),
+            roots: Vec::new(),
+            targets: Vec::new(),
+            lists: Vec::new(),
+            values: Vec::new(),
+            entries: Vec::new(),
+            spills: Vec::new(),
+        }
+    }
+
+    /// A draft in rows, validated here. Layouts come from the registry; a type it doesn't hold, or
+    /// can't number, has an empty layout, so all of its blocks' members are spill and validation
+    /// can report them. Strings go into `pool`.
+    pub fn of_draft(
+        draft: &ConceptFile,
+        reg: &Registry,
+        pool: Arc<FixedStringPool>,
+    ) -> Result<Document, String> {
+        Document::lay_out(draft, reg, pool, None)
+    }
+
+    /// An edit's candidate in rows, over `previous`'s pool: its strings have the handles every
+    /// other candidate of the session gets. A frozen block keeps the layout its file recorded,
+    /// which the installed type may not share, and what the file recorded stays with the document.
+    pub fn of_edit(
+        draft: &ConceptFile,
+        reg: &Registry,
+        previous: &Document,
+    ) -> Result<Document, String> {
+        let pool = Arc::clone(&previous.strings);
+        Document::lay_out(draft, reg, pool, Some(previous))
+    }
+
+    fn lay_out(
+        draft: &ConceptFile,
+        reg: &Registry,
+        pool: Arc<FixedStringPool>,
+        previous: Option<&Document>,
+    ) -> Result<Document, String> {
+        let mut doc = Document::empty(draft.schema_version, pool);
+        if let Some(p) = previous {
+            doc.plugins = p.plugins.clone();
+            doc.frozen = p.frozen.clone();
+            doc.notes = p.notes.clone();
+        }
+        let frozen: std::collections::HashSet<&str> = previous
+            .iter()
+            .flat_map(|p| &p.frozen)
+            .map(String::as_str)
+            .collect();
+        // The type entry a frozen block keeps: a new block of that type takes the installed one.
+        let kept = |b: &Block| {
+            let p = previous.filter(|_| frozen.contains(b.id.as_str()))?;
+            let (t, _) = p.blocks[p.find(&b.id)? as usize];
+            (p.types[t as usize].qualified_name == b.ty).then_some(t)
+        };
+        let mut table_at: std::collections::HashMap<(&str, Option<u32>), u32> = Default::default();
+        for b in &draft.blocks {
+            let k = kept(b);
+            if table_at.contains_key(&(b.ty.as_str(), k)) {
+                continue;
+            }
+            let (layout, entry) = match k.zip(previous) {
+                Some((t, p)) => (
+                    Arc::clone(&p.tables[t as usize].layout),
+                    p.types[t as usize].clone(),
+                ),
+                None => {
+                    let d = crate::encoding::descriptor(reg, &b.ty)
+                        .unwrap_or_else(|_| Descriptor::empty());
+                    let bytes = d.to_bytes();
+                    let hash: [u8; 32] = sha2::Digest::finalize(
+                        <sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes),
+                    )
+                    .into();
+                    let entry = TypeEntry {
+                        local_type: 0,
+                        qualified_name: b.ty.clone(),
+                        descriptor: bytes,
+                        descriptor_sha256: hash,
+                    };
+                    (Arc::new(BlockLayout::of(&d, hash)), entry)
+                }
+            };
+            table_at.insert((&b.ty, k), doc.tables.len() as u32);
+            doc.tables.push(Table {
+                layout,
+                rows: Vec::new(),
+            });
+            doc.types.push(entry);
+        }
+        let mut templates: Vec<TemplateEntry> = Vec::new();
+        for t in draft.blocks.iter().filter_map(|b| b.template.as_deref()) {
+            if !templates.iter().any(|e| e.qualified_name == t) {
+                let recorded = previous
+                    .and_then(|p| p.templates.iter().find(|e| e.qualified_name == t))
+                    .cloned();
+                templates.push(recorded.unwrap_or_else(|| TemplateEntry {
+                    local_template: 0,
+                    qualified_name: t.to_owned(),
+                }));
+            }
+        }
+        for (ix, b) in draft.blocks.iter().enumerate() {
+            let key = doc.strings.intern(&b.id)?;
+            if doc.keys.get(key).is_none() {
+                doc.keys.insert(key, ix as BlockIx);
+            }
+        }
+        for b in &draft.blocks {
+            doc.add_block(table_at[&(b.ty.as_str(), kept(b))], b, &templates)?;
+        }
+        doc.templates = templates;
+        doc.roots = doc.targets_of(&draft.roots)?;
+        Ok(doc)
+    }
+
+    /// A draft in rows with no registry to hand: every member is spill, read the same way. For a
+    /// run's candidate, which a read only looks at.
+    pub fn of_candidate(draft: &ConceptFile) -> Result<Document, String> {
+        Document::of_draft(draft, &Registry::empty(), Arc::new(FixedStringPool::new()))
+    }
+
+    /// The pack identities this document's file recorded.
+    pub fn recorded_packs(&self) -> std::collections::BTreeMap<String, PackIdentity> {
+        self.plugins
+            .iter()
+            .map(|p| (p.id.clone(), p.pack.clone()))
+            .collect()
+    }
+
+    /// Every block, in stored order.
+    pub fn blocks(&self) -> impl ExactSizeIterator<Item = BlockRef<'_>> + Clone + '_ {
+        (0..self.len() as BlockIx).map(|b| self.at(b))
+    }
+
+    /// The block at `b`.
+    pub fn at(&self, b: BlockIx) -> BlockRef<'_> {
+        BlockRef {
+            doc: self,
+            ix: b,
+            id: self.key(b),
+            ty: self.type_name(b),
+            template: self.template_of(b),
+            name: self.name(b),
+            fields: FieldsRef { doc: self, ix: b },
+            links: LinksRef { doc: self, ix: b },
+        }
+    }
+
+    /// The block with this key.
+    pub fn get(&self, key: &str) -> Option<BlockRef<'_>> {
+        self.find(key).map(|b| self.at(b))
+    }
+
+    /// The blocks shown at the top of the tree.
+    pub fn roots(&self) -> Vec<&str> {
+        self.roots.iter().map(|t| self.target_key(*t)).collect()
+    }
+
+    fn template_of(&self, b: BlockIx) -> Option<&str> {
+        let at = u32_at(self.row(b), TEMPLATE_AT);
+        (at != 0).then(|| self.templates[at as usize - 1].qualified_name.as_str())
+    }
+
+    pub(crate) fn lists_in(&self, s: Span) -> &[FixedStringPtr] {
+        &self.lists[s.at as usize..(s.at + s.len) as usize]
+    }
+
+    pub(crate) fn values_in(&self, s: Span) -> &[Tagged] {
+        &self.values[s.at as usize..(s.at + s.len) as usize]
+    }
+
+    pub(crate) fn entries_in(&self, s: Span) -> &[(FixedStringPtr, Tagged)] {
+        &self.entries[s.at as usize..(s.at + s.len) as usize]
+    }
+
+    pub(crate) fn value_of(&self, t: Tagged) -> Value {
+        self.value(t)
+    }
+
+    fn slot_ref(&self, b: BlockIx, s: &MemberSlot) -> Option<ValueRef<'_>> {
+        if !self.present(b, s) {
+            return None;
+        }
+        let row = self.row(b);
+        let value = match s.kind {
+            SlotKind::Links => return None,
+            SlotKind::Str => Tagged::Str(FixedStringPtr::from_raw(u32_at(row, s.offset))?),
+            SlotKind::Int => Tagged::Int(u64_at(row, s.offset) as i64),
+            SlotKind::Float => Tagged::Float(u64_at(row, s.offset)),
+            SlotKind::Bool => Tagged::Bool(row[s.offset as usize] != 0),
+            SlotKind::Json => self.values[u32_at(row, s.offset) as usize - 1],
+            SlotKind::StrList => {
+                return Some(ValueRef {
+                    doc: self,
+                    value: Repr::List(self.span_at(b, s)),
+                })
+            }
+        };
+        Some(ValueRef {
+            doc: self,
+            value: Repr::Tagged(value),
+        })
+    }
+
+    /// The field `name` of a block, in its row or its spill.
+    pub(crate) fn field(&self, b: BlockIx, name: &str) -> Option<ValueRef<'_>> {
+        let slot = self
+            .layout(b)
+            .slots
+            .iter()
+            .find(|s| s.name == name && s.kind != SlotKind::Links);
+        if let Some(v) = slot.and_then(|s| self.slot_ref(b, s)) {
+            return Some(v);
+        }
+        let spill = self.spill(b)?;
+        let (_, t) = spill
+            .fields
+            .iter()
+            .find(|(k, _)| self.strings.get(*k) == name)?;
+        Some(ValueRef {
+            doc: self,
+            value: Repr::Tagged(*t),
+        })
+    }
+
+    pub(crate) fn fields_of(&self, b: BlockIx) -> Vec<(&str, ValueRef<'_>)> {
+        let mut out: Vec<(&str, ValueRef<'_>)> = Vec::new();
+        for s in self.layout(b).slots.iter() {
+            if let Some(v) = self.slot_ref(b, s) {
+                out.push((s.name.as_str(), v));
+            }
+        }
+        if let Some(spill) = self.spill(b) {
+            for (k, t) in &spill.fields {
+                let v = ValueRef {
+                    doc: self,
+                    value: Repr::Tagged(*t),
+                };
+                out.push((self.strings.get(*k), v));
+            }
+        }
+        out.sort_by_key(|(k, _)| *k);
+        out
+    }
+
+    /// The link `label` of a block, in its row or its spill.
+    pub(crate) fn link(&self, b: BlockIx, label: &str) -> Option<TargetsRef<'_>> {
+        let slot = self
+            .layout(b)
+            .slots
+            .iter()
+            .find(|s| s.name == label && s.kind == SlotKind::Links);
+        if let Some(targets) = slot.and_then(|s| self.links_at(b, s)) {
+            return Some(TargetsRef { doc: self, targets });
+        }
+        let spill = self.spill(b)?;
+        let (_, s) = spill
+            .links
+            .iter()
+            .find(|(k, _)| self.strings.get(*k) == label)?;
+        Some(TargetsRef {
+            doc: self,
+            targets: &self.targets[s.at as usize..(s.at + s.len) as usize],
+        })
+    }
+
+    pub(crate) fn links_of(&self, b: BlockIx) -> Vec<(&str, TargetsRef<'_>)> {
+        let mut out: Vec<(&str, TargetsRef<'_>)> = Vec::new();
+        for s in self.layout(b).slots.iter() {
+            if let Some(targets) = self.links_at(b, s) {
+                out.push((s.name.as_str(), TargetsRef { doc: self, targets }));
+            }
+        }
+        if let Some(spill) = self.spill(b) {
+            for (k, s) in &spill.links {
+                let targets = &self.targets[s.at as usize..(s.at + s.len) as usize];
+                out.push((self.strings.get(*k), TargetsRef { doc: self, targets }));
+            }
+        }
+        out.sort_by_key(|(k, _)| *k);
+        out
+    }
+
+    /// Lay a decoded file out in rows. `layout` comes from the file's own descriptors, so a block
+    /// of a missing plugin has its struct too.
+    pub fn of(d: &Decoded) -> Result<Document, String> {
+        let mut doc = Document::empty(d.acf.schema_version, Arc::new(FixedStringPool::new()));
+        doc.plugins = d.plugins.clone();
+        doc.types = d.types.clone();
+        doc.templates = d.templates.clone();
+        doc.frozen = d.frozen.clone();
+        doc.notes = d.notes.clone();
+        for t in &d.types {
+            let descriptor = Descriptor::from_bytes(&t.descriptor).map_err(|e| e.message)?;
+            doc.tables.push(Table {
+                layout: Arc::new(BlockLayout::of(&descriptor, t.descriptor_sha256)),
+                rows: Vec::new(),
+            });
+        }
+        let table_of = |ty: &str| d.types.iter().position(|t| t.qualified_name == ty);
+        // Keys first: a link names a block by its index whichever comes first.
+        for (ix, b) in d.acf.blocks.iter().enumerate() {
+            let key = doc.strings.intern(&b.id)?;
+            if doc.keys.get(key).is_none() {
+                doc.keys.insert(key, ix as BlockIx);
+            }
+        }
+        for b in &d.acf.blocks {
+            let t = table_of(&b.ty).ok_or_else(|| format!("no type entry for `{}`", b.ty))?;
+            doc.add_block(t as u32, b, &d.templates)?;
+        }
+        let roots = d.acf.roots.clone();
+        doc.roots = doc.targets_of(&roots)?;
+        Ok(doc)
+    }
+
+    fn add_block(
+        &mut self,
+        table: u32,
+        b: &Block,
+        templates: &[TemplateEntry],
+    ) -> Result<(), String> {
+        let layout = Arc::clone(&self.tables[table as usize].layout);
+        let mut row = vec![0u8; layout.stride as usize];
+        let key = self.strings.intern(&b.id)?;
+        write(&mut row, KEY_AT, &key.raw().to_ne_bytes());
+        if let Some(name) = &b.name {
+            write(
+                &mut row,
+                NAME_AT,
+                &self.strings.intern(name)?.raw().to_ne_bytes(),
+            );
+        }
+        if let Some(t) = &b.template {
+            let at = templates.iter().position(|e| e.qualified_name == *t);
+            let at = at.ok_or_else(|| format!("no template entry for `{t}`"))?;
+            write(&mut row, TEMPLATE_AT, &(at as u32 + 1).to_ne_bytes());
+        }
+        let mut spill = Spill::default();
+        for (name, value) in &b.fields {
+            let slot = layout.slot(name).filter(|s| s.kind != SlotKind::Links);
+            if !slot.is_some_and(|s| self.put_field(&mut row, &layout, s, value).is_ok_and(|b| b)) {
+                let k = self.strings.intern(name)?;
+                let v = self.tagged(value)?;
+                spill.fields.push((k, v));
+            }
+        }
+        for (label, targets) in &b.links {
+            let ts = self.targets_of(targets)?;
+            let span = self.push_targets(ts);
+            match layout.slot(label).filter(|s| s.kind == SlotKind::Links) {
+                Some(s) => {
+                    write(&mut row, s.offset, &span_bytes(span));
+                    mark(&mut row, &layout, s);
+                }
+                None => spill.links.push((self.strings.intern(label)?, span)),
+            }
+        }
+        if spill != Spill::default() {
+            self.spills.push(spill);
+            write(
+                &mut row,
+                SPILL_AT,
+                &(self.spills.len() as u32).to_ne_bytes(),
+            );
+        }
+        let t = &mut self.tables[table as usize];
+        let at = (t.rows.len() / layout.stride as usize) as u32;
+        t.rows.extend_from_slice(&row);
+        self.blocks.push((table, at));
+        Ok(())
+    }
+
+    /// Put `value` in its slot; `false` if it doesn't fit the slot's kind.
+    fn put_field(
+        &mut self,
+        row: &mut [u8],
+        layout: &BlockLayout,
+        s: &MemberSlot,
+        value: &Value,
+    ) -> Result<bool, String> {
+        match (s.kind, value) {
+            (SlotKind::Str, Value::String(x)) => {
+                write(row, s.offset, &self.strings.intern(x)?.raw().to_ne_bytes());
+            }
+            (SlotKind::Int, Value::Number(n)) if n.is_i64() => {
+                write(row, s.offset, &n.as_i64().unwrap_or(0).to_ne_bytes());
+            }
+            (SlotKind::Float, Value::Number(n)) if n.is_f64() => {
+                let bits = n.as_f64().unwrap_or(0.0).to_bits();
+                write(row, s.offset, &bits.to_ne_bytes());
+            }
+            (SlotKind::Bool, Value::Bool(x)) => write(row, s.offset, &[*x as u8]),
+            (SlotKind::StrList, Value::Array(a)) if a.iter().all(Value::is_string) => {
+                let at = self.lists.len() as u32;
+                for x in a.iter().filter_map(Value::as_str) {
+                    let p = self.strings.intern(x)?;
+                    self.lists.push(p);
+                }
+                let span = Span {
+                    at,
+                    len: a.len() as u32,
+                };
+                write(row, s.offset, &span_bytes(span));
+            }
+            (SlotKind::Json, v) => {
+                let tagged = self.tagged(v)?;
+                self.values.push(tagged);
+                write(row, s.offset, &(self.values.len() as u32).to_ne_bytes());
+            }
+            _ => return Ok(false),
+        }
+        mark(row, layout, s);
+        Ok(true)
+    }
+
+    fn tagged(&mut self, v: &Value) -> Result<Tagged, String> {
+        Ok(match v {
+            Value::Null => Tagged::Null,
+            Value::Bool(b) => Tagged::Bool(*b),
+            Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+                (Some(i), _) => Tagged::Int(i),
+                (_, Some(u)) => Tagged::UInt(u),
+                _ => Tagged::Float(n.as_f64().unwrap_or(0.0).to_bits()),
+            },
+            Value::String(s) => Tagged::Str(self.strings.intern(s)?),
+            Value::Array(a) => {
+                let items = a
+                    .iter()
+                    .map(|x| self.tagged(x))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let at = self.values.len() as u32;
+                self.values.extend(items);
+                Tagged::Array(Span {
+                    at,
+                    len: a.len() as u32,
+                })
+            }
+            Value::Object(o) => {
+                let mut items = Vec::with_capacity(o.len());
+                for (k, x) in o {
+                    items.push((self.strings.intern(k)?, self.tagged(x)?));
+                }
+                let at = self.entries.len() as u32;
+                self.entries.extend(items);
+                Tagged::Object(Span {
+                    at,
+                    len: o.len() as u32,
+                })
+            }
+        })
+    }
+
+    fn targets_of(&self, targets: &[String]) -> Result<Vec<Target>, String> {
+        targets
+            .iter()
+            .map(|t| {
+                let key = self.strings.intern(t)?;
+                Ok(match self.keys.get(key) {
+                    Some(ix) => Target::Local(ix),
+                    None => Target::Key(key),
+                })
+            })
+            .collect()
+    }
+
+    fn push_targets(&mut self, ts: Vec<Target>) -> Span {
+        let span = Span {
+            at: self.targets.len() as u32,
+            len: ts.len() as u32,
+        };
+        self.targets.extend(ts);
+        span
+    }
+
+    pub fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    fn table(&self, b: BlockIx) -> (&Table, u32) {
+        let (t, row) = self.blocks[b as usize];
+        (&self.tables[t as usize], row)
+    }
+
+    /// The block's struct, for reading by offset.
+    pub fn row(&self, b: BlockIx) -> &[u8] {
+        let (t, row) = self.table(b);
+        t.row(row)
+    }
+
+    pub fn layout(&self, b: BlockIx) -> &Arc<BlockLayout> {
+        &self.table(b).0.layout
+    }
+
+    /// A member's slot in the layout whose descriptor hash is `hash`, by its permanent identity.
+    pub fn slot_by_ref(
+        &self,
+        hash: &[u8; 32],
+        plugin: &str,
+        declaring_type: u32,
+        number: u32,
+    ) -> Option<&MemberSlot> {
+        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
+        t.layout.slots.iter().find(|s| {
+            s.declaring_plugin == plugin && s.declaring_type == declaring_type && s.number == number
+        })
+    }
+
+    /// Where the layout `hash` names keeps its present bits.
+    pub fn present_offset(&self, hash: &[u8; 32]) -> Option<u32> {
+        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
+        Some(t.layout.present_offset)
+    }
+
+    /// The block with this key: one handle lookup.
+    pub fn find(&self, key: &str) -> Option<BlockIx> {
+        self.keys.get(self.strings.find(key)?)
+    }
+
+    pub fn key(&self, b: BlockIx) -> &str {
+        let raw = u32_at(self.row(b), KEY_AT);
+        self.strings
+            .get(FixedStringPtr::from_raw(raw).expect("every block has a key"))
+    }
+
+    pub fn name(&self, b: BlockIx) -> Option<&str> {
+        let raw = u32_at(self.row(b), NAME_AT);
+        FixedStringPtr::from_raw(raw).map(|p| self.strings.get(p))
+    }
+
+    /// The qualified name of the block's type.
+    pub fn type_name(&self, b: BlockIx) -> &str {
+        &self.types[self.blocks[b as usize].0 as usize].qualified_name
+    }
+
+    /// Whether the value is in the slot. A clear bit isn't absence: [`Document::spilled`] may hold
+    /// it, so this and the `*_at` reads below are the row alone, for what also reads the spill.
+    fn present(&self, b: BlockIx, s: &MemberSlot) -> bool {
+        let (t, row) = self.table(b);
+        let at = t.layout.present_offset as usize + (s.present / 8) as usize;
+        t.row(row)[at] & (1 << (s.present % 8)) != 0
+    }
+
+    fn str_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&str> {
+        let set = self.present(b, s) && s.kind == SlotKind::Str;
+        set.then(|| u32_at(self.row(b), s.offset))
+            .and_then(FixedStringPtr::from_raw)
+            .map(|p| self.strings.get(p))
+    }
+
+    fn int_at(&self, b: BlockIx, s: &MemberSlot) -> Option<i64> {
+        (self.present(b, s) && s.kind == SlotKind::Int)
+            .then(|| u64_at(self.row(b), s.offset) as i64)
+    }
+
+    fn float_at(&self, b: BlockIx, s: &MemberSlot) -> Option<f64> {
+        (self.present(b, s) && s.kind == SlotKind::Float)
+            .then(|| f64::from_bits(u64_at(self.row(b), s.offset)))
+    }
+
+    fn bool_at(&self, b: BlockIx, s: &MemberSlot) -> Option<bool> {
+        (self.present(b, s) && s.kind == SlotKind::Bool)
+            .then(|| self.row(b)[s.offset as usize] != 0)
+    }
+
+    fn span_at(&self, b: BlockIx, s: &MemberSlot) -> Span {
+        let row = self.row(b);
+        Span {
+            at: u32_at(row, s.offset),
+            len: u32_at(row, s.offset + 4),
+        }
+    }
+
+    fn list_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&[FixedStringPtr]> {
+        (self.present(b, s) && s.kind == SlotKind::StrList).then(|| {
+            let span = self.span_at(b, s);
+            &self.lists[span.at as usize..(span.at + span.len) as usize]
+        })
+    }
+
+    fn links_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&[Target]> {
+        (self.present(b, s) && s.kind == SlotKind::Links).then(|| {
+            let span = self.span_at(b, s);
+            &self.targets[span.at as usize..(span.at + span.len) as usize]
+        })
+    }
+
+    /// A target as its key.
+    pub fn target_key(&self, t: Target) -> &str {
+        match t {
+            Target::Local(b) => self.key(b),
+            Target::Key(k) => self.strings.get(k),
+        }
+    }
+
+    /// A member's value in the block's spill: what its slot couldn't hold.
+    pub fn spilled(&self, b: BlockIx, s: &MemberSlot) -> Option<Tagged> {
+        let name = self.strings.find(&s.name)?;
+        let spill = self.spill(b)?;
+        spill.fields.iter().find(|(k, _)| *k == name).map(|f| f.1)
+    }
+
+    fn spill(&self, b: BlockIx) -> Option<&Spill> {
+        let at = u32_at(self.row(b), SPILL_AT);
+        (at != 0).then(|| &self.spills[at as usize - 1])
+    }
+
+    fn value(&self, t: Tagged) -> Value {
+        match t {
+            Tagged::Null => Value::Null,
+            Tagged::Bool(b) => Value::Bool(b),
+            Tagged::Int(i) => Value::Number(i.into()),
+            Tagged::UInt(u) => Value::Number(u.into()),
+            Tagged::Float(bits) => Number::from_f64(f64::from_bits(bits))
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            Tagged::Str(p) => Value::String(self.strings.get(p).to_owned()),
+            Tagged::Array(s) => Value::Array(
+                self.values[s.at as usize..(s.at + s.len) as usize]
+                    .iter()
+                    .map(|x| self.value(*x))
+                    .collect(),
+            ),
+            Tagged::Object(s) => {
+                let mut o = Map::new();
+                for (k, x) in &self.entries[s.at as usize..(s.at + s.len) as usize] {
+                    o.insert(self.strings.get(*k).to_owned(), self.value(*x));
+                }
+                Value::Object(o)
+            }
+        }
+    }
+
+    fn slot_value(&self, b: BlockIx, s: &MemberSlot) -> Option<Value> {
+        if !self.present(b, s) {
+            return None;
+        }
+        Some(match s.kind {
+            SlotKind::Str => Value::String(self.str_at(b, s)?.to_owned()),
+            SlotKind::Int => Value::Number(self.int_at(b, s)?.into()),
+            SlotKind::Float => Value::Number(Number::from_f64(self.float_at(b, s)?)?),
+            SlotKind::Bool => Value::Bool(self.bool_at(b, s)?),
+            SlotKind::StrList => Value::Array(
+                self.list_at(b, s)?
+                    .iter()
+                    .map(|p| Value::String(self.strings.get(*p).to_owned()))
+                    .collect(),
+            ),
+            SlotKind::Json => {
+                let at = u32_at(self.row(b), s.offset);
+                self.value(self.values[at as usize - 1])
+            }
+            SlotKind::Links => return None,
+        })
+    }
+
+    /// The block as the model's owned form.
+    pub fn block(&self, b: BlockIx) -> Block {
+        let mut fields = Map::new();
+        let mut links = std::collections::BTreeMap::new();
+        for s in &self.layout(b).slots {
+            if s.kind == SlotKind::Links {
+                if let Some(ts) = self.links_at(b, s) {
+                    let keys = ts.iter().map(|t| self.target_key(*t).to_owned());
+                    links.insert(s.name.clone(), keys.collect());
+                }
+            } else if let Some(v) = self.slot_value(b, s) {
+                fields.insert(s.name.clone(), v);
+            }
+        }
+        if let Some(spill) = self.spill(b) {
+            for (k, v) in &spill.fields {
+                fields.insert(self.strings.get(*k).to_owned(), self.value(*v));
+            }
+            for (k, span) in &spill.links {
+                let ts = &self.targets[span.at as usize..(span.at + span.len) as usize];
+                let keys = ts.iter().map(|t| self.target_key(*t).to_owned());
+                links.insert(self.strings.get(*k).to_owned(), keys.collect());
+            }
+        }
+        let template = u32_at(self.row(b), TEMPLATE_AT);
+        Block {
+            id: self.key(b).to_owned(),
+            ty: self.type_name(b).to_owned(),
+            template: (template != 0)
+                .then(|| self.templates[template as usize - 1].qualified_name.clone()),
+            name: self.name(b).map(str::to_owned),
+            fields,
+            links,
+        }
+    }
+
+    /// The whole document in the model's owned form.
+    pub fn to_concept_file(&self) -> ConceptFile {
+        ConceptFile {
+            schema_version: self.schema_version,
+            roots: self
+                .roots
+                .iter()
+                .map(|t| self.target_key(*t).to_owned())
+                .collect(),
+            blocks: (0..self.len() as BlockIx).map(|b| self.block(b)).collect(),
+        }
+    }
+
+    /// Slots a dense 16-byte array per block would hold: what rows are measured against.
+    pub fn slot_count(&self) -> usize {
+        (0..self.len() as BlockIx)
+            .map(|b| self.layout(b).slots.len())
+            .sum()
+    }
+
+    /// Bytes of rows, arenas excluded: what the blocks' structs cost.
+    pub fn row_bytes(&self) -> usize {
+        self.tables.iter().map(|t| t.rows.len()).sum()
+    }
+}
+
+impl serde::Serialize for Document {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.to_concept_file().serialize(s)
+    }
+}
+
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_concept_file() == other.to_concept_file()
+    }
+}
+
+fn span_bytes(s: Span) -> [u8; 8] {
+    let mut out = [0; 8];
+    out[..4].copy_from_slice(&s.at.to_ne_bytes());
+    out[4..].copy_from_slice(&s.len.to_ne_bytes());
+    out
+}
+
+fn mark(row: &mut [u8], layout: &BlockLayout, s: &MemberSlot) {
+    row[layout.present_offset as usize + (s.present / 8) as usize] |= 1 << (s.present % 8);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::encoding::{decode, encode};
+    use crate::registry::{BlockPack, Registry};
+
+    fn registry() -> Registry {
+        let pack: BlockPack = serde_json::from_value(json!({
+            "namespace": "p",
+            "types": [
+                { "id": "base", "number": 1, "title": "Base", "fields": [
+                    { "name": "label", "number": 1, "type": "string" },
+                    { "name": "weight", "number": 2, "type": "int" }
+                ], "links": [{ "label": "to", "number": 3, "kind": "use", "targets": ["p.base"],
+                                 "role": "back", "delete": "back" }] },
+                { "id": "sub", "number": 2, "title": "Sub", "extends": "p.base", "fields": [
+                    { "name": "ok", "number": 1, "type": "bool" },
+                    { "name": "rate", "number": 2, "type": "float" },
+                    { "name": "labels", "number": 3, "type": "stringList" },
+                    { "name": "extra", "number": 4, "type": "json" }
+                ] }
+            ]
+        }))
+        .unwrap();
+        let (reg, d) = Registry::build([("p".to_owned(), pack)]);
+        assert!(d.is_empty(), "{d:?}");
+        reg
+    }
+
+    fn acf(blocks: Value) -> ConceptFile {
+        serde_json::from_value(json!({ "schemaVersion": 1, "roots": ["a"], "blocks": blocks }))
+            .unwrap()
+    }
+
+    fn doc(cf: &ConceptFile, reg: &Registry) -> (Document, Vec<u8>) {
+        let bytes = encode(cf, reg, &BTreeMap::new(), None).unwrap();
+        (
+            Document::of(&decode(&bytes, Some(reg)).unwrap()).unwrap(),
+            bytes,
+        )
+    }
+
+    #[test]
+    fn a_block_is_a_struct_read_by_offset() {
+        let reg = registry();
+        let cf = acf(json!([
+            { "id": "a", "type": "p.sub", "name": "A", "fields": {
+                "label": "hi", "weight": -3, "ok": true, "rate": 1.5, "labels": ["x", "y"],
+                "extra": { "deep": [1, "two", null] } }, "links": { "to": ["b", "gone"] } },
+            { "id": "b", "type": "p.base" }
+        ]));
+        let (d, _) = doc(&cf, &reg);
+        let a = d.find("a").unwrap();
+        let l = Arc::clone(d.layout(a));
+        let slot = |n: &str| l.slot(n).unwrap();
+        assert_eq!(d.str_at(a, slot("label")), Some("hi"));
+        assert_eq!(d.int_at(a, slot("weight")), Some(-3));
+        assert_eq!(d.bool_at(a, slot("ok")), Some(true));
+        assert_eq!(d.float_at(a, slot("rate")), Some(1.5));
+        let tags: Vec<_> = d
+            .list_at(a, slot("labels"))
+            .unwrap()
+            .iter()
+            .map(|p| d.strings.get(*p))
+            .collect();
+        assert_eq!(tags, ["x", "y"]);
+        let to = d.links_at(a, slot("to")).unwrap();
+        assert_eq!(to[0], Target::Local(d.find("b").unwrap()));
+        assert_eq!(d.target_key(to[1]), "gone");
+        assert_eq!(d.block(a), cf.blocks[0]);
+        // A string is held once, whichever fields use it.
+        assert_eq!(
+            d.strings.intern("hi").unwrap(),
+            d.strings.find("hi").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_subtypes_inherited_members_sit_where_the_parent_has_them() {
+        let reg = registry();
+        let cf = acf(json!([
+            { "id": "a", "type": "p.sub", "fields": { "weight": 7 } },
+            { "id": "b", "type": "p.base", "fields": { "weight": 9 } }
+        ]));
+        let (d, _) = doc(&cf, &reg);
+        let (a, b) = (d.find("a").unwrap(), d.find("b").unwrap());
+        let (la, lb) = (d.layout(a), d.layout(b));
+        let offset = lb.slot("weight").unwrap().offset;
+        assert_eq!(la.slot("weight").unwrap().offset, offset);
+        assert_eq!(u64_at(d.row(a), offset) as i64, 7);
+        assert_eq!(u64_at(d.row(b), offset) as i64, 9);
+    }
+
+    #[test]
+    fn absent_empty_and_null_stay_distinct_and_mismatches_round_trip() {
+        let reg = registry();
+        let cf = acf(json!([
+            { "id": "a", "type": "p.sub", "fields": {
+                "labels": [], "label": null, "weight": "not a number", "rate": 3,
+                "ok": 1, "undeclared": true }, "links": { "to": [], "open": ["a"] } },
+            { "id": "b", "type": "p.base" }
+        ]));
+        let (d, bytes) = doc(&cf, &reg);
+        assert_eq!(d.to_concept_file(), cf);
+        let a = d.find("a").unwrap();
+        let l = d.layout(a);
+        assert_eq!(
+            d.list_at(a, l.slot("labels").unwrap()).map(<[_]>::len),
+            Some(0)
+        );
+        assert_eq!(
+            d.links_at(a, l.slot("to").unwrap()).map(<[_]>::len),
+            Some(0)
+        );
+        assert_eq!(d.str_at(a, l.slot("label").unwrap()), None);
+        assert_eq!(d.int_at(a, l.slot("weight").unwrap()), None);
+        assert!(d.block(d.find("b").unwrap()).fields.is_empty());
+        let again = encode(&d.to_concept_file(), &reg, &BTreeMap::new(), None).unwrap();
+        assert_eq!(again, bytes, "rows lose nothing the file holds");
+    }
+
+    #[test]
+    fn a_plugins_type_is_laid_out_with_the_plugin_gone() {
+        let reg = registry();
+        let cf = acf(json!([{ "id": "a", "type": "p.sub", "fields": { "weight": 4 } }]));
+        let bytes = encode(&cf, &reg, &BTreeMap::new(), None).unwrap();
+        let gone = decode(&bytes, Some(&Registry::with_core())).unwrap();
+        assert_eq!(gone.frozen, ["a"]);
+        let d = Document::of(&gone).unwrap();
+        let a = d.find("a").unwrap();
+        assert_eq!(d.int_at(a, d.layout(a).slot("weight").unwrap()), Some(4));
+        assert_eq!(d.to_concept_file(), cf);
+    }
+
+    #[test]
+    fn an_edit_keeps_what_the_file_recorded_for_a_frozen_block() {
+        let reg = registry();
+        let a = json!({ "id": "a", "type": "p.sub", "fields": { "weight": 4 } });
+        let bytes = encode(&acf(json!([a])), &reg, &BTreeMap::new(), None).unwrap();
+        let core = Registry::with_core();
+        let before = Document::of(&decode(&bytes, Some(&core)).unwrap()).unwrap();
+        let draft = acf(json!([a, { "id": "b", "type": "core.abstract" },
+                               { "id": "c", "type": "p.sub", "fields": { "weight": 5 } }]));
+        let after = Document::of_edit(&draft, &core, &before).unwrap();
+        let ix = after.find("a").unwrap();
+        assert_eq!(after.layout(ix).hash, before.layout(0).hash);
+        assert_eq!(
+            after.int_at(ix, after.layout(ix).slot("weight").unwrap()),
+            Some(4)
+        );
+        assert_eq!(
+            (&after.frozen, &after.plugins),
+            (&before.frozen, &before.plugins)
+        );
+        assert_eq!(after.to_concept_file(), draft);
+        // A new block isn't frozen: it has the installed type, here none, so it's all spill.
+        let c = after.find("c").unwrap();
+        assert_ne!(after.layout(c).hash, after.layout(ix).hash);
+        assert_eq!(
+            after.at(c).fields.get("weight").and_then(|v| v.as_i64()),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn the_empty_string_is_a_value_and_not_absent() {
+        let reg = registry();
+        let cf = acf(json!([{ "id": "a", "type": "p.base", "name": "",
+                              "fields": { "label": "" } }]));
+        let (d, _) = doc(&cf, &reg);
+        let a = d.find("a").unwrap();
+        assert_eq!(d.name(a), Some(""));
+        assert_eq!(d.str_at(a, d.layout(a).slot("label").unwrap()), Some(""));
+    }
+
+    #[test]
+    fn a_tagged_value_is_16_bytes() {
+        assert_eq!(std::mem::size_of::<Tagged>(), 16);
+        assert_eq!(std::mem::size_of::<Target>(), 8);
+    }
+}

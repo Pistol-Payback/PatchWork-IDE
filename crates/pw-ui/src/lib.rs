@@ -239,8 +239,8 @@ pub fn activity_wheel(large: bool) -> String {
     )
 }
 
-pub fn label(block: &pw_core::acf::Block) -> &str {
-    block.name.as_deref().unwrap_or(&block.id)
+pub fn label(block: pw_core::view::BlockRef<'_>) -> &str {
+    block.name.unwrap_or(block.id)
 }
 
 #[cfg(test)]

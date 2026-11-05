@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::{Cardinality, Diagnostic, FieldRole, Registry, Role};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -312,12 +312,11 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
 }
 
 /// Nif Kit `admits(header, coverage)`: `full` when the ACF holds a block of an admitted type.
-pub fn admits(qualified: &str, p: &RenderProfile, acf: &ConceptFile, reg: &Registry) -> Admission {
+pub fn admits(qualified: &str, p: &RenderProfile, acf: &Document, reg: &Registry) -> Admission {
     let hit = p.admits.is_empty()
         || acf
-            .blocks
-            .iter()
-            .any(|b| p.admits.iter().any(|t| reg.is_a(&b.ty, t)));
+            .blocks()
+            .any(|b| p.admits.iter().any(|t| reg.is_a(b.ty, t)));
     Admission {
         profile: qualified.to_owned(),
         plugin: p.plugin.clone(),
@@ -338,30 +337,34 @@ pub struct Related {
 
 /// The related blocks of `id` if its type matches a node rule that declares any.
 pub fn related(
-    acf: &ConceptFile,
+    acf: &Document,
     reg: &Registry,
     profile: &RenderProfile,
     id: &str,
 ) -> Option<Related> {
-    let b = acf.blocks.iter().find(|b| b.id == id)?;
-    let rule = profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty))?;
+    let b = acf.blocks().find(|b| b.id == id)?;
+    let rule = profile.nodes.iter().find(|r| reg.is_a(b.ty, &r.ty))?;
     if rule.related.is_empty() && rule.related_incoming.is_empty() {
         return None;
     }
     let outgoing = rule
         .related
         .iter()
-        .map(|l| (l.clone(), b.links.get(l).cloned().unwrap_or_default()))
+        .map(|l| {
+            (
+                l.clone(),
+                b.links.get(l).map(|t| t.to_vec()).unwrap_or_default(),
+            )
+        })
         .collect();
     let incoming = rule
         .related_incoming
         .iter()
         .map(|l| {
             let from = acf
-                .blocks
-                .iter()
+                .blocks()
                 .filter(|o| o.links.get(l).is_some_and(|ts| ts.iter().any(|t| t == id)))
-                .map(|o| o.id.clone())
+                .map(|o| o.id.to_owned())
                 .collect();
             (l.clone(), from)
         })
