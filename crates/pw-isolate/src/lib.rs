@@ -280,6 +280,107 @@ pub fn can_root(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
         || is_group(acf, reg, id)
 }
 
+/// An ACF cut down to an island (ADR 0026), with what crosses its edge kept as stubs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut {
+    pub file: ConceptFile,
+    /// Blocks standing for something past the edge: they claim no code, and never land.
+    pub stubs: Vec<String>,
+    /// What the kept blocks open (`root:path#anchor` or `path#anchor`), without a stub's.
+    pub documents: Vec<String>,
+}
+
+/// `acf` cut to the island of `systems`: its members, every crossing touching them, and for one
+/// leaving the island the far side and the items it goes through. A far side is a stub: it's
+/// there to show a caller exists, so it claims no code and links only to what's kept. An owner
+/// past the edge stays as a stub too, so nothing kept is an orphan.
+pub fn cut(acf: &ConceptFile, reg: &Registry, systems: &[String]) -> Cut {
+    let roots: Vec<&str> = systems.iter().map(String::as_str).collect();
+    let plan = island_plan(acf, reg, &roots, &crossings(acf, reg));
+    let members: BTreeSet<&str> = plan.members.iter().map(String::as_str).collect();
+    let mut kept = members.clone();
+    let mut crossing = BTreeSet::new();
+    for c in plan
+        .internal
+        .iter()
+        .chain(&plan.inbound)
+        .chain(&plan.outbound)
+    {
+        crossing.insert(c.block.as_str());
+        kept.extend([c.block.as_str(), c.provider.as_str(), c.consumer.as_str()]);
+        kept.extend(c.via.iter().map(String::as_str));
+    }
+    // Upward: an owner, and whatever places a block, so everything kept keeps its place.
+    let owners = pw_core::acf::owners(reg, acf);
+    let mut placed_by: HashMap<&str, Vec<&str>> = HashMap::new();
+    for b in &acf.blocks {
+        for (label, targets) in &b.links {
+            if reg
+                .link(&b.ty, label)
+                .is_some_and(|l| l.role == Role::Forward)
+            {
+                for t in targets {
+                    placed_by.entry(t).or_default().push(&b.id);
+                }
+            }
+        }
+    }
+    let mut upward: Vec<&str> = kept.iter().copied().collect();
+    while let Some(id) = upward.pop() {
+        let above = placed_by.get(id).into_iter().flatten().copied();
+        for up in above.chain(owners.get(id).copied()) {
+            if kept.insert(up) {
+                upward.push(up);
+            }
+        }
+    }
+
+    let mut stubs = Vec::new();
+    let mut documents = BTreeSet::new();
+    let mut blocks = Vec::new();
+    for b in acf.blocks.iter().filter(|b| kept.contains(b.id.as_str())) {
+        let mut b = b.clone();
+        if reg.is_crossing_side(&b.ty) && !members.contains(b.id.as_str()) {
+            stubs.push(b.id.clone());
+            if let Some(code) = reg.field_for(&b.ty, pw_core::registry::FieldRole::Code) {
+                b.fields.remove(code);
+            }
+        } else if !crossing.contains(b.id.as_str()) {
+            for f in reg
+                .fields(&b.ty)
+                .iter()
+                .filter(|f| f.present == Some(pw_core::registry::FieldPresent::Doc))
+            {
+                documents.extend(
+                    b.fields
+                        .get(&f.name)
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                );
+            }
+        }
+        for targets in b.links.values_mut() {
+            targets.retain(|t| kept.contains(t.as_str()));
+        }
+        b.links.retain(|_, targets| !targets.is_empty());
+        blocks.push(b);
+    }
+    Cut {
+        file: ConceptFile {
+            schema_version: acf.schema_version,
+            roots: acf
+                .roots
+                .iter()
+                .filter(|r| kept.contains(r.as_str()))
+                .cloned()
+                .collect(),
+            blocks,
+        },
+        stubs,
+        documents: documents.into_iter().collect(),
+    }
+}
+
 pub fn plan(acf: &ConceptFile, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
     let by_id: HashMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
     let mut roots = Vec::new();
@@ -318,6 +419,41 @@ pub fn plan(acf: &ConceptFile, reg: &Registry, selection: &[String], mode: Mode)
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_cut_keeps_its_island_and_stubs_what_crosses_the_edge() {
+        let (acf, reg) = fixture("architecture/workspace.acf");
+        let c = cut(&acf, &reg, &["sys.core".to_owned()]);
+        let ids: BTreeSet<&str> = c.file.blocks.iter().map(|b| b.id.as_str()).collect();
+        assert!(ids.contains("sys.core"));
+        assert!(c.file.blocks.len() < acf.blocks.len());
+        // Nothing kept points at something that isn't.
+        for b in &c.file.blocks {
+            assert!(b.links.values().flatten().all(|t| ids.contains(t.as_str())));
+        }
+        // A caller past the edge is there, says it's a stub, and claims no code.
+        assert!(c.stubs.contains(&"sys.cli".to_owned()), "{:?}", c.stubs);
+        for id in &c.stubs {
+            let b = c.file.blocks.iter().find(|b| &b.id == id).unwrap();
+            assert!(reg
+                .role_strings(b, pw_core::registry::FieldRole::Code)
+                .is_empty());
+        }
+        // The island's own keeps its claims, and what it opens comes along.
+        let core = c.file.blocks.iter().find(|b| b.id == "sys.core").unwrap();
+        assert!(!reg
+            .role_strings(core, pw_core::registry::FieldRole::Code)
+            .is_empty());
+        assert!(
+            c.documents.iter().any(|d| d.contains("block-model")),
+            "{:?}",
+            c.documents
+        );
+        // Everything owned or placed still has its place.
+        for (owned, owner) in pw_core::acf::ownerships(&reg, &c.file) {
+            assert!(ids.contains(owned) && ids.contains(owner));
+        }
+    }
 
     fn fixture(file: &str) -> (ConceptFile, Registry) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -50,6 +50,7 @@ A script reads the same ACF whichever repository started it.
 | Tests | One root: a crate's `plugins:…` folder is joined onto `Options.root`, which isn't a path | [tests.rs](../../crates/pw-run/src/tests.rs), `manifest` |
 | Suites | A closed enum of five, with their tools' code in `pw-run` | `pw_run::Suite` |
 | Snapshot | One root, computed after the suites ran, reading an unreadable file as empty | `pw_run::snapshot` |
+| Capture | ✅ Built, for an island's tree (ADR 0026): layout from the definition, exact bytes, links, an unreadable file fails, an unchanged one isn't rewritten. Runs don't execute one yet, and it doesn't remove a file that's gone from a reused folder | `pw_run::capture` |
 | Build layout | Plugins reach PatchWork by the path `../PatchWork/crates/…`, which `--root-path` can't move | Each plugin's `Cargo.toml` |
 | Scripts | ✅ Call `read` and `derive` functions, and `execute` ones when an action declares it and the user allowed its bytes; workers and `run:*` wait for `pw-run` | [patchscript](../contracts/patchscript.md#registered-functions) |
 | Language packs | Fixed methods, one pack per process, reached through `pw_index::pack` | [language-packs](language-packs.md) |

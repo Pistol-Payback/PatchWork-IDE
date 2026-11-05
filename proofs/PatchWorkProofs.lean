@@ -1,4 +1,5 @@
 import PatchWorkProofs.SystemGraph
+import PatchWorkProofs.Island
 import PatchWorkProofs.Isolation
 import PatchWorkProofs.Lift
 import PatchWorkProofs.Mount

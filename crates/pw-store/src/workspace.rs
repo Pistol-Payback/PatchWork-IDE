@@ -178,6 +178,50 @@ pub struct Definition {
     pub reference_manifest: Option<ReferenceManifest>,
 }
 
+impl Definition {
+    /// The definition an island's tree opens with (ADR 0026): only `placed`'s roots, each at its
+    /// folder in the tree, and `acf` as the Work Space ACF. The test root, the edits ACF and the
+    /// reference library stay the origin's, so a tree can't reach them through it.
+    pub fn merged_down(
+        &self,
+        placed: &BTreeMap<String, String>,
+        acf: Option<String>,
+    ) -> Definition {
+        let groups = self
+            .groups
+            .iter()
+            .filter_map(|g| {
+                let roots: Vec<RootDecl> = g
+                    .roots
+                    .iter()
+                    .filter_map(|r| {
+                        let path = placed.get(&r.id)?.clone();
+                        Some(RootDecl { path, ..r.clone() })
+                    })
+                    .collect();
+                (!roots.is_empty()).then(|| GroupDecl {
+                    name: g.name.clone(),
+                    description: g.description.clone(),
+                    roots,
+                    reference_manifest: None,
+                })
+            })
+            .collect();
+        Definition {
+            workspace_version: self.workspace_version,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            tests: None,
+            stitches: None,
+            acf,
+            edits: None,
+            groups,
+            roots: vec![],
+            reference_manifest: None,
+        }
+    }
+}
+
 /// The group ungrouped reference roots fall into.
 pub const REFERENCES: &str = "References";
 
@@ -262,6 +306,27 @@ pub struct Workspace {
     /// [`Workspace::view`] is built from.
     #[serde(skip)]
     pub definition: Option<Definition>,
+}
+
+/// `path` with `.` and `..` resolved, without touching the disk.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `path` in a form two spellings of it share: lexical, without Windows's verbatim prefix.
+fn comparable(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    lexical(Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)))
 }
 
 /// Whether `dir` directly holds plugin folders (sub-folders with a `plugin.json`).
@@ -391,7 +456,13 @@ impl Workspace {
         };
         let home = std::mem::replace(&mut root.path, worktree.to_path_buf());
         for file in [&mut self.acf, &mut self.edits, &mut self.stitches] {
-            if let Some(rest) = file.as_ref().and_then(|f| f.strip_prefix(&home).ok()) {
+            // A root's path is canonical and a file's is as the definition wrote it, so on
+            // Windows only one of them has the verbatim prefix.
+            let at = file.as_deref().map(comparable);
+            let rest = at
+                .as_ref()
+                .and_then(|f| f.strip_prefix(comparable(&home)).ok());
+            if let Some(rest) = rest {
                 *file = Some(worktree.join(rest));
             }
         }
@@ -641,6 +712,20 @@ impl Workspace {
 
     pub fn root(&self, id: &str) -> Option<&Root> {
         self.roots.iter().find(|r| r.id == id)
+    }
+
+    /// Where the definition places a root, lexically: its layout, whichever checkout stands in
+    /// for it. With no definition, it's the root's folder.
+    pub fn declared(&self, id: &str) -> Option<PathBuf> {
+        let decl = self
+            .definition
+            .as_ref()
+            .and_then(|d| d.groups.iter().flat_map(|g| &g.roots).find(|r| r.id == id));
+        let folder = self.file.as_ref().and_then(|f| f.parent());
+        match (decl, folder) {
+            (Some(r), Some(folder)) => Some(lexical(&folder.join(&r.path))),
+            _ => self.root(id).map(|r| r.path.clone()),
+        }
     }
 
     /// An ACF's identity for what is kept about it per file (its binding history, H3): its

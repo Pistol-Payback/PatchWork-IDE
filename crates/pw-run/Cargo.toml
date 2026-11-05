@@ -17,6 +17,7 @@ pw-fault.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 pw-pack-stub.workspace = true

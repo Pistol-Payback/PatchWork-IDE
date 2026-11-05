@@ -45,13 +45,6 @@
     },
     {
       "consumer": "sys.cli",
-      "caller": "patchwork::convert_acf",
-      "provider": "sys.core",
-      "target": "pw_core::edit::canonical",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
       "caller": "patchwork::impact_start",
       "provider": "sys.impact",
       "target": "pw_impact::item_at",
@@ -90,13 +83,6 @@
       "caller": "patchwork::load_acf",
       "provider": "sys.core",
       "target": "pw_core::encoding::read_acf",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.cli",
-      "caller": "patchwork::migrate_workspace",
-      "provider": "sys.core",
-      "target": "pw_core::edit::canonical",
       "kind": "call"
     },
     {
@@ -338,13 +324,6 @@
       "kind": "call"
     },
     {
-      "consumer": "sys.isolate",
-      "caller": "pw_isolate::owning_side",
-      "provider": "sys.core",
-      "target": "pw_core::acf::ownerships",
-      "kind": "call"
-    },
-    {
       "consumer": "sys.plugins",
       "caller": "pw_host::builtin::Patchwork::load",
       "provider": "sys.script",
@@ -531,13 +510,6 @@
       "caller": "pw_run::stats::group_rollups",
       "provider": "sys.isolate",
       "target": "pw_isolate::is_group",
-      "kind": "call"
-    },
-    {
-      "consumer": "sys.run",
-      "caller": "pw_run::tests_lib::a_run_remembers_bindings_as_check_does",
-      "provider": "sys.index",
-      "target": "pw_index::pack::in_process",
       "kind": "call"
     },
     {

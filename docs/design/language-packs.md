@@ -123,7 +123,11 @@ pack cannot cut is reported at E0, never silently linked.
 
 `closure` answers `{ roots: [{ id, path, files }], select: [{ root, file }] }` with `units` (each with the edge that brought it,
 `why`), `files` (each `as` `selected`, `package`, `input` or `module`), `externals`, `unknowns`, `relations` and `truncated`. It takes
-every root at once, because a dependency can cross them.
+every root at once, because a dependency can cross them. Its units also carry their `workspace`.
+
+`tree` takes `{ top, roots: [{ id, dir }], units, env }`, after a host has captured a closure at `top`. A pack rewrites what stops it
+building there, resolves it offline, and answers `{ rewritten, dropped, outside, problems }` with paths relative to `top`. `env` maps a
+variable to a file in the tree, for a build configuration that names one. A pack with nothing to rewrite answers with empty lists.
 
 | Phase | Delivers | Exit criteria |
 |---|---|---|
@@ -131,6 +135,7 @@ every root at once, because a dependency can cross them.
 | **L2 Rust symbols** ⚠️ syntax tier done (ADR 0009: tree-sitter items, use-resolved references, call crossings vs declared Stitches); the semantic tier reports (`symbols:report`, run on request, changing no fact or check), and publishing it as a fact layer remains | Rust pack wrapping `rust-analyzer scip`; Stitch derivation | Derived vs declared Stitches for PatchWork itself: `stitch.undeclared` / `stitch.unused` report |
 | **L3 Rust island build** ✅ (ADR 0009: `patchwork island`, facades with pass/stub/block, bypasses refused at build time) | `build-island` for cargo; stub generation | `session run` builds and tests one island of PatchWork with an outbound Stitch stubbed (E1) |
 | **L3b Rust closure** ✅ (ADR 0020, ADR 0026: `closure` over cargo packages across roots, its Lean law, `island:branch_plan`) | The least packages a selection needs, with why each is there, its externals and its unknowns | A law proved in `law/`, the Rust held to it, and a plan over PatchWork's own Systems |
+| **L3c Rust tree** ✅ (ADR 0026: `tree`, the qualification in `native/qualification/tests/tree.rs`) | A captured closure made to stand on its own: members, dev dependencies, `[env]`, the lock file | A closure across two repositories tests in its tree under `--locked --offline`; a wrong sibling isn't built |
 | **L4 Rust flow** | Charon-backed `flow` for one function | `flow.cfg` for a function renders in the block graph |
 | **L5 Second language** | TypeScript pack (scip-typescript + tree-sitter CFG + path aliasing) | Same L2–L4 exit criteria on a TS sample |
 | **L6 Fallback** | Joern adapter as optional `flow` provider | Joern CPG for a Java/Go sample maps to `flow.*` |

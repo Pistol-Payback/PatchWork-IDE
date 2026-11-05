@@ -1,6 +1,6 @@
 # Island branches
 
-**Status: design for [ADR 0026](../decisions/0026-island-branches.md), accepted direction (owner, 2026-11-04). Not built.**
+**Status: design for [ADR 0026](../decisions/0026-island-branches.md), accepted direction (owner, 2026-11-04). Steps 1 and 2 of the [order](#order) are built; the grant and landing aren't.**
 How a branch comes to hold one System and what it needs, with only what's been granted open to change.
 
 ## The shape
@@ -37,8 +37,7 @@ can write to any of them, and it lands across all of them as one change (ADR 002
 
 For Rust the unit is the cargo package, because that's what cargo builds, so one selected file brings its whole package, and
 a System sharing a crate brings the crate. A dependency's own test dependencies stay out, since cargo doesn't build them. Features
-aren't resolved, so an optional dependency counts. A workspace held in part is an unknown: its manifest and lock file need
-rewriting for the tree, which is step 2's job.
+aren't resolved, so an optional dependency counts. A workspace held in part is rewritten for the tree, by the pack ([below](#the-tree-and-its-history)).
 
 **Size is shown first.** A plan lists the files, Systems and repositories it would bring, and what it can't cut (macros,
 build scripts, generated code) as unknowns. `sys.core` gives a small island, and `sys.ui` most of the repository.
@@ -59,11 +58,11 @@ left out on purpose:
 | Specs attached to the selection (`architecture.spec`) and their Lean models | **Carried, and in the default grant:** contracts move with code (rule 3) |
 | Docs of closure Systems | Carried, read-only |
 | `AGENTS.md`, contracts, skills, agent workflow | Carried, read-only: they're how an agent knows how to work |
-| Pending influence proposals anchored inside the island | Carried, so a person's edits aren't ignored |
+| Pending influence proposals anchored inside the island | Carried, so a person's edits aren't ignored. **Not yet: it comes with the hook, step 3** |
 | Code facts | Re-derived in the island, never copied |
-| Plugins the closure needs | At the pinned build |
+| Plugins the closure needs | At the pinned build, by commit. Every plugin's block types come as data, so the tree can read its own ACF: `plugin.json` is cut to them and marked `island` where the closure doesn't hold it |
 | Evidence and runs | Left out: they belong to the origin's revisions |
-| Reference library | Left out, recorded by identity |
+| Reference library, and primary roots holding nothing the tree needs | Left out, recorded by identity (`leftOut`) |
 | Other Systems' notes and to-dos, unrelated ADRs | Left out |
 
 **Boundary stubs are a deliberate leak.** They show that a caller exists past the edge, which "can't see outside" would otherwise
@@ -97,6 +96,42 @@ object store, so `git show main:<path>` reads anything, and a sparse checkout hi
 So an island is ADR 0018's Clone materialise step: a new folder and a new history, with `.patchwork/clone.json` giving every
 file's origin path and exact identity. It's made through the same capture as a run ([cross-repo-testing](cross-repo-testing.md)),
 so sibling paths resolve. It's a branch in how it's used: it names its base, and it merges back.
+
+`island:branch` (built: `pw_run::tree`, over `pw_run::capture`) does this, in order, and a failure anywhere takes the folder
+with it, so a tree that exists is a whole one:
+
+1. **The folder** is empty and outside every root (cargo would take a root's manifest for its own), by default
+   `islands/<id>` in the test root.
+2. **Capture.** Every file the plan named, at its place: a root's folder comes from what the definition declares, below the
+   deepest folder above every primary root, so `../PatchWork` resolves from any plugin. Roots that share no folder have no layout,
+   and are refused.
+3. **The base has to be in history.** Each root's commit is recorded, and a file in the island that a commit doesn't hold (an edit, or
+   a new file) refuses the tree: a landing's three-way merge needs its base. A dirty file outside the island doesn't matter.
+4. **What's made for the tree:** the merged-down definition at its top, so anything run inside finds it first, the cut ACF, and
+   each plugin's cut manifest.
+5. **The language pack stands it up** (`tree`, in [language-packs](language-packs.md)). For Rust: a workspace's members narrow to what's
+   here; a dependency's dev dependencies that aren't here go, since cargo loads them for any member; `.cargo/config.toml`'s
+   `PW_WORKSPACE` points at the tree's own definition rather than past its edge; and the lock file follows, offline, keeping
+   its versions. These are the `workspace-members` unknown settled, so the answer no longer lists it, and each rewritten file is marked
+   `island` with its origin's bytes still on record. What went is in `dropped`.
+6. **The proof.** The pack resolves the tree under `--locked --offline`, and any failure, or any path package resolved outside it,
+   refuses the tree (`island.closure-complete`). The host doesn't take the pack's word for what it rewrote: every tracked file has to
+   have an entry.
+7. **The history.** One git repository at the tree's top, whichever repositories the files came from, with one first commit naming
+   the island and each origin commit. It's made with no template, hooks or line ending conversion. `.patchwork` and `target` are
+   excluded in `.git/info/exclude`, so nothing marks the tree's files for it.
+8. **The record,** `.patchwork/clone.json`, last, with `manifestDigest` in Modfolio's `snapshot-json-v1`.
+
+Today an entry's `own` means the selection's files and the specs attached to it. Step 3 makes that the default grant.
+
+```json
+{ "path": "PatchWork/Cargo.toml", "mark": "island", "root": "patchwork", "originPath": "Cargo.toml",
+  "sha256": "…origin…", "byteLength": 1838, "treeSha256": "…tree…", "treeByteLength": 802 }
+```
+
+`patchwork check` inside a tree loads its ACF and its block types, and reports what's past the edge: a stub's Endpoints resolve to no
+code, and a caller outside the island isn't there to call one. That's what a tree can't see, and landing's gate checks it over the
+whole Work Space, so it isn't a tree's failure.
 
 ## The grant
 
@@ -294,6 +329,39 @@ Landing isn't called qualified until these pass, each from outside what it exerc
 | A prepared commit during a long recovery | It's still there |
 | A carried Work Space-level file, through nested islands | It lands at its one origin path, or not at all, and no copy appears |
 
+## Qualifying the tree
+
+Step 2 passes these, each observed from outside what it exercises. Cargo and git are the witnesses, not PatchWork's record.
+
+| Case | Required | Test |
+|---|---|---|
+| A closure across two repositories | Builds and tests in the tree under `--locked --offline`, with nothing else there | `a_closure_builds_and_tests_in_its_tree_with_nothing_else_there` |
+| A workspace held in part | Manifest, member manifests and lock file rewritten, marked `island`, with their origin bytes on record; they never land | `what_was_rewritten_is_marked_and_never_lands` |
+| A valid wrong sibling beside the tree | The tree's own is built | `a_wrong_sibling_beside_the_tree_isnt_what_gets_built` |
+| `PW_WORKSPACE` naming a file outside | It names the tree's definition | `the_definition_is_the_trees`, `an_environment_entry_points_back_into_the_tree` |
+| A path package resolved outside | Named by the pack, and the tree refused | `a_path_package_outside_the_tree_is_named` |
+| A needed dependency the tree lacks | A problem, never dropped | `a_needed_dependency_the_tree_lacks_is_a_problem_and_never_dropped` |
+| A file outside the closure | Not on disk, not in any object | `a_tree_holds_the_selection_and_nothing_else_in_a_history_of_its_own` |
+| The origin | Unchanged: commits, status, manifests | `making_a_tree_writes_nothing_to_the_origin`, `the_origin_keeps_its_manifests` |
+| A dirty or new file in the island | Refused, and no folder left | `a_dirty_file_in_the_closure_is_refused_and_one_outside_it_isnt`, `a_new_file_with_no_commit_has_no_base_and_is_refused` |
+| The pack refuses the tree | No folder left | `a_tree_that_doesnt_stand_on_its_own_leaves_nothing` |
+| A file that can't be read | Fails the capture, and is never empty | `a_file_that_cant_be_read_fails_the_capture_and_is_never_empty` |
+| The origin changes after branching | The tree isn't affected | `a_change_in_the_origin_after_branching_doesnt_reach_the_tree` |
+| A carried file through nested islands | Keeps its one origin, and no copy appears | `a_carried_file_through_nested_islands_keeps_its_one_origin`; Lean `nested_lands_at_origin` |
+| An `island` file through nested islands | Stays `island` | `an_island_file_stays_an_island_file_through_a_nested_island`; Lean `descend_keeps_island` |
+| The digest | Modfolio's pinned vectors | `the_digest_matches_modfolios_pinned_vectors` |
+
+On PatchWork itself (2026-11-04): `sys.index`, in 6 seconds from clean clones, holds 177 files, and `cargo test --locked --offline -p
+pw-index` passes inside it. The trees of `sys.core` and `sys.index.rust` were made too. `sys.acf`'s tree crosses repositories, builds under
+the same flags, and 28 of its package's 38 unit tests pass: the other 10 read `../PatchWork/examples` and the whole Work Space ACF at run
+time, which no manifest declares, and 1 of `pw-core`'s 50 reads `tests/fixtures` the same way.
+
+**Not covered, so a tree can't yet claim them:** ADR 0020's third gate (a build under a sandbox that reads nothing outside the clone)
+needs the hard isolation layer. A build today reaches the package cache and whatever a build script reads, and `unknowns` says which
+packages have one. A file a test reads at run time from outside its package is the pack's declared gap, and `sys.acf` shows it's a
+real one: such a test fails in the tree, and says nothing about the change. ADR 0026 decision 1 promises what's needed to test, so
+this needs either the test to declare its inputs, or a tree to say which tests it can't run.
+
 ## Commands
 
 Registered functions, so scripts and the CLI share them:
@@ -301,7 +369,7 @@ Registered functions, so scripts and the CLI share them:
 | Function | Does |
 |---|---|
 | `island:branch_plan` | The closure, size, unknowns, default grant, and overlaps with other islands (advisory) |
-| `island:branch` | Checks and registers the grant, then creates the tree and history |
+| `island:branch` | Checks and registers the grant, then creates the tree and history. **Built: the tree, history and marks.** The grant is step 3 |
 | `island:widen` | A person widens a grant, with the same check |
 | `island:land` | Runs the landing steps |
 
@@ -321,8 +389,10 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 
 1. ✅ **`closure`** in the language plugin, with its least-closure law (ADR 0020), and the plan (`island:branch_plan`, without
    the default grant and overlaps, which come with step 3).
-2. **The tree and history**, on ADR 0025's capture and ADR 0018's C2.
-3. **The grant:** the origin's record and registry, atomic creation, read-only files, the hook.
+2. ✅ **The tree and history**, on ADR 0025's capture and ADR 0018's C2: `pw_run::capture`, `pw_run::tree`, the pack's `tree`,
+   `island:branch`. Runs don't execute a capture yet, which is ADR 0025's step 3, and item cuts and `sys.vcs` aren't built, so a tree
+   holds whole files and its history is plain git.
+3. **The grant:** the origin's record and registry, atomic creation, read-only files, the hook, and the proposals a tree carries.
 4. **Shared files:** refusing or granting them, and block-level checks on the shared ACF.
 5. **Landing,** with its lease, input binding and landing record, which needs the one gate from ADR 0025 and ADR 0018's merge
    preview.
@@ -331,6 +401,6 @@ A rule for parallel sessions today. It's discipline, not a guarantee:
 ## Contracts these change
 
 [workspace-store](../contracts/workspace-store.md), [ui-workspace](../contracts/ui-workspace.md), [cli](../contracts/cli.md) and
-[agent-workflow](../contracts/agent-workflow.md), each in the step that builds it. Rules to add then: `island.closure-complete`,
-`island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current`,
-`island.landed-whole` and `island.landed-by-mark`.
+[agent-workflow](../contracts/agent-workflow.md), each in the step that builds it. Rules still to add: `island.write-granted`, `island.person-grants`, `island.overlap-registered`, `island.tested-inputs-current`,
+and `island.landed-whole`. `island.closure-complete`, `island.landed-by-mark`, `clone.provenance-exact` and
+`clone.references-untouched` are in [workspace-store](../contracts/workspace-store.md#island-trees-adr-0026-built-pw_runtree).
