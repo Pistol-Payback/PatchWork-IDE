@@ -143,7 +143,7 @@ pub struct Batch {
 
 /// One captured document, and the jobs it has.
 struct Captured {
-    base: Arc<ConceptFile>,
+    base: Arc<document::Source>,
     index: Arc<HashMap<String, usize>>,
     path: String,
     selected: Arc<Vec<String>>,
@@ -315,10 +315,7 @@ fn reserve(
         let whole = d.bytes.saturating_mul(2);
         if d.isolated {
             for (job, id) in d.jobs.iter().enumerate() {
-                let copy = d
-                    .index
-                    .get(id)
-                    .map_or(0, |i| block_bytes(&d.base.blocks[*i]));
+                let copy = d.index.get(id).map_or(0, |i| block_bytes(d.base.block(*i)));
                 let retained = copy
                     .saturating_add(limits.edit_bytes)
                     .saturating_add(kept)
@@ -399,6 +396,7 @@ pub fn run_batch(
             .map(|t| {
                 let acf = match t {
                     Target::Blocks { acf, .. } | Target::File { acf, .. } => acf,
+                    Target::Rows { doc, .. } => doc.to_concept_file(),
                     Target::Scratch => scratch(),
                 };
                 untouched(acf, d.clone())
@@ -573,7 +571,7 @@ pub fn run_batch(
 /// An `execute` action's authority at block scope: a selected block its `blockTypes` don't cover
 /// refuses the document before anything runs.
 fn refuse_outside(d: &mut Captured, types: &[String], env: &Env) {
-    let by_id = |id: &String| d.index.get(id).map(|i| &d.base.blocks[*i]);
+    let by_id = |id: &String| d.index.get(id).map(|i| d.base.block(*i));
     let outside = d.jobs.iter().filter_map(by_id).find(|b| {
         !types
             .iter()
@@ -632,31 +630,61 @@ fn capture(
     blocks_isolated: bool,
     meter: &mut CaptureMeter,
 ) -> Captured {
-    let (acf, path, selected, all, is_scratch) = match target {
+    let (source, path, selected, all, is_scratch) = match target {
         Target::Blocks {
             acf,
             path,
             selected,
-        } => (acf, path, selected, false, false),
+        } => (
+            document::Source::of_draft(acf),
+            path,
+            selected,
+            false,
+            false,
+        ),
         Target::File {
             acf,
             path,
             selected,
         } => {
             let all = selected.is_empty();
-            (acf, path, selected, all, false)
+            (document::Source::of_draft(acf), path, selected, all, false)
         }
-        Target::Scratch => (scratch(), String::new(), Vec::new(), false, true),
+        Target::Rows {
+            doc,
+            path,
+            selected,
+            file,
+        } => {
+            let all = file && selected.is_empty();
+            (document::Source::of_rows(doc), path, selected, all, false)
+        }
+        Target::Scratch => (
+            document::Source::of_draft(scratch()),
+            String::new(),
+            Vec::new(),
+            false,
+            true,
+        ),
     };
+    let ids = source.ids();
     let selected = if all {
-        acf.blocks.iter().map(|b| b.id.clone()).collect()
+        ids.clone()
     } else {
-        document::in_document_order(&acf, selected)
+        let wanted: std::collections::HashSet<String> = selected.into_iter().collect();
+        ids.iter()
+            .filter(|id| wanted.contains(*id))
+            .cloned()
+            .collect()
     };
-    let whole = selected.len() == acf.blocks.len();
-    let bytes = document_bytes(&acf);
-    let index = Arc::new(document::index_of(&acf));
-    let base = Arc::new(acf);
+    let whole = selected.len() == ids.len();
+    // Rows cost what they cost whether or not a draft is built, so charge what one would.
+    let bytes = match source.rows() {
+        Some(rows) => rows.row_bytes().saturating_mul(2),
+        None => document_bytes(source.document()),
+    };
+    let index = Arc::new(document::index_of_ids(&ids));
+    let base = Arc::new(source);
     let selected = Arc::new(selected);
     let mut d = Captured {
         base,
@@ -954,10 +982,11 @@ fn run_isolated(d: &Captured, job: usize, plan: &Plan) -> Finished {
 /// A document's jobs in captured order on one candidate: each sees the ones before it, and a job
 /// that fails or panics is taken back out. Handles a job renames follow into the later jobs.
 fn run_sequence(d: &Captured, plan: &Plan) -> Done {
-    let mut doc = Document::owned(
-        (*d.base).clone(),
+    let mut doc = Document::sequence(
+        d.base.clone(),
+        d.index.clone(),
         d.path.clone(),
-        d.selected.to_vec(),
+        d.selected.clone(),
         plan.limits.edit_bytes.saturating_mul(d.jobs.len()),
     );
     doc.whole = d.whole;
@@ -1011,12 +1040,12 @@ fn compose(d: Captured, work: Option<Work>, env: &Env, limits: &Limits) -> RunRe
         Some(Work::Sequence(jobs, candidate, renamed)) => (jobs, candidate, renamed),
         None => (Vec::new(), None, Renamed::default()),
     };
-    let base = Arc::try_unwrap(d.base).unwrap_or_else(|shared| (*shared).clone());
+    let base = d.base;
     if let Some(e) = d.failed {
-        return untouched(base, e);
+        return untouched(base.into_document(), e);
     }
     let mut result = RunResult {
-        candidate: base,
+        candidate: scratch(),
         changed: false,
         reads: Vec::new(),
         renames: Vec::new(),
@@ -1055,9 +1084,15 @@ fn compose(d: Captured, work: Option<Work>, env: &Env, limits: &Limits) -> RunRe
         });
     }
     result.outcome = Outcome::merge(result.jobs.iter().map(|j| j.outcome));
-    if result.outcome.stops_publication() {
+    // Nothing changed on rows the caller already holds: no draft is built just to say so.
+    let untouched_rows = base.is_rows() && changes.is_empty() && sequence.is_none();
+    if result.outcome.stops_publication() || untouched_rows {
+        if !base.is_rows() {
+            result.candidate = base.into_document();
+        }
         return result;
     }
+    result.candidate = base.into_document();
     let mut candidate = match sequence {
         Some(owned) => owned,
         None => result.candidate.clone(),

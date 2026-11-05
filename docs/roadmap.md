@@ -65,8 +65,6 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   subtab, events with script handlers (`core:selection.changed`, `core:script.finished`). What's left
   against Nif Script is [the parity audit](design/patchscript-parity-audit.md). Next: `MoveTo` /
   `Source` / `Patch` / `impact()` once code blocks exist (Phase 3).
-- Accepted, not yet implemented (owner, 2026-11-05): typed offset bindings and row candidates for scripts, with layouts
-  pinned for execution (ADR 0030 amendment). See known gaps below.
 - Otherwise proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
   the scope check and candidate-consistent reads first (S0), trait-style indexed field accessors
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
@@ -263,7 +261,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 - **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Frozen bytes.** Fidelity compares documents, so a frozen block's meaning is checked and its exact bytes aren't: `encoding::encode` writes it through a rebuilt string table, whose indices can move. Bytes values (wire tag 7) can't be told from numeric arrays.
-- **Compiled offsets (ADR 0030 amendment): accepted, not built.** Scripts resolve every field by name on a draft: `Op::Read` is the one path, with the type checks, nullability and narrowing the contract specifies, but no offsets. Offsets need script candidates in rows, so overlays come first. `script-cache/` waits on the same work: every script compiles from source when it loads and when it runs, so there is nothing to cache yet. PatchScript has no Lean model of nullability or narrowing.
+- **Compiled offsets (ADR 0030 amendment).** A run captures rows, and a field on a known type reads its row by slot, checking the slot's name so a stale binding falls back to the named path. A write, a registered function or a validation still builds a whole draft, so overlays cover reads only. `script-cache/` isn't built: scripts compile from source at load and at run, and a compiled script holds no bytecode to store. PatchScript has no Lean model of nullability or narrowing.
   The plugin info pass has no Lean model yet.
 - **Binary ACF tooling (ADR 0019).** Every ACF is binary and nothing stores JSON. A fact segment written with another descriptor version is refused, not re-cut:
   clear `.patchwork/facts` after a format change. A code tab shows a binary ACF's text outline, read-only

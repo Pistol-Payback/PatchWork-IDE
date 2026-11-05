@@ -37,6 +37,15 @@ pub enum Target {
         path: String,
         selected: Vec<String>,
     },
+    /// A whole ACF already in rows, or `selected` of it. Nothing makes a draft until a write or a
+    /// registered function needs one, and a run that changes nothing never does.
+    Rows {
+        doc: Arc<pw_core::document::Document>,
+        path: String,
+        selected: Vec<String>,
+        /// `Scope File`'s capture: empty `selected` is every block.
+        file: bool,
+    },
     /// An empty scratch document (path `""`).
     Scratch,
 }

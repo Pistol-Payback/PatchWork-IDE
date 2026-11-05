@@ -678,16 +678,17 @@ impl Compiler<'_, '_> {
                     // A name no member has is a field: `B.label` is `B.Get("label")`.
                     if receiver.ty == Type::Block && !document::is_member(&name) {
                         let (ty, op) = self.read(&receiver, &name)?;
-                        let field = Expression {
+                        let mut args = vec![Expression {
                             ty: Type::String,
                             node: ExpressionNode::Literal(RuntimeValue::Str(name)),
-                        };
+                        }];
+                        self.bind_slot(&receiver, op, &mut args);
                         return expression_result(
                             ty,
                             ExpressionNode::Member {
                                 receiver: Box::new(receiver),
                                 op,
-                                args: vec![field],
+                                args,
                             },
                             expected,
                         );
@@ -995,6 +996,23 @@ impl Compiler<'_, '_> {
         })
     }
 
+    /// A field read on a known type carries its slot, so it reads the row and not a name.
+    fn bind_slot(&self, receiver: &Expression, op: Op, args: &mut Vec<Expression>) {
+        let (Op::Read, Some(ty), Some(ExpressionNode::Literal(RuntimeValue::Str(field)))) = (
+            op,
+            self.static_type(receiver),
+            args.first().map(|a| &a.node),
+        ) else {
+            return;
+        };
+        if let Some(slot) = document::slot_of(self.namespace.registry, &ty, field) {
+            args.push(Expression {
+                ty: Type::Int,
+                node: ExpressionNode::Literal(RuntimeValue::Int(slot as i64)),
+            });
+        }
+    }
+
     /// What a condition establishes when it's true: `x != null`, `B.f != null` and a literal
     /// `B.Has("f")`, through `&&`.
     fn presence(&self, condition: &Expression) -> Vec<Present> {
@@ -1117,6 +1135,7 @@ impl Compiler<'_, '_> {
             compiled.push(value);
         }
         let (op, returns) = self.resolve_field(&receiver, member, &compiled)?;
+        self.bind_slot(&receiver, op, &mut compiled);
         Ok(MemberCall {
             receiver,
             op,

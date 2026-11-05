@@ -266,7 +266,7 @@ that needs data is a block, as a Stitch is.
 ## 4. The compiler: checked and optimized through the registry
 
 NVSE resolves a trait name at run time; PatchScript uses the registry to bind named fields.
-The hash-bound offset design below is accepted (owner, 2026-11-05). Its header is built, and its offsets aren't.
+The hash-bound offset design below is accepted and built (owner, 2026-11-05).
 
 - **Static block types.** A block expression has a static type when the compiler can know it:
   - `this` under `Scope Block where this.Type == "t"`, or an explicit `Scope Block architecture.system`,

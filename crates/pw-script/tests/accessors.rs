@@ -371,3 +371,37 @@ fn a_direct_field_reads_writes_and_clears_at_run_time() {
     );
     assert_eq!(reports(body), ["false", "true", "false"]);
 }
+
+#[test]
+fn a_run_on_rows_reads_the_same_and_builds_no_draft_unless_it_writes() {
+    let fx = Fixture::new();
+    let doc = std::sync::Arc::new(common::container().document(&common::registry()).unwrap());
+    let rows = || Target::Rows {
+        doc: doc.clone(),
+        path: "concepts/container.acf".into(),
+        selected: vec![],
+        file: true,
+    };
+    let read = "Scope File\nblock f = this.Block(\"f1\")\nreport(f.Id + \" \" + f.Type)\nreport(this.Has(\"f1\"))\nend";
+    let (on_rows, on_draft) = (
+        fx.run(read, json!({}), rows()),
+        fx.run(read, json!({}), common::file()),
+    );
+    assert!(on_rows.error.is_none(), "{:?}", on_rows.error);
+    assert_eq!(on_rows.reports(), on_draft.reports());
+    assert!(!on_rows.changed);
+    assert!(
+        on_rows.candidate.blocks.is_empty(),
+        "no draft to say nothing changed"
+    );
+    // A write takes a draft of its own, and the rows are untouched.
+    let write = "Scope File\nthis.Block(\"f1\").Set(\"label\", \"x\")\nend";
+    let wrote = fx.run(write, json!({}), rows());
+    assert!(wrote.error.is_none(), "{:?}", wrote.error);
+    assert!(wrote.changed);
+    assert_eq!(
+        common::block(&wrote.candidate, "f1").fields["label"],
+        json!("x")
+    );
+    assert!(doc.get("f1").unwrap().fields.get("label").is_none());
+}

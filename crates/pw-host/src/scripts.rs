@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
@@ -314,7 +315,7 @@ pub struct DocumentRun {
 impl DocumentRun {
     /// What changed, in words (`2 changed, 1 added, 1 removed`); empty when nothing did.
     pub fn summary(&self) -> String {
-        let Some(m) = &self.mount else {
+        let Some(m) = self.mount.as_ref().filter(|_| self.result.changed) else {
             return String::new();
         };
         let (changed, added, removed) =
@@ -507,10 +508,11 @@ pub fn run_documents(
                 ),
                 RunOn::Blocks { path, selected } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::Blocks {
-                        acf: m.acf.to_concept_file(),
+                    let t = pw_script::Target::Rows {
+                        doc: Arc::new(m.acf.clone()),
                         path: rel(path),
                         selected: selected.to_vec(),
+                        file: false,
                     };
                     let scope = Some(selected.iter().cloned().collect());
                     (
@@ -524,10 +526,11 @@ pub fn run_documents(
                 }
                 RunOn::AllBlocks { path } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::Blocks {
+                    let t = pw_script::Target::Rows {
                         selected: m.acf.blocks().map(|b| b.id.to_owned()).collect(),
-                        acf: m.acf.to_concept_file(),
+                        doc: Arc::new(m.acf.clone()),
                         path: rel(path),
+                        file: false,
                     };
                     (
                         Read {
@@ -540,10 +543,11 @@ pub fn run_documents(
                 }
                 RunOn::File { path, selected } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::File {
-                        acf: m.acf.to_concept_file(),
+                    let t = pw_script::Target::Rows {
+                        doc: Arc::new(m.acf.clone()),
                         path: rel(path),
                         selected: selected.to_vec(),
+                        file: true,
                     };
                     let scope = (!selected.is_empty()).then(|| selected.iter().cloned().collect());
                     (

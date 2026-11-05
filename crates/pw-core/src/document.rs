@@ -325,7 +325,9 @@ impl Document {
         self.value(t)
     }
 
-    fn slot_ref(&self, b: BlockIx, s: &MemberSlot) -> Option<ValueRef<'_>> {
+    /// A member's value in its slot, read by offset. `None` isn't absence: see
+    /// [`Document::spilled`].
+    pub fn slot_ref(&self, b: BlockIx, s: &MemberSlot) -> Option<ValueRef<'_>> {
         if !self.present(b, s) {
             return None;
         }

@@ -327,6 +327,7 @@ impl Fixture {
                 // What `run` returns for a script that does not load: the document unchanged.
                 let candidate = match target {
                     Target::Blocks { acf, .. } | Target::File { acf, .. } => acf,
+                    Target::Rows { doc, .. } => doc.to_concept_file(),
                     Target::Scratch => pw_script::vm::scratch(),
                 };
                 return RunResult {

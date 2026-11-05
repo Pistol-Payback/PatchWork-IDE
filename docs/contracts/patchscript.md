@@ -260,8 +260,7 @@ current presence bitmap.
 
 ### Compiled field bindings
 
-**The header, validation and refusal are built; offsets are not:** every field still resolves by name on a
-draft ([known gaps](../roadmap.md#known-gaps)).
+**Built, with one gap:** the header is computed from source, not stored ([known gaps](../roadmap.md#known-gaps)).
 
 A binding depends on one thing: the [block type hash](acf-encoding.md#in-memory-adr-0030) it was
 resolved against. Block types have no version number. Changing a type changes its hash, no other
