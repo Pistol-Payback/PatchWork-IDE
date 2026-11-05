@@ -415,9 +415,11 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
         .and_then(|b| b["repos"].as_array().cloned())
         .unwrap_or_default();
     let rebuilt = |r: &Value| roots.iter().any(|x| r["repo"] == json!(x.id));
+    // A repository the Work Space no longer has leaves nothing behind either.
+    let gone = |r: &Value| ws.primary().all(|x| r["repo"] != json!(x.id));
     let stale: Vec<PathBuf> = previous
         .iter()
-        .filter(|r| rebuilt(r))
+        .filter(|r| rebuilt(r) || gone(r))
         .flat_map(|r| r["outputs"].as_array().cloned().unwrap_or_default())
         .filter_map(|o| o.as_str().map(|s| l.new.join(s)))
         .collect();
@@ -455,7 +457,7 @@ pub fn rebuild(ws: &Workspace, repos: &[String], launch_it: bool) -> Result<Valu
         }
     }
     let mut repos_record = built.clone();
-    repos_record.extend(previous.into_iter().filter(|r| !rebuilt(r)));
+    repos_record.extend(previous.into_iter().filter(|r| !rebuilt(r) && !gone(r)));
     let info = json!({ "version": v, "repos": repos_record, "seeded": seeded });
     std::fs::write(
         staging.join("build.json"),
