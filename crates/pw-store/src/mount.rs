@@ -3,7 +3,7 @@
 //! `DocumentSession` for ACF files.
 //!
 //! - A [`View`] is a bounded read-only look at a file: decoded and indexed by key, with incoming links, and no further verification.
-//! - A [`Mount`] is an editable session: a file must re-encode to its exact bytes under the pack
+//! - A [`Mount`] is an editable session: a file must round-trip to the same document under the pack
 //!   identities it recorded before it is promoted (`encoding.fidelity`); every [`Edit`] names the revision it was based on, is
 //!   validated as a whole candidate, and is admitted atomically or not at all; blocks the
 //!   installed plugins cannot interpret are frozen and never edited.
@@ -334,9 +334,9 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// Mount a file: decode it; it must re-encode to its exact bytes under the pack identities it
-    /// recorded (`encoding.fidelity`), so nothing is lost when it is saved and a pack update
-    /// never locks a file. A save then records the installed packs.
+    /// Mount a file: decode it; it must round-trip to the same document under the pack identities
+    /// it recorded (`encoding.fidelity`), so nothing is lost when it is saved and neither a pack
+    /// update nor a new encoder revision locks a file. A save then records the installed packs.
     pub fn open(path: &Path, reg: &Registry) -> Result<Mount, String> {
         let bytes = read_bounded(path)?;
         let baseline = fingerprint(&bytes);
@@ -347,14 +347,8 @@ impl Mount {
             .iter()
             .map(|p| (p.id.clone(), p.pack.clone()))
             .collect();
-        let again = encoding::encode(&d.acf, reg, &recorded, Some(&d))
+        encoding::check_fidelity(&bytes, &d, reg, &recorded)
             .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
-        if again != bytes {
-            return Err(format!(
-                "{}: encoding.fidelity: it does not re-encode to the same bytes; open it read-only",
-                path.display()
-            ));
-        }
         let mut acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
         acf.bind_labels(&|t| reg.labels_of(t))
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1004,6 +998,45 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grown_type_mounts_and_its_next_save_records_the_installed_descriptor() {
+        let pack = |fields: &str| {
+            let text = format!(
+                r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[{fields}]}}]}}"#
+            );
+            let (reg, d) =
+                Registry::build([("p".to_owned(), serde_json::from_str(&text).unwrap())]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let a = r#"{"name":"a","number":1,"type":"int"}"#;
+        let (old, new) = (
+            pack(a),
+            pack(&format!(r#"{a},{{"name":"b","number":2,"type":"string"}}"#)),
+        );
+        let cf: ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"p.t","fields":{"a":1}}]}"#,
+        )
+        .unwrap();
+        let bytes = encoding::encode(&cf, &old, &BTreeMap::new(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-mount-grown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("g.acf");
+        std::fs::write(&path, &bytes).unwrap();
+        // The file's bytes no longer re-encode exactly, and it mounts anyway.
+        let m = Mount::open(&path, &new).unwrap();
+        assert!(m.frozen.is_empty());
+        assert_eq!(m.notes[0].rule, "encoding.type-grown");
+        let token = m.prepare_save(&new, &BTreeMap::new()).unwrap();
+        let saved = encoding::decode(&token.bytes, Some(&new)).unwrap();
+        assert!(
+            saved.notes.is_empty(),
+            "the installed type is recorded: {:?}",
+            saved.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// A JSON projection as the binary ACF a test starts from.

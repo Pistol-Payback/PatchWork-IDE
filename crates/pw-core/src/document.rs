@@ -428,11 +428,19 @@ impl Document {
     pub fn of(d: &Decoded) -> Result<Document, String> {
         let mut doc = Document::empty(d.acf.schema_version, Arc::new(FixedStringPool::new()));
         doc.plugins = d.plugins.clone();
-        doc.types = d.types.clone();
+        doc.types = (d.types.iter().zip(&d.installed))
+            .map(|(t, now)| now.as_ref().unwrap_or(t).clone())
+            .collect();
         doc.templates = d.templates.clone();
         doc.frozen = d.frozen.clone();
         doc.notes = d.notes.clone();
-        for t in &d.types {
+        for (at, recorded) in d.types.iter().enumerate() {
+            // A compatible change mounts in the installed layout, so no row changes stride later.
+            let t = d
+                .installed
+                .get(at)
+                .and_then(Option::as_ref)
+                .unwrap_or(recorded);
             let descriptor = Descriptor::from_bytes(&t.descriptor).map_err(|e| e.message)?;
             let plugin = d.plugins.get((t.local_type >> 32) as usize);
             let plugin = plugin.map_or("", |p| p.id.as_str());
@@ -1104,6 +1112,113 @@ mod tests {
             after.at(c).fields.get("weight").and_then(|v| v.as_i64()),
             Some(5)
         );
+    }
+
+    fn packed(fields: serde_json::Value, extra: serde_json::Value) -> Registry {
+        let mut ty = json!({ "id": "t", "number": 1, "title": "T", "openFields": true,
+                             "fields": fields });
+        ty.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let pack =
+            json!({ "namespace": "p", "types": [ty, { "id": "o", "number": 2, "title": "O" }] });
+        let (reg, d) = Registry::build([("p".to_owned(), serde_json::from_value(pack).unwrap())]);
+        assert!(d.is_empty(), "{d:?}");
+        reg
+    }
+
+    fn rules(d: &crate::encoding::Decoded) -> Vec<&'static str> {
+        d.notes.iter().map(|n| n.rule).collect()
+    }
+
+    #[test]
+    fn a_grown_type_mounts_as_installed_and_claims_open_data() {
+        let old = packed(
+            json!([{ "name": "a", "number": 1, "type": "int" }]),
+            json!({}),
+        );
+        let cf = acf(json!([
+            { "id": "x", "type": "p.t", "fields": { "a": 1, "b": "text", "c": 7, "r": 2 } },
+            { "id": "y", "type": "p.t", "fields": { "a": 2 } }
+        ]));
+        let bytes = encode(&cf, &old, &BTreeMap::new(), None).unwrap();
+        let new = packed(
+            json!([{ "name": "a", "number": 1, "type": "int" },
+                   { "name": "b", "number": 2, "type": "string" },
+                   { "name": "c", "number": 3, "type": "string" },
+                   { "name": "r", "number": 4, "type": "float" }]),
+            json!({}),
+        );
+        let d = decode(&bytes, Some(&new)).unwrap();
+        assert!(d.frozen.is_empty(), "{:?}", d.notes);
+        assert_eq!(
+            rules(&d),
+            [
+                "encoding.type-grown",
+                "encoding.open-field-claimed",
+                "encoding.open-field-conflict",
+                "encoding.open-field-claimed"
+            ]
+        );
+        let doc = Document::of(&d).unwrap();
+        let x = doc.find("x").unwrap();
+        let l = doc.layout(x);
+        assert_eq!(l.hash, d.installed[0].as_ref().unwrap().descriptor_sha256);
+        // Fits: in its slot. Valid, or not: in the spill, and neither is lost.
+        assert_eq!(
+            doc.str_at(x, l.slot(&doc.strings, "b").unwrap()),
+            Some("text")
+        );
+        assert_eq!(doc.float_at(x, l.slot(&doc.strings, "r").unwrap()), None);
+        assert_eq!(doc.to_concept_file(), cf);
+        // A block with nothing there reads the new member as absent, in a slot already there.
+        let y = doc.find("y").unwrap();
+        assert_eq!(doc.str_at(y, l.slot(&doc.strings, "b").unwrap()), None);
+        // Other bytes, the same document: a grown type doesn't lock the file.
+        let recorded = BTreeMap::new();
+        crate::encoding::check_fidelity(&bytes, &d, &new, &recorded).unwrap();
+    }
+
+    #[test]
+    fn only_what_changes_how_a_block_reads_freezes_it() {
+        let a = json!({ "name": "a", "number": 1, "type": "int" });
+        let link = |targets: serde_json::Value| {
+            json!({ "links": [{ "label": "to", "number": 2, "kind": "use", "targets": targets,
+                                "role": "back", "delete": "back" }] })
+        };
+        let old = packed(json!([a]), link(json!(["p.o"])));
+        let cf = acf(json!([{ "id": "x", "type": "p.t", "fields": { "a": 1 } }]));
+        let bytes = encode(&cf, &old, &BTreeMap::new(), None).unwrap();
+        // A wider target and a block type tag move the hash and freeze nothing.
+        let mut revised = link(json!(["p.o", "p.t"]));
+        revised["tags"] = json!(["some.tag"]);
+        let reg = packed(json!([a]), revised);
+        let d = decode(&bytes, Some(&reg)).unwrap();
+        assert!(d.frozen.is_empty());
+        assert_eq!(rules(&d), ["encoding.type-revised"]);
+        // A new required member, a retype and a removal all do.
+        for fields in [
+            json!([a, { "name": "b", "number": 3, "type": "int", "required": true }]),
+            json!([{ "name": "a", "number": 1, "type": "string" }]),
+            json!([]),
+        ] {
+            let d = decode(&bytes, Some(&packed(fields, link(json!(["p.o"]))))).unwrap();
+            assert_eq!(d.frozen, ["x"]);
+            assert_eq!(rules(&d), ["encoding.type-changed"]);
+        }
+    }
+
+    #[test]
+    fn the_header_records_the_encoder_and_never_refuses_another() {
+        let reg = registry();
+        let cf = acf(json!([{ "id": "a", "type": "p.base" }]));
+        let mut bytes = encode(&cf, &reg, &BTreeMap::new(), None).unwrap();
+        assert_eq!(decode(&bytes, Some(&reg)).unwrap().encoder_revision, 1);
+        bytes[6] = 9;
+        // The header has its own checksum, which is recomputed here for the changed field.
+        let crc = crate::encoding::crc32c(&bytes[..20]);
+        bytes[20..24].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode(&bytes, Some(&reg)).unwrap().encoder_revision, 9);
     }
 
     #[test]

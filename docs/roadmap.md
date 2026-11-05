@@ -264,14 +264,9 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
-- **Hashes, compatibility and spill (ADR 0030 amendment): accepted, not built.** Any descriptor difference freezes a type today, so added optional members need their own path and `encoding.type-grown`.
-  Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
-  `Mount::open` still requires exact bytes: fidelity is semantic, and the header's encoder revision and its golden tests aren't built. Consent still reloads plugins in place: it should apply on restart.
-  Templates have no `show`, and `architecture.todo`, `spec` and `assessment` must declare `core.note`'s fields themselves when `extends` goes.
-  Freezing still follows any descriptor difference: only what changes how a block reads should, with `encoding.type-revised`.
-  Order of work: typed script writes need row candidates, so overlays come before compiled bindings.
-- **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Grown types, `encoding.open-field-claimed` and
-  `encoding.open-field-conflict` aren't built.
+- **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either. Consent still reloads plugins in place: it should apply on restart.
+- **Frozen bytes.** Fidelity compares documents, so a frozen block's meaning is checked and its exact bytes aren't: `encoding::encode` writes it through a rebuilt string table, whose indices can move. Bytes values (wire tag 7) can't be told from numeric arrays.
+- **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Typed script writes need row candidates, so overlays come before compiled bindings.
 - **PatchScript named fields and nullability (owner, 2026-11-05; ADR 0030 amendment).** The
   [accepted contract](contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
   has no Rust implementation or Lean model yet: direct field reads/assignments, `T?`, `null`,

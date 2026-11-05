@@ -27,6 +27,9 @@ use crate::registry::{
 
 pub const MAGIC: [u8; 4] = *b"ACF\0";
 pub const FORMAT_VERSION: u16 = 1;
+/// Which encoder writes a file, in its header: reported, never refused. Bump it when the same
+/// document would encode to other bytes, and regenerate the golden fixture.
+pub const ENCODER_REVISION: u16 = 1;
 pub const DESCRIPTOR_ENCODING_VERSION: u16 = 4;
 const HEADER_BYTES: usize = 24;
 const DIRECTORY_ENTRY_BYTES: usize = 28;
@@ -112,7 +115,12 @@ pub struct Decoded {
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
     pub templates: Vec<TemplateEntry>,
-    /// Keys of frozen blocks: their type is not installed, or its installed descriptor differs.
+    /// By type entry: the installed entry of a type that differs compatibly. Its blocks mount in
+    /// that layout, and the recorded entry only decoded them.
+    pub installed: Vec<Option<TypeEntry>>,
+    /// The encoder revision in the file's header.
+    pub encoder_revision: u16,
+    /// Keys of frozen blocks: their type is not installed, or differs incompatibly.
     /// In block order, each once (the decoder checks membership with a set, S4a).
     pub frozen: Vec<String>,
     /// Provenance and compatibility notes (`encoding.pack-differs`, `encoding.type-missing`, …).
@@ -196,7 +204,7 @@ pub fn empty_acf() -> Vec<u8> {
 // Bytes
 
 /// CRC-32C (Castagnoli), as the section checksums use it.
-fn crc32c(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
     const fn table() -> [u32; 256] {
         let mut t = [0u32; 256];
         let mut i = 0;
@@ -1062,7 +1070,7 @@ pub fn encode(
     let mut out = Writer::default();
     out.0.extend_from_slice(&MAGIC);
     out.u16(FORMAT_VERSION);
-    out.u16(0);
+    out.u16(ENCODER_REVISION);
     out.u64(0);
     out.u32(sections.len() as u32);
     let crc = crc32c(&out.0);
@@ -1136,6 +1144,141 @@ fn untagged(r: &mut Reader, strings: &[String], depth: usize) -> R<Value> {
     })
 }
 
+/// Whether a type's change leaves its blocks reading the same way, and the members it added. Only
+/// what changes how a block reads is incompatible: a recorded member removed, renumbered, renamed
+/// or of another kind, a new required member, or a change to `predicate` or `key`. Tags, targets
+/// and other link properties, an existing member's `required` and `openFields` aren't.
+fn compatible<'d>(recorded: &Descriptor, installed: &'d Descriptor) -> Option<Vec<&'d Member>> {
+    if recorded.predicate != installed.predicate || recorded.key != installed.key {
+        return None;
+    }
+    let same_kind = |a: &MemberShape, b: &MemberShape| match (a, b) {
+        (MemberShape::Link { .. }, MemberShape::Link { .. }) => true,
+        (MemberShape::Field { value_kind: x, .. }, MemberShape::Field { value_kind: y, .. }) => {
+            x == y
+        }
+        _ => false,
+    };
+    for m in &recorded.members {
+        let now = installed.members.iter().find(|x| x.number == m.number)?;
+        if now.name != m.name || !same_kind(&now.shape, &m.shape) {
+            return None;
+        }
+    }
+    let added: Vec<&Member> = (installed.members.iter())
+        .filter(|m| !recorded.members.iter().any(|r| r.number == m.number))
+        .collect();
+    let required = |m: &&Member| match m.shape {
+        MemberShape::Field { required, .. } | MemberShape::Link { required, .. } => required,
+    };
+    (!added.iter().any(required)).then_some(added)
+}
+
+/// Whether a value is valid for a field of `kind`, in its slot or not: an integer in a `float` and
+/// an `int` above `i64::MAX` are valid, a null only in `json`.
+fn valid_for(kind: u8, v: &Value) -> bool {
+    match (kind, v) {
+        (5, _) => true,
+        (0, Value::String(_)) | (3, Value::Bool(_)) => true,
+        (1, Value::Number(n)) => n.is_i64() || n.is_u64(),
+        (2, Value::Number(_)) => true,
+        (4, Value::Array(a)) => a.iter().all(Value::is_string),
+        _ => false,
+    }
+}
+
+/// Report the open data a type's new members take over: never dropped, and a claim that doesn't
+/// fit stays in the spill as a conflict. One note per member, with its count.
+fn claims(
+    ty: &str,
+    entry: usize,
+    added: &[&Member],
+    directory: &[(usize, u64, u64)],
+    blocks: &[Block],
+    notes: &mut Vec<Diagnostic>,
+) {
+    for m in added {
+        let (mut claimed, mut conflict) = (0, 0);
+        for (b, _) in blocks.iter().zip(directory).filter(|(_, d)| d.0 == entry) {
+            let (field, link) = (b.fields.get(&m.name), b.links.contains_key(&m.name));
+            match (&m.shape, field) {
+                (MemberShape::Field { value_kind, .. }, Some(v)) if valid_for(*value_kind, v) => {
+                    claimed += 1
+                }
+                (MemberShape::Link { .. }, None) if link => claimed += 1,
+                _ if field.is_some() || link => conflict += 1,
+                _ => {}
+            }
+        }
+        let subject = format!("{ty}.{}", m.name);
+        if claimed > 0 {
+            let message = format!(
+                "{claimed} block(s) already held this as open data, and it's now the member"
+            );
+            notes.push(diag("encoding.open-field-claimed", &subject, message));
+        }
+        if conflict > 0 {
+            let message = format!("{conflict} block(s) hold open data that doesn't fit this member: it stays in the spill");
+            notes.push(diag("encoding.open-field-conflict", &subject, message));
+        }
+    }
+}
+
+/// Whether two documents are the same (`encoding.fidelity`): down to unsigned integers, float
+/// bits, absent versus empty, ordered links and invalid data.
+pub fn same_document(a: &ConceptFile, b: &ConceptFile) -> bool {
+    a.roots == b.roots
+        && a.blocks.len() == b.blocks.len()
+        && a.blocks.iter().zip(&b.blocks).all(|(x, y)| {
+            (&x.id, &x.ty, &x.template, &x.name, &x.links)
+                == (&y.id, &y.ty, &y.template, &y.name, &y.links)
+                && x.fields.len() == y.fields.len()
+                && (x.fields.iter()).all(|(k, v)| y.fields.get(k).is_some_and(|w| same_value(v, w)))
+        })
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            (x.as_i64(), x.as_u64()) == (y.as_i64(), y.as_u64())
+                && x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same_value(v, w))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Check a file before it can be edited (`encoding.fidelity`): re-encoded under the pack identities
+/// it recorded and decoded again, it's the same document. Equal bytes settle it without a second
+/// decode; other bytes aren't a failure, so no pack update or encoder revision locks a file.
+pub fn check_fidelity(
+    bytes: &[u8],
+    d: &Decoded,
+    reg: &Registry,
+    recorded: &BTreeMap<String, PackIdentity>,
+) -> Result<(), Vec<Diagnostic>> {
+    let again = encode(&d.acf, reg, recorded, Some(d))?;
+    if again == bytes {
+        return Ok(());
+    }
+    let back = decode(&again, Some(reg))?;
+    if same_document(&d.acf, &back.acf) {
+        return Ok(());
+    }
+    Err(vec![diag(
+        "encoding.fidelity",
+        "acf",
+        "it doesn't round-trip to the same document; open it read-only",
+    )])
+}
+
 /// Decode a binary ACF. Member names come from the embedded descriptors, so no plugin is needed
 /// to read it; with `reg`, each type is checked against the installed one and blocks of missing
 /// or changed types are reported frozen.
@@ -1161,7 +1304,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
             format!("format version {version} is not {FORMAT_VERSION}"),
         ));
     }
-    let _reserved = r.u16()?;
+    let encoder_revision = r.u16()?;
     if r.u64()? != 0 {
         return Err(bad(
             "encoding.feature-unknown",
@@ -1459,10 +1602,11 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
     rr.done("roots")?;
     // Compatibility with the installed plugins.
     let mut notes = Vec::new();
+    let mut installed: Vec<Option<TypeEntry>> = vec![None; types.len()];
     if let Some(reg) = reg {
         let mut incompatible: HashSet<usize> = HashSet::new();
         for (ti, t) in types.iter().enumerate() {
-            let installed = match descriptor(reg, &t.qualified_name) {
+            let now = match descriptor(reg, &t.qualified_name) {
                 Ok(d) => d,
                 Err(m) => {
                     notes.push(diag("encoding.type-missing", &t.qualified_name, m));
@@ -1470,7 +1614,15 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
                     continue;
                 }
             };
-            if <[u8; 32]>::from(Sha256::digest(installed.to_bytes())) != t.descriptor_sha256 {
+            let bytes = now.to_bytes();
+            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+            if hash == t.descriptor_sha256 {
+                continue;
+            }
+            let number = reg.get(&t.qualified_name).and_then(|x| x.decl.number);
+            let same_type = number == Some(t.local_type as u32);
+            let change = compatible(&descriptors[ti], &now).filter(|_| same_type);
+            let Some(added) = change else {
                 notes.push(diag(
                     "encoding.type-changed",
                     &t.qualified_name,
@@ -1480,7 +1632,34 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
                     ),
                 ));
                 incompatible.insert(ti);
-            }
+                continue;
+            };
+            notes.push(diag(
+                if added.is_empty() {
+                    "encoding.type-revised"
+                } else {
+                    "encoding.type-grown"
+                },
+                &t.qualified_name,
+                format!(
+                    "the installed `{}` differs compatibly; nothing is frozen, and the next save records it",
+                    t.qualified_name
+                ),
+            ));
+            claims(
+                &t.qualified_name,
+                ti,
+                &added,
+                &directory,
+                &blocks,
+                &mut notes,
+            );
+            installed[ti] = Some(TypeEntry {
+                local_type: t.local_type,
+                qualified_name: t.qualified_name.clone(),
+                descriptor: bytes,
+                descriptor_sha256: hash,
+            });
         }
         for (i, (t, _, _)) in directory.iter().enumerate() {
             let k = key_of(i);
@@ -1498,6 +1677,8 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         plugins,
         types,
         templates,
+        installed,
+        encoder_revision,
         frozen,
         notes,
     })

@@ -80,7 +80,7 @@ Rust, descriptor/schema, publication and Lean work is tracked in the
 
 ## Amendment — Hashes, compatibility and spill (owner, 2026-11-05)
 
-**Accepted, not yet implemented.**
+**Built, except what compiled access needs; see [known gaps](../roadmap.md#known-gaps).**
 
 - **One hash, no version (owner).** `descriptorSha256`, the **block type hash**, is the check for a block
   type, and there is no `layoutVersion`. A layout is computed from its descriptor, so a matching hash
