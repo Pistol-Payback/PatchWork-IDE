@@ -117,10 +117,9 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
 - **Mount table:** the repositories this file's links reach (`patchwork`, `plugins`).
 - **Block directory:** wire index → `(typeEntry, recordOffset, recordLength)`, and a key → index
   lookup: `info`, `get` and one level of children read only what they need.
-- **Blocks:** `typeTableIndex:varuint, flags, key, optionalDisplayName`, then length-delimited
-  fields (descriptor-local member index, value), open fields (`nameStr, taggedValue`) and links
-  (member index, targets: a wire index, or `(mount, key)` for a cross-repository reference). Indices
-  0 to 3 are the common members, and a type's own members start at 4 (ADR 0031).
+- **Blocks:** the exact record is in the [contract](../contracts/acf-encoding.md#sections). Members carry a
+  descriptor-local index, with 0 to 3 the common members and a type's own starting at 4 (ADR 0031), and
+  open fields and links carry their names.
   Member indices are translated to `MemberRef` before files are compared.
 - **Roots.**
 - **Values:** signed and unsigned integers (bounded canonical varints), exact float bits, UTF-8
@@ -132,7 +131,8 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
 |---|---|
 | Same effective descriptor, different pack bytes | Report the provenance difference; typed edits proceed after registry validation. |
 | Added optional field or link | Not frozen (ADR 0030). The mount lays every block of the type out in the installed layout, so the member reads as absent and its first assignment writes its slot; the next save writes the installed descriptor. An open value under that name is claimed or kept in the spill, never dropped ([acf-encoding](../contracts/acf-encoding.md)). Absent, present-with-default and null stay distinct. |
-| Removed member, retyped field, new required field, changed ordering, ownership, delete policy or targets | Retire the old member numbers; a versioned migration (input and output descriptors, candidate diff, full validation) before writing the new form. |
+| Changed tags, link targets or other link properties, or an existing member's `required` | Not frozen: blocks mount in the installed layout, normal validation reports any that break the new rule, and the next save writes the installed descriptor. |
+| Removed or renumbered member, retyped or renamed field, new required field, changed `predicate` or `key` | Retire the old member numbers. The blocks freeze until they're imported again: there are no migration paths (AGENTS rule 10). |
 | Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition on that block, freeze its record. Never resolve an incompatible type by name alone. |
 
 **Frozen records:** a frozen block, and the string and block slots it uses, are pinned: no

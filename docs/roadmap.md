@@ -68,7 +68,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - Accepted, not yet implemented (owner, 2026-11-05):
   [direct fields and nullable values](contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
   (`Has`/`Get`/`Set`, dot shorthand, `T?`, `null`, `??`, explicit presence checks and narrowing), braced `if`, compiler
-  name interning and typed offset bindings, and a block type hash header validated when a
+  name lookup and typed offset bindings, and a block type hash header validated when a
   plugin session starts, with layouts pinned for execution (ADR 0030 amendment). See known gaps below.
 - Otherwise proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
   the scope check and candidate-consistent reads first (S0), trait-style indexed field accessors
@@ -265,7 +265,10 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 ## Known gaps
 
 - **Hashes, compatibility and spill (ADR 0030 amendment): accepted, not built.** Any descriptor difference freezes a type today, so added optional members need their own path and `encoding.type-grown`.
-  `script.int-range` doesn't exist.
+  Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
+  `Mount::open` still requires exact bytes: fidelity is semantic, and the header's encoder revision and its golden tests aren't built. Consent still reloads plugins in place: it should apply on restart.
+  Templates have no `show`, and `architecture.todo`, `spec` and `assessment` must declare `core.note`'s fields themselves when `extends` goes.
+  Freezing still follows any descriptor difference: only what changes how a block reads should, with `encoding.type-revised`. Descriptors don't sort tags and targets, and `ordering` has no pack field.
   Order of work: typed script writes need row candidates, so overlays come before compiled bindings.
 - **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Grown types, `encoding.open-field-claimed` and
   `encoding.open-field-conflict` aren't built. Common members have no reserved identity, descriptors still list them, and `memberIndex` starts at 0 for a type's own members, which is a format change.
@@ -285,10 +288,11 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   (whole-field/list operations, nullable optional reads); explicit indexed access stays checked.
   Required fields must never silently default; malformed spill values
   must remain diagnosable. Named accessors exist, but script candidates still use field maps.
-  Compiler FixedString interning, typed row bindings and cross-session name rebinding are pending.
-  The compiled hash header, [environment validation](contracts/plugins.md#environment-validation) with `patchwork:environment`, `hideInvalidScripts`, `script.frozen-type` and
+  The compiler's plugin session pool and typed row bindings are pending.
+  The compiled script header, `script-cache/`, `script.type-is-template`, `B.Unresolved`, [environment validation](contracts/plugins.md#environment-validation) with `patchwork:environment`, `hideInvalidScripts`, `script.frozen-type` and
   run-pinned layouts remain to implement and verify.
-  Plugin info (ADR 0032) isn't built: `PluginInfo` has only id, version and API, with `version` a string; manifests have no `info`; `Host::load` queries and loads one plugin at a time; and packs are read before any query. Scripts load lazily. Dynamic/frozen records
+  `Layout.lean` still states parent-first layouts and `place_prefix` over subtypes, and the plugin info pass has no Lean model yet.
+  Plugin info (ADR 0032) isn't built, and its lists need a new ABI version: `PluginInfo` has only id, version and API, with `version` a string; manifests have no `info`; `Host::load` queries and loads one plugin at a time; and packs are read before any query. Scripts load lazily. Dynamic/frozen records
   need concrete-layout bindings, including presence locations.
   Tests and a Lean model must cover null/empty/zero/false distinctions, narrowing, skipped
   releases and stale-binding rejection. This spec update changes no runtime

@@ -34,19 +34,20 @@ names. Block types declare a handful of members, and plugins add types at run ti
 5. **What doesn't fit goes to the block's spill.** An undeclared member, a null, a value of the wrong
    kind: the encoding contract says these round-trip and validation reports them, so a row can't
    refuse them. "Checked at decode" meant reported, not refused.
-6. **One append-only pool per session,** shared by its generations and candidates, so a candidate's
+6. **One append-only pool per file session,** shared by its generations and candidates, so a candidate's
    string has the handle every other candidate gets. Equality is a handle compare inside one pool
    (`intern_eq_iff`); across sessions compare the text. A handle is an index, not a pointer.
 7. **Externals read by offset.** A plugin resolves a member once, by its permanent identity
    (declaring plugin, type number, member number), to a `RowSlot`, and keeps it with the layout's
    hash. `PwCore`'s `doc_open`, `doc_row`, `doc_slot` and `doc_text` hand it a block's bytes borrowed
-   for the call, so it shares no Rust type with the host (`ABI_VERSION` 3). No member name crosses.
-8. **A pack update never locks a file.** `encoding.fidelity` is checked under the pack identities the
-   file recorded; the next save records the installed ones.
+   for the call, so it shares no Rust type with the host (`ABI_VERSION` 4). No member name crosses.
+8. **A pack update never locks a file.** `encoding.fidelity` is semantic (owner, 2026-11-02), and is
+   checked under the pack identities the file recorded; the next save records the installed ones.
 9. **One read model, one edit form.** `Mount`, `View` and every reader hold a `Document` and read
    through `BlockRef`. `ConceptFile` is the draft: an edit takes one, changes it, and it is laid out
-   in rows over the session's pool before validation, which runs only on rows. A type no registry
-   holds has an empty layout, so all its blocks' members are spill and validation can report them.
+   in rows over the session's pool before validation, which runs only on rows. A type neither the
+   registry nor the file holds has an empty layout, so all its blocks' members are spill and validation
+   can report them. A frozen block keeps its recorded layout.
 
 ## Amendment — Script fields and hash bindings (owner, 2026-11-05)
 
@@ -86,10 +87,11 @@ Rust, descriptor/schema, publication and Lean work is tracked in the
   means a good binding. A version only ever repeated what the hash says, and could be forgotten or
   collide across branches. A separate layout hash would save some rebinds and miss changes a script's
   static types depend on, such as a link's targets, so it isn't kept.
-- **Adding optional members doesn't freeze.** The mount lays the type's blocks out in the installed
-  layout, so new members read as null and first assignment writes a slot that already exists. No row
-  changes stride while mounted. The recorded descriptor decodes and checks fidelity, and the next
-  save writes the installed one.
+- **Only what changes how a block reads freezes it.** Added optional members, tags, link targets and
+  other link properties don't. The mount lays such a type's blocks out in the installed layout, so new
+  members read as null and first assignment writes a slot that already exists. No row changes stride
+  while mounted. The recorded descriptor decodes and checks fidelity, and the next save writes the
+  installed one.
 - **New members can't lose open data.** A value already held under a new member's name moves into the
   slot if it fits, and otherwise stays in the spill with a diagnostic. The block isn't frozen.
 - **Spill is never absence.** A clear present bit with a non-zero spill index means look in the spill.

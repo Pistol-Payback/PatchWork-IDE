@@ -54,7 +54,7 @@ it.
 **Storage.** A block keeps two things and copies nothing else:
 
 ```json
-{ "id": "…", "type": "code.symbol", "template": "rust.struct" }
+{ "id": "…", "type": "code.entity", "template": "rust.struct" }
 ```
 
 - `type` is always the base, because a block naming only its template couldn't say what it is once the template

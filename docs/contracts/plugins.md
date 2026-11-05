@@ -90,8 +90,7 @@ PatchWork's own code build the sibling's program and name it with `PW_LANGUAGE_P
 whoever starts the process. Rust on real code is tested there, in `native/qualification`, a crate of tests that
 depends on PatchWork's crates so the pack needn't.
 
-`examples/plugins/aws-shop` shows a user plugin with generic deployment shapes and AWS types
-extending them, and `examples/aws-shop.acf` maps a small backend with it.
+`examples/plugins/aws-shop` shows a user plugin with deployment and AWS block types, and `examples/aws-shop.acf` maps a small backend with it.
 
 ## Plugin info
 
@@ -115,9 +114,12 @@ pub struct PluginMaster {
 }
 ```
 
-A plugin with code passes it at query (`Plugin::info`, `pw_plugin_query`). A plugin with no code has no query,
-so its manifest carries the same fields under `info`. A plugin with code leaves `info` out, and its manifest's
-`id` and `version` must agree with the struct (`plugin.info-mismatch`). A native plugin waiting for consent has
+A plugin with a library or built-in code passes it at query (`Plugin::info`, `pw_plugin_query`). Any other plugin,
+a `languagePack` program included, has no query, so its manifest's `info` carries `masters`, `conflicts`,
+`loadAfter` and `loadBefore`, with `id` and `version` from the manifest's top level; it has no `api`, since no
+code of it runs in the host. A plugin with a query leaves `info` out, and its manifest's `id` and `version` must
+agree with the struct (`plugin.info-mismatch`). A version that doesn't fit `u16.u8.u8` keeps the plugin out
+(`plugin.version-invalid`). A native plugin waiting for consent has
 no info yet: it isn't loaded, and a master naming it reports that it's waiting, not missing.
 
 ## Load order
@@ -142,12 +144,13 @@ block type extends another (ADR 0031).
 
 **Accepted, not yet implemented.** One validation answers "does this environment hold together?", so
 nothing has to ask again while reading or running. It runs in the background whenever a **plugin
-session** starts: one loaded set of plugins, begun when the IDE boots. Reordering, updating or saving
-plugins applies on the Restart the IDE offers, which starts a new one, and a native consent decision
-reloads plugins in place, which does too. It checks, in order:
+session** starts: one loaded set of plugins, begun when the IDE boots. Every plugin change applies on the Restart the IDE
+offers, which starts a new one: reordering, updating, saving, and native consent, Allow or Deny, so
+nothing changes under a running session. A **file session** is a different thing: one
+[mount](workspace-store.md) of one file. It checks, in order:
 
-1. **Plugins:** the host queries every plugin, then works through [plugin info](#plugin-info) before
-   loading any:
+1. **Plugins:** the host reads every manifest and native consent, queries each allowed plugin, then
+   works through [plugin info](#plugin-info) before loading any:
    - **Conflicts:** a plugin naming an installed plugin stays out (`plugin.conflict`).
    - **Masters:** a plugin whose master is missing, or older than its minimum, stays out
      (`plugin.master-missing`, `plugin.master-version`). A master loading after what needs it moves
@@ -155,15 +158,15 @@ reloads plugins in place, which does too. It checks, in order:
    - **Positions:** `loadAfter` and `loadBefore` move a plugin.
    A plugin left out is checked for again in everything that named it. Masters in a cycle all stay out
    (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning. A corrected order is
-   saved to `pluginOrder` and reported. Then manifests, packs, ledgers and native consent, and what
-   crosses plugins: a template's base, a link target or a block type tag that no installed plugin
+   saved to `pluginOrder` and reported. Then it loads them in order, with their packs and ledgers, and
+   checks what crosses plugins: a template's base, a link target or a block type tag that no installed plugin
    provides, and conflicting ids or numbers.
 2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
    That finds its missing, changed and grown types, so a frozen type is known before the file opens.
-3. **Scripts:** every script's hash header. One that differs recompiles, which also finds a function or
+3. **Scripts:** every script's header. One that differs recompiles, which also finds a function or
    field that's gone ([patchscript](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented)).
 
-**A file is validated again when it mounts**, for what the session can't have seen: a file outside the Work
+**A file is validated again when it mounts**, for what the plugin session can't have seen: a file outside the Work
 Space, one changed on disk, and open data a new member claims, which takes reading its blocks. Only
 step 2 and that open-data check run, for that file.
 
@@ -259,7 +262,7 @@ absent. Layouts are the host's: a plugin never passes one.
 
 Reading a block never needs a member's name. To show one, `doc_names` gives a layout's name handles in
 slot order and `doc_text` turns a handle into text. A template's `labels` come the same way: `doc_labels`
-gives a list that lines up with the names, 0 meaning the real name. Handles last for the session.
+gives a list that lines up with the names, 0 meaning the real name. Handles last for the file session.
 
 ## Extension points
 

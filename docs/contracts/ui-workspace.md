@@ -548,7 +548,7 @@ their own.
   native-code consent shows as a pill (waiting, allowed, refused, not built, failed). **Allow…**
   opens a review naming each library and its hash with the warning that PatchWork cannot verify
   it; only **Allow native code** records an allow, for those exact bytes; Cancel changes
-  nothing. **Deny** records a refusal. Either reloads plugins. PatchWork's own built-in plugins
+  nothing. **Deny** records a refusal. Either applies on restart. PatchWork's own built-in plugins
   are listed read-only. Then the **load order** (drag a row, or ↑ / ↓; later wins; a pending
   change offers Restart; each row shows its version, and an order [plugin info](plugins.md#plugin-info) corrected says why), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
   `PW_PLUGIN_DIRS` overrides them) and **default views**: every file pattern a view declares,

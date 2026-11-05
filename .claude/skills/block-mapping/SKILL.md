@@ -21,7 +21,7 @@ Add `--plugins <dir>` (repeatable) to include more plugin folders, e.g. `--plugi
 
 | Situation | Do |
 |---|---|
-| A default type fits | Use it (`architecture.system`, `code.function`, `distributed.channel`, ...). |
+| A default type fits | Use it (`architecture.system`, `code.entity`, `distributed.channel`, ...). |
 | A container that carries meaning for readers ("Plugins", "Rendering") and may overlap others | `architecture.group` under the owning System's `subsystems`, `includes` the Systems (ADR 0011). It owns no code; never give it `paths` or move ownership into it. |
 | One-off or still-forming concept | `core.abstract` block: any `fields`, `children` / `references` links. |
 | A concept that recurs, and something should keep reading it as an existing type | A template of that type: labels and block type tags, no new slots. |

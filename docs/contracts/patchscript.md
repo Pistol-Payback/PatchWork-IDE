@@ -25,7 +25,7 @@ proof gaps are tracked in [the roadmap](../roadmap.md#known-gaps).
 
 | Nif Script | PatchScript |
 |---|---|
-| `Scope Block` / `File` / `Run` / `Function` | same; `Scope Block where this.Is("architecture.system")` replaces per-type scopes |
+| `Scope Block` / `File` / `Run` / `Function` | same; `Scope Block where this.Is("architecture.system")` replaces per-type scopes (`this.Type == "t"` when the script reads fields) |
 | NIF handles (`block`, `file`, skeleton, clip, …) | `block` and `file` only; types are plugin data: `this.Type`, `this.Is("code.callable")` (matches block type tags) |
 | `walk(root, "sceneChildren" \| "allReferences")` | `walk(root, "tree" \| "allReferences" \| <link label>)`; `tree` follows forward links, the ones the Concept Tree is built from |
 | typed NIF field access, `rawJSON` | `Field(name)` (`json`), `SetField(name, value)`, registry-typed accessors (`Has`, `Size`, `Get`, `Set`, …), link members, `Rename(id)` ([Handles](#handles-blocks-and-files-over-a-candidate)) |
@@ -112,10 +112,11 @@ other access to the document and no JSON write-back.
 | block | `Set(f, v [, i])` | — | checked against the field's declared type; `i == Size` appends to a list; `script.unknown-field`, `script.field-type` |
 | block | `Append(f, v)`, `RemoveAt(f, i)`, `Clear(f)` | — | lists; `Clear` removes the field |
 | block | `LinkCount(l)`, `Link(l, i)` | int, block | targets in this ACF |
-| block | `Notes(kind)`, `Note(kind)` | array<string>, string | a note kind's texts (`summary` or a qualified type; `""` is every note); `""` when none |
+| block | `Notes(kind)`, `Note(kind)` | array<string>, string | a note kind's texts (`summary` or a qualified type or template; `""` is every note); `""` when none |
 | block | `SetNote(kind, text)` | — | one note per kind, `<owner>.<kind>`; needs `structural` when it's new; the host stamps it at Apply |
 | block | `Tagged(tag)`, `HasTag(tag)` | bool | a tag's key or name |
 | block | `GetIndex()` | int | its position in the file |
+| block | `Unresolved` | bool | its template isn't registered |
 | block | `IsEquivalent(b)` | bool | exact equality, identity aside |
 | block | `ReplaceEquivalent(b)` | — | points every link at `b` and removes this block; needs the whole document in scope, and `structural` |
 | file | `Path` | string | the ACF's Work Space path (`""` for the scratch document) |
@@ -143,8 +144,15 @@ form.
 **`Is` classifies; `Type` narrows.** A block type tag promises no fields (ADR 0031), so `Is` never gives
 a block a known type: another flat type can carry the same tag with different fields. A literal
 `B.Type == "t"` does, and because `Type` is always the base type, it covers `t`'s templates, whose layout
-is `t`'s. A set of possible types has a known type only if it is exactly one type; otherwise the block is
-a plain `block` and its fields resolve at run time against its concrete layout.
+is `t`'s. A literal naming a template is `script.type-is-template`: use `Is`. Only that test, `where this.Type
+== "t"` and `file.NewBlock(t, id)` give a block a known type. `blockTypes` and link targets don't, since both
+match by tag, so any other block is a plain `block`: its fields resolve at run time against its concrete
+layout, and `B.x` has the type `json?`. Absence is null, while a stored JSON null is a present `json` value,
+so `??` and `== null` act on absence only.
+
+`B.Is(t)` on a block whose template isn't registered reads its base type's tags: they still hold, since a
+template only adds. What the template would add is unknown, so a false answer may mean unknown, and
+`B.Unresolved` says so.
 
 ### Direct fields and nullable values (accepted, not yet implemented)
 
@@ -203,7 +211,8 @@ The explicit typed `GetString`/`GetInt`/`GetFloat`/`GetBool` accessors remain st
   and evaluates the fallback only when `x` is null; the fallback must have a compatible type.
   `x == null` and `x != null` test absence and presence explicitly.
 - **Presence and conditions.** `B.Has("field")` explicitly tests whether the field has a
-  value on this block, not merely whether the type declares it. A present empty string, zero,
+  value on this block, not merely whether the type declares it. A value in the spill counts, wrong-kind
+  or null included. An undeclared name on a plain block is simply false. A present empty string, zero,
   false or empty list returns true. `!= null` is also an explicit presence check for a typed
   nullable value. `??` supplies a fallback; it is not a field-existence operator. Conditions
   require `bool`; there is no implicit presence or truthiness conversion from `T?`, strings
@@ -237,8 +246,8 @@ The explicit typed `GetString`/`GetInt`/`GetFloat`/`GetBool` accessors remain st
   clear and the block has one. Two spilled values are valid and read as their field's kind: an
   integer in a `float` field reads as that `float`, and an `int` above `i64::MAX` is a valid record
   whose typed read fails with `script.int-range`, because `int` is a checked `i64`; `Field(name)`
-  still returns it. Raw JSON nulls and wrong-kind values stay governed by the encoding and
-  validation contracts: typed field access diagnoses them rather than treating them as missing. A declared `json` field may hold a JSON-null payload: that is
+  still returns it. Raw JSON nulls and wrong-kind values stay invalid: a typed read fails with
+  `script.invalid-value`, and is never treated as missing. A declared `json` field may hold a JSON-null payload: that is
   a present `json` value, distinct from nullable absence. Explicit JSON access remains
   available for inspection.
 
@@ -256,20 +265,24 @@ resolved against. Block types have no version number. Changing a type changes it
 type's change can reach it (ADR 0031), and a change a binding doesn't read costs a recompile and
 nothing else.
 
-The compiler interns field names in a bounded FixedString pool and resolves
-`(block type hash, name handle)` to the full permanent member identity and a typed binding:
-offset, kind and presence information. A name alone cannot map to one global offset. It finds the
-handle with `find`, never `intern`, and compares it against the layout's
-[name list](acf-encoding.md#in-memory-adr-0030); `Field(name)` does the same at runtime. Handles
-belong to their pool; compiled artifacts crossing sessions re-intern names by text rather than
-reuse another pool's numeric handles.
+The compiler has no file open, so it lays out the installed types in a pool of its own for the plugin
+session, and resolves `(type id, block type hash, name)` to the full permanent member identity and a typed
+binding: offset, kind and presence information. A name alone cannot map to one global offset. It finds
+the handle with `find`, never `intern`, and compares it against the layout's
+[name list](acf-encoding.md#in-memory-adr-0030); `Field(name)` does the same at runtime in the file
+session's pool. A compiled script holds offsets and member identities, never a handle, so nothing about it
+depends on a pool.
 
-**A compiled script starts with the hashes it needs.** Its header lists the block type hash of every
-type its accesses depend on, with the format version.
+**A compiled script starts with what it needs.** Its header lists `(type id, block type hash)` for every
+type its accesses depend on, `(function, signature hash)` for every registered function it calls, the
+hash of its source, covering every `Scope Function` helper it compiles in so that changing a helper
+recompiles its callers, and the format version. Compiled scripts are cached in the data folder's
+`script-cache/`. The cache is only a cache: a missing or unreadable entry compiles again, and nothing
+else is stored.
 
 **Every script is validated when a plugin session starts**, as part of
 [environment validation](plugins.md#environment-validation). The IDE compares every script's header
-with the installed types and recompiles each one that differs, so nothing is checked when a script
+with its source and the installed types and functions, and recompiles each one that differs, so nothing is checked when a script
 runs. A script that doesn't compile can't run: it is listed with why, or hidden with the
 `hideInvalidScripts` preference. A script saved during a session is validated when it's saved. Skipping
 plugin releases does not skip this, and a plugin-wide boolean is not the invalidation mechanism. The CLI
@@ -283,7 +296,7 @@ nothing: every layout in it is an installed one.
 **No read checks a hash.** A validated script stays good for the session, so a statically bound access is an
 offset and nothing else. A polymorphic or computed-name access uses the hash as a key to find its
 binding, not as a check: such accesses resolve
-against the concrete layout and cache by its block type hash and name/member, never by name or type
+against the concrete layout and cache by its type id, block type hash and name/member, never by name or type
 name alone. Offsets, presence locations, stride and arenas all come from that concrete layout;
 only the common members sit at one offset on every type. Dynamic access to a frozen record resolves through
 its recorded descriptor; installed layouts cannot be assumed to describe it.

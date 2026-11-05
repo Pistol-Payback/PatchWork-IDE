@@ -123,7 +123,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   `script-categories.json` (`pw_store::script_categories`, Nif Kit's script organization: the
   user's flat, ordered categories of script ids, version 1, at most 256 categories, 20,000
   memberships and 1 MiB; writes compare the committed revision, a malformed record is reported
-  and never replaced; presentation only) and `backups/` (`pw_store::backups`: autosave copies
+  and never replaced; presentation only), `script-cache/` (compiled scripts, [patchscript](patchscript.md); safe to delete) and `backups/` (`pw_store::backups`: autosave copies
   of unsaved code tabs, the newest 10 per file, at most 16 MiB each, never over the file). The
   desktop remembers each Work Space it opens; the Settings tab
   ([ui-workspace](ui-workspace.md#settings-plugins-and-scripts-nif-kits-settings)) edits every
@@ -212,17 +212,17 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
 
 - **View:** a bounded read-only look at an ACF in rows (ADR 0030), with incoming links; never the
   basis of a save.
-- **Mount:** an editable session holding rows (ADR 0030). An edit works on a draft, laid out in rows
-  before it is validated. A file is promoted only if it re-encodes to its exact bytes under its
-  recorded pack identities (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
+- **Mount:** an editable **file session** holding rows (ADR 0030). An edit works on a draft, laid out in rows
+  before it is validated. A file is promoted only if it round-trips to the same document under its
+  recorded pack identities, with frozen blocks byte-exact (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
   revision it is based on, is validated as a whole candidate (the block model with the
   repositories its links reach, `mounts_for`), and is admitted atomically or not at all. A mount runs its part of
   [environment validation](plugins.md#environment-validation). Blocks the
   installed plugins cannot interpret are frozen: never upserted, and nothing is removed while any
   exist (they pin the block order). Session handles (slot, generation) survive saves and other
   blocks' removal and go stale when their own block is removed.
-- **Save:** two-phase. `prepare_save` encodes the current revision with its recorded
-  tables into a token bound
+- **Save:** two-phase. `prepare_save` encodes the current revision, with the installed types and
+  packs and frozen blocks' recorded ones, into a token bound
   to that revision and the disk baseline; `complete_save` writes only if the file on disk is still
   that baseline, through a temporary file and a rename, never in a reference root, then makes the
   bytes the new baseline. Edits made after the prepare stay unsaved.

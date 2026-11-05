@@ -303,11 +303,11 @@ process keeps decoded segments. Moving it off the view's thread is open.
 | `renderer.unique-id` | Qualified profile ids are unique. |
 | `renderer.plugin-known` | `plugin` is a built-in render plugin of this API version. |
 | `renderer.type-registered` | Every type in `admits`, `nodes`, `edges` is registered. |
-| `renderer.link-declared` | `enter`, `related`, `from`, `to`, `link` name links that exist (`relatedIncoming`: some type has that link and it can target the node type). |
-| `renderer.enter-is-forward` | `enter` is a forward link. |
-| `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
+| `renderer.link-declared` | `enter`, `related`, `from`, `to`, `link` name a link at least one matching type declares (`relatedIncoming`: some type has that link and it can target a matching type). A rule's `type` can be a tag over unrelated layouts, so these resolve per concrete type: a type without the link simply doesn't have that behaviour. |
+| `renderer.enter-is-forward` | `enter` is a forward link, on every matching type that declares it. |
+| `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`, on every matching type that declares them. |
 | `renderer.edge-crossing` | A crossing edge's `type` matches at least one crossing type. |
-| `renderer.open-field` | `open` names a field the node type declares. |
+| `renderer.open-field` | `open` names a field at least one matching type declares, resolved per concrete type like the links above. |
 | `renderer.code-claim` | A node rule with `code` is on a type with a field of the `code` role, in a profile with `code` rules. |
 | `renderer.hidden-reason` | A `hidden` node rule says why, in `reason`; a `code` rule can't hide. |
 

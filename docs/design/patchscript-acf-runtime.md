@@ -8,8 +8,8 @@
   questions 1–4) is naming and syntax that can wait for implementation.
 - **Date:** 2026-11-02
 - **Amended by ADR 0031 (owner, 2026-11-05):** block types are flat. There is no `extends`, and
-  "subtype" and "inherited" below are superseded. A static type is exactly one block type: a block type
-  tag classifies and proves no fields, and matching reads block type tags.
+  "subtype" and "inherited" below are superseded. A block type tag classifies and proves no fields, and
+  matching reads block type tags.
 - **Accepted amendment (owner, 2026-11-05; not yet implemented):** direct named fields,
   nullable values with explicit presence checks, and block type hashes for compiled offset bindings.
   These parts of §3/§4 are now governed by the [PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
@@ -269,29 +269,24 @@ NVSE resolves a trait name at run time; PatchScript uses the registry to bind na
 The hash-bound offset design below is accepted (owner, 2026-11-05), not yet implemented.
 
 - **Static block types.** A block expression has a static type when the compiler can know it:
-  - `this` in `Scope Block`: the action's `blockTypes` if that is exactly one type, or an explicit
-    `Scope Block architecture.system`;
-  - `B.Link(l, i)`, `B.GetLinks(l)`: the link's declared `targets` if that is exactly one type and no
-    tag;
-  - `B.Incoming(l)`: the **sources**, not the targets (`column.Incoming("columns")` returns
-    tables): the one type that declares a link `l` whose targets admit `B`'s type, if there is
-    exactly one;
+  - `this` under `Scope Block where this.Type == "t"`, or an explicit `Scope Block architecture.system`,
+    which filters on exact `Type`;
   - `file.NewBlock(t, id)` with a literal `t`: `t`;
   - inside `if B.Type == "t"` (literal), `B` is narrowed to `t` in that branch, which covers `t`'s
     templates. `B.Is("t")` classifies and narrows nothing: a flat type can carry that tag with other
-    fields.
+    fields. `blockTypes` and link targets give no static type either, since both match by tag.
   Otherwise it is a plain `block`, and every access is checked at run time.
-- **Field resolution.** The compiler interns field names in a bounded FixedString pool. For
+- **Field resolution.** The compiler has its own pool of installed layouts for the plugin session, and
+  finds names with `find`. For
   `B.label`, or a literal-name accessor with a known static type, it resolves
-  `(block type hash, name handle)` to a permanent `MemberRef` (declaring plugin, declaring type
+  `(type id, block type hash, name)` to a permanent `MemberRef` (declaring plugin, declaring type
   number, member number) and a typed row binding: byte offset, kind and presence information.
   A member number or field name alone is not globally unique. Required direct fields return
   `T`, optional direct fields `T?`; unknown names are `script.unknown-field` and incompatible
   assignments are `script.field-type`. Names remain
-  readable in source; scripts never supply raw offsets. Pool-local handles crossing sessions
-  are re-interned by text.
-- **Hash bindings.** Types have no version number. A compiled script's header lists the block type
-  hash of each dependency. When a plugin session starts (boot, including the restart that applies a
+  readable in source; scripts never supply raw offsets. A compiled script holds no handles.
+- **Hash bindings.** Types have no version number. A compiled script's header lists `(type id, hash)` for each
+  dependency, called functions with their signature hashes, its source hash, covering every helper it compiles in, and the format version. When a plugin session starts (boot, including the restart that applies a
   plugin change) the IDE validates every script and recompiles those that differ, so two branches that
   changed a type differently can't share offsets. One that doesn't compile can't run, and is listed
   with why or hidden. Plugin release versions and plugin-wide flags do not substitute for this. A
@@ -300,8 +295,8 @@ The hash-bound offset design below is accepted (owner, 2026-11-05), not yet impl
   statically bound reads do not repeat the check.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type
   is a plain `block` needs resolution against its **concrete descriptor** at run time,
-  cached per (block type hash, name/member), plus the semantic generation for role lookups.
-  Runtime-created names are interned within the run's limits. A type name alone is insufficient
+  cached per (type id, block type hash, name/member), plus the semantic generation for role lookups.
+  Only a write that stores a new name interns, within the run's limits. A type name alone is insufficient
   across composed/frozen files. Only the common members share an offset across types (ADR 0031);
   everything else, presence locations, row stride and arenas included, comes from the concrete
   layout. Frozen or incompatible
@@ -608,7 +603,7 @@ requires one), islanding is one more step before the run:
 
 1. `TypeOf` returns names (`"int"`) or numbers (NVSE returns codes)?
 2. `Set(f, v, i)` with `i > Size`: an error (proposed), or pad?
-3. ~~Static typing of `this`~~: exactly one type, else a plain `block` (ADR 0031).
+3. ~~Static typing of `this`~~: only a literal `Type` test or `NewBlock` gives one, else a plain `block` (ADR 0031).
 4. Syntax for role-based access (`B.Get(role:"code")` or a separate `B.GetRole("code")`).
 5. ~~The island record's type~~: the testing plugin's, read by role (resolved on Fable's review).
 

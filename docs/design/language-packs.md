@@ -58,7 +58,7 @@ re-cut one unit at a time. Any other input changing re-cuts everything.
 
 | Capability | Request → result | Maps to blocks | Analysis tier |
 |---|---|---|---|
-| `syntax` | files → symbols, spans | `code.source-file`, `code.symbol` subtypes | `syntax` |
+| `syntax` | files → symbols, spans | `code.unit`, `code.entity` and their templates | `syntax` |
 | `symbols` | workspace revision → definitions, references, calls (SCIP) | `code.call-site.target`; **derived Stitches** (`stitch.undeclared`/`stitch.unused`) | `semantic` |
 | `flow` | function id @ revision → CFG, values, data flow (on demand) | `flow.cfg`, `flow.basic-block`, `flow.value` | `deep` |
 | `build-island` | island + policies → build directory, build/test commands, stub set | E1 enforcement (ADR 0005 §5) | — |

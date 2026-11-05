@@ -19,8 +19,9 @@ then masters, then positions, and writes the corrected load order back.
 ## Decisions
 
 1. **A `PluginInfo` struct carries it.** The fields are `KitInfo`'s: id, version, host API, `masters`,
-   `conflicts`, `loadAfter`, `loadBefore`. A plugin with code passes the struct at query, so there's no
-   separate text file. A plugin with no code has no query, so the same fields go in its manifest's `info`.
+   `conflicts`, `loadAfter`, `loadBefore`. A plugin with a library or built-in code passes the struct at
+   query, so there's no separate text file. Any other plugin has no query, so its lists go in its
+   manifest's `info`.
 2. **Versions are numbers.** `PluginVersion` is `major.minor.patch`, compared field by field.
 3. **Query everything, validate, then load.** The host queries every plugin first, because the order
    depends on all of them, and only then loads in the resulting order, as a two-stage NVSE load does.
@@ -28,8 +29,8 @@ then masters, then positions, and writes the corrected load order back.
    out, and the plugins that needed it are checked again. A corrected order is saved and reported.
 5. **Cycles are errors.** Masters in a cycle stay out, and load hints in a cycle are ignored. Plugins Plus
    has no such rule and its swap can loop forever, so this one is new.
-6. **One validation, at every session change.** A plugin change applies on restart (owner), so a session
-   changes at boot, and when a consent decision reloads plugins. Plugin info is its first step, then the Work Space's
+6. **One validation, at every session change.** Every plugin change, native consent included, applies on
+   restart (owner), so a session starts only at boot and nothing changes under a running one. Plugin info is its first step, then the Work Space's
    ACF types, then scripts. A finding disables only what it names.
 
 ## Left out

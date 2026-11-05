@@ -51,7 +51,7 @@ number to declare or bump: changing a type changes its hash, and no other type's
 |---|---|
 | `core.abstract` | The free-form type: open fields, for a concept nobody has modelled yet. Not a root: no type descends from it. |
 | Common members | Every block has `children` (forward, owned), `references` (back), `notes` (owned) and `tags` (reference), at the same offsets on every type. They belong to the block format (ADR 0031): no pack or descriptor declares them, and their identity is `(core, 0, 1…4)` ([acf-encoding](acf-encoding.md#common-members)). |
-| `core.note`, and its templates `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link: `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds by extending `core.note`, and says how they read ([Presentation](#presentation)). |
+| `core.note`, and its templates `core.summary`, `core.intent`, `core.reason` | Context on a block, owned through its `notes` link: `text` (at most 4 KiB), `status`, `basis`, and `author`, `created`, `updated` set by the host, never the caller (RFC 3339 in UTC). `edit: direct`, with their owning link. `check` never interprets a note's text. A plugin adds its own kinds with a template of `core.note`, or a type tagged `core.note`, and says how they read ([Presentation](#presentation)). |
 | `core.tag` | A label a repository declares in its ACF (`description`, `color` as `#rgb` or `#rrggbb`, `root`, `lifecycle`), applied by a block's `tags` link (a common member, a direct reference link). These are **block tags**, assigned at runtime; [block type tags](#block-type-tags) are something else. PatchWork ships none and names none in code; `acf:tags` lists what an ACF registers. It describes; it never places or owns. Notes and tags are rows on their block, never graph nodes. |
 | Tag roles | `lifecycle: planned` on a tag means blocks carrying it aren't built yet, so their code isn't expected, **whatever the tag is called**: the role decides, never the name. `check` lists each role-bearing tag and how many blocks it suppresses. Because such a tag changes checks and islands, applying it, or changing a shared tag's role, is an influence, not a direct edit. `deprecated` and `legacy` roles are specified in §14b and stay deferred. |
 | `core.workspace` | A Work Space: the folder roots and repositories from anywhere on disk worked on as one (Nif Kit Work Spaces); owns its `roots`, lists its `groups`, owns the `stitches` between repositories. A **view type** (ADR 0018 amendment 1): the Work Space view is built in memory from `patchwork.workspace.json` with `core.group`, `core.root`, `core.repo` and `core.acf`; the Stitches ACF the definition names has a `core.workspace` root linking only `stitches`. |
@@ -89,7 +89,8 @@ remain explicitly unresolved. Any plugin declares them in its block type pack:
 - `label` replaces the type's title wherever a block is shown (`Registry::label`). `labels` override members
   the base already has. `tags` are what it means to a check: CLI, MCP, scripts and render plugins read the same
   ones (`Registry::classification`), and a render plugin never owns them. A tag is a string, not a `core.tag`.
-- A template sets tags and labels on what its base has. A new field or link slot is a real type.
+- A template sets tags, labels and, on a note kind, `show` on what its base has. A new field or link slot is a
+  real type.
 - If the base type changes, its templates change with it: a template holds no layout of its own.
 - **Storage:** a block holds `type`, always the base, and `template`, its id. Labels and tags are read at
   runtime and never copied, so a changed label rewrites nothing. In a binary ACF a block names an entry of the
@@ -98,7 +99,7 @@ remain explicitly unresolved. Any plugin declares them in its block type pack:
 | When a template isn't registered | |
 |---|---|
 | Presentation | The base type's title |
-| Classification | `Unresolved`: never read as the base type, and never "not a struct". Every missing template counts, since one that's gone can't say whether it carried semantics |
+| Classification | `Unresolved`: its base's tags still hold, since a template only adds, so it matches link targets, `Is` and profiles through them, and its fields read and edit through the base's layout. What the template would add is unknown, so it's never "not a struct". Every missing template counts, since one that's gone can't say whether it carried semantics |
 | The stored block | Keeps its type and template through every read and save, binary included |
 | `check` | `unresolvedTemplates` lists them with counts, the claims file's and the facts' together. Not a violation |
 
@@ -128,7 +129,8 @@ are its type's plus its template's. A tag is a string, not a `core.tag`.
 
 A block **matches** a name when its type tags include it. That one rule is what link `targets`, `Is(t)`, a
 render profile's `type` and a plugin's `accepts` mean, so `architecture.todo` with `tags: ["core.note"]` fits
-a `notes` link that targets `core.note`. Tags never affect layout, and adding one moves no offset.
+a `notes` link that targets `core.note`. Tags never affect layout: adding one moves no offset and freezes
+nothing. It changes the hash, so scripts recompile.
 
 **Block tags** are different: `core.tag` blocks a repository declares and puts on a block at runtime. Nothing
 structural reads them.
@@ -139,7 +141,9 @@ How a block reads comes from the registry and from nothing else: `pw_core::prese
 plugins, `acf:get` (`presentation`), the CLI, MCP and scripts all read, so a render plugin owns drawing and never
 meaning (ADR 0024). Nothing in it names a plugin's type.
 
-- `show` on a **note kind** says how the kind reads on its block; with none it's `row`.
+- A **note kind** is `core.note`, a template of it, or a type tagged `core.note`. A tag promises no fields, so a type
+  declares `text` and the stamps itself if it wants them. Hosts read them by name on the concrete layout, and a kind
+  without `text` simply shows none. `show` on a note kind says how the kind reads on its block; with none it's `row`.
 
 | `show` | Reads | Built-in or shipped |
 |---|---|---|
@@ -189,7 +193,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
   `targets` (each a block type or a block type tag, matching as [below](#block-type-tags)); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
-  `cardinality` (`one | many`, default `many`); `required` (every block of the type sets it).
+  `cardinality` (`one | many`, default `many`); `ordering` (`sequence | set`, default `sequence`); `required` (every block of the type sets it).
 - **Placement and ownership are separate facts** (ADR 0014). Forward links *place* a block in
   the tree: what a person sees. Ownership is what scope, isolation, Runs and delete read: what
   an agent reads. A block is owned through its type's **owner slot** (`owner: true` on a `back`
@@ -241,12 +245,12 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `link.has-targets` | Every link names at least one target type. |
 | `link.owner-slot` | An owner slot is a `back` link of cardinality `one`. |
 | `type.one-owner-slot` | A type has at most one owner slot. |
-| `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links. |
+| `type.distinct-links-declared`, `type.distinct-links-single` | `distinctLinks` name existing `one` links, at least two to a group. |
 | `link.crossing-many`, `type.crossing-paired` | Crossing links have cardinality `many`; a crossing type has one `sides` and one `via` link. |
 | `type.field-role-unique`, `field.role-type` | A type gives each field role (`code`, `symbol`, `packages`, `lifecycle`, `contracts`) to at most one field, and that field has the role's type. |
 | `block.notes-bound` | At most 256 notes of one kind on a block, on every write path. |
 | `type.edit-direct`, `link.edit-direct` | `"edit": "direct"` (ADR 0022 D12) only on a type with no code-role field that is not a predicate, and only on a reference link (back, not owned, not an owner slot, no crossing role). |
-| `type.show-note`, `field.present-type` | Only a note kind declares `show`; `present` is `text`, `chip` or `doc` on a `string`, `locators` on a `string` or `stringList`, `hidden` on anything. |
+| `type.show-note`, `field.present-type` | Only a note kind declares `show`, type or template; `present` is `text`, `chip` or `doc` on a `string`, `locators` on a `string` or `stringList`, `hidden` on anything. |
 | `type.key-predicate`, `type.key-field` | Only a predicate declares `key`, and each key field is one of its fields. |
 | `template.id-valid`, `template.unique-id` | A template's local id is well formed, and unique among the pack's types and templates. |
 | `template.label-member` | A template labels only members its base has: it adds none. |
@@ -315,7 +319,7 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | `block.unique-id` | Block ids are unique. |
 | `block.type-registered` | The block's type is registered. |
 | `block.template-base` | A registered template names the block's type as its base. An unregistered one isn't a violation: `check` lists it. |
-| `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). |
+| `block.required-field`, `block.field-type`, `block.field-declared` | Fields match the type (open types accept extras). An integer in a `float` field and an `int` above `i64::MAX` match. |
 | `block.link-declared`, `block.link-cardinality` | Link labels exist on the type; `one` links have ≤ 1 target. |
 | `block.link-target-exists`, `block.link-target-type` | Targets exist and carry a block type tag the link allows. |
 | `block.required-link` | Every `required` link is set. |

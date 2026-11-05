@@ -48,7 +48,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
    `architecture/workspace.acf` (the one Work Space ACF: every repository, other roots' files
    qualified by root id, `acf:…`) — with `patchwork acf set` / `acf remove`, which refuse
    invalid edits; `patchwork check` must pass. **An ACF is binary (ADR 0019). JSON is import and
-   export only (`acf:pull`, `acf:push`, `acf:convert`), never a stored ACF:** a `.acf` holding
+   export only (`acf:pull`, `acf:push`, `acf:convert`, block input to `acf:set`), never a stored ACF:** a `.acf` holding
    JSON is an unconverted file to fix, not a format to keep or plan around. Block types, fields and links carry permanent `number`s;
    publish a pack's allocations with `patchwork plugins ledger <plugin> --publish`.
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list

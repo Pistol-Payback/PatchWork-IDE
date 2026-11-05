@@ -38,7 +38,8 @@ Block type tags cover grouping.
    does, even if another type has the same fields: a small type costs little, and it gets its own
    field names, rules and independence from its base. A tag can't replace a template here, because
    a tag promises no members; making it promise them would bring inheritance back as interfaces.
-5. **Block type tags are carried at compile time, by any block type or template.** They are declared
+5. **Block type tags are carried at compile time, by any block type or template.** Changing one
+   freezes nothing. They are declared
    in a pack, and they group types: a block's type tags are its type's plus its template's, and every
    type carries its own qualified id as one. They are not `core.tag` blocks.
 6. **Block tags are assigned at runtime.** They are the existing `core.tag` blocks on a block's `tags`
@@ -49,8 +50,9 @@ Block type tags cover grouping.
    `tags: ["core.note"]`, so a `notes` link targeting `core.note` accepts it without knowing it
    exists.
 8. **`Is` classifies and `Type` narrows.** A tag proves no fields, so `Is` never gives a block a known
-   type. A literal `B.Type == "t"` does, and covers `t`'s templates. A set of types has a static
-   type only if it is exactly one, which replaces "closest common ancestor".
+   type. A literal `B.Type == "t"` does, and covers `t`'s templates, as does `NewBlock(t)`. `blockTypes` and
+   link targets match by tag, so they give none, and any other block is a plain `block` resolved at run
+   time. This replaces "closest common ancestor".
 9. **A type's hash covers its own descriptor.** No other type's change can reach it, so a compiled
    script depends only on the types it reads (ADR 0030 amendment: there is no `layoutVersion`).
 
