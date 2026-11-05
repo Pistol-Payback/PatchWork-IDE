@@ -1855,6 +1855,31 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_beneath_a_root_stands_in_for_it() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-worktree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let worktree = dir.join("app/.claude/worktrees/w");
+        std::fs::create_dir_all(worktree.join("architecture")).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "acf": "app/architecture/w.acf", "roots": [
+                { "id": "app", "path": "app", "role": "primary" },
+                { "id": "lib", "path": "lib", "role": "primary" }] }"#,
+        )
+        .unwrap();
+        let mut ws = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        let lib = ws.root("lib").unwrap().path.clone();
+        let wt = worktree.canonicalize().unwrap();
+        ws.worktree_stands_in(&wt.join("architecture"));
+        assert_eq!(ws.root("app").unwrap().path, wt);
+        assert_eq!(ws.acf, Some(wt.join("architecture/w.acf")));
+        assert_eq!(ws.root("lib").unwrap().path, lib, "the other roots stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn root_qualified_paths_split_at_a_root_id() {
         assert_eq!(split_qualified("acf:native/**"), (Some("acf"), "native/**"));
         assert_eq!(split_qualified("crates/**"), (None, "crates/**"));
