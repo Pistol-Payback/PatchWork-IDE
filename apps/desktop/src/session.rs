@@ -567,6 +567,8 @@ pub struct Session {
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
     pub dismissed_warnings: HashMap<String, u64>,
+    /// Environment validation's report (ADR 0032), filled in from the background when it finishes.
+    pub environment: std::sync::Arc<std::sync::Mutex<Option<pw_host::environment::Report>>>,
     /// Errors the status line reported, newest first, kept until dismissed (at most
     /// [`MAX_REPORTS`]), and the last one recorded.
     pub reports: std::cell::RefCell<Vec<(std::time::Instant, String)>>,
@@ -885,6 +887,7 @@ impl Session {
             ready_seen: None,
             last_error,
             dismissed_warnings: HashMap::new(),
+            environment: Default::default(),
             reports: Default::default(),
             last_reported: Default::default(),
             settings: Default::default(),
@@ -1340,6 +1343,23 @@ impl Session {
                 p
             }
         }
+    }
+
+    /// Validate the environment in the background (ADR 0032): nothing waits on it, and what it
+    /// finds joins the Warnings.
+    pub fn validate_environment(&self) {
+        let (host, loaded, ws) = (
+            std::sync::Arc::clone(&self.host),
+            std::sync::Arc::clone(&self.loaded),
+            self.ws.clone(),
+        );
+        let out = std::sync::Arc::clone(&self.environment);
+        std::thread::spawn(move || {
+            let report = pw_host::environment::validate(&host, &loaded, &ws);
+            if let Ok(mut slot) = out.lock() {
+                *slot = Some(report);
+            }
+        });
     }
 
     /// Reload plugins and rescan files (header refresh button).
@@ -5246,6 +5266,13 @@ impl Session {
                 "views",
                 "Render plugins".to_owned(),
                 self.view_problems.clone(),
+            ),
+            (
+                "environment",
+                "Environment".to_owned(),
+                (self.environment.lock().ok())
+                    .and_then(|r| r.as_ref().map(|r| r.findings.clone()))
+                    .unwrap_or_default(),
             ),
         ];
         if let Some(d) = &self.doc {

@@ -25,6 +25,7 @@ pub mod builtin;
 pub mod console;
 pub mod context;
 pub mod docs;
+pub mod environment;
 pub mod events;
 pub mod facts;
 pub mod influence;

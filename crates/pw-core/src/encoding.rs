@@ -1286,158 +1286,118 @@ pub fn decode(bytes: &[u8], reg: Option<&Registry>) -> Result<Decoded, Vec<Diagn
     decode_inner(bytes, reg).map_err(|d| vec![d])
 }
 
+/// What a file's tables hold, before any block: all a check of its types needs.
+struct Tables<'b> {
+    encoder_revision: u16,
+    found: BTreeMap<u16, (&'b [u8], usize)>,
+    strings: Vec<String>,
+    plugins: Vec<PluginEntry>,
+    types: Vec<TypeEntry>,
+    descriptors: Vec<Descriptor>,
+}
+
+/// How a file's recorded types compare with the installed ones.
+struct Compared {
+    notes: Vec<Diagnostic>,
+    /// By type entry.
+    incompatible: HashSet<usize>,
+    installed: Vec<Option<TypeEntry>>,
+    /// Compatible types' added members, by type entry, from the installed descriptors.
+    added: Vec<(usize, Vec<Member>)>,
+}
+
+fn compare_types(reg: &Registry, types: &[TypeEntry], descriptors: &[Descriptor]) -> Compared {
+    let mut c = Compared {
+        notes: Vec::new(),
+        incompatible: HashSet::new(),
+        installed: vec![None; types.len()],
+        added: Vec::new(),
+    };
+    for (ti, t) in types.iter().enumerate() {
+        let now = match descriptor(reg, &t.qualified_name) {
+            Ok(d) => d,
+            Err(m) => {
+                c.notes
+                    .push(diag("encoding.type-missing", &t.qualified_name, m));
+                c.incompatible.insert(ti);
+                continue;
+            }
+        };
+        let bytes = now.to_bytes();
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        if hash == t.descriptor_sha256 {
+            continue;
+        }
+        let number = reg.get(&t.qualified_name).and_then(|x| x.decl.number);
+        let same_type = number == Some(t.local_type as u32);
+        let change = compatible(&descriptors[ti], &now).filter(|_| same_type);
+        let Some(added) = change else {
+            c.notes.push(diag(
+                "encoding.type-changed",
+                &t.qualified_name,
+                format!(
+                    "the installed `{}` interprets blocks differently from the file's; its blocks are frozen",
+                    t.qualified_name
+                ),
+            ));
+            c.incompatible.insert(ti);
+            continue;
+        };
+        c.notes.push(diag(
+            if added.is_empty() {
+                "encoding.type-revised"
+            } else {
+                "encoding.type-grown"
+            },
+            &t.qualified_name,
+            format!(
+                "the installed `{}` differs compatibly; nothing is frozen, and the next save records it",
+                t.qualified_name
+            ),
+        ));
+        c.added.push((ti, added.into_iter().cloned().collect()));
+        c.installed[ti] = Some(TypeEntry {
+            local_type: t.local_type,
+            qualified_name: t.qualified_name.clone(),
+            descriptor: bytes,
+            descriptor_sha256: hash,
+        });
+    }
+    c
+}
+
+/// How a file's types compare with the installed ones, reading its tables and no block: what
+/// environment validation needs of every ACF in a Work Space. The names are the frozen types.
+pub fn check_types(
+    bytes: &[u8],
+    reg: &Registry,
+) -> Result<(Vec<Diagnostic>, Vec<String>), Vec<Diagnostic>> {
+    let t = read_tables(bytes).map_err(|d| vec![d])?;
+    let c = compare_types(reg, &t.types, &t.descriptors);
+    let frozen = (t.types.iter().enumerate())
+        .filter(|(i, _)| c.incompatible.contains(i))
+        .map(|(_, e)| e.qualified_name.clone())
+        .collect();
+    Ok((c.notes, frozen))
+}
+
 fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
-    if bytes.len() > limits::FILE_BYTES {
-        return Err(bad("encoding.bounds", "file larger than the limit"));
-    }
-    let mut r = Reader::new(bytes);
-    if r.take(4)? != MAGIC {
-        return Err(bad(
-            "encoding.version",
-            "not a binary ACF (no `ACF\\0` magic)",
-        ));
-    }
-    let version = r.u16()?;
-    if version != FORMAT_VERSION {
-        return Err(bad(
-            "encoding.version",
-            format!("format version {version} is not {FORMAT_VERSION}"),
-        ));
-    }
-    let encoder_revision = r.u16()?;
-    if r.u64()? != 0 {
-        return Err(bad(
-            "encoding.feature-unknown",
-            "a required feature this reader does not know",
-        ));
-    }
-    let count = r.u32()? as usize;
-    let crc = r.u32()?;
-    if crc32c(&bytes[..20]) != crc {
-        return Err(bad("encoding.checksum", "header checksum"));
-    }
-    if count > limits::SECTIONS {
-        return Err(bad("encoding.bounds", format!("{count} sections")));
-    }
-    let mut found: BTreeMap<u16, (&[u8], usize)> = BTreeMap::new();
-    let mut spans: Vec<(u64, u64)> = Vec::new();
-    for _ in 0..count {
-        let kind = r.u16()?;
-        let _ = r.u16()?;
-        let (offset, len) = (r.u64()?, r.u64()?);
-        let (n, crc) = (r.u32()? as usize, r.u32()?);
-        let end = offset
-            .checked_add(len)
-            .filter(|e| *e <= bytes.len() as u64)
-            .ok_or_else(|| {
-                bad(
-                    "encoding.bounds",
-                    format!("section {kind} outside the file"),
-                )
-            })?;
-        if spans.iter().any(|(a, b)| offset < *b && *a < end) {
-            return Err(bad(
-                "encoding.bounds",
-                format!("section {kind} overlaps another"),
-            ));
-        }
-        spans.push((offset, end));
-        let data = &bytes[offset as usize..end as usize];
-        if crc32c(data) != crc {
-            return Err(bad("encoding.checksum", format!("section {kind} checksum")));
-        }
-        if kind < 0x8000 && !section::ALL.contains(&kind) {
-            return Err(bad(
-                "encoding.bounds",
-                format!("unknown section kind {kind}"),
-            ));
-        }
-        if found.insert(kind, (data, n)).is_some() {
-            return Err(bad(
-                "encoding.bounds",
-                format!("section {kind} appears twice"),
-            ));
-        }
-    }
+    let Tables {
+        encoder_revision,
+        found,
+        strings,
+        plugins,
+        types,
+        descriptors,
+    } = read_tables(bytes)?;
     let get = |kind: u16| {
         found
             .get(&kind)
             .copied()
             .ok_or_else(|| bad("encoding.bounds", format!("section {kind} missing")))
     };
-    // Strings.
-    let (data, n) = get(section::STRINGS)?;
-    if n > limits::STRINGS {
-        return Err(bad("encoding.bounds", format!("{n} strings")));
-    }
-    let mut sr = Reader::new(data);
-    let mut strings = Vec::with_capacity(n.min(data.len()));
-    for _ in 0..n {
-        strings.push(sr.inline_str()?);
-    }
-    sr.done("strings")?;
     let str_at =
         |r: &mut Reader| -> R<String> { Ok(strings[r.index(strings.len(), "string")?].clone()) };
-    // Plugins.
-    let (data, n) = get(section::PLUGINS)?;
-    let mut pr = Reader::new(data);
-    let mut plugins = Vec::new();
-    for _ in 0..n.min(limits::TYPES) {
-        let id = str_at(&mut pr)?;
-        let version = str_at(&mut pr)?;
-        let sha256 = pr.hash()?;
-        let byte_length = pr.u64()?;
-        plugins.push(PluginEntry {
-            id,
-            pack: PackIdentity {
-                version,
-                sha256,
-                byte_length,
-            },
-        });
-    }
-    pr.done("plugins")?;
-    // Types.
-    let (data, n) = get(section::TYPES)?;
-    if n > limits::TYPES {
-        return Err(bad("encoding.bounds", format!("{n} types")));
-    }
-    let mut tr = Reader::new(data);
-    let mut types = Vec::new();
-    let mut descriptors = Vec::new();
-    for _ in 0..n {
-        let local_type = tr.u64()?;
-        if (local_type >> 32) as usize >= plugins.len() {
-            return Err(bad(
-                "encoding.bounds",
-                "a type names a plugin the file lacks",
-            ));
-        }
-        let qualified_name = str_at(&mut tr)?;
-        if tr.u16()? != DESCRIPTOR_ENCODING_VERSION {
-            return Err(bad("encoding.version", "descriptor encoding version"));
-        }
-        let len = tr.count(limits::FILE_BYTES, "descriptor bytes")?;
-        let mut cr = Reader::new(tr.take(len)?);
-        let parsed = Descriptor::read_with(&mut cr, &mut |r| str_at(r))?;
-        cr.done("descriptor")?;
-        let descriptor = parsed.to_bytes();
-        let descriptor_sha256 = tr.hash()?;
-        if <[u8; 32]>::from(Sha256::digest(&descriptor)) != descriptor_sha256 {
-            return Err(bad(
-                "encoding.checksum",
-                format!("descriptor of `{qualified_name}`"),
-            ));
-        }
-        descriptors.push(parsed);
-        types.push(TypeEntry {
-            local_type,
-            qualified_name,
-            descriptor,
-            descriptor_sha256,
-        });
-    }
-    tr.done("types")?;
     // Templates.
     let (data, n) = get(section::TEMPLATES)?;
     if n > limits::TYPES {
@@ -1604,66 +1564,23 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
     let mut notes = Vec::new();
     let mut installed: Vec<Option<TypeEntry>> = vec![None; types.len()];
     if let Some(reg) = reg {
-        let mut incompatible: HashSet<usize> = HashSet::new();
-        for (ti, t) in types.iter().enumerate() {
-            let now = match descriptor(reg, &t.qualified_name) {
-                Ok(d) => d,
-                Err(m) => {
-                    notes.push(diag("encoding.type-missing", &t.qualified_name, m));
-                    incompatible.insert(ti);
-                    continue;
-                }
-            };
-            let bytes = now.to_bytes();
-            let hash: [u8; 32] = Sha256::digest(&bytes).into();
-            if hash == t.descriptor_sha256 {
-                continue;
-            }
-            let number = reg.get(&t.qualified_name).and_then(|x| x.decl.number);
-            let same_type = number == Some(t.local_type as u32);
-            let change = compatible(&descriptors[ti], &now).filter(|_| same_type);
-            let Some(added) = change else {
-                notes.push(diag(
-                    "encoding.type-changed",
-                    &t.qualified_name,
-                    format!(
-                        "the installed `{}` interprets blocks differently from the file's; its blocks are frozen",
-                        t.qualified_name
-                    ),
-                ));
-                incompatible.insert(ti);
-                continue;
-            };
-            notes.push(diag(
-                if added.is_empty() {
-                    "encoding.type-revised"
-                } else {
-                    "encoding.type-grown"
-                },
-                &t.qualified_name,
-                format!(
-                    "the installed `{}` differs compatibly; nothing is frozen, and the next save records it",
-                    t.qualified_name
-                ),
-            ));
+        let c = compare_types(reg, &types, &descriptors);
+        notes = c.notes;
+        installed = c.installed;
+        for (ti, added) in &c.added {
+            let added: Vec<&Member> = added.iter().collect();
             claims(
-                &t.qualified_name,
-                ti,
+                &types[*ti].qualified_name,
+                *ti,
                 &added,
                 &directory,
                 &blocks,
                 &mut notes,
             );
-            installed[ti] = Some(TypeEntry {
-                local_type: t.local_type,
-                qualified_name: t.qualified_name.clone(),
-                descriptor: bytes,
-                descriptor_sha256: hash,
-            });
         }
         for (i, (t, _, _)) in directory.iter().enumerate() {
             let k = key_of(i);
-            if incompatible.contains(t) && frozen_set.insert(k.clone()) {
+            if c.incompatible.contains(t) && frozen_set.insert(k.clone()) {
                 frozen.push(k);
             }
         }
@@ -1681,6 +1598,168 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         encoder_revision,
         frozen,
         notes,
+    })
+}
+
+fn read_tables(bytes: &[u8]) -> R<Tables<'_>> {
+    if bytes.len() > limits::FILE_BYTES {
+        return Err(bad("encoding.bounds", "file larger than the limit"));
+    }
+    let mut r = Reader::new(bytes);
+    if r.take(4)? != MAGIC {
+        return Err(bad(
+            "encoding.version",
+            "not a binary ACF (no `ACF\\0` magic)",
+        ));
+    }
+    let version = r.u16()?;
+    if version != FORMAT_VERSION {
+        return Err(bad(
+            "encoding.version",
+            format!("format version {version} is not {FORMAT_VERSION}"),
+        ));
+    }
+    let encoder_revision = r.u16()?;
+    if r.u64()? != 0 {
+        return Err(bad(
+            "encoding.feature-unknown",
+            "a required feature this reader does not know",
+        ));
+    }
+    let count = r.u32()? as usize;
+    let crc = r.u32()?;
+    if crc32c(&bytes[..20]) != crc {
+        return Err(bad("encoding.checksum", "header checksum"));
+    }
+    if count > limits::SECTIONS {
+        return Err(bad("encoding.bounds", format!("{count} sections")));
+    }
+    let mut found: BTreeMap<u16, (&[u8], usize)> = BTreeMap::new();
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for _ in 0..count {
+        let kind = r.u16()?;
+        let _ = r.u16()?;
+        let (offset, len) = (r.u64()?, r.u64()?);
+        let (n, crc) = (r.u32()? as usize, r.u32()?);
+        let end = offset
+            .checked_add(len)
+            .filter(|e| *e <= bytes.len() as u64)
+            .ok_or_else(|| {
+                bad(
+                    "encoding.bounds",
+                    format!("section {kind} outside the file"),
+                )
+            })?;
+        if spans.iter().any(|(a, b)| offset < *b && *a < end) {
+            return Err(bad(
+                "encoding.bounds",
+                format!("section {kind} overlaps another"),
+            ));
+        }
+        spans.push((offset, end));
+        let data = &bytes[offset as usize..end as usize];
+        if crc32c(data) != crc {
+            return Err(bad("encoding.checksum", format!("section {kind} checksum")));
+        }
+        if kind < 0x8000 && !section::ALL.contains(&kind) {
+            return Err(bad(
+                "encoding.bounds",
+                format!("unknown section kind {kind}"),
+            ));
+        }
+        if found.insert(kind, (data, n)).is_some() {
+            return Err(bad(
+                "encoding.bounds",
+                format!("section {kind} appears twice"),
+            ));
+        }
+    }
+    let get = |kind: u16| {
+        found
+            .get(&kind)
+            .copied()
+            .ok_or_else(|| bad("encoding.bounds", format!("section {kind} missing")))
+    };
+    // Strings.
+    let (data, n) = get(section::STRINGS)?;
+    if n > limits::STRINGS {
+        return Err(bad("encoding.bounds", format!("{n} strings")));
+    }
+    let mut sr = Reader::new(data);
+    let mut strings = Vec::with_capacity(n.min(data.len()));
+    for _ in 0..n {
+        strings.push(sr.inline_str()?);
+    }
+    sr.done("strings")?;
+    let str_at =
+        |r: &mut Reader| -> R<String> { Ok(strings[r.index(strings.len(), "string")?].clone()) };
+    // Plugins.
+    let (data, n) = get(section::PLUGINS)?;
+    let mut pr = Reader::new(data);
+    let mut plugins = Vec::new();
+    for _ in 0..n.min(limits::TYPES) {
+        let id = str_at(&mut pr)?;
+        let version = str_at(&mut pr)?;
+        let sha256 = pr.hash()?;
+        let byte_length = pr.u64()?;
+        plugins.push(PluginEntry {
+            id,
+            pack: PackIdentity {
+                version,
+                sha256,
+                byte_length,
+            },
+        });
+    }
+    pr.done("plugins")?;
+    // Types.
+    let (data, n) = get(section::TYPES)?;
+    if n > limits::TYPES {
+        return Err(bad("encoding.bounds", format!("{n} types")));
+    }
+    let mut tr = Reader::new(data);
+    let mut types = Vec::new();
+    let mut descriptors = Vec::new();
+    for _ in 0..n {
+        let local_type = tr.u64()?;
+        if (local_type >> 32) as usize >= plugins.len() {
+            return Err(bad(
+                "encoding.bounds",
+                "a type names a plugin the file lacks",
+            ));
+        }
+        let qualified_name = str_at(&mut tr)?;
+        if tr.u16()? != DESCRIPTOR_ENCODING_VERSION {
+            return Err(bad("encoding.version", "descriptor encoding version"));
+        }
+        let len = tr.count(limits::FILE_BYTES, "descriptor bytes")?;
+        let mut cr = Reader::new(tr.take(len)?);
+        let parsed = Descriptor::read_with(&mut cr, &mut |r| str_at(r))?;
+        cr.done("descriptor")?;
+        let descriptor = parsed.to_bytes();
+        let descriptor_sha256 = tr.hash()?;
+        if <[u8; 32]>::from(Sha256::digest(&descriptor)) != descriptor_sha256 {
+            return Err(bad(
+                "encoding.checksum",
+                format!("descriptor of `{qualified_name}`"),
+            ));
+        }
+        descriptors.push(parsed);
+        types.push(TypeEntry {
+            local_type,
+            qualified_name,
+            descriptor,
+            descriptor_sha256,
+        });
+    }
+    tr.done("types")?;
+    Ok(Tables {
+        encoder_revision,
+        found,
+        strings,
+        plugins,
+        types,
+        descriptors,
     })
 }
 

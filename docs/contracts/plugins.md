@@ -142,7 +142,7 @@ block type extends another (ADR 0031).
 
 ## Environment validation
 
-**Accepted, not yet implemented.** One validation answers "does this environment hold together?", so
+One validation answers "does this environment hold together?", so
 nothing has to ask again while reading or running. It runs in the background whenever a **plugin
 session** starts: one loaded set of plugins, begun when the IDE boots. Every plugin change applies on the Restart the IDE
 offers, which starts a new one: reordering, updating, saving, and native consent, Allow or Deny, so

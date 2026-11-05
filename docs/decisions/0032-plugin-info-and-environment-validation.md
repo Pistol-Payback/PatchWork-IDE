@@ -1,7 +1,7 @@
 # ADR 0032 — Plugins describe themselves, and one validation checks the environment
 
-- **Status:** accepted (owner, 2026-11-05). Plugin info is built; see
-  [known gaps](../roadmap.md#known-gaps) for the rest.
+- **Status:** accepted (owner, 2026-11-05). Built, except compiled headers; see
+  [known gaps](../roadmap.md#known-gaps).
 - **Date:** 2026-11-05
 - **Spec:** [plugins](../contracts/plugins.md#plugin-info),
   [environment validation](../contracts/plugins.md#environment-validation).

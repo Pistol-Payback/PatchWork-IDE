@@ -304,6 +304,29 @@ impl Plugin for Patchwork {
         // Influence proposals: a person's edits held for the AI (ADR 0022).
         crate::influence::register(r)?;
         crate::context::register(r)?;
+        r.function(
+            decl(
+                "patchwork:environment",
+                "Whether this environment holds together (ADR 0032): plugins, the Work Space's ACF types and scripts. With `file`, only that file's types.",
+                vec![Param::optional("file", ParamType::Path, "One ACF, relative to the caller's folder.")],
+                "{ findings: List<{ rule, subject, message }>, frozen: { file: List<type> } }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| {
+                let report = match text(a, "file") {
+                    Some(f) => {
+                        let path = ctx.path(f);
+                        let mut r = crate::environment::Report::default();
+                        r.check_file(&path, &ctx.plugins.registry);
+                        r
+                    }
+                    None => {
+                        let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                        crate::environment::validate(&host, ctx.plugins, ctx.workspace)
+                    }
+                };
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }),
+        )?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",
@@ -766,7 +789,7 @@ impl Plugin for Patchwork {
 const MAX_RUN_FILES: usize = 10_000;
 
 /// The data folder's saved scripts (Edit copy).
-fn saved_dir() -> std::path::PathBuf {
+pub(crate) fn saved_dir() -> std::path::PathBuf {
     pw_store::prefs::data_dir().join("scripts")
 }
 

@@ -747,6 +747,44 @@ impl Workspace {
         })
     }
 
+    /// Every ACF of the Work Space: under its primary roots and its `architecture` folder, past
+    /// what a root excludes. Bounded.
+    pub fn acf_files(&self) -> Vec<PathBuf> {
+        const SKIP: &[&str] = &[
+            ".git",
+            "target",
+            "node_modules",
+            ".lake",
+            ".patchwork",
+            "dist",
+        ];
+        const MAX_FILES: usize = 4096;
+        let hidden: Vec<PathBuf> = (self.primary())
+            .flat_map(|r| r.exclude.iter().map(|e| r.path.join(e)))
+            .collect();
+        let top = self.top.iter().map(|t| t.path.join("architecture"));
+        let mut stack: Vec<PathBuf> = self.primary().map(|r| r.path.clone()).chain(top).collect();
+        let mut out = Vec::new();
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for p in entries.flatten().map(|e| e.path()) {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if p.is_dir() {
+                    if !SKIP.contains(&name) && !hidden.contains(&p) {
+                        stack.push(p);
+                    }
+                } else if p.extension().is_some_and(|e| e == "acf") && out.len() < MAX_FILES {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn primary(&self) -> impl Iterator<Item = &Root> {
         self.roots.iter().filter(|r| r.role == Role::Primary)
     }
