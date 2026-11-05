@@ -653,22 +653,27 @@ const MAX_REPORTS: usize = 50;
 
 /// The Explorer's Work Space groups, in definition order (ADR 0007).
 fn explorer_groups(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerGroup> {
-    ws.groups
-        .iter()
-        .map(|g| pw_ui::explorer::ExplorerGroup {
-            name: g.name.clone(),
-            description: g.description.clone(),
-        })
-        .collect()
+    let top = work_space_top(ws).map(|_| pw_ui::explorer::ExplorerGroup {
+        name: WORK_SPACE_GROUP.to_owned(),
+        description: "The Work Space root (ADR 0028).".to_owned(),
+    });
+    let groups = ws.groups.iter().map(|g| pw_ui::explorer::ExplorerGroup {
+        name: g.name.clone(),
+        description: g.description.clone(),
+    });
+    top.into_iter().chain(groups).collect()
 }
 
 /// Groups open at start: those holding a primary root (the code being worked on); groups of
 /// read-only material start closed.
 fn open_groups(ws: &Workspace) -> impl Iterator<Item = PathBuf> + '_ {
-    ws.groups
+    let top = work_space_top(ws).map(|_| pw_ui::explorer::group_key(WORK_SPACE_GROUP));
+    let groups = ws
+        .groups
         .iter()
         .filter(|g| ws.primary().any(|r| r.group == g.name))
-        .map(|g| pw_ui::explorer::group_key(&g.name))
+        .map(|g| pw_ui::explorer::group_key(&g.name));
+    top.into_iter().chain(groups)
 }
 
 /// The line an anchor names: a document's heading by its slug, else the first line naming a code
@@ -704,9 +709,41 @@ mod anchor_tests {
     }
 }
 
-/// The Explorer's view of every Work Space root, each under its group.
+/// The group the Work Space root's own files are listed under.
+const WORK_SPACE_GROUP: &str = "Work Space";
+
+/// The Work Space root, when it isn't itself in a primary root: its own files (ADR 0028) are then
+/// in no root, so the panels list them on their own.
+fn work_space_top(ws: &Workspace) -> Option<&pw_store::workspace::Root> {
+    let top = ws.top.as_ref()?;
+    ws.primary()
+        .all(|r| !top.path.starts_with(&r.path))
+        .then_some(top)
+}
+
+/// The Explorer's view of every Work Space root, each under its group, with the Work Space root
+/// first: only its own files, since everything else below it is a repository listed already.
 fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
-    ws.roots
+    let top = work_space_top(ws).map(|t| {
+        let own = |name: &str| ws.top_of(&t.path.join(name)).is_some();
+        pw_ui::explorer::ExplorerRoot {
+            path: t.path.clone(),
+            label: t.name.clone(),
+            group: WORK_SPACE_GROUP.to_owned(),
+            reference: false,
+            description: "The Work Space's own files: its definition, ACF, contracts and gate."
+                .to_owned(),
+            exclude: std::fs::read_dir(&t.path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !own(n))
+                .collect(),
+        }
+    });
+    let roots = ws
+        .roots
         .iter()
         .filter(|r| r.exists)
         .map(|r| pw_ui::explorer::ExplorerRoot {
@@ -716,8 +753,14 @@ fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
             reference: r.role == Role::Reference,
             description: r.description.clone(),
             exclude: r.exclude.clone(),
-        })
-        .collect()
+        });
+    top.into_iter().chain(roots).collect()
+}
+
+/// Where the Concepts panel finds ACFs: the primary roots, and the Work Space root's own folder.
+fn acf_roots(ws: &Workspace) -> Vec<PathBuf> {
+    let top = work_space_top(ws).map(|t| t.path.join("architecture"));
+    ws.primary().map(|r| r.path.clone()).chain(top).collect()
 }
 
 /// Excluded folders of primary roots, as absolute paths (not scanned for ACF files).
@@ -741,7 +784,7 @@ impl Session {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
         let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
-        let (files, files_truncated) = pw_ui::files::discover(&roots, &hidden_dirs(&ws));
+        let (files, files_truncated) = pw_ui::files::discover(&acf_roots(&ws), &hidden_dirs(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
         let explorer_open: HashSet<PathBuf> =
@@ -1285,7 +1328,8 @@ impl Session {
         self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
         // Scripts come from the plugins: read them again when next needed.
         self.settings.scripts.scripts = None;
-        let (files, truncated) = pw_ui::files::discover(&self.roots, &hidden_dirs(&self.ws));
+        let (files, truncated) =
+            pw_ui::files::discover(&acf_roots(&self.ws), &hidden_dirs(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
         if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
@@ -7237,6 +7281,25 @@ e
             s.loaded.diagnostics
         );
         assert!(s.files.iter().any(|f| f.rel == "examples/aws-shop.acf"));
+        // The Work Space ACF is beside the repositories (ADR 0028), so Concepts lists it, and the
+        // Explorer's Work Space group holds the root's own files and none of the repositories.
+        let acf = Workspace::discover(&s.roots[0]).acf.unwrap();
+        assert!(s.files.iter().any(|f| f.abs == acf), "{:?}", s.files);
+        let top = s
+            .explorer_roots
+            .iter()
+            .find(|r| r.group == WORK_SPACE_GROUP);
+        let top = top.expect("the Work Space root is listed");
+        assert!(
+            top.exclude.iter().any(|e| e == "PatchWork"),
+            "{:?}",
+            top.exclude
+        );
+        assert!(
+            !top.exclude.iter().any(|e| e == "architecture"),
+            "{:?}",
+            top.exclude
+        );
         // Reference clones are roots of their own, never scanned as part of the primary repo.
         assert!(s.files.iter().all(|f| !f.rel.starts_with("references/")));
         assert!(
