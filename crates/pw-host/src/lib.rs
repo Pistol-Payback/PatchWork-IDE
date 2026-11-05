@@ -34,7 +34,7 @@ pub mod trail;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
-pub const HOST_API: u32 = 4;
+pub const HOST_API: u32 = 5;
 /// Functions one plugin may register (bounded, as every registry is).
 pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
 /// The largest ACF a function reads.
@@ -1179,6 +1179,7 @@ impl Host {
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
         let mut loaded = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        crate::acf::documents().set_labels(&loaded.registry);
         let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();
         for p in std::mem::take(&mut loaded.profiles) {

@@ -457,6 +457,53 @@ unsafe extern "C" fn doc_spill(
     abi::OK
 }
 
+unsafe extern "C" fn doc_names(doc: u32, hash: *const u8, out: *mut abi::PwU32s) -> i32 {
+    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
+    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
+    let Some(names) = pinned(doc).and_then(|d| {
+        let n = d.names(hash)?;
+        // The pin keeps the document, and so these handles, until the call ends.
+        Some((n.as_ptr().cast::<u32>(), n.len()))
+    }) else {
+        return abi::ERR;
+    };
+    // SAFETY: `out` points at the library's `PwU32s`; a `FixedStringPtr` is a transparent `u32`.
+    unsafe {
+        *out = abi::PwU32s {
+            ptr: names.0,
+            len: names.1,
+        }
+    };
+    abi::OK
+}
+
+unsafe extern "C" fn doc_labels(
+    doc: u32,
+    hash: *const u8,
+    template: PwStr,
+    out: *mut abi::PwU32s,
+) -> i32 {
+    // SAFETY: the library passes `len` bytes at `ptr` for the call.
+    let template = std::str::from_utf8(unsafe { str_bytes(template) }).unwrap_or_default();
+    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
+    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
+    let Some(list) = pinned(doc).and_then(|d| {
+        let l = d.labels(hash, template)?;
+        // The pin keeps the document, and so this list, until the call ends.
+        Some((l.as_ptr(), l.len()))
+    }) else {
+        return abi::ERR;
+    };
+    // SAFETY: `out` points at the library's `PwU32s`.
+    unsafe {
+        *out = abi::PwU32s {
+            ptr: list.0,
+            len: list.1,
+        }
+    };
+    abi::OK
+}
+
 unsafe extern "C" fn doc_text(doc: u32, handle: u32, out: *mut PwStr) -> i32 {
     let Some(d) = pinned(doc) else {
         return abi::ERR;
@@ -483,6 +530,8 @@ pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
         doc_slot,
         doc_text,
         doc_spill,
+        doc_names,
+        doc_labels,
     };
     let before = PINNED.with(|p| p.borrow().len());
     let out = f(&table);

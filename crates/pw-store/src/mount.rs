@@ -250,7 +250,11 @@ pub struct SaveToken {
 #[derive(Debug, Default)]
 pub struct Documents {
     files: std::sync::Mutex<DocumentMap>,
+    /// Each template's base and labels, by id: a read has no registry to hand.
+    labels: std::sync::RwLock<LabelTable>,
 }
+
+type LabelTable = HashMap<String, (String, BTreeMap<String, String>)>;
 
 type DocumentMap = HashMap<
     PathBuf,
@@ -262,6 +266,20 @@ type DocumentMap = HashMap<
 >;
 
 impl Documents {
+    /// Take the plugin session's template labels. Documents already read go, so none keeps old ones.
+    pub fn set_labels(&self, reg: &Registry) {
+        let table: LabelTable = reg
+            .templates()
+            .map(|t| (t.id.clone(), (t.decl.base.clone(), t.decl.labels.clone())))
+            .collect();
+        if let Ok(mut labels) = self.labels.write() {
+            *labels = table;
+        }
+        if let Ok(mut files) = self.files.lock() {
+            files.clear();
+        }
+    }
+
     pub fn open(&self, path: &Path) -> Result<std::sync::Arc<pw_core::document::Document>, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (len, modified) = (meta.len(), meta.modified().ok());
@@ -277,7 +295,13 @@ impl Documents {
         let bytes = read_bounded(path)?;
         let decoded = encoding::decode(&bytes, None)
             .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
-        let doc = pw_core::document::Document::of(&decoded)
+        let mut doc = pw_core::document::Document::of(&decoded)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let labels = self
+            .labels
+            .read()
+            .map_err(|_| "the label table is poisoned")?;
+        doc.bind_labels(&|t| labels.get(t).map(|(base, l)| (base.as_str(), l)))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let doc = std::sync::Arc::new(doc);
         files.insert(
@@ -331,7 +355,9 @@ impl Mount {
                 path.display()
             ));
         }
-        let acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
+        acf.bind_labels(&|t| reg.labels_of(t))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         // The encoder reads only the previous decode's plugin and type tables: the document itself
         // is rows now, and isn't kept twice.
         d.acf.blocks = vec![];

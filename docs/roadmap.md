@@ -272,8 +272,6 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   Order of work: typed script writes need row candidates, so overlays come before compiled bindings.
 - **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Grown types, `encoding.open-field-claimed` and
   `encoding.open-field-conflict` aren't built.
-- **Layout name lists (ADR 0030 amendment): accepted, not built.** `MemberSlot` still owns `name` and `declaring_plugin` as strings and `BlockLayout::slot` compares text. There's no `names` list, `doc_names` or
-  `doc_labels`, and template labels are the registry's `BTreeMap` of text.
 - **PatchScript named fields and nullability (owner, 2026-11-05; ADR 0030 amendment).** The
   [accepted contract](contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
   has no Rust implementation or Lean model yet: direct field reads/assignments, `T?`, `null`,
@@ -303,7 +301,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 - **Blocks as structs (ADR 0030): what's left.** `Mount`, `View` and every reader hold a `Document`, read through `BlockRef`. `ConceptFile` stays as the draft: edits and
   `acf:*` writes, PatchScript candidates (`pw_script::document`, values still `serde_json`), influence proposals, mount composition (`validate_mounted`), the fact
   store's codec and `encode` itself. So each edit lays the whole document out again, and a save goes through a draft: overlay candidates and direct row encoding
-  are not built. `decode` also builds a draft first. Field and link lookup by name scans a layout's slots comparing text; handle compares come with the name lists, and an ID map only if a large layout measures slow. Reading is slower than the JSON model it replaced until that and the allocation in `links_of` / `fields_of` go: at 5k blocks validate is 11.8 ms against 4.6, a mount 16.7 against 12, a one-field edit 15.8 against 10 (`scripts/bench`, one machine). `encoding::encode` rebuilds the
+  are not built. `decode` also builds a draft first. Field and link lookup by name compares handles along a layout's name list; an ID map comes only if a large layout measures slow. Reading is slower than the JSON model it replaced until that and the allocation in `links_of` / `fields_of` go: at 5k blocks validate is 11.8 ms against 4.6, a mount 16.7 against 12, a one-field edit 15.8 against 10 (`scripts/bench`, one machine). `encoding::encode` rebuilds the
   string table on every save, so a save still compacts. Bytes values (wire tag 7) decode to an array and nothing encodes them. A plugin reads rows through `RowSlot`
   only, and `acf-graph` decodes the file itself, so it doesn't see a run's candidate. Lean: `Layout.lean` covers offsets and interning, not spill or fidelity.
 - The code levels ([renderer](contracts/renderer.md#the-code-levels)): `Lift.lean` models a Stitch lifted through the owning tree, and a

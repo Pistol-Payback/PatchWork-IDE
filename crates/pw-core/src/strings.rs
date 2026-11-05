@@ -13,6 +13,7 @@ use crate::encoding::limits;
 
 /// A string of one pool. 4 bytes, and `Option<FixedStringPtr>` is too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct FixedStringPtr(NonZeroU32);
 
 impl FixedStringPtr {

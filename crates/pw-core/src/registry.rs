@@ -509,6 +509,12 @@ impl Registry {
         }
     }
 
+    /// A template's base and member labels: what a document's label lists are laid out from.
+    pub fn labels_of(&self, id: &str) -> Option<(&str, &BTreeMap<String, String>)> {
+        let t = self.template(id)?;
+        Some((t.decl.base.as_str(), &t.decl.labels))
+    }
+
     /// How a block is shown: its template's label, else its type's title, else its type's id. A
     /// missing template falls back to the base type; presentation is never an error.
     pub fn label<'a>(&'a self, b: BlockRef<'a>) -> &'a str {

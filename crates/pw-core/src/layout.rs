@@ -17,6 +17,7 @@
 //! Lean: `proofs/PatchWorkProofs/Layout.lean`.
 
 use crate::encoding::{Descriptor, MemberShape};
+use crate::strings::{FixedStringPool, FixedStringPtr};
 
 /// The bytes before the first member.
 pub const HEADER_BYTES: u32 = 16;
@@ -78,18 +79,16 @@ impl SlotKind {
     }
 }
 
-/// One member's place in the struct. `member` is its position in the descriptor (the wire index).
+/// One member's place in the struct. It holds no strings: its name is in [`BlockLayout::names`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSlot {
-    pub member: u32,
-    pub name: String,
     /// The member's permanent identity: what an external resolves it by, never its name.
-    pub declaring_plugin: String,
+    pub declaring_plugin: FixedStringPtr,
     pub declaring_type: u32,
     pub number: u32,
     pub kind: SlotKind,
     pub offset: u32,
-    /// Which bit of the present bits says this member is set.
+    /// Which bit of the present bits says this member is set, and where it is in `slots`.
     pub present: u32,
 }
 
@@ -98,10 +97,11 @@ pub struct MemberSlot {
 pub struct BlockLayout {
     /// The descriptor's SHA-256: what an external checks an offset it holds against.
     pub hash: [u8; 32],
-    /// In memory order.
+    /// In memory order, which is wire index order.
     pub slots: Vec<MemberSlot>,
-    /// By wire index: where `slots` holds that member.
-    pub by_member: Vec<u32>,
+    /// `names[i]` is the name of `slots[i]`. Names are an edge case for what displays or resolves
+    /// them, so they stay out of the slots. Handles of the file session's pool.
+    pub names: Box<[FixedStringPtr]>,
     pub present_offset: u32,
     pub stride: u32,
 }
@@ -125,44 +125,67 @@ pub fn place(start: u32, kinds: &[SlotKind]) -> (Vec<u32>, u32) {
 impl BlockLayout {
     /// The struct of `d`, whose descriptor hash is `hash`: each type of the lineage in turn, root
     /// first, each type's members in member-number order.
-    pub fn of(d: &Descriptor, hash: [u8; 32], plugin: &str, ty: u32) -> BlockLayout {
+    pub fn of(
+        d: &Descriptor,
+        hash: [u8; 32],
+        plugin: &str,
+        ty: u32,
+        pool: &FixedStringPool,
+    ) -> Result<BlockLayout, String> {
         let common = COMMON.len();
         let kinds: Vec<SlotKind> = std::iter::repeat_n(SlotKind::Links, common)
             .chain(d.members.iter().map(|m| SlotKind::of(&m.shape)))
             .collect();
         let (offsets, end) = place(HEADER_BYTES, &kinds);
-        let slot = |at: usize, name: &str, plugin: &str, ty: u32, number: u32| MemberSlot {
-            member: at as u32,
-            name: name.to_owned(),
-            declaring_plugin: plugin.to_owned(),
-            declaring_type: ty,
+        let core = pool.intern(crate::registry::CORE_NAMESPACE)?;
+        let own = pool.intern(plugin)?;
+        let slot = |at: usize, declaring_plugin, declaring_type, number| MemberSlot {
+            declaring_plugin,
+            declaring_type,
             number,
             kind: kinds[at],
             offset: offsets[at],
             present: at as u32,
         };
-        let core = crate::registry::CORE_NAMESPACE;
-        let slots: Vec<MemberSlot> = (COMMON.iter().enumerate())
-            .map(|(i, name)| slot(i, name, core, COMMON_TYPE, i as u32 + 1))
-            .chain(
-                d.members
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| slot(common + i, &m.name, plugin, ty, m.number)),
-            )
+        let slots: Vec<MemberSlot> = (0..common)
+            .map(|i| slot(i, core, COMMON_TYPE, i as u32 + 1))
+            .chain((d.members.iter().enumerate()).map(|(i, m)| slot(common + i, own, ty, m.number)))
             .collect();
-        BlockLayout {
+        let names = COMMON
+            .iter()
+            .copied()
+            .chain(d.members.iter().map(|m| m.name.as_str()))
+            .map(|n| pool.intern(n))
+            .collect::<Result<Box<[_]>, _>>()?;
+        Ok(BlockLayout {
             hash,
-            by_member: (0..slots.len() as u32).collect(),
             present_offset: end,
             stride: align_to(end + (slots.len() as u32).div_ceil(8), ROW_ALIGN),
             slots,
-        }
+            names,
+        })
     }
 
-    /// A member's slot by name, for a caller that holds only a name: display and dynamic access.
-    pub fn slot(&self, name: &str) -> Option<&MemberSlot> {
-        self.slots.iter().find(|s| s.name == name)
+    /// The slot named `name` that `accepts`: a handle compare, so an unknown name can't cost text.
+    pub fn slot_named(
+        &self,
+        name: FixedStringPtr,
+        accepts: impl Fn(&MemberSlot) -> bool,
+    ) -> Option<&MemberSlot> {
+        (self.names.iter().zip(&self.slots))
+            .find(|(n, s)| **n == name && accepts(s))
+            .map(|(_, s)| s)
+    }
+
+    /// The slot named `name`, for a caller holding only text. `find`, never `intern`: a name the
+    /// pool doesn't know is on no block.
+    pub fn slot(&self, pool: &FixedStringPool, name: &str) -> Option<&MemberSlot> {
+        self.slot_named(pool.find(name)?, |_| true)
+    }
+
+    /// The name of `s`, one of this layout's slots.
+    pub fn name_of(&self, s: &MemberSlot) -> FixedStringPtr {
+        self.names[s.present as usize]
     }
 }
 
@@ -191,22 +214,37 @@ mod tests {
 
     #[test]
     fn common_members_sit_at_one_offset_on_every_type() {
+        let pool = FixedStringPool::new();
         let one = descriptor(vec![field(1, "a", 3)]);
         let (a, b) = (
-            BlockLayout::of(&one, [0; 32], "p", 1),
-            BlockLayout::of(&Descriptor::empty(), [1; 32], "", 0),
+            BlockLayout::of(&one, [0; 32], "p", 1, &pool).unwrap(),
+            BlockLayout::of(&Descriptor::empty(), [1; 32], "", 0, &pool).unwrap(),
         );
+        let core = pool.find("core").unwrap();
         for (i, name) in COMMON.iter().enumerate() {
-            let (x, y) = (a.slot(name).unwrap(), b.slot(name).unwrap());
+            let (x, y) = (a.slot(&pool, name).unwrap(), b.slot(&pool, name).unwrap());
             assert_eq!((x.offset, x.number), (y.offset, y.number));
             assert_eq!(x.number, i as u32 + 1);
-            assert_eq!((x.declaring_plugin.as_str(), x.declaring_type), ("core", 0));
+            assert_eq!((x.declaring_plugin, x.declaring_type), (core, 0));
         }
-        let own = a.slot("a").unwrap();
-        assert_eq!(
-            (own.declaring_plugin.as_str(), own.declaring_type),
-            ("p", 1)
-        );
+        let own = a.slot(&pool, "a").unwrap();
+        assert_eq!(pool.get(own.declaring_plugin), "p");
+        assert_eq!(own.declaring_type, 1);
+    }
+
+    #[test]
+    fn names_line_up_with_slots_and_a_lookup_never_grows_the_pool() {
+        let pool = FixedStringPool::new();
+        let d = descriptor(vec![field(1, "a", 3), field(2, "b", 1)]);
+        let l = BlockLayout::of(&d, [0; 32], "p", 1, &pool).unwrap();
+        assert_eq!(l.names.len(), l.slots.len());
+        let text: Vec<&str> = l.names.iter().map(|n| pool.get(*n)).collect();
+        assert_eq!(text, ["children", "references", "notes", "tags", "a", "b"]);
+        let s = l.slot(&pool, "b").unwrap();
+        assert_eq!(pool.get(l.name_of(s)), "b");
+        let before = pool.len();
+        assert!(l.slot(&pool, "nothing-has-this-name").is_none());
+        assert_eq!(pool.len(), before);
     }
 
     #[test]
@@ -219,14 +257,15 @@ mod tests {
             field(5, "other", 3),
             field(6, "x", 2),
         ]);
-        let l = BlockLayout::of(&d, [0; 32], "p", 1);
+        let pool = FixedStringPool::new();
+        let l = BlockLayout::of(&d, [0; 32], "p", 1, &pool).unwrap();
         let mut end = HEADER_BYTES;
         for s in &l.slots {
-            assert_eq!(s.offset % s.kind.align(), 0, "{}", s.name);
-            assert!(s.offset >= end, "{}", s.name);
+            assert_eq!(s.offset % s.kind.align(), 0, "{}", s.number);
+            assert!(s.offset >= end, "{}", s.number);
             end = s.offset + s.kind.size();
         }
         assert!(end <= l.present_offset && l.stride.is_multiple_of(ROW_ALIGN));
-        assert_eq!(l.by_member.len(), COMMON.len() + d.members.len());
+        assert_eq!(l.slots.len(), COMMON.len() + d.members.len());
     }
 }

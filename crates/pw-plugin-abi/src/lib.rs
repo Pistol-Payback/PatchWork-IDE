@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 /// the view context; the rail panels, `pw_render_panel`); layout and simulation are the
 /// renderer's own (no `pw_render_layout`). 3: a document's blocks read by offset ([`PwCore`]'s
 /// `doc_*`, ADR 0030).
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.
@@ -152,6 +152,13 @@ pub struct PwCore {
         number: u32,
         out: *mut PwValue,
     ) -> i32,
+    /// The name handles of the layout `hash` (32 bytes) names, in slot order, borrowed for this
+    /// call. `doc_text` reads each.
+    pub doc_names: unsafe extern "C" fn(doc: u32, hash: *const u8, out: *mut PwU32s) -> i32,
+    /// A template's labels for that layout, lined up with its names, 0 meaning the real name.
+    /// `ERR`: it labels nothing there.
+    pub doc_labels:
+        unsafe extern "C" fn(doc: u32, hash: *const u8, template: PwStr, out: *mut PwU32s) -> i32,
 }
 
 /// A block's struct and its layout's 32-byte hash, borrowed for the call.
@@ -173,6 +180,14 @@ pub struct PwSlot {
     /// Where the struct holds its spill index: a clear present bit with a non-zero index means
     /// the value may be in the spill, not that it's absent.
     pub spill_offset: u32,
+}
+
+/// Borrowed `u32`s, valid for the call.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PwU32s {
+    pub ptr: *const u32,
+    pub len: usize,
 }
 
 /// [`PwValue`] tags.

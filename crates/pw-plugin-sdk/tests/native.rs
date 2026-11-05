@@ -222,16 +222,20 @@ fn a_library_reads_a_blocks_struct_by_offset() {
     let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
         { "name": "label", "number": 1, "type": "string" },
         { "name": "weight", "number": 2, "type": "int" },
-        { "name": "ratio", "number": 3, "type": "float" } ] }] }"#;
+        { "name": "ratio", "number": 3, "type": "float" } ] }],
+        "templates": [{ "id": "tag", "number": 1, "base": "p.t", "label": "Tag",
+            "labels": { "weight": "Mass" } }] }"#;
     let (reg, problems) =
         pw_core::registry::Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
     assert!(problems.is_empty(), "{problems:?}");
     let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
         { "id": "a", "type": "p.t", "fields": { "label": "hello", "weight": 42 } },
-        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615, "ratio": 2 } }
+        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615, "ratio": 2 } },
+        { "id": "tagged", "type": "p.t", "template": "p.tag" }
         ] }"#;
     let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
     std::fs::write(&path, bytes).unwrap();
+    pw_host::acf::documents().set_labels(&reg);
     pw_host::native::with_table(std::ptr::null_mut(), |core| {
         use pw_render::{Member, Spilled};
         let rows = pw_plugin_sdk::remote_rows(core, &path).unwrap();
@@ -243,6 +247,15 @@ fn a_library_reads_a_blocks_struct_by_offset() {
         // A clear present bit isn't absence while the block has a spill.
         let ratio = rows.slot(&layout, "p", 9, 3).unwrap();
         assert_eq!(ratio.float(row), Member::Absent);
+        // Names only when something asks, in slot order, with a template's labels beside them.
+        let names = rows.names(&layout).unwrap();
+        let text: Vec<&str> = names.iter().map(|n| rows.text(*n).unwrap()).collect();
+        assert_eq!(text[3..], ["tags", "label", "weight", "ratio"]);
+        let labels = rows.labels(&layout, "p.tag").unwrap();
+        assert_eq!(labels.len(), names.len());
+        assert_eq!(rows.text(labels[5]), Some("Mass"));
+        assert_eq!(labels[4], 0, "0 is the real name");
+        assert!(rows.labels(&layout, "p.none").is_none());
         let (big, _) = rows.row("big").unwrap();
         assert_eq!(weight.int(big), Member::Spilled);
         let spilled = rows.spilled("big", "p", 9, 2);

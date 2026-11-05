@@ -75,6 +75,9 @@ impl Table {
     }
 }
 
+/// A template's base and member labels, if it has any.
+pub type Labels<'a> = Option<(&'a str, &'a std::collections::BTreeMap<String, String>)>;
+
 /// An ACF in memory.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -89,6 +92,9 @@ pub struct Document {
     tables: Vec<Table>,
     /// Which type-table entry's table, and which row.
     blocks: Vec<(u32, u32)>,
+    /// Template label lists: `(template entry, table, list)`, each list lined up with the table's
+    /// layout names, 0 meaning the real name. Only templates that label anything.
+    labels: Vec<(u32, u32, Box<[u32]>)>,
     keys: FixedStringIdMap<BlockIx>,
     roots: Vec<Target>,
     targets: Vec<Target>,
@@ -129,6 +135,7 @@ impl Document {
             types: Vec::new(),
             templates: Vec::new(),
             frozen: Vec::new(),
+            labels: Vec::new(),
             notes: Vec::new(),
             tables: Vec::new(),
             blocks: Vec::new(),
@@ -216,7 +223,8 @@ impl Document {
                     let rt = reg.get(&b.ty);
                     let plugin = rt.map_or("", |t| t.plugin.as_str());
                     let number = rt.and_then(|t| t.decl.number).unwrap_or_default();
-                    (Arc::new(BlockLayout::of(&d, hash, plugin, number)), entry)
+                    let layout = BlockLayout::of(&d, hash, plugin, number, &doc.strings)?;
+                    (Arc::new(layout), entry)
                 }
             };
             table_at.insert((&b.ty, k), doc.tables.len() as u32);
@@ -249,6 +257,7 @@ impl Document {
         }
         doc.templates = templates;
         doc.roots = doc.targets_of(&draft.roots)?;
+        doc.bind_labels(&|t| reg.labels_of(t))?;
         Ok(doc)
     }
 
@@ -343,19 +352,15 @@ impl Document {
 
     /// The field `name` of a block, in its row or its spill.
     pub(crate) fn field(&self, b: BlockIx, name: &str) -> Option<ValueRef<'_>> {
+        let name = self.strings.find(name)?;
         let slot = self
             .layout(b)
-            .slots
-            .iter()
-            .find(|s| s.name == name && s.kind != SlotKind::Links);
+            .slot_named(name, |s| s.kind != SlotKind::Links);
         if let Some(v) = slot.and_then(|s| self.slot_ref(b, s)) {
             return Some(v);
         }
         let spill = self.spill(b)?;
-        let (_, t) = spill
-            .fields
-            .iter()
-            .find(|(k, _)| self.strings.get(*k) == name)?;
+        let (_, t) = spill.fields.iter().find(|(k, _)| *k == name)?;
         Some(ValueRef {
             doc: self,
             value: Repr::Tagged(*t),
@@ -364,9 +369,10 @@ impl Document {
 
     pub(crate) fn fields_of(&self, b: BlockIx) -> Vec<(&str, ValueRef<'_>)> {
         let mut out: Vec<(&str, ValueRef<'_>)> = Vec::new();
-        for s in self.layout(b).slots.iter() {
+        let layout = self.layout(b);
+        for (s, n) in layout.slots.iter().zip(&layout.names) {
             if let Some(v) = self.slot_ref(b, s) {
-                out.push((s.name.as_str(), v));
+                out.push((self.strings.get(*n), v));
             }
         }
         if let Some(spill) = self.spill(b) {
@@ -384,19 +390,15 @@ impl Document {
 
     /// The link `label` of a block, in its row or its spill.
     pub(crate) fn link(&self, b: BlockIx, label: &str) -> Option<TargetsRef<'_>> {
+        let label = self.strings.find(label)?;
         let slot = self
             .layout(b)
-            .slots
-            .iter()
-            .find(|s| s.name == label && s.kind == SlotKind::Links);
+            .slot_named(label, |s| s.kind == SlotKind::Links);
         if let Some(targets) = slot.and_then(|s| self.links_at(b, s)) {
             return Some(TargetsRef { doc: self, targets });
         }
         let spill = self.spill(b)?;
-        let (_, s) = spill
-            .links
-            .iter()
-            .find(|(k, _)| self.strings.get(*k) == label)?;
+        let (_, s) = spill.links.iter().find(|(k, _)| *k == label)?;
         Some(TargetsRef {
             doc: self,
             targets: &self.targets[s.at as usize..(s.at + s.len) as usize],
@@ -405,9 +407,10 @@ impl Document {
 
     pub(crate) fn links_of(&self, b: BlockIx) -> Vec<(&str, TargetsRef<'_>)> {
         let mut out: Vec<(&str, TargetsRef<'_>)> = Vec::new();
-        for s in self.layout(b).slots.iter() {
+        let layout = self.layout(b);
+        for (s, n) in layout.slots.iter().zip(&layout.names) {
             if let Some(targets) = self.links_at(b, s) {
-                out.push((s.name.as_str(), TargetsRef { doc: self, targets }));
+                out.push((self.strings.get(*n), TargetsRef { doc: self, targets }));
             }
         }
         if let Some(spill) = self.spill(b) {
@@ -438,7 +441,8 @@ impl Document {
                 t.descriptor_sha256,
                 plugin,
                 t.local_type as u32,
-            );
+                &doc.strings,
+            )?;
             doc.tables.push(Table {
                 layout: Arc::new(layout),
                 rows: Vec::new(),
@@ -485,7 +489,8 @@ impl Document {
         }
         let mut spill = Spill::default();
         for (name, value) in &b.fields {
-            let slot = layout.slot(name).filter(|s| s.kind != SlotKind::Links);
+            let slot = (self.strings.find(name))
+                .and_then(|n| layout.slot_named(n, |s| s.kind != SlotKind::Links));
             if !slot.is_some_and(|s| self.put_field(&mut row, &layout, s, value).is_ok_and(|b| b)) {
                 let k = self.strings.intern(name)?;
                 let v = self.tagged(value)?;
@@ -495,7 +500,9 @@ impl Document {
         for (label, targets) in &b.links {
             let ts = self.targets_of(targets)?;
             let span = self.push_targets(ts);
-            match layout.slot(label).filter(|s| s.kind == SlotKind::Links) {
+            let slot = (self.strings.find(label))
+                .and_then(|n| layout.slot_named(n, |s| s.kind == SlotKind::Links));
+            match slot {
                 Some(s) => {
                     write(&mut row, s.offset, &span_bytes(span));
                     mark(&mut row, &layout, s);
@@ -651,10 +658,57 @@ impl Document {
         declaring_type: u32,
         number: u32,
     ) -> Option<&MemberSlot> {
+        let plugin = self.strings.find(plugin)?;
         let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
         t.layout.slots.iter().find(|s| {
             s.declaring_plugin == plugin && s.declaring_type == declaring_type && s.number == number
         })
+    }
+
+    /// The name handles of the layout `hash` names, in slot order.
+    pub fn names(&self, hash: &[u8; 32]) -> Option<&[FixedStringPtr]> {
+        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
+        Some(&t.layout.names)
+    }
+
+    /// `template`'s labels for the layout `hash` names: a list lined up with its names, 0 meaning
+    /// the real name. `None` when it labels nothing there.
+    pub fn labels(&self, hash: &[u8; 32], template: &str) -> Option<&[u32]> {
+        self.labels
+            .iter()
+            .find(|(t, table, _)| {
+                self.templates[*t as usize].qualified_name == template
+                    && self.tables[*table as usize].layout.hash == *hash
+            })
+            .map(|(_, _, list)| &**list)
+    }
+
+    /// Lay out the label lists of this document's templates, each `find` answering a template's
+    /// base and labels. A file holds no labels, so a document decoded alone has none until this.
+    pub fn bind_labels<'a>(&mut self, find: &dyn Fn(&str) -> Labels<'a>) -> Result<(), String> {
+        let mut out = Vec::new();
+        for (ti, t) in self.templates.iter().enumerate() {
+            let Some((base, labels)) = find(&t.qualified_name) else {
+                continue;
+            };
+            if labels.is_empty() {
+                continue;
+            }
+            for (at, table) in self.tables.iter().enumerate() {
+                if self.types[at].qualified_name != base {
+                    continue;
+                }
+                let list = (table.layout.names.iter())
+                    .map(|n| match labels.get(self.strings.get(*n)) {
+                        Some(l) => Ok(self.strings.intern(l)?.raw()),
+                        None => Ok(0),
+                    })
+                    .collect::<Result<Box<[u32]>, String>>()?;
+                out.push((ti as u32, at as u32, list));
+            }
+        }
+        self.labels = out;
+        Ok(())
     }
 
     /// Where the layout `hash` names keeps its present bits.
@@ -746,7 +800,7 @@ impl Document {
 
     /// A member's value in the block's spill: what its slot couldn't hold.
     pub fn spilled(&self, b: BlockIx, s: &MemberSlot) -> Option<Tagged> {
-        let name = self.strings.find(&s.name)?;
+        let name = self.layout(b).name_of(s);
         let spill = self.spill(b)?;
         spill.fields.iter().find(|(k, _)| *k == name).map(|f| f.1)
     }
@@ -809,14 +863,16 @@ impl Document {
     pub fn block(&self, b: BlockIx) -> Block {
         let mut fields = Map::new();
         let mut links = std::collections::BTreeMap::new();
-        for s in &self.layout(b).slots {
+        let layout = self.layout(b);
+        for (s, n) in layout.slots.iter().zip(&layout.names) {
+            let name = self.strings.get(*n).to_owned();
             if s.kind == SlotKind::Links {
                 if let Some(ts) = self.links_at(b, s) {
                     let keys = ts.iter().map(|t| self.target_key(*t).to_owned());
-                    links.insert(s.name.clone(), keys.collect());
+                    links.insert(name, keys.collect());
                 }
             } else if let Some(v) = self.slot_value(b, s) {
-                fields.insert(s.name.clone(), v);
+                fields.insert(name, v);
             }
         }
         if let Some(spill) = self.spill(b) {
@@ -951,7 +1007,7 @@ mod tests {
         let (d, _) = doc(&cf, &reg);
         let a = d.find("a").unwrap();
         let l = Arc::clone(d.layout(a));
-        let slot = |n: &str| l.slot(n).unwrap();
+        let slot = |n: &str| l.slot(&d.strings, n).unwrap();
         assert_eq!(d.str_at(a, slot("label")), Some("hi"));
         assert_eq!(d.int_at(a, slot("weight")), Some(-3));
         assert_eq!(d.bool_at(a, slot("ok")), Some(true));
@@ -988,15 +1044,17 @@ mod tests {
         let a = d.find("a").unwrap();
         let l = d.layout(a);
         assert_eq!(
-            d.list_at(a, l.slot("labels").unwrap()).map(<[_]>::len),
+            d.list_at(a, l.slot(&d.strings, "labels").unwrap())
+                .map(<[_]>::len),
             Some(0)
         );
         assert_eq!(
-            d.links_at(a, l.slot("to").unwrap()).map(<[_]>::len),
+            d.links_at(a, l.slot(&d.strings, "to").unwrap())
+                .map(<[_]>::len),
             Some(0)
         );
-        assert_eq!(d.str_at(a, l.slot("label").unwrap()), None);
-        assert_eq!(d.int_at(a, l.slot("weight").unwrap()), None);
+        assert_eq!(d.str_at(a, l.slot(&d.strings, "label").unwrap()), None);
+        assert_eq!(d.int_at(a, l.slot(&d.strings, "weight").unwrap()), None);
         assert!(d.block(d.find("b").unwrap()).fields.is_empty());
         let again = encode(&d.to_concept_file(), &reg, &BTreeMap::new(), None).unwrap();
         assert_eq!(again, bytes, "rows lose nothing the file holds");
@@ -1011,7 +1069,10 @@ mod tests {
         assert_eq!(gone.frozen, ["a"]);
         let d = Document::of(&gone).unwrap();
         let a = d.find("a").unwrap();
-        assert_eq!(d.int_at(a, d.layout(a).slot("weight").unwrap()), Some(4));
+        assert_eq!(
+            d.int_at(a, d.layout(a).slot(&d.strings, "weight").unwrap()),
+            Some(4)
+        );
         assert_eq!(d.to_concept_file(), cf);
     }
 
@@ -1028,7 +1089,7 @@ mod tests {
         let ix = after.find("a").unwrap();
         assert_eq!(after.layout(ix).hash, before.layout(0).hash);
         assert_eq!(
-            after.int_at(ix, after.layout(ix).slot("weight").unwrap()),
+            after.int_at(ix, after.layout(ix).slot(&after.strings, "weight").unwrap()),
             Some(4)
         );
         assert_eq!(
@@ -1053,7 +1114,10 @@ mod tests {
         let (d, _) = doc(&cf, &reg);
         let a = d.find("a").unwrap();
         assert_eq!(d.name(a), Some(""));
-        assert_eq!(d.str_at(a, d.layout(a).slot("label").unwrap()), Some(""));
+        assert_eq!(
+            d.str_at(a, d.layout(a).slot(&d.strings, "label").unwrap()),
+            Some("")
+        );
     }
 
     #[test]

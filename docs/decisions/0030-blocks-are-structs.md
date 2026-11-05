@@ -40,7 +40,7 @@ names. Block types declare a handful of members, and plugins add types at run ti
 7. **Externals read by offset.** A plugin resolves a member once, by its permanent identity
    (declaring plugin, type number, member number), to a `RowSlot`, and keeps it with the layout's
    hash. `PwCore`'s `doc_open`, `doc_row`, `doc_slot` and `doc_text` hand it a block's bytes borrowed
-   for the call, so it shares no Rust type with the host (`ABI_VERSION` 4). No member name crosses.
+   for the call, so it shares no Rust type with the host (`ABI_VERSION` 5). No member name crosses.
 8. **A pack update never locks a file.** `encoding.fidelity` is semantic (owner, 2026-11-02), and is
    checked under the pack identities the file recorded; the next save records the installed ones.
 9. **One read model, one edit form.** `Mount`, `View` and every reader hold a `Document` and read
@@ -100,7 +100,7 @@ Rust, descriptor/schema, publication and Lean work is tracked in the
 
 ## Amendment — Names belong to the layout (owner, 2026-11-05)
 
-**Accepted, not yet implemented.**
+**Built.**
 
 A script compiles a field by name and a render plugin reads it by offset, so names are an edge case for
 what displays or resolves them. Slots hold no strings. A `BlockLayout` holds one pointer to a list of

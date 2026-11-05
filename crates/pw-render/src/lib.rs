@@ -284,7 +284,7 @@ impl RowSlot {
     }
 }
 
-/// A document's blocks as an external reads them: no JSON and no member names.
+/// A document's blocks as an external reads them: no JSON, and no member names until it asks.
 pub trait RowReader {
     /// The block's struct and its layout's hash.
     fn row(&self, key: &str) -> Option<(&[u8], [u8; 32])>;
@@ -292,6 +292,11 @@ pub trait RowReader {
     fn slot(&self, layout: &[u8; 32], plugin: &str, ty: u32, number: u32) -> Option<RowSlot>;
     /// The text of a string handle.
     fn text(&self, handle: u32) -> Option<&str>;
+    /// The name handles of a layout, in slot order, for what displays them: [`RowReader::text`]
+    /// reads each. Reading a block never needs one.
+    fn names(&self, layout: &[u8; 32]) -> Option<&[u32]>;
+    /// A template's labels for a layout, lined up with its names, 0 meaning the real name.
+    fn labels(&self, layout: &[u8; 32], template: &str) -> Option<&[u32]>;
     /// A member's value in the block's spill. `None`: it isn't there, so the member is absent.
     fn spilled(&self, key: &str, plugin: &str, ty: u32, number: u32) -> Option<Spilled>;
 }

@@ -435,6 +435,29 @@ impl pw_render::RowReader for RemoteRows<'_> {
         })
     }
 
+    fn names(&self, layout: &[u8; 32]) -> Option<&[u32]> {
+        let mut out = abi::PwU32s {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code = unsafe { (self.core.doc_names)(self.doc, layout.as_ptr(), &mut out) };
+        // SAFETY: the host pins the document for the call: `len` handles at `ptr`.
+        (code == abi::OK).then(|| unsafe { std::slice::from_raw_parts(out.ptr, out.len) })
+    }
+
+    fn labels(&self, layout: &[u8; 32], template: &str) -> Option<&[u32]> {
+        let mut out = abi::PwU32s {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
+        let name = PwStr::from_bytes(template.as_bytes());
+        // SAFETY: the host's core table, valid for the call this runs inside.
+        let code = unsafe { (self.core.doc_labels)(self.doc, layout.as_ptr(), name, &mut out) };
+        // SAFETY: the host pins the document for the call: `len` handles at `ptr`.
+        (code == abi::OK).then(|| unsafe { std::slice::from_raw_parts(out.ptr, out.len) })
+    }
+
     fn text(&self, handle: u32) -> Option<&str> {
         let mut out = PwStr::from_bytes(&[]);
         // SAFETY: the host's core table, valid for the call this runs inside.
