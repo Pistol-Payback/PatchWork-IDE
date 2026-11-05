@@ -97,6 +97,17 @@ impl RenderPlugin for ProbeGraph {
                 });
                 false
             }
+            Push::Command {
+                name: "ask",
+                id: Some(function),
+            } => {
+                let said = match core.call(function, &json!({ "word": "hi" })) {
+                    Ok(v) => v["word"].as_str().unwrap_or_default().to_owned(),
+                    Err(e) => e,
+                };
+                core.set_status(&said);
+                true
+            }
             Push::Pointer {
                 input: LaneInput::Down { .. },
                 picked: Some(id),

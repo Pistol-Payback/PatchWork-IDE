@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use pw_core::acf::ConceptFile;
-use pw_core::registry::{Cardinality, Diagnostic, Registry, Role};
+use pw_core::registry::{Cardinality, Diagnostic, FieldRole, Registry, Role};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,31 @@ pub struct RenderProfile {
     pub nodes: Vec<NodeRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<EdgeRule>,
+    /// How a node rule's `code` is drawn. None: no code is drawn, whatever a rule says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeRules>,
+}
+
+/// How the code a block claims reads once it is entered: facts, not blocks (ADR 0024). Nothing
+/// here names a language: a rule reads a template's tags, so any language pack's code draws.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodeRules {
+    /// The first rule whose `tag` the item's template carries; a rule with none takes the rest.
+    pub nodes: Vec<CodeNodeRule>,
+    /// The reference kinds drawn as edges (`call`, `type`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodeNodeRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub shape: NodeShape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<NodeIcon>,
 }
 
 /// Blocks of `type` (and subtypes) are drawn as nodes.
@@ -49,6 +74,10 @@ pub struct NodeRule {
     /// opens the ACF it names; Back returns here). Relative to the root the block belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// Entering the node also draws the code it owns (the field with the `code` role says what
+    /// it claims), under the profile's `code` rules (ADR 0024).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
     /// Links listed first in Block Details' Connections (e.g. a System's owned Stitches).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<String>,
@@ -129,6 +158,18 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             message,
         })
     };
+    // A code item is never hidden: a rule for one has nowhere to say why.
+    for n in p.code.iter().flat_map(|c| &c.nodes) {
+        if n.shape == NodeShape::Hidden {
+            err(
+                "renderer.hidden-reason",
+                format!(
+                    "code rule `{}` hides what it draws",
+                    n.tag.as_deref().unwrap_or("*")
+                ),
+            );
+        }
+    }
     // Whether the render plugin it names is registered is the master registry's check
     // (`pw_host::Host::load_plugins`, `renderer.plugin-known`, ADR 0017).
     let mut types: Vec<&str> = p.admits.iter().map(String::as_str).collect();
@@ -174,6 +215,18 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                     format!("`{}` has no field `{field}` naming a file to open", n.ty),
                 );
             }
+        }
+        if n.code && reg.field_for(&n.ty, FieldRole::Code).is_none() {
+            err(
+                "renderer.code-claim",
+                format!("`{}` has no field with the `code` role", n.ty),
+            );
+        }
+        if n.code && p.code.is_none() {
+            err(
+                "renderer.code-claim",
+                format!("`{}` draws code, and the profile has no `code` rules", n.ty),
+            );
         }
         for label in n.related.iter().filter(|l| link(&n.ty, l).is_none()) {
             err(

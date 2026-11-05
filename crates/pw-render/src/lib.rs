@@ -170,6 +170,11 @@ pub trait RenderCore {
     fn view_context(&self) -> ViewContext {
         ViewContext::default()
     }
+    /// Call a registered function, as a read: a renderer holds the navigation capability and no
+    /// other, so what writes is refused. It blocks the view, so ask for what the level needs.
+    fn call(&self, name: &str, _args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Err(format!("this core can't call `{name}`"))
+    }
 }
 
 /// What a render plugin puts in the right rail while its view is active (it owns the slot).

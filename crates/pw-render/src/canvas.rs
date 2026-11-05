@@ -551,6 +551,9 @@ pub struct ViewInfo {
     /// The containers above the focus, outermost first.
     #[serde(default)]
     pub breadcrumb: Vec<String>,
+    /// What to call the breadcrumb's containers the open file doesn't hold: `(id, label)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<(String, String)>,
     /// What is drawn, in draw order.
     #[serde(default)]
     pub nodes: Vec<ViewNode>,
