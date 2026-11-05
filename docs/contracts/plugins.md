@@ -164,7 +164,7 @@ nothing changes under a running session. A **file session** is a different thing
 2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
    That finds its missing, changed and grown types, so a frozen type is known before the file opens.
 3. **Scripts:** every script's header. One that differs recompiles, which also finds a function or
-   field that's gone ([patchscript](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented)).
+   field that's gone ([patchscript](patchscript.md#compiled-field-bindings)).
 
 **A file is validated again when it mounts**, for what the plugin session can't have seen: a file outside the Work
 Space, one changed on disk, and open data a new member claims, which takes reading its blocks. Only

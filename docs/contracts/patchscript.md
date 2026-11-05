@@ -154,7 +154,7 @@ so `??` and `== null` act on absence only.
 template only adds. What the template would add is unknown, so a false answer may mean unknown, and
 `B.Unresolved` says so.
 
-### Direct fields and nullable values (accepted, not yet implemented)
+### Direct fields and nullable values
 
 **Owner decision, 2026-11-05.** Declared block fields use property syntax. Given a block handle
 `myBlock`, a required string field `title`, an optional string field `label`, and an optional
@@ -178,7 +178,7 @@ if myBlock.Has("enabled") && myBlock.enabled == true {
 myBlock.label = null
 ```
 
-These examples are specification examples, not runnable tests of the current parser. `B.Name` stays
+`B.Name` stays
 the block's display name, so a field called `name` is a separate member, read as `B.name`. Braced
 `if condition { ... }` is accepted alongside the existing `if ... endif` spelling, with the
 same condition and narrowing rules. Built-in names remain as documented (`block`, `print`).
@@ -258,7 +258,10 @@ A template classifies an existing type; it does not add field slots. Optional in
 still reserve their row space; removing optional declarations alone does not remove the
 current presence bitmap.
 
-### Compiled field bindings (accepted, not yet implemented)
+### Compiled field bindings
+
+**The header, validation and refusal are built; offsets are not:** every field still resolves by name on a
+draft ([known gaps](../roadmap.md#known-gaps)).
 
 A binding depends on one thing: the [block type hash](acf-encoding.md#in-memory-adr-0030) it was
 resolved against. Block types have no version number. Changing a type changes its hash, no other

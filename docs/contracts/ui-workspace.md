@@ -574,7 +574,7 @@ is shown and back after (`glue.js`), so open editors, undo history and console r
   that went away stays, marked unavailable. Right-click a script (Configure, View script, Add to
   a category, Remove from this category, Copy id), a category (Rename…, Move up / down, New
   category…, Delete category) or a section (New category…, Categories from plugins, New script).
-  Naming opens a row under the toolbar. Scripts that could not be used are listed with why, including any that no longer compile when a plugin session starts ([patchscript](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented)), unless `hideInvalidScripts` hides them. The header's Warnings show the whole [environment validation](plugins.md#environment-validation) report.
+  Naming opens a row under the toolbar. Scripts that could not be used are listed with why, including any that no longer compile when a plugin session starts ([patchscript](patchscript.md#compiled-field-bindings)), unless `hideInvalidScripts` hides them. The header's Warnings show the whole [environment validation](plugins.md#environment-validation) report.
 - **Right: Batch Configuration** — the script's title, pack and scope; **Scope**: what Run
   captures (the selected blocks of the open ACF, else the open ACF, else every ACF of the
   Concepts list; a `Scope Run` script runs once) and Show selection; **Inputs**: the script's

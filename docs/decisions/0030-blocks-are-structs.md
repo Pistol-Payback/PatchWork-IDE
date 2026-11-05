@@ -74,7 +74,7 @@ existence test. Conditions require `bool`; nullable values have no implicit cond
 Literal-name `Has` and null checks narrow the checked value while it remains unchanged,
 including across the right side of short-circuit `&&`. These rules do not change spill preservation or
 make invalid records valid. The complete specification is in the
-[PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented);
+[PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values);
 Rust, descriptor/schema, publication and Lean work is tracked in the
 [roadmap](../roadmap.md#known-gaps).
 

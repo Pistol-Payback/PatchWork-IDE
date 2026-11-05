@@ -10,9 +10,9 @@
 - **Amended by ADR 0031 (owner, 2026-11-05):** block types are flat. There is no `extends`, and
   "subtype" and "inherited" below are superseded. A block type tag classifies and proves no fields, and
   matching reads block type tags.
-- **Accepted amendment (owner, 2026-11-05; not yet implemented):** direct named fields,
+- **Accepted amendment (owner, 2026-11-05):** direct named fields,
   nullable values with explicit presence checks, and block type hashes for compiled offset bindings.
-  These parts of §3/§4 are now governed by the [PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
+  These parts of §3/§4 are now governed by the [PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values)
   and ADR 0030's amendment; other proposed parts keep their status above.
 - **Stored form (owner, 2026-11-05):** an ACF is binary and JSON is import and export only. "Cutover" in the review records below is history, not a pending gate.
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
@@ -218,7 +218,7 @@ it:
 
 ### PatchScript members
 
-**Accepted addition (owner, 2026-11-05; not yet implemented).** Ordinary declared fields use
+**Accepted addition (owner, 2026-11-05).** Ordinary declared fields use
 `B.label` and `B.label = "Updated"` as shorthand for `B.Get("label")` and
 `B.Set("label", "Updated")`. Keep explicit `Has`, `Get`, `Set`. Fields should normally be
 required (`T`); optional fields expose `T?` when absence has meaning.
@@ -266,7 +266,7 @@ that needs data is a block, as a Stitch is.
 ## 4. The compiler: checked and optimized through the registry
 
 NVSE resolves a trait name at run time; PatchScript uses the registry to bind named fields.
-The hash-bound offset design below is accepted (owner, 2026-11-05), not yet implemented.
+The hash-bound offset design below is accepted (owner, 2026-11-05). Its header is built, and its offsets aren't.
 
 - **Static block types.** A block expression has a static type when the compiler can know it:
   - `this` under `Scope Block where this.Type == "t"`, or an explicit `Scope Block architecture.system`,

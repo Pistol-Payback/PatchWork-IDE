@@ -29,13 +29,13 @@ the repository's context. PatchWork guarantees a *foundation*, not a taxonomy:
 
 ## Required and optional fields in scripts
 
-**Accepted specification, not yet implemented in PatchScript (owner, 2026-11-05).** A required
+A required
 field exposes `T`, an optional field `T?`; absence is null, distinct from zero, false, an empty
 string or an empty list. Optionality does not remove a field's reserved bytes from a struct row.
 Declare normal fields required (`required: true`); reserve optional scalars for meaningful
 absence, and use linked blocks for groups with their own structure
 or lifecycle (such as notes). Templates classify existing types and do not add slots.
-See [PatchScript's field semantics](patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
+See [PatchScript's field semantics](patchscript.md#direct-fields-and-nullable-values)
 for `Has`, `Get`, `Set`, dot shorthand, fallback and explicit presence checks. Conditions require
 `bool`, so nullable fields have no implicit presence conversion. This does not change raw-value preservation
 or invalid-record diagnostics in the encoding contract.
@@ -43,7 +43,7 @@ or invalid-record diagnostics in the encoding contract.
 Compiled scripts bind to a [block type hash](acf-encoding.md#in-memory-adr-0030). Types have no version
 number to declare or bump: changing a type changes its hash, and no other type's change can reach it
 (ADR 0031), so a script recompiles only when a hash it needs differs. See
-[compiled field bindings](patchscript.md#compiled-field-bindings-accepted-not-yet-implemented).
+[compiled field bindings](patchscript.md#compiled-field-bindings).
 
 ## Built-in types (`core.*`)
 
