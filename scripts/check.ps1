@@ -29,7 +29,7 @@ $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
 Step 'build the Rust pack from its root' {
     $pack = $workspace.groups.roots | Where-Object { $_.id -eq 'patchwork-rust' }
-    $dir = $pack.path
+    $dir = Join-Path (Split-Path -Parent $env:PW_WORKSPACE) $pack.place
     if (-not (Test-Path (Join-Path $dir 'plugin.json'))) { Write-Host "the patchwork-rust root isn't here: $dir"; $global:LASTEXITCODE = 1; return }
     $env:PW_PLUGINS_TARGET = $target
     Push-Location $dir
