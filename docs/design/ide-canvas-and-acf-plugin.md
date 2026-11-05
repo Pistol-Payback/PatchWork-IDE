@@ -118,10 +118,9 @@ desktop still reads the open ACF for its own sections (calls, runs, changes, men
 
 Presentation (ADR 0024): what a row, a node or a page says about a block comes from
 `pw_core::present`, the answer `acf:get` gives too; the `acf-graph` plugin decides only how it sits on a
-row ([block model](../contracts/block-model.md#presentation)). What a code view of derived
-entities would need: a profile with node rules for `code.entity` and its `enter` link, since entities
-with templates already read through the fallback (their label, classification and `unresolved`
-state); a block's `parent` isn't a link yet, so nothing can enter them.
+row ([block model](../contracts/block-model.md#presentation)). A code view of derived entities is
+built: facts aren't blocks and `parent` isn't a link, so a node rule says `code` and the view reads
+what the System owns through the core ([the code levels](../contracts/renderer.md#the-code-levels)).
 
 ## 4. The text viewer API (C4, built: highlighters)
 

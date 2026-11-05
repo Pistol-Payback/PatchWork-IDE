@@ -112,10 +112,10 @@ pub fn info(
         return "Open an ACF from the explorer to render it. · Click to select, double-click to enter, Backspace to go up, wheel to zoom, drag to pan.".into();
     };
     let name = |id: &str| {
-        acf.blocks
-            .iter()
-            .find(|b| b.id == id)
-            .map_or(id, label)
+        let said = scene.labels.iter().find(|(i, _)| i == id);
+        said.map(|(_, l)| l.as_str())
+            .or_else(|| acf.blocks.iter().find(|b| b.id == id).map(label))
+            .unwrap_or(id)
             .to_owned()
     };
     let mut crumbs = vec![format!(

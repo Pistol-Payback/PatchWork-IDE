@@ -14,7 +14,7 @@ is an **ACF** (Abstract Concept File) instead of a NIF, and the render core and 
 | Nif Kit | PatchWork |
 |---|---|
 | Render window is passed a NIF | Render window is passed an ACF |
-| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in their plugins' own crates (each in its own repository, ADR 0027), loaded as libraries with the user's consent and registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
+| Render **plugin** (`flat@1`, `fnv@1`): TypeScript in a closed registry, `RENDER_PLUGIN_API = 1` (moving to the master registry, ADR 0017: plugin-owned code that owns the render window and right rail) | Render plugin (`block-graph@1`, `knowledge-graph@1`): Rust types implementing `pw_render::RenderPlugin` in their plugins' own crates (each in its own repository, ADR 0027), loaded as libraries with the user's consent and registered in the master registry (`pw-host`, ADR 0017) by the plugins that own them, with the file types they open; profiles find them there (`Host::render_plugin`). Each talks to the render plugin core: the core pushes (`Push`: open, changed, selection, resize, lane input — a plugin may take it), the plugin calls the core (`RenderCore`: select, open, redraw, status, report, file facts, `call`: a registered function, as a read, under the navigation capability alone) and says what the right rail shows (`Rail`). The text viewer `text@1` is registered for every file at the lowest priority. `RENDER_PLUGIN_API = 1` |
 | WebGL2 in the webview | wgpu on a native surface; WebGPU/WebGL2 when built to WASM |
 | Render **profile**: id, label, plugin, options | Render profile: id, label, plugin, data-only node/edge rules |
 | Declarative `renderProfile` packages merged after the built-ins | `renderer` components in plugins merged after the built-in fallback's peers |
@@ -50,7 +50,13 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   `core.acf` reference opens the ACF it names; Back at its top level returns to the file that
   opened it).
   `icon` (`box | layers`, Lucide shapes the render plugins draw) marks the node's type inside
-  it: the default architecture profile gives Systems `box` and groups `layers`.
+  it: the default architecture profile gives Systems `box` and groups `layers`. `code: true` says
+  entering the node also draws the code it owns: the field with the `code` role says what it
+  claims, and a block that claims anything can be entered ([the code levels](#the-code-levels)).
+- `code`: how code items are drawn. `nodes[]` is `{ tag?, shape, icon? }`, the first rule whose
+  `tag` the item's template carries (a rule with no `tag` takes the rest; none may be `hidden`,
+  since a rule has nowhere to say why); `references[]` lists the reference kinds drawn as edges.
+  It reads tags, never a language, so any language pack's code draws.
 - `edges[]`: a **block edge** (`type`, `from`, `to`: one arrow per block of that type, between
   the targets of two single-target links), a **link edge** (`source`, `link`: one arrow per
   target of that link) or a **crossing edge** (`type` only, a crossing type or a type whose
@@ -254,6 +260,41 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
   move (**F** / Home refits). In fixed layouts (`block-graph@1`) nodes can be dragged and
   pinned but nothing moves by itself.
 
+## The code levels
+
+Code items are facts, not blocks (ADR 0024), so no `enter` link reaches them: the view reads them
+through the core (`RenderCore::call`, `patchwork:entities` with `parts`, `patchwork:references`,
+scoped by `system`) when the focus comes to rest in a System that claims code, keeps them while the
+focus stays inside it and lets them go when it leaves, so a level is never older than the visit. One
+System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
+
+- **A System's level** is its sub-Systems, as ever, and beside them the code it owns itself: never a
+  child's. A lone root (the crate of a one-crate System) gives way to what it holds, and is no
+  breadcrumb step.
+- **An item's level** is what it holds. An item sits under the item its `parent` names, else the one
+  its `forType` names (an implementation under its type), else the nearest item its path is written
+  in, so a struct holds its fields, generics and implementations, an implementation its methods, a
+  function its closures. An item in a cycle sits at the System's level, in sight.
+- **Ids** are `code:<system>#<path>`, with `~<n>` on the later of the items sharing a path: a place
+  names its System, so Back and a saved session read it again. The IDE takes such an id as it takes
+  a block's: what the renderer has details for can be selected (`selectable`).
+- **What a node reads as** is the registry's, at runtime: `kind` is its template's label, `classes`
+  its tags, `glance` its signature. An unregistered template reads as `unresolved`, never as its
+  base type. An implementation has only its type's name, so it reads as its signature.
+- **Edges** are the profile's reference kinds that resolved to an item of this System, each end
+  lifted to what holds it at this level as a Stitch's are, internal ones hidden. An edge doesn't
+  say which kind it is. A reference out of the System isn't drawn yet.
+- **Block Details:** what the base type declares and the item has, what it holds, what it refers to
+  and what refers to it within the System, and its source as `root:file#line` (`open_ref`: a number
+  is a line).
+- **Nothing is empty in silence:** a read that fails, facts that hold nothing for the System and an
+  incomplete read each say so on the status line. Whether a block owns anything isn't known until it
+  is entered, since reading the facts for each node of a level would cost too much: a block claiming
+  only what no pack reads (`proofs/**`) can be entered, and says so.
+
+A read blocks the view, so entering a System costs about a catalogue open per read; a resident
+process keeps decoded segments. Moving it off the view's thread is open.
+
 ## Rules (`patchwork plugins`, `patchwork render-profiles`)
 
 | Rule | Statement |
@@ -267,7 +308,8 @@ focus* into a scene, lays it out and draws it as a display list. Rules:
 | `renderer.edge-ends-single` | Block-edge `from`/`to` links have cardinality `one`. |
 | `renderer.edge-crossing` | A crossing edge's type, or a subtype of it, is a crossing type. |
 | `renderer.open-field` | `open` names a field the node type declares. |
-| `renderer.hidden-reason` | A `hidden` node rule says why, in `reason`. |
+| `renderer.code-claim` | A node rule with `code` is on a type with a field of the `code` role, in a profile with `code` rules. |
+| `renderer.hidden-reason` | A `hidden` node rule says why, in `reason`; a `code` rule can't hide. |
 
 An invalid profile is dropped with diagnostics; its plugin's blocks still load.
 

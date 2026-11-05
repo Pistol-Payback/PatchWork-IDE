@@ -637,6 +637,22 @@ impl pw_render::RenderCore for ViewCore<'_> {
             plugin_dirs: self.s.plugin_dirs.clone(),
         }
     }
+    fn call(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let s = self.s;
+        let cwd = s.ws.primary().next().map(|r| r.path.clone());
+        s.host.call(
+            name,
+            &args.as_object().cloned().unwrap_or_default(),
+            &pw_host::Context {
+                workspace: &s.ws,
+                plugins: &s.loaded,
+                plugin_dirs: &s.plugin_dirs,
+                cwd: cwd.as_deref().unwrap_or(Path::new(".")),
+                invocation: pw_host::Invocation::top()
+                    .with_capabilities(&[pw_host::Capability::Navigation]),
+            },
+        )
+    }
 }
 
 /// Problems that mean data in the ACF is not found in the Work Space: code a System names, a
@@ -687,6 +703,9 @@ fn anchor_line(text: &str, anchor: &str) -> Option<u32> {
             .map(|c| if c == ' ' { '-' } else { c })
             .collect()
     };
+    if let Ok(line) = anchor.parse() {
+        return Some(line);
+    }
     let at = |want: &dyn Fn(&str) -> bool| text.lines().position(want).map(|i| i as u32 + 1);
     at(&|l: &str| l.starts_with('#') && slug(l.trim_start_matches('#')) == anchor)
         .or_else(|| at(&|l: &str| l.contains(anchor)))
@@ -706,6 +725,7 @@ mod anchor_tests {
         );
         assert_eq!(anchor_line(doc, "open"), Some(4));
         assert_eq!(anchor_line(doc, "nothing"), None);
+        assert_eq!(anchor_line(doc, "4"), Some(4), "a number is a line");
     }
 }
 
@@ -1895,8 +1915,16 @@ impl Session {
             }
         }
         self.baseline_notes = notes;
+        // What the renderer holds beyond the file's blocks stays until it says otherwise.
+        let drawn: BTreeSet<String> = self
+            .doc
+            .iter()
+            .flat_map(|d| d.selection.iter().chain(&d.focus))
+            .filter(|id| self.selectable(id))
+            .cloned()
+            .collect();
         let Some(d) = self.doc.as_mut() else { return };
-        let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id);
+        let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id) || drawn.contains(id);
         d.selection.retain(|id| exists(id));
         d.selected = d.selected.take().filter(|id| exists(id));
         d.focus = d.focus.take().filter(|id| exists(id));
@@ -2074,6 +2102,13 @@ impl Session {
         }
     }
 
+    /// Whether `id` can be selected: a block of the file, or what its renderer has details for
+    /// (code items are facts, not blocks).
+    fn selectable(&self, id: &str) -> bool {
+        let block = |d: &Doc| d.acf.blocks.iter().any(|b| b.id == id);
+        self.doc.as_ref().is_some_and(block) || self.details_panel(id).is_some()
+    }
+
     fn select_blocks(&mut self, id: &str, additive: bool) -> Patch {
         // A jump, unless it selects exactly what is selected already.
         let same = self
@@ -2092,13 +2127,13 @@ impl Session {
                 return self.push_selection(p);
             }
         }
+        if !self.selectable(id) {
+            return Patch::new();
+        }
         let reg = &self.loaded.registry;
         let Some(d) = self.doc.as_mut() else {
             return Patch::new();
         };
-        if !d.acf.blocks.iter().any(|b| b.id == id) {
-            return Patch::new();
-        }
         d.selected = Some(id.to_owned());
         // A Stitch or an Endpoint opens on its Calls (its functions in code).
         if d.acf.blocks.iter().any(|b| {
@@ -2531,13 +2566,22 @@ impl Session {
                 None => Patch::new(),
             };
         };
-        let exists = |id: &String| d.acf.blocks.iter().any(|b| &b.id == id);
-        let focus = place.focus.filter(exists);
-        if focus != d.focus {
-            d.focus = focus;
+        // The renderer says whether a focus is still a level, and answers with the level it
+        // lands on (`pull_canvas`); what's selected is checked once it stands there.
+        if place.focus != d.focus {
+            d.focus = place.focus;
             d.exploded.clear();
         }
-        d.selection = place.selection.into_iter().filter(exists).collect();
+        self.reproject();
+        let selection: Vec<String> = place
+            .selection
+            .into_iter()
+            .filter(|id| self.selectable(id))
+            .collect();
+        let Some(d) = self.doc.as_mut() else {
+            return Patch::new();
+        };
+        d.selection = selection;
         d.selected = place
             .selected
             .filter(|s| d.selection.contains(s))
@@ -2549,7 +2593,6 @@ impl Session {
                 d.expanded.extend(keys);
             }
         }
-        self.reproject();
         self.replan();
         let p = self.patch_selection();
         self.push_selection(p)
@@ -5459,6 +5502,7 @@ mod tests {
                     focus: self.focus.clone(),
                     expanded: self.expanded.clone(),
                     breadcrumb,
+                    labels: vec![],
                     nodes,
                     links: vec![],
                     cut: 0,
@@ -5598,6 +5642,24 @@ mod tests {
                     })
                 }
                 PanelRequest::Reveal { .. } | PanelRequest::Roots => Panel::Keys { keys: vec![] },
+                // What a renderer holds beyond the file (code items) has details all the same.
+                PanelRequest::Details { id, .. } if id.starts_with("fact:") => {
+                    Panel::Details(Box::new(DetailsPanel {
+                        id: id.clone(),
+                        label: "a fact".into(),
+                        kind: "Struct".into(),
+                        kind_id: "code.entity".into(),
+                        fields: vec![],
+                        field_count: 0,
+                        slots: vec![],
+                        groups: vec![],
+                        template: None,
+                        chips: vec![],
+                        count: 0,
+                        count_hint: String::new(),
+                        context: vec![],
+                    }))
+                }
                 PanelRequest::Details { id, .. } => {
                     let b = acf.blocks.iter().find(|b| &b.id == id)?;
                     let row = |t: &String, view: String| GroupRow {
@@ -7573,6 +7635,29 @@ e
             *log.lock().unwrap(),
             [r#"tag-filter Some("tag.partial")"#, "tag-filter None"]
         );
+    }
+
+    #[test]
+    fn what_a_renderer_holds_beyond_the_file_is_selected_and_kept_like_a_block() {
+        let mut s = session();
+        let acf = pw_store::workspace::Workspace::discover(&s.roots[0])
+            .acf
+            .unwrap();
+        s.open(&acf).unwrap();
+        s.select("fact:a");
+        assert_eq!(s.doc.as_ref().unwrap().selected.as_deref(), Some("fact:a"));
+        assert!(s.details_html().contains("a fact"));
+        // Not everything goes: nothing holds this id.
+        s.select("nothing");
+        assert_eq!(s.doc.as_ref().unwrap().selected.as_deref(), Some("fact:a"));
+        // Back returns to it, past a block.
+        s.select("sys.patchwork");
+        s.back();
+        assert_eq!(s.doc.as_ref().unwrap().selected.as_deref(), Some("fact:a"));
+        // It survives the file changing under it.
+        let same = s.doc.as_ref().unwrap().acf.clone();
+        s.adopt(same);
+        assert_eq!(s.doc.as_ref().unwrap().selected.as_deref(), Some("fact:a"));
     }
 
     #[test]

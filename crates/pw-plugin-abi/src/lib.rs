@@ -255,4 +255,9 @@ pub enum CoreRequest {
         path: String,
     },
     ViewContext,
+    /// Call a registered function as a read (`RenderCore::call`): `args` is a JSON object.
+    Call {
+        function: String,
+        args: serde_json::Value,
+    },
 }

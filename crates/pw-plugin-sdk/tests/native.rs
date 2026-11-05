@@ -57,6 +57,12 @@ impl RenderCore for Core {
         self.status = Some(text.to_owned());
     }
     fn report(&mut self, _: pw_render::Problem) {}
+    fn call(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        match name {
+            "echo" => Ok(args.clone()),
+            _ => Err(format!("no `{name}`")),
+        }
+    }
     fn file_facts(&self, path: &Path) -> Option<FileFacts> {
         Some(FileFacts {
             path: path.to_path_buf(),
@@ -172,6 +178,15 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         &mut core
     ));
     assert_eq!(core.selected, ["x", "+x"]);
+    // A renderer's call reaches the core and comes back, and so does a refusal.
+    let ask = |function| Push::Command {
+        name: "ask",
+        id: Some(function),
+    };
+    assert!(view.push(&ask("echo"), &mut core));
+    assert_eq!(core.status.as_deref(), Some("hi"));
+    assert!(view.push(&ask("nothing"), &mut core));
+    assert_eq!(core.status.as_deref(), Some("no `nothing`"));
     canvas.apply(view.canvas(None).unwrap().unwrap()).unwrap();
     assert!(canvas
         .realize(region, 0.0)

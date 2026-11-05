@@ -259,6 +259,10 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- The code levels ([renderer](contracts/renderer.md#the-code-levels)): `Lift.lean` models a Stitch lifted through the owning tree, and a
+  code level's edges lift through items the same way, with no model of their own. Reading a System's code blocks the view; a shape draws
+  the same, so a struct and a function differ by their chip alone; a reference out of the System isn't drawn; a leaf System reads as a
+  container, so an outside one offers an Expand that shows nothing more.
 - Island trees (ADR 0026, step 2): a tree is plain git rather than `sys.vcs`, holds whole files (no item cuts), and doesn't carry pending
   influence proposals yet (step 3). Nothing locks a file: a mark is a record until the grant and landing exist. `patchwork check` inside
   a tree reports what's past its edge, by design, so a tree has no clean check of its own. `capture` serves trees only: Runs still take the

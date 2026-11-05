@@ -1634,7 +1634,9 @@ fn run(
             profile,
             focus,
         } => {
-            let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+            let host = pw_host::Host::with_plugins(plugin_dirs);
+            let loaded = host.load_plugins(plugin_dirs);
+            let ws = workspace(ws_arg)?;
             let file: ConceptFile = load_acf(&acf)?;
             let id = match profile {
                 Some(id) => id,
@@ -1647,15 +1649,16 @@ fn run(
                 .iter()
                 .find(|p| p.id == id)
                 .ok_or_else(|| format!("unknown render profile `{id}`"))?;
-            let mut view = pw_host::Host::with_plugins(plugin_dirs)
-                .render_plugin(&reg.profile.plugin)
-                .ok_or_else(|| {
-                    format!("render plugin `{}` is not registered", reg.profile.plugin)
-                })?;
+            let mut view = host.render_plugin(&reg.profile.plugin).ok_or_else(|| {
+                format!("render plugin `{}` is not registered", reg.profile.plugin)
+            })?;
             let mut core = HeadlessCore {
                 profile: reg.id.clone(),
                 plugin_dirs: plugin_dirs.to_vec(),
                 status: None,
+                host: &host,
+                workspace: &ws,
+                plugins: &loaded,
             };
             let path = std::path::absolute(&acf).map_err(|e| e.to_string())?;
             view.push(&pw_render::Push::Open { path: &path }, &mut core);
@@ -2112,13 +2115,16 @@ fn run(
 
 /// The core a renderer talks to when the CLI opens a file headless (`patchwork scene`): it
 /// names the profile and plugin folders and keeps the last status; nothing is selected or opened.
-struct HeadlessCore {
+struct HeadlessCore<'a> {
     profile: String,
     plugin_dirs: Vec<PathBuf>,
     status: Option<String>,
+    host: &'a pw_host::Host,
+    workspace: &'a pw_store::workspace::Workspace,
+    plugins: &'a pw_plugins::Loaded,
 }
 
-impl pw_render::RenderCore for HeadlessCore {
+impl pw_render::RenderCore for HeadlessCore<'_> {
     fn select(&mut self, _id: &str) {}
     fn open(&mut self, _path: &Path) {}
     fn request_redraw(&mut self) {}
@@ -2136,5 +2142,20 @@ impl pw_render::RenderCore for HeadlessCore {
             profile: Some(self.profile.clone()),
             plugin_dirs: self.plugin_dirs.clone(),
         }
+    }
+    fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        self.host.call(
+            name,
+            &args.as_object().cloned().unwrap_or_default(),
+            &pw_host::Context {
+                workspace: self.workspace,
+                plugins: self.plugins,
+                plugin_dirs: &self.plugin_dirs,
+                cwd: &cwd,
+                invocation: pw_host::Invocation::top()
+                    .with_capabilities(&[pw_host::Capability::Navigation]),
+            },
+        )
     }
 }

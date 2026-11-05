@@ -2,6 +2,58 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "CodeNodeRule": {
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeIcon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "$ref": "#/definitions/NodeShape"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "shape"
+      ],
+      "type": "object"
+    },
+    "CodeRules": {
+      "additionalProperties": false,
+      "description": "How the code a block claims reads once it is entered: facts, not blocks (ADR 0024). Nothing here names a language: a rule reads a template's tags, so any language pack's code draws.",
+      "properties": {
+        "nodes": {
+          "description": "The first rule whose `tag` the item's template carries; a rule with none takes the rest.",
+          "items": {
+            "$ref": "#/definitions/CodeNodeRule"
+          },
+          "type": "array"
+        },
+        "references": {
+          "description": "The reference kinds drawn as edges (`call`, `type`, …).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "type": "object"
+    },
     "EdgeRule": {
       "anyOf": [
         {
@@ -75,6 +127,10 @@
       "additionalProperties": false,
       "description": "Blocks of `type` (and subtypes) are drawn as nodes.",
       "properties": {
+        "code": {
+          "description": "Entering the node also draws the code it owns (the field with the `code` role says what it claims), under the profile's `code` rules (ADR 0024).",
+          "type": "boolean"
+        },
         "enter": {
           "description": "Forward link whose targets become the nodes when this node is entered (double-click).",
           "type": [
@@ -158,6 +214,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "code": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CodeRules"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How a node rule's `code` is drawn. None: no code is drawn, whatever a rule says."
     },
     "description": {
       "type": "string"

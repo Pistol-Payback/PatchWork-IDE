@@ -358,6 +358,10 @@ unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf)
                 };
                 serde_json::to_value(vc).map_err(|e| e.to_string())?
             }
+            Ok(abi::CoreRequest::Call { function, args }) => match core {
+                CoreRef::Mut(c) => c.call(&function, &args)?,
+                CoreRef::Read(c) => c.call(&function, &args)?,
+            },
             Ok(r) => {
                 let CoreRef::Mut(c) = core else {
                     return Err("only file facts may be asked while the rail is drawn".into());
@@ -380,9 +384,9 @@ unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf)
                         subject,
                         message,
                     }),
-                    abi::CoreRequest::FileFacts { .. } | abi::CoreRequest::ViewContext => {
-                        unreachable!()
-                    }
+                    abi::CoreRequest::FileFacts { .. }
+                    | abi::CoreRequest::ViewContext
+                    | abi::CoreRequest::Call { .. } => unreachable!(),
                 }
                 Value::Null
             }
