@@ -49,8 +49,8 @@ give any of them a history, a release or a branch of its own. "Plugins" is how t
 - `J:\PatchWork-Test` stays where it is, so the Work Space's `tests` path is `../../PatchWork-Test`.
 - The history of the old repository's shared files (`Cargo.toml`, the scripts) isn't in any plugin's history. A commit
   that touched several plugins appears in each, holding that plugin's part.
-- The old `.git` is the only copy of that history, since there's no remote. It's kept as an archive until the owner says
-  it can go, and it can only move once no worktree is on it.
-- `J:\PatchWork` itself moves under the root. This change is correct only at the new paths, so merging it to `main` and
-  moving the folder are one step, taken when no session is working in `J:\PatchWork`. Its worktrees follow with
-  `git worktree repair`.
+- Each repository has a private GitHub remote (`Pistol-Payback/<name>`). The old repository's combined history is a
+  mirror on the backup drive, `B:\PatchWork-Backups\PatchWork-Plugins-archive.git`.
+- PatchWork reached the root as a fresh clone, not a move. `J:\PatchWork` and `J:\PatchWork-Plugins` stay as they were,
+  with their worktrees and the pre-split `main`, until the owner says they can go. New work starts from
+  `J:\PatchWork-Root`.
