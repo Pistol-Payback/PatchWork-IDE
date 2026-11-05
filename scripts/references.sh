@@ -11,7 +11,7 @@ update = sys.argv[1] == "--update"
 definition = pathlib.Path("../patchwork.workspace.json").resolve()
 library = next(g["referenceManifest"] for g in json.loads(definition.read_text())["groups"] if "referenceManifest" in g)
 refs = definition.parent / pathlib.Path(library["path"]).parent
-clones = pathlib.Path(os.environ.get("PW_REFERENCES_DIR") or library["clones"])
+clones = pathlib.Path(os.environ.get("PW_REFERENCES_DIR") or definition.parent / library["clones"])
 lock = {}
 for r in json.loads((refs / "manifest.json").read_text())["repos"]:
     url = r.get("url")

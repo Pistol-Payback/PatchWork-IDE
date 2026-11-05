@@ -12,7 +12,7 @@ $definition = [IO.Path]::GetFullPath((Join-Path $repo '../patchwork.workspace.js
 $library = @((Get-Content -Raw $definition | ConvertFrom-Json).groups | Where-Object { $_.referenceManifest })[0].referenceManifest
 $refs = Join-Path (Split-Path -Parent $definition) (Split-Path -Parent $library.path)
 $manifest = Get-Content (Join-Path $refs 'manifest.json') -Raw | ConvertFrom-Json
-$clones = if ($Root) { $Root } else { $library.clones }
+$clones = if ($Root) { $Root } else { Join-Path (Split-Path -Parent $definition) $library.clones }
 New-Item -ItemType Directory -Force $clones | Out-Null
 $lock = [ordered]@{}
 # Accept `-Only a,b` from PowerShell and `-Only "a,b"` from other shells.
