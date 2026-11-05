@@ -577,7 +577,7 @@ fn refuse_outside(d: &mut Captured, types: &[String], env: &Env) {
     let outside = d.jobs.iter().filter_map(by_id).find(|b| {
         !types
             .iter()
-            .any(|t| b.ty == *t || env.registry.is_a(&b.ty, t))
+            .any(|t| env.registry.matches_block(&b.ty, b.template.as_deref(), t))
     });
     if let Some(b) = outside {
         d.failed = Some(error(

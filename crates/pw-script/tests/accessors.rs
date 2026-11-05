@@ -42,16 +42,16 @@ fn every_field_is_a_sequence_of_values() {
 fn a_list_reads_and_writes_by_index() {
     let body = concat!(
         "block f = this.Block(\"f1\")\n",
-        "f.Append(\"tags\", \"a\")\n",
-        "f.Set(\"tags\", \"b\", 1)\n",
-        "f.Set(\"tags\", \"c\", 0)\n",
-        "report(f.Size(\"tags\"))\n",
-        "report(f.GetString(\"tags\", 0))\n",
-        "report(f.Get(\"tags\", 1))\n",
-        "f.RemoveAt(\"tags\", 0)\n",
-        "report(f.GetString(\"tags\"))\n",
-        "f.Clear(\"tags\")\n",
-        "report(f.Has(\"tags\"))",
+        "f.Append(\"labels\", \"a\")\n",
+        "f.Set(\"labels\", \"b\", 1)\n",
+        "f.Set(\"labels\", \"c\", 0)\n",
+        "report(f.Size(\"labels\"))\n",
+        "report(f.GetString(\"labels\", 0))\n",
+        "report(f.Get(\"labels\", 1))\n",
+        "f.RemoveAt(\"labels\", 0)\n",
+        "report(f.GetString(\"labels\"))\n",
+        "f.Clear(\"labels\")\n",
+        "report(f.Has(\"labels\"))",
     );
     assert_eq!(reports(body), ["2", "c", "\"b\"", "b", "false"]);
 }
@@ -86,7 +86,7 @@ fn the_registry_types_a_set_at_run_time() {
     );
     assert_eq!(run(&format!("{f1}f.Set(\"threshold\", 3)")), None);
     assert_eq!(
-        run(&format!("{f1}f.Set(\"tags\", \"x\", 5)")).as_deref(),
+        run(&format!("{f1}f.Set(\"labels\", \"x\", 5)")).as_deref(),
         Some("script.document")
     );
 }
@@ -200,8 +200,8 @@ fn noted() -> ConceptFile {
         "blocks": [
             { "id": "m", "type": "code.module",
               "links": { "notes": ["m.summary", "m.intent"], "tags": ["t"], "members": ["t"] } },
-            { "id": "m.summary", "type": "core.summary", "fields": { "text": "What it is." } },
-            { "id": "m.intent", "type": "core.intent", "fields": { "text": "What it's for." } },
+            { "id": "m.summary", "type": "core.note", "template": "core.summary", "fields": { "text": "What it is." } },
+            { "id": "m.intent", "type": "core.note", "template": "core.intent", "fields": { "text": "What it's for." } },
             { "id": "t", "type": "core.tag", "name": "deprecated" }
         ]
     }))
@@ -266,7 +266,10 @@ fn a_note_is_written_under_its_owner_and_kept_one_per_kind() {
     );
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(r.reports(), ["Because.", "New."]);
-    assert_eq!(block(&r.candidate, "m.reason").ty, "core.reason");
+    assert_eq!(
+        block(&r.candidate, "m.reason").template.as_deref(),
+        Some("core.reason")
+    );
     assert_eq!(block(&r.candidate, "m").links["notes"].len(), 3);
     let bad = f.run(
         "Scope File\nthis.Block(\"m0\").SetNote(\"code.unit\", \"x\")\nend",

@@ -13,14 +13,14 @@ use crate::{cmd, esc, label};
 pub fn block_types(loaded: &Loaded) -> String {
     let mut html = String::from(r#"<div class="list">"#);
     for t in loaded.registry.types() {
-        let parent = loaded
-            .registry
-            .ancestry(&t.id)
-            .get(1)
-            .copied()
-            .unwrap_or("—");
+        let tags = t.decl.tags.join(", ");
+        let parent = if tags.is_empty() {
+            "—"
+        } else {
+            tags.as_str()
+        };
         html.push_str(&format!(
-            r#"<div class="list-row" title="{}"><span class="list-main">{}</span><span class="list-sub">{} · extends {}</span></div>"#,
+            r#"<div class="list-row" title="{}"><span class="list-main">{}</span><span class="list-sub">{} · tags {}</span></div>"#,
             esc(&t.decl.description),
             esc(&t.id),
             esc(&t.plugin),

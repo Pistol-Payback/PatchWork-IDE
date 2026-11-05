@@ -14,15 +14,17 @@ use serde::{Deserialize, Serialize};
 
 /// Namespace reserved for the built-in base types.
 pub const CORE_NAMESPACE: &str = "core";
-/// Every type without an explicit `extends` extends this.
+/// The free-form type: open fields, for a concept nobody has modelled yet.
 pub const ABSTRACT: &str = "core.abstract";
+/// As a link target or a profile's type: any block.
+pub const ANY: &str = "*";
 /// The base of note blocks (Summary, Intent, Reason, a plugin's own kinds).
 pub const NOTE: &str = "core.note";
 /// A label applied by a block's `tags` link.
 pub const TAG: &str = "core.tag";
-/// The link a block holds its notes through (`core.abstract`).
+/// The link a block holds its notes through (a common member).
 pub const NOTES: &str = "notes";
-/// The link a block applies tags through (`core.abstract`).
+/// The link a block applies tags through (a common member).
 pub const TAGS: &str = "tags";
 
 const CORE_PACK: &str = include_str!("core-blocks.json");
@@ -70,6 +72,9 @@ pub struct TemplateDecl {
     /// Label overrides for members its base already has (`template.label-member`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// How it reads on its block, on a template of a note kind (`type.show-note`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<NoteShow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -84,23 +89,23 @@ pub struct BlockTypeDecl {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Qualified id of the parent type. Defaults to `core.abstract`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extends: Option<String>,
-    /// Accept fields that are not declared (not inherited by subtypes).
+    /// Block type tags (ADR 0031): compile-time names this type also counts as. A tag promises no
+    /// fields. Every type also carries its own id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Accept fields that are not declared.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_fields: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkDecl>,
-    /// Groups of `one`-cardinality links whose targets must all differ on a block. Inherited
-    /// by subtypes.
+    /// Groups of `one`-cardinality links whose targets must all differ on a block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_links: Vec<Vec<String>>,
     /// The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's
     /// `concealSupporting`, as for material blocks): no row of their own, their forward-link
-    /// children shown in their place. Full mode shows them. Inherited by subtypes.
+    /// children shown in their place. Full mode shows them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub conceal_in_simple: bool,
     /// A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact
@@ -108,25 +113,38 @@ pub struct BlockTypeDecl {
     /// (`block.predicate-authored`), so no edit authors one and no view of a claims file shows
     /// one; fact segments are checked by the same schema and link rules. It classifies, never
     /// authorizes: a fact is visible only once the publisher admits it. Part of the effective
-    /// descriptor; inherited by subtypes.
+    /// descriptor.
     #[serde(default, skip_serializing_if = "is_false")]
     pub predicate: bool,
     /// A predicate's key fields: with its type and its scope (root and tier) they are a fact's
-    /// logical identity, which survives re-encoding and compaction. Inherited unless a subtype
-    /// declares its own.
+    /// logical identity, which survives re-encoding and compaction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key: Vec<String>,
     /// How a person's edit of this type's blocks lands (ADR 0022 D12): `direct`, written at once
     /// even in influence mode (context with no structural implication, such as notes), or
-    /// `influence` (the default), held as a pending proposal. Inherited; a subtype may declare its
-    /// own. Behaviour, not interpretation: not part of the effective descriptor.
+    /// `influence` (the default), held as a pending proposal. Behaviour, not interpretation: not part of the effective descriptor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditMode>,
     /// How a note kind reads on its block: only a note kind may declare it (`type.show-note`).
-    /// Inherited; a subtype may declare its own. Presentation, not interpretation: not part of the
+    /// Presentation, not interpretation: not part of the
     /// effective descriptor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<NoteShow>,
+}
+
+/// Whether a link's target order means anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkOrdering {
+    #[default]
+    Sequence,
+    Set,
+}
+
+impl LinkOrdering {
+    fn is_sequence(&self) -> bool {
+        *self == LinkOrdering::Sequence
+    }
 }
 
 /// How a note kind reads on its block. Plugin data, so a new kind needs no change in any view.
@@ -254,12 +272,16 @@ pub struct LinkDecl {
     pub number: Option<u32>,
     /// Edge class for UI and walks: `child`, `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, ...
     pub kind: String,
-    /// Allowed target types (qualified); a target may be any subtype of one of them.
+    /// What it may target: block types or block type tags, matched by a block's type tags, or
+    /// [`ANY`].
     pub targets: Vec<String>,
     pub role: Role,
     pub delete: DeletePolicy,
     #[serde(default)]
     pub cardinality: Cardinality,
+    /// Whether target order means anything.
+    #[serde(default, skip_serializing_if = "LinkOrdering::is_sequence")]
+    pub ordering: LinkOrdering,
     /// Every block of the type must set this link to at least one target.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
@@ -381,6 +403,19 @@ pub enum Classification<'r> {
     Unresolved,
 }
 
+/// The common members (ADR 0031): the format's, on every block, in identity order.
+pub fn common_links() -> &'static [LinkDecl] {
+    static LINKS: std::sync::OnceLock<Vec<LinkDecl>> = std::sync::OnceLock::new();
+    LINKS.get_or_init(|| serde_json::from_str(COMMON_LINKS).expect("the common members are valid"))
+}
+
+const COMMON_LINKS: &str = r#"[
+    { "label": "children", "number": 1, "kind": "child", "targets": ["*"], "role": "forward", "delete": "owned", "incoming": "Parent" },
+    { "label": "references", "number": 2, "kind": "reference", "targets": ["*"], "role": "back", "delete": "back", "incoming": "Referenced by" },
+    { "label": "notes", "number": 3, "kind": "note", "targets": ["core.note"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Note on" },
+    { "label": "tags", "number": 4, "kind": "reference", "targets": ["core.tag"], "role": "back", "delete": "back", "edit": "direct", "incoming": "Tagged" }
+]"#;
+
 #[derive(Debug, Clone)]
 pub struct Registry {
     types: BTreeMap<String, RegisteredType>,
@@ -484,50 +519,76 @@ impl Registry {
             .unwrap_or(b.ty)
     }
 
-    /// Parent chain from `id` (inclusive) up to `core.abstract`.
-    pub fn ancestry<'a>(&'a self, id: &'a str) -> Vec<&'a str> {
-        let mut out = Vec::new();
-        let mut cur = Some(id);
-        while let Some(t) = cur {
-            if out.contains(&t) || !self.types.contains_key(t) {
-                break;
-            }
-            out.push(t);
-            cur = self.parent_of(t);
-        }
-        out
+    /// The block type tags `id` declares. Its own id counts too: see [`matches`](Self::matches).
+    pub fn tags_of(&self, id: &str) -> &[String] {
+        self.get(id).map_or(&[], |t| t.decl.tags.as_slice())
     }
 
-    pub fn is_a(&self, id: &str, ancestor: &str) -> bool {
-        self.ancestry(id).contains(&ancestor)
+    /// Whether type `id` matches `name`: `name` is [`ANY`], the type itself or one of its block
+    /// type tags. A type no registry holds matches nothing. Classification only: a tag promises no
+    /// fields (ADR 0031).
+    pub fn matches(&self, id: &str, name: &str) -> bool {
+        self.get(id)
+            .is_some_and(|t| name == ANY || t.id == name || t.decl.tags.iter().any(|x| x == name))
     }
 
-    /// Whether the Concept Tree's Simple mode conceals blocks of type `id` (declared on it or
-    /// an ancestor).
+    /// Whether a block matches `name`: its type's tags plus its template's. A missing template
+    /// adds nothing, so a false answer on such a block may mean unknown.
+    pub fn matches_block(&self, ty: &str, template: Option<&str>, name: &str) -> bool {
+        self.matches(ty, name)
+            || template
+                .and_then(|t| self.template(t))
+                .is_some_and(|t| t.id == name || t.decl.tags.iter().any(|x| x == name))
+    }
+
+    /// Whether any type or template carries `name` as a block type tag.
+    pub fn tag_exists(&self, name: &str) -> bool {
+        self.types
+            .values()
+            .any(|t| t.decl.tags.iter().any(|x| x == name))
+            || self
+                .templates
+                .values()
+                .any(|t| t.decl.tags.iter().any(|x| x == name))
+    }
+
+    /// Whether the Concept Tree's Simple mode conceals blocks of type `id`.
     pub fn conceals_in_simple(&self, id: &str) -> bool {
-        self.ancestry(id)
-            .iter()
-            .any(|t| self.get(t).is_some_and(|rt| rt.decl.conceal_in_simple))
+        self.get(id).is_some_and(|rt| rt.decl.conceal_in_simple)
     }
 
     /// Whether blocks of type `id` are context on other blocks (notes, tags): shown as rows on
     /// their block, never as nodes of a graph.
     pub fn is_context(&self, id: &str) -> bool {
-        self.is_a(id, NOTE) || self.is_a(id, TAG)
+        self.matches(id, NOTE) || self.matches(id, TAG)
     }
 
-    /// How a note kind reads on its block: its nearest declared `show`, by default a row. `None`
-    /// when `id` is not a note kind.
-    pub fn note_show(&self, id: &str) -> Option<NoteShow> {
-        if !self.is_a(id, NOTE) {
+    /// How a block reads as a note: its template's `show`, else its type's, by default a row.
+    /// `None` when it is not a note kind.
+    pub fn note_show(&self, ty: &str, template: Option<&str>) -> Option<NoteShow> {
+        if !self.matches(ty, NOTE) {
             return None;
         }
+        let declared = template
+            .and_then(|t| self.template(t))
+            .and_then(|t| t.decl.show);
         Some(
-            self.ancestry(id)
-                .iter()
-                .find_map(|t| self.get(t).and_then(|rt| rt.decl.show))
+            declared
+                .or_else(|| self.get(ty).and_then(|t| t.decl.show))
                 .unwrap_or_default(),
         )
+    }
+
+    /// The type and template a new note of qualified `kind` is made of: a template of a note type,
+    /// or a note type itself. `None` when `kind` is neither.
+    pub fn note_kind(&self, kind: &str) -> Option<(&str, Option<&str>)> {
+        if let Some(t) = self.template(kind) {
+            return self
+                .matches(&t.decl.base, NOTE)
+                .then_some((t.decl.base.as_str(), Some(t.id.as_str())));
+        }
+        let t = self.get(kind)?;
+        self.matches(kind, NOTE).then_some((t.id.as_str(), None))
     }
 
     /// What `member` of block `b` is called: its template's label, else `None` (the view names it
@@ -540,20 +601,16 @@ impl Registry {
             .map(String::as_str)
     }
 
-    /// Whether `id` is a predicate (declared on it or an ancestor): its blocks are facts.
+    /// Whether `id` is a predicate: its blocks are facts.
     pub fn is_predicate(&self, id: &str) -> bool {
-        self.ancestry(id)
-            .iter()
-            .any(|t| self.get(t).is_some_and(|rt| rt.decl.predicate))
+        self.get(id).is_some_and(|rt| rt.decl.predicate)
     }
 
-    /// How a person's edit of a block of type `id` lands: the nearest declaration on it or an
-    /// ancestor, else influence. An unregistered (frozen) type is an influence.
+    /// How a person's edit of a block of type `id` lands: its declaration, else influence. An
+    /// unregistered (frozen) type is an influence.
     pub fn edit_mode(&self, id: &str) -> EditMode {
-        self.ancestry(id)
-            .into_iter()
-            .filter_map(|t| self.get(t))
-            .find_map(|rt| rt.decl.edit)
+        self.get(id)
+            .and_then(|rt| rt.decl.edit)
             .unwrap_or(EditMode::Influence)
     }
 
@@ -565,26 +622,19 @@ impl Registry {
             .unwrap_or(EditMode::Influence)
     }
 
-    /// A predicate's key fields: the nearest declaration on `id` or an ancestor.
+    /// A predicate's key fields.
     pub fn predicate_key(&self, id: &str) -> &[String] {
-        self.ancestry(id)
-            .into_iter()
-            .filter_map(|t| self.get(t))
-            .find(|rt| !rt.decl.key.is_empty())
-            .map_or(&[], |rt| rt.decl.key.as_slice())
+        self.get(id).map_or(&[], |rt| rt.decl.key.as_slice())
     }
 
-    /// Links declared on `id` and its ancestors, nearest-ancestor-last.
+    /// The links of `id`: the common members, then its own. A type no registry holds has none.
     pub fn links(&self, id: &str) -> Vec<&LinkDecl> {
-        let mut chain = self.ancestry(id);
-        chain.reverse();
-        chain
-            .iter()
-            .flat_map(|t| self.types[*t].decl.links.iter())
-            .collect()
+        self.get(id).map_or(vec![], |t| {
+            common_links().iter().chain(&t.decl.links).collect()
+        })
     }
 
-    /// The owner slot of type `id` (declared on it or an ancestor), if it has one.
+    /// The owner slot of type `id`, if it has one.
     pub fn owner_slot(&self, id: &str) -> Option<&LinkDecl> {
         self.links(id).into_iter().find(|l| l.owner)
     }
@@ -606,20 +656,18 @@ impl Registry {
         self.types().any(|t| {
             self.links(&t.id).iter().any(|l| {
                 l.crossing == Some(CrossingRole::Sides)
-                    && l.targets.iter().any(|target| self.is_a(id, target))
+                    && l.targets.iter().any(|target| self.matches(id, target))
             })
         })
     }
 
-    /// `distinctLinks` groups declared on `id` and its ancestors.
+    /// `distinctLinks` groups declared on `id`.
     pub fn distinct_links(&self, id: &str) -> Vec<&Vec<String>> {
-        self.ancestry(id)
-            .iter()
-            .flat_map(|t| self.types[*t].decl.distinct_links.iter())
-            .collect()
+        self.get(id)
+            .map_or(vec![], |t| t.decl.distinct_links.iter().collect())
     }
 
-    /// The field of type `ty` (or an ancestor) that has `role`, if one declares it.
+    /// The field of type `ty` that has `role`, if it declares one.
     pub fn field_for(&self, ty: &str, role: FieldRole) -> Option<&str> {
         self.fields(ty)
             .into_iter()
@@ -696,12 +744,12 @@ impl Registry {
 
     /// Whether a tag block carries a role: then applying it changes checks, so it isn't context.
     pub fn role_bearing(&self, b: BlockRef<'_>) -> bool {
-        self.is_a(b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
+        self.matches(b.ty, TAG) && self.role_str(b, FieldRole::Lifecycle).is_some()
     }
 
     /// [`role_bearing`](Self::role_bearing) on a draft block.
     pub fn draft_role_bearing(&self, b: &crate::acf::Block) -> bool {
-        self.is_a(&b.ty, TAG)
+        self.matches(&b.ty, TAG)
             && self
                 .field_for(&b.ty, FieldRole::Lifecycle)
                 .and_then(|f| b.fields.get(f))
@@ -713,44 +761,31 @@ impl Registry {
         self.get(id).is_some_and(|t| t.decl.open_fields)
     }
 
-    /// Fields declared on `id` and its ancestors.
+    /// Fields declared on `id`.
     pub fn fields(&self, id: &str) -> Vec<&FieldDecl> {
-        let mut chain = self.ancestry(id);
-        chain.reverse();
-        chain
-            .iter()
-            .flat_map(|t| self.types[*t].decl.fields.iter())
-            .collect()
+        self.get(id)
+            .map_or(vec![], |t| t.decl.fields.iter().collect())
     }
 
-    fn parent_of(&self, id: &str) -> Option<&str> {
-        if id == ABSTRACT {
-            return None;
-        }
-        Some(
-            self.types
-                .get(id)?
-                .decl
-                .extends
-                .as_deref()
-                .unwrap_or(ABSTRACT),
-        )
-    }
-
-    /// Type ids a pack refers to that are neither registered nor declared in the pack itself.
+    /// Names a pack refers to that are neither registered, a block type tag, nor its own.
     fn unresolved_refs(&self, pack: &BlockPack) -> BTreeSet<String> {
         let own: HashSet<String> = pack
             .types
             .iter()
             .map(|t| format!("{}.{}", pack.namespace, t.id))
             .collect();
-        pack.types
+        let own_tags: HashSet<&String> = pack
+            .types
             .iter()
-            .flat_map(|t| {
-                t.extends
-                    .iter()
-                    .chain(t.links.iter().flat_map(|l| l.targets.iter()))
-            })
+            .flat_map(|t| &t.tags)
+            .chain(pack.templates.iter().flat_map(|t| &t.tags))
+            .collect();
+        let targets = pack
+            .types
+            .iter()
+            .flat_map(|t| t.links.iter().flat_map(|l| l.targets.iter()))
+            .filter(|r| *r != ANY && !own_tags.contains(r) && !self.tag_exists(r));
+        targets
             .chain(pack.templates.iter().map(|t| &t.base))
             .filter(|r| !own.contains(*r) && !self.types.contains_key(*r))
             .cloned()
@@ -819,7 +854,7 @@ impl Registry {
             return d;
         }
 
-        // Register tentatively so inheritance inside the pack resolves, then roll back on error.
+        // Register tentatively so references inside the pack resolve, then roll back on error.
         let ids: Vec<String> = pack
             .types
             .iter()
@@ -839,6 +874,16 @@ impl Registry {
             d.extend(self.check_type(plugin, id));
         }
         for t in &pack.templates {
+            if t.show.is_some() && !self.matches(&t.base, NOTE) {
+                d.push(diag(
+                    "type.show-note",
+                    plugin,
+                    format!(
+                        "`{ns}.{}` declares `show`, but only a note kind reads as a row",
+                        t.id
+                    ),
+                ));
+            }
             for member in t.labels.keys() {
                 let has = self.fields(&t.base).iter().any(|f| &f.name == member)
                     || self.link(&t.base, member).is_some();
@@ -877,15 +922,6 @@ impl Registry {
 
     fn check_type(&self, plugin: &str, id: &str) -> Vec<Diagnostic> {
         let mut d = Vec::new();
-        let chain = self.ancestry(id);
-        if chain.last() != Some(&ABSTRACT) {
-            d.push(diag(
-                "type.extends-acyclic",
-                plugin,
-                format!("`{id}` does not inherit from {ABSTRACT} (cycle)"),
-            ));
-            return d;
-        }
         if let Some(rt) = self.get(id) {
             if !rt.decl.key.is_empty() && !self.is_predicate(id) {
                 d.push(diag(
@@ -906,7 +942,6 @@ impl Registry {
             }
         }
         if let Some(rt) = self.get(id) {
-            // The effective mode: a type inheriting `direct` is held to the same rule.
             if self.edit_mode(id) == EditMode::Direct {
                 let structural = self.fields(id).iter().any(|f| f.role.is_some());
                 if structural || self.is_predicate(id) {
@@ -948,7 +983,10 @@ impl Registry {
                 d.push(diag(
                     "type.link-label-unique",
                     plugin,
-                    format!("`{id}` declares link `{}` twice (incl. inherited)", l.label),
+                    format!(
+                        "`{id}` declares link `{}` twice, or a common member",
+                        l.label
+                    ),
                 ));
             }
             if l.delete == DeletePolicy::Owned && l.role != Role::Forward {
@@ -980,7 +1018,7 @@ impl Registry {
             d.push(diag(
                 "type.one-owner-slot",
                 plugin,
-                format!("`{id}` declares more than one owner slot (incl. inherited)"),
+                format!("`{id}` declares more than one owner slot"),
             ));
         }
         let crossing_links: Vec<&LinkDecl> = self
@@ -1016,6 +1054,13 @@ impl Registry {
             }
         }
         for group in self.distinct_links(id) {
+            if group.len() < 2 {
+                d.push(diag(
+                    "type.distinct-links-declared",
+                    plugin,
+                    format!("`{id}` has a distinctLinks group of fewer than two links"),
+                ));
+            }
             for label in group {
                 match self.link(id, label) {
                     Some(l) if l.cardinality == Cardinality::One => {}
@@ -1043,9 +1088,7 @@ impl Registry {
                 d.push(diag(
                     "type.field-role-unique",
                     plugin,
-                    format!(
-                        "`{id}` gives role `{role:?}` to more than one field (incl. inherited)"
-                    ),
+                    format!("`{id}` gives role `{role:?}` to more than one field"),
                 ));
             }
             for f in with {
@@ -1064,7 +1107,7 @@ impl Registry {
         }
         // Presentation: `show` only on a note kind, `present` on a field that can read that way.
         if let Some(rt) = self.get(id) {
-            if rt.decl.show.is_some() && !self.is_a(id, NOTE) {
+            if rt.decl.show.is_some() && !self.matches(id, NOTE) {
                 d.push(diag(
                     "type.show-note",
                     plugin,
@@ -1090,11 +1133,14 @@ impl Registry {
         }
         let mut names = HashSet::new();
         for f in self.fields(id) {
-            if !names.insert(f.name.as_str()) {
+            if !names.insert(f.name.as_str()) || crate::layout::COMMON.contains(&f.name.as_str()) {
                 d.push(diag(
                     "type.field-name-unique",
                     plugin,
-                    format!("`{id}` declares field `{}` twice (incl. inherited)", f.name),
+                    format!(
+                        "`{id}` declares field `{}` twice, or a common member",
+                        f.name
+                    ),
                 ));
             }
         }
@@ -1117,7 +1163,7 @@ mod tests {
         let ok = pack(
             r#"{"namespace":"n","types":[
             {"id":"note","number":1,"title":"Note","edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
-            {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
+            {"id":"sub","number":2,"title":"Sub","tags": ["n.note"],"edit":"direct"},
             {"id":"tag","number":3,"title":"Tag"},
             {"id":"thing","number":4,"title":"Thing","links":[
               {"label":"labels","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},
@@ -1126,7 +1172,6 @@ mod tests {
         let (reg, d) = Registry::build([("n".to_owned(), ok)]);
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(reg.edit_mode("n.note"), EditMode::Direct);
-        assert_eq!(reg.edit_mode("n.sub"), EditMode::Direct, "inherited");
         assert_eq!(reg.edit_mode("n.thing"), EditMode::Influence, "the default");
         assert_eq!(
             reg.edit_mode("n.missing"),
@@ -1137,10 +1182,8 @@ mod tests {
         assert_eq!(reg.link_edit_mode("n.thing", "parts"), EditMode::Influence);
         for bad in [
             r#"{"id":"s","number":1,"title":"S","edit":"direct","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,
-            r#"{"id":"s","number":1,"title":"S","links":[{"label":"subs","number":1,"kind":"child","targets":["core.abstract"],"role":"forward","delete":"back","edit":"direct"}]}"#,
+            r#"{"id":"s","number":1,"title":"S","links":[{"label":"subs","number":1,"kind":"child","targets":["*"],"role":"forward","delete":"back","edit":"direct"}]}"#,
             r#"{"id":"s","number":1,"title":"S","edit":"direct","predicate":true}"#,
-            // Inheriting `direct` and adding a code-role field: refused like declaring it.
-            r#"{"id":"base","number":2,"title":"B","edit":"direct"},{"id":"s","number":1,"title":"S","extends":"b.base","fields":[{"name":"paths","number":1,"type":"stringList","role":"code"}]}"#,
         ] {
             let p = pack(&format!(r#"{{"namespace":"b","types":[{bad}]}}"#));
             let (_, d) = Registry::build([("b".to_owned(), p)]);
@@ -1159,26 +1202,29 @@ mod tests {
     #[test]
     fn core_types_load() {
         let reg = Registry::with_core();
-        assert!(reg.is_a("core.file", ABSTRACT));
+        assert!(reg.matches("core.file", ANY) && !reg.matches("core.file", ABSTRACT));
         assert!(reg.link("core.workspace", "roots").is_some());
-        // Inherited from core.abstract.
+        // A common member, on every type.
         assert!(reg.link("core.file", "children").is_some());
     }
 
     #[test]
     fn packs_resolve_in_any_order() {
-        let a = pack(r#"{"namespace":"a","types":[{"id":"x","title":"X","extends":"b.y"}]}"#);
+        let a = pack(
+            r#"{"namespace":"a","types":[{"id":"x","title":"X","links":[
+                {"label":"l","kind":"use","targets":["b.y"],"role":"back","delete":"back"}]}]}"#,
+        );
         let b = pack(r#"{"namespace":"b","types":[{"id":"y","title":"Y"}]}"#);
         let (reg, diags) = Registry::build([("pa".into(), a), ("pb".into(), b)]);
         assert!(diags.is_empty(), "{diags:?}");
-        assert!(reg.is_a("a.x", "b.y"));
+        assert!(reg.link("a.x", "l").is_some());
     }
 
     #[test]
     fn invalid_pack_is_rejected_alone() {
         let bad = pack(
             r#"{"namespace":"bad","types":[{"id":"x","title":"X","links":[
-                {"label":"l","kind":"child","targets":["core.abstract"],"role":"back","delete":"owned"}]}]}"#,
+                {"label":"l","kind":"child","targets":["*"],"role":"back","delete":"owned"}]}]}"#,
         );
         let good = pack(r#"{"namespace":"good","types":[{"id":"y","title":"Y"}]}"#);
         let (reg, diags) = Registry::build([("pbad".into(), bad), ("pgood".into(), good)]);
@@ -1203,7 +1249,7 @@ mod tests {
         };
         let slot = |label: &str, role: &str, card: &str| {
             format!(
-                r#"{{"label":"{label}","kind":"owner","targets":["core.abstract"],"role":"{role}","delete":"back","cardinality":"{card}","owner":true}}"#
+                r#"{{"label":"{label}","kind":"owner","targets":["*"],"role":"{role}","delete":"back","cardinality":"{card}","owner":true}}"#
             )
         };
         assert!(build(&slot("o", "back", "one")).is_empty());
@@ -1261,7 +1307,10 @@ mod tests {
 
     #[test]
     fn unresolved_reference_is_reported() {
-        let p = pack(r#"{"namespace":"a","types":[{"id":"x","title":"X","extends":"nope.y"}]}"#);
+        let p = pack(
+            r#"{"namespace":"a","types":[{"id":"x","title":"X","links":[
+                {"label":"l","kind":"use","targets":["nope.y"],"role":"back","delete":"back"}]}]}"#,
+        );
         let (_, diags) = Registry::build([("pa".into(), p)]);
         assert_eq!(diags[0].rule, "pack.references-resolve");
     }
@@ -1274,7 +1323,7 @@ mod tests {
 
         let shadow = pack(
             r#"{"namespace":"s","types":[{"id":"x","title":"X","links":[
-                {"label":"children","kind":"child","targets":["core.abstract"],"role":"forward","delete":"owned"}]}]}"#,
+                {"label":"children","kind":"child","targets":["*"],"role":"forward","delete":"owned"}]}]}"#,
         );
         let (_, diags) = Registry::build([("p".into(), shadow)]);
         assert_eq!(diags[0].rule, "type.link-label-unique");
@@ -1287,17 +1336,15 @@ mod tests {
                 {"id":"sys","title":"S","fields":[
                   {"name":"globs","type":"stringList","role":"code"},
                   {"name":"phase","type":"string","role":"lifecycle"}]},
-                {"id":"sub","title":"Sub","extends":"r.sys","fields":[
+                {"id":"sub","title":"Sub","tags": ["r.sys"],"fields":[
+                  {"name":"globs","type":"stringList","role":"code"},
+                  {"name":"phase","type":"string","role":"lifecycle"},
                   {"name":"fn","type":"string","role":"symbol"}]}]}"#,
         )
         .unwrap();
         let (reg, diags) = Registry::build([("p".into(), pack)]);
         assert!(diags.is_empty(), "{diags:?}");
-        assert_eq!(
-            reg.field_for("r.sub", FieldRole::Code),
-            Some("globs"),
-            "inherited"
-        );
+        assert_eq!(reg.field_for("r.sub", FieldRole::Code), Some("globs"));
         assert_eq!(reg.field_for("r.sys", FieldRole::Symbol), None);
         let b: crate::acf::Block = serde_json::from_str(
             r#"{"id":"x","type":"r.sub","fields":{"globs":["a/**"],"phase":"planned","fn":"a::run","paths":["ignored"]}}"#,

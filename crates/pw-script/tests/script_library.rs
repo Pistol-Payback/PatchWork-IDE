@@ -94,7 +94,7 @@ fn field_access_reads_and_writes_block_values() {
         "json t = Entry.Field(\"threshold\")\n",
         "report(toHex(t.GetInt(\"\")))\n",
         "Entry.SetField(\"threshold\", t.GetInt(\"\") | 0x81)\n",
-        "Entry.SetField(\"tags\", [\"a\", \"b\"])\n",
+        "Entry.SetField(\"labels\", [\"a\", \"b\"])\n",
         "Entry.SetField(\"extra\", toJson(\"{\\\"k\\\": [1, 2]}\"))\n",
         "endif\n",
         "if Entry.Type == \"code.unit\"\n",
@@ -109,7 +109,7 @@ fn field_access_reads_and_writes_block_values() {
     assert_eq!(result.reports(), ["0x0", "beta declared=false"]);
     let f1 = block(&result.candidate, "f1");
     assert_eq!(f1.fields["threshold"], 0x81);
-    assert_eq!(f1.fields["tags"], json!(["a", "b"]));
+    assert_eq!(f1.fields["labels"], json!(["a", "b"]));
     assert_eq!(f1.fields["extra"], json!({"k": [1, 2]}));
     // `null` removes a field.
     assert!(!block(&result.candidate, "u2")

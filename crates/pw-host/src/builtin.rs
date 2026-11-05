@@ -410,7 +410,7 @@ impl Plugin for Patchwork {
                 "patchwork:block_types",
                 "Every registered block type: id, title, the plugin that declared it, its parent.",
                 vec![],
-                "List<{ id, title, plugin, extends }>",
+                "List<{ id, title, plugin, tags }>",
             ),
             Box::new(|ctx: &Context, _: &Args| {
                 Ok(ctx
@@ -419,7 +419,7 @@ impl Plugin for Patchwork {
                     .types()
                     .map(|t| {
                         json!({ "id": t.id, "title": t.decl.title, "plugin": t.plugin,
-                                "extends": ctx.plugins.registry.ancestry(&t.id).get(1) })
+                                "tags": t.decl.tags })
                     })
                     .collect())
             }),

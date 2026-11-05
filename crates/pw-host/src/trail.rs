@@ -60,13 +60,13 @@ fn level(ctx: &Context, acf: &Document, id: &str) -> Value {
     let tags: Vec<&str> = linked("tags")
         .iter()
         .filter_map(of)
-        .filter(|t| reg.is_a(t.ty, TAG))
+        .filter(|t| reg.matches(t.ty, TAG))
         .map(|t| t.name.unwrap_or(t.id))
         .collect();
     let notes: Vec<pw_core::view::BlockRef<'_>> = linked("notes")
         .iter()
         .filter_map(of)
-        .filter(|n| reg.is_a(n.ty, NOTE))
+        .filter(|n| reg.matches(n.ty, NOTE))
         .collect();
     let shown: Vec<Value> = notes
         .iter()

@@ -51,7 +51,7 @@
           "number": 3,
           "kind": "reference",
           "targets": [
-            "core.abstract"
+            "*"
           ],
           "role": "back",
           "delete": "back"
@@ -63,8 +63,33 @@
       "number": 13,
       "title": "Service",
       "description": "A running component: what it calls, publishes, subscribes to, reads, writes and exposes.",
-      "extends": "aws.component",
+      "tags": [
+        "aws.component"
+      ],
+      "fields": [
+        {
+          "name": "provider",
+          "number": 7,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 8,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        }
+      ],
       "links": [
+        {
+          "label": "code",
+          "number": 9,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
         {
           "label": "calls",
           "number": 1,
@@ -132,8 +157,22 @@
       "number": 14,
       "title": "Serverless function",
       "description": "A service that runs on demand, started by what triggers it.",
-      "extends": "aws.service",
+      "tags": [
+        "aws.component",
+        "aws.service"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 4,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
         {
           "name": "runtime",
           "number": 1,
@@ -141,6 +180,76 @@
         }
       ],
       "links": [
+        {
+          "label": "code",
+          "number": 5,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "calls",
+          "number": 6,
+          "kind": "call",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "publishes",
+          "number": 7,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "subscribes",
+          "number": 8,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "reads",
+          "number": 9,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "writes",
+          "number": 10,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "exposes",
+          "number": 11,
+          "kind": "child",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        },
         {
           "label": "triggeredBy",
           "number": 2,
@@ -178,8 +287,21 @@
       "number": 16,
       "title": "Channel",
       "description": "Queue, topic, stream or event bus.",
-      "extends": "aws.component",
+      "tags": [
+        "aws.component"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 4,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
         {
           "name": "semantics",
           "number": 1,
@@ -191,6 +313,18 @@
           "number": 2,
           "type": "string"
         }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 5,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
       ]
     },
     {
@@ -198,13 +332,38 @@
       "number": 17,
       "title": "Datastore",
       "description": "A component that stores data.",
-      "extends": "aws.component",
+      "tags": [
+        "aws.component"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 3,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
         {
           "name": "consistency",
           "number": 1,
           "type": "string",
           "description": "strong | eventual | ..."
+        }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
         }
       ]
     },
@@ -227,13 +386,33 @@
       "number": 1,
       "title": "AWS Region",
       "description": "An AWS region: where its components are deployed.",
-      "extends": "aws.zone",
+      "tags": [
+        "aws.zone"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 2,
+          "type": "string"
+        },
         {
           "name": "regionCode",
           "number": 1,
           "type": "string",
           "required": true
+        }
+      ],
+      "links": [
+        {
+          "label": "contains",
+          "number": 3,
+          "kind": "child",
+          "targets": [
+            "aws.zone",
+            "aws.component"
+          ],
+          "role": "forward",
+          "delete": "owned"
         }
       ]
     },
@@ -242,8 +421,28 @@
       "number": 2,
       "title": "Lambda function",
       "description": "An AWS Lambda function.",
-      "extends": "aws.function",
+      "tags": [
+        "aws.component",
+        "aws.service",
+        "aws.function"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 4,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
+        {
+          "name": "runtime",
+          "number": 12,
+          "type": "string"
+        },
         {
           "name": "memoryMb",
           "number": 1,
@@ -254,6 +453,90 @@
           "number": 2,
           "type": "int"
         }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 5,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "calls",
+          "number": 6,
+          "kind": "call",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "publishes",
+          "number": 7,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "subscribes",
+          "number": 8,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "reads",
+          "number": 9,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "writes",
+          "number": 10,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.datastore"
+          ],
+          "role": "back",
+          "delete": "back"
+        },
+        {
+          "label": "exposes",
+          "number": 11,
+          "kind": "child",
+          "targets": [
+            "aws.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned"
+        },
+        {
+          "label": "triggeredBy",
+          "number": 13,
+          "kind": "dataFlow",
+          "targets": [
+            "aws.channel",
+            "aws.endpoint",
+            "aws.schedule"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
       ]
     },
     {
@@ -261,8 +544,33 @@
       "number": 3,
       "title": "SQS queue",
       "description": "An SQS queue.",
-      "extends": "aws.channel",
+      "tags": [
+        "aws.component",
+        "aws.channel"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 4,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
+        {
+          "name": "semantics",
+          "number": 6,
+          "type": "string",
+          "description": "at-most-once | at-least-once | exactly-once"
+        },
+        {
+          "name": "ordering",
+          "number": 7,
+          "type": "string"
+        },
         {
           "name": "fifo",
           "number": 1,
@@ -273,6 +581,18 @@
           "number": 2,
           "type": "string"
         }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 5,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
       ]
     },
     {
@@ -280,22 +600,56 @@
       "number": 4,
       "title": "DynamoDB table",
       "description": "A DynamoDB table.",
-      "extends": "aws.datastore",
+      "tags": [
+        "aws.component",
+        "aws.datastore"
+      ],
       "fields": [
+        {
+          "name": "provider",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "resourceId",
+          "number": 3,
+          "type": "string",
+          "description": "Provider identifier (ARN, resource id, URL...)."
+        },
+        {
+          "name": "consistency",
+          "number": 5,
+          "type": "string",
+          "description": "strong | eventual | ..."
+        },
         {
           "name": "partitionKey",
           "number": 1,
           "type": "string",
           "required": true
         }
+      ],
+      "links": [
+        {
+          "label": "code",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
       ]
-    },
+    }
+  ],
+  "templates": [
     {
       "id": "api-route",
-      "number": 5,
-      "title": "API Gateway route",
-      "description": "An API Gateway route: a method and path on an API.",
-      "extends": "aws.endpoint"
+      "number": 1,
+      "base": "aws.endpoint",
+      "label": "API Gateway route",
+      "description": "An API Gateway route: a method and path on an API."
     }
   ]
 }

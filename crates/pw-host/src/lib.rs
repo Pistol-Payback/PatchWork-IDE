@@ -1008,7 +1008,7 @@ impl Host {
         for (name, versions) in &self.functions {
             let Some(f) = versions.last() else { continue };
             for a in &f.decl.actions {
-                if a.applies_to.iter().any(|t| reg.is_a(ty, t)) {
+                if a.applies_to.iter().any(|t| reg.matches(ty, t)) {
                     out.push((name.clone(), a.clone()));
                 }
             }

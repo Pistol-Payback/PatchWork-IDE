@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use pw_core::document::Document;
-use pw_core::registry::{Cardinality, Diagnostic, FieldRole, Registry, Role};
+use pw_core::registry::{Cardinality, Diagnostic, FieldRole, LinkDecl, Registry, Role, ANY};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -184,26 +184,43 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             EdgeRule::Link { source, .. } => source,
         });
     }
-    let unknown: HashSet<&str> = types.into_iter().filter(|t| reg.get(t).is_none()).collect();
+    // A rule's `type` is a type, a block type tag or `*`, so what it reaches is every type matching
+    // it: a tag can span unrelated layouts, and each type answers for itself.
+    let known = |t: &str| t == ANY || reg.get(t).is_some() || reg.tag_exists(t);
+    let unknown: HashSet<&str> = types.into_iter().filter(|t| !known(t)).collect();
     for t in &unknown {
         err(
             "renderer.type-registered",
             format!("block type `{t}` is not registered"),
         );
     }
-    let link = |ty: &str, label: &str| reg.link(ty, label).cloned();
+    let matching = |ty: &str| -> Vec<&str> {
+        reg.types()
+            .filter(|t| reg.matches(&t.id, ty))
+            .map(|t| t.id.as_str())
+            .collect()
+    };
+    // The link `label` on every type `ty` reaches that declares it.
+    let links = |ty: &str, label: &str| -> Vec<LinkDecl> {
+        matching(ty)
+            .into_iter()
+            .filter_map(|t| reg.link(t, label).cloned())
+            .collect()
+    };
     for n in p.nodes.iter().filter(|n| !unknown.contains(n.ty.as_str())) {
         if let Some(label) = &n.enter {
-            match link(&n.ty, label) {
-                None => err(
+            let found = links(&n.ty, label);
+            if found.is_empty() {
+                err(
                     "renderer.link-declared",
                     format!("`{}` has no link `{label}`", n.ty),
-                ),
-                Some(l) if l.role != Role::Forward => err(
+                );
+            }
+            if found.iter().any(|l| l.role != Role::Forward) {
+                err(
                     "renderer.enter-is-forward",
                     format!("`{}.{label}` must be a forward link to be entered", n.ty),
-                ),
-                _ => {}
+                );
             }
         }
         if n.shape == NodeShape::Hidden && n.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
@@ -213,7 +230,8 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             );
         }
         if let Some(field) = &n.open {
-            if !reg.fields(&n.ty).iter().any(|f| &f.name == field) {
+            let declared = |t: &str| reg.fields(t).iter().any(|f| &f.name == field);
+            if !matching(&n.ty).into_iter().any(declared) {
                 err(
                     "renderer.open-field",
                     format!("`{}` has no field `{field}` naming a file to open", n.ty),
@@ -224,14 +242,18 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
             let is_bool = |f: &&pw_core::registry::FieldDecl| {
                 &f.name == field && f.ty == pw_core::registry::FieldType::Bool
             };
-            if !reg.fields(&n.ty).iter().any(is_bool) {
+            if !matching(&n.ty)
+                .into_iter()
+                .any(|t| reg.fields(t).iter().any(is_bool))
+            {
                 err(
                     "renderer.container-field",
                     format!("`{}` has no bool field `{field}`", n.ty),
                 );
             }
         }
-        if n.code && reg.field_for(&n.ty, FieldRole::Code).is_none() {
+        let has_code = |t: &str| reg.field_for(t, FieldRole::Code).is_some();
+        if n.code && !matching(&n.ty).into_iter().any(has_code) {
             err(
                 "renderer.code-claim",
                 format!("`{}` has no field with the `code` role", n.ty),
@@ -243,7 +265,7 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 format!("`{}` draws code, and the profile has no `code` rules", n.ty),
             );
         }
-        for label in n.related.iter().filter(|l| link(&n.ty, l).is_none()) {
+        for label in n.related.iter().filter(|l| links(&n.ty, l).is_empty()) {
             err(
                 "renderer.link-declared",
                 format!("`{}` has no link `{label}`", n.ty),
@@ -251,8 +273,11 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
         }
         for label in &n.related_incoming {
             let points_here = reg.types().any(|t| {
-                reg.link(&t.id, label)
-                    .is_some_and(|l| l.targets.iter().any(|target| reg.is_a(&n.ty, target)))
+                reg.link(&t.id, label).is_some_and(|l| {
+                    matching(&n.ty)
+                        .into_iter()
+                        .any(|m| l.targets.iter().any(|target| reg.matches(m, target)))
+                })
             });
             if !points_here {
                 err(
@@ -269,16 +294,18 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
         match e {
             EdgeRule::Block { ty, from, to } if !unknown.contains(ty.as_str()) => {
                 for label in [from, to] {
-                    match link(ty, label) {
-                        None => err(
+                    let found = links(ty, label);
+                    if found.is_empty() {
+                        err(
                             "renderer.link-declared",
                             format!("`{ty}` has no link `{label}`"),
-                        ),
-                        Some(l) if l.cardinality != Cardinality::One => err(
+                        );
+                    }
+                    if found.iter().any(|l| l.cardinality != Cardinality::One) {
+                        err(
                             "renderer.edge-ends-single",
                             format!("`{ty}.{label}` must have cardinality `one` to be an edge end"),
-                        ),
-                        _ => {}
+                        );
                     }
                 }
             }
@@ -286,7 +313,7 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 source,
                 link: label,
             } if !unknown.contains(source.as_str()) => {
-                if link(source, label).is_none() {
+                if links(source, label).is_empty() {
                     err(
                         "renderer.link-declared",
                         format!("`{source}` has no link `{label}`"),
@@ -294,14 +321,14 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 }
             }
             EdgeRule::Crossing { ty } if !unknown.contains(ty.as_str()) => {
-                // The type, or a subtype of it, is a crossing (`core.abstract`: every crossing).
+                // Something it reaches is a crossing (`*`: every crossing).
                 if !reg
                     .types()
-                    .any(|t| reg.is_a(&t.id, ty) && reg.crossing(&t.id).is_some())
+                    .any(|t| reg.matches(&t.id, ty) && reg.crossing(&t.id).is_some())
                 {
                     err(
                         "renderer.edge-crossing",
-                        format!("neither `{ty}` nor a subtype declares `sides` and `via` crossing links"),
+                        format!("nothing `{ty}` matches declares `sides` and `via` crossing links"),
                     );
                 }
             }
@@ -314,9 +341,11 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
 /// Nif Kit `admits(header, coverage)`: `full` when the ACF holds a block of an admitted type.
 pub fn admits(qualified: &str, p: &RenderProfile, acf: &Document, reg: &Registry) -> Admission {
     let hit = p.admits.is_empty()
-        || acf
-            .blocks()
-            .any(|b| p.admits.iter().any(|t| reg.is_a(b.ty, t)));
+        || acf.blocks().any(|b| {
+            p.admits
+                .iter()
+                .any(|t| reg.matches_block(b.ty, b.template, t))
+        });
     Admission {
         profile: qualified.to_owned(),
         plugin: p.plugin.clone(),
@@ -343,7 +372,10 @@ pub fn related(
     id: &str,
 ) -> Option<Related> {
     let b = acf.blocks().find(|b| b.id == id)?;
-    let rule = profile.nodes.iter().find(|r| reg.is_a(b.ty, &r.ty))?;
+    let rule = profile
+        .nodes
+        .iter()
+        .find(|r| reg.matches_block(b.ty, b.template, &r.ty))?;
     if rule.related.is_empty() && rule.related_incoming.is_empty() {
         return None;
     }

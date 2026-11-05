@@ -127,7 +127,7 @@ A **block type tag** groups block types at compile time (ADR 0031). Any block ty
 them in a pack with `tags`. Every type also carries its own qualified id as one, and a block's type tags
 are its type's plus its template's. A tag is a string, not a `core.tag`.
 
-A block **matches** a name when its type tags include it. That one rule is what link `targets`, `Is(t)`, a
+A block **matches** a name when its type tags include it, and `*` matches every block. That one rule is what link `targets`, `Is(t)`, a
 render profile's `type` and a plugin's `accepts` mean, so `architecture.todo` with `tags: ["core.note"]` fits
 a `notes` link that targets `core.note`. Tags never affect layout: adding one moves no offset and freezes
 nothing. It changes the hash, so scripts recompile.
@@ -173,7 +173,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 { "namespace": "architecture",
   "types": [{ "id": "endpoint", "title": "Endpoint",
     "fields": [{ "name": "symbol", "type": "string" }],
-    "links": [{ "label": "implementation", "kind": "reference", "targets": ["core.abstract"],
+    "links": [{ "label": "implementation", "kind": "reference", "targets": ["*"],
                 "role": "back", "delete": "back", "cardinality": "one" }] }] }
 ```
 
@@ -191,7 +191,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   `openFields` accepts undeclared fields.
 - Link fields (Nif Kit `LinkField`): `label`; `kind` (edge class for UI/walks: `child`,
   `stitch`, `call`, `reference`, `controlFlow`, `dataFlow`, or any plugin-defined string);
-  `targets` (each a block type or a block type tag, matching as [below](#block-type-tags)); `role` (`forward` builds the tree, `back` is
+  `targets` (each a block type, a block type tag, matching as [below](#block-type-tags), or `*` for any block); `role` (`forward` builds the tree, `back` is
   navigational); `delete` (`owned` deletes the target with the source, `back` drops the link);
   `cardinality` (`one | many`, default `many`); `ordering` (`sequence | set`, default `sequence`); `required` (every block of the type sets it).
 - **Placement and ownership are separate facts** (ADR 0014). Forward links *place* a block in
@@ -238,7 +238,7 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
 | `pack.namespace-valid` | Namespace matches `[a-z][a-z0-9-]*`. |
 | `pack.namespace-reserved` | `core` is reserved for built-ins. |
 | `pack.namespace-unique` | One plugin per namespace. |
-| `pack.references-resolve` | Every `targets` entry names a type or a block type tag some type carries, and every template's `base` exists once all packs are loaded. |
+| `pack.references-resolve` | Every `targets` entry is `*` or names a type or a block type tag some type carries, and every template's `base` exists once all packs are loaded. |
 | `type.id-valid`, `type.unique-id` | Local ids are well formed and unique in the pack. |
 | `type.link-label-unique`, `type.field-name-unique` | No redeclaration, and none of the common members. |
 | `link.owned-is-forward` | An `owned` link is a `forward` link. |

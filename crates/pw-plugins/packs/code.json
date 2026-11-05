@@ -1,14 +1,660 @@
 {
   "namespace": "code",
   "types": [
-    {"id": "segment", "number": 13, "title": "Fact segment", "predicate": true, "description": "A fact segment's own record: the root (scope) and tier its facts are about, the unit a layer covers, and the pack's inventory (files reached, unsupported constructs, problems). One per segment.", "fields": [{"name": "scope", "number": 1, "type": "string", "required": true}, {"name": "tier", "number": 2, "type": "string", "required": true}, {"name": "unit", "number": 3, "type": "string"}, {"name": "pack", "number": 4, "type": "string"}, {"name": "files", "number": 5, "type": "stringList"}, {"name": "unsupported", "number": 6, "type": "stringList"}, {"name": "problems", "number": 7, "type": "stringList"}, {"name": "supports", "number": 8, "type": "int", "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."}]},
-    {"id": "unit", "number": 14, "title": "Build unit (fact)", "predicate": true, "key": ["manifest"], "description": "A build unit a language pack found: package, version, manifest, folder, workspace, targets and declared dependencies.", "fields": [{"name": "package", "number": 1, "type": "string", "required": true}, {"name": "version", "number": 2, "type": "string"}, {"name": "manifest", "number": 3, "type": "string", "required": true}, {"name": "dir", "number": 4, "type": "string"}, {"name": "workspace", "number": 5, "type": "string"}, {"name": "targets", "number": 6, "type": "json"}, {"name": "deps", "number": 7, "type": "json"}, {"name": "supports", "number": 8, "type": "int", "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."}]},
-    {"id": "entity", "number": 15, "title": "Code item (fact)", "predicate": true, "key": ["file", "startByte", "path"], "description": "Something a language pack found: its file, crate, qualified path, span, fingerprint and header. What it is lives on the block: its type, and the template that classifies it (ADR 0024).", "fields": [{"name": "file", "number": 1, "type": "string", "required": true}, {"name": "krate", "number": 2, "type": "string"}, {"name": "path", "number": 3, "type": "string", "required": true}, {"name": "name", "number": 4, "type": "string"}, {"name": "startLine", "number": 6, "type": "int"}, {"name": "endLine", "number": 7, "type": "int"}, {"name": "startByte", "number": 8, "type": "int"}, {"name": "endByte", "number": 9, "type": "int"}, {"name": "fingerprint", "number": 10, "type": "string"}, {"name": "signature", "number": 11, "type": "string"}, {"name": "public", "number": 12, "type": "bool"}, {"name": "supports", "number": 14, "type": "int", "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."}, {"name": "parent", "number": 15, "type": "string", "description": "The qualified path of what it's written in, when that isn't its module: a trait's members, a type's fields and methods name it here."}, {"name": "visibility", "number": 16, "type": "string", "description": "A visibility narrower than `public`, as written."}, {"name": "attrs", "number": 17, "type": "stringList", "description": "Attributes that change what it means, as written (conditions, derives)."}]},
-    {"id": "callable", "number": 18, "title": "Callable (fact)", "extends": "code.entity", "description": "The shape under every function, method and closure.", "fields": [{"name": "receiver", "number": 1, "type": "string", "description": "How it takes its receiver, as written."}, {"name": "qualifiers", "number": 2, "type": "stringList", "description": "Its modifiers, as written (`async`, `unsafe`)."}]},
-    {"id": "reexport", "number": 19, "title": "Re-export (fact)", "extends": "code.entity", "description": "Another name for an item elsewhere.", "fields": [{"name": "target", "number": 1, "type": "string", "description": "What a re-export names, when resolved."}]},
-    {"id": "impl", "number": 8, "title": "Implementation (fact)", "extends": "code.entity", "description": "An implementation block: what it's for and what it implements are its structure.", "fields": [{"name": "forType", "number": 4, "type": "string", "description": "The type it's for: qualified when resolved, else as written."}, {"name": "implements", "number": 5, "type": "string", "description": "The interface it implements: qualified when resolved, else as written."}]},
-    {"id": "reference", "number": 16, "title": "Reference (fact)", "predicate": true, "key": ["file", "line", "kind", "text", "from", "resolved"], "description": "A reference a language pack found (call, use, type, macro, path): where, from which item, and what it resolved to when it did.", "fields": [{"name": "file", "number": 1, "type": "string", "required": true}, {"name": "line", "number": 2, "type": "int", "required": true}, {"name": "from", "number": 3, "type": "string"}, {"name": "kind", "number": 4, "type": "string", "required": true}, {"name": "text", "number": 5, "type": "string"}, {"name": "resolved", "number": 6, "type": "string"}, {"name": "supports", "number": 7, "type": "int", "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."}]},
-    {"id": "limit", "number": 17, "title": "Pack limit (fact)", "predicate": true, "key": ["file", "krate", "text"], "description": "Something the pack could not do, about a file, a crate or the whole inventory; a problem when it makes facts incomplete.", "fields": [{"name": "problem", "number": 1, "type": "bool"}, {"name": "file", "number": 2, "type": "string"}, {"name": "krate", "number": 3, "type": "string"}, {"name": "text", "number": 4, "type": "string", "required": true}, {"name": "supports", "number": 5, "type": "int", "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."}]},
-    {"id": "call-site", "number": 11, "title": "Call site", "description": "One place in the code that calls something: its span, and how the call resolved.", "fields": [{"name": "span", "number": 1, "type": "json"}, {"name": "resolution", "number": 2, "type": "string", "description": "syntax | semantic | deep | unresolved"}], "links": [{"label": "target", "number": 3, "kind": "call", "targets": ["code.callable", "architecture.stitch"], "role": "back", "delete": "back"}]}
+    {
+      "id": "segment",
+      "number": 13,
+      "title": "Fact segment",
+      "predicate": true,
+      "description": "A fact segment's own record: the root (scope) and tier its facts are about, the unit a layer covers, and the pack's inventory (files reached, unsupported constructs, problems). One per segment.",
+      "fields": [
+        {
+          "name": "scope",
+          "number": 1,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "tier",
+          "number": 2,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "unit",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "pack",
+          "number": 4,
+          "type": "string"
+        },
+        {
+          "name": "files",
+          "number": 5,
+          "type": "stringList"
+        },
+        {
+          "name": "unsupported",
+          "number": 6,
+          "type": "stringList"
+        },
+        {
+          "name": "problems",
+          "number": 7,
+          "type": "stringList"
+        },
+        {
+          "name": "supports",
+          "number": 8,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        }
+      ]
+    },
+    {
+      "id": "unit",
+      "number": 14,
+      "title": "Build unit (fact)",
+      "predicate": true,
+      "key": [
+        "manifest"
+      ],
+      "description": "A build unit a language pack found: package, version, manifest, folder, workspace, targets and declared dependencies.",
+      "fields": [
+        {
+          "name": "package",
+          "number": 1,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "version",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "manifest",
+          "number": 3,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "dir",
+          "number": 4,
+          "type": "string"
+        },
+        {
+          "name": "workspace",
+          "number": 5,
+          "type": "string"
+        },
+        {
+          "name": "targets",
+          "number": 6,
+          "type": "json"
+        },
+        {
+          "name": "deps",
+          "number": 7,
+          "type": "json"
+        },
+        {
+          "name": "supports",
+          "number": 8,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        }
+      ]
+    },
+    {
+      "id": "entity",
+      "number": 15,
+      "title": "Code item (fact)",
+      "predicate": true,
+      "key": [
+        "file",
+        "startByte",
+        "path"
+      ],
+      "description": "Something a language pack found: its file, crate, qualified path, span, fingerprint and header. What it is lives on the block: its type, and the template that classifies it (ADR 0024).",
+      "fields": [
+        {
+          "name": "file",
+          "number": 1,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "krate",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "number": 3,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "number": 4,
+          "type": "string"
+        },
+        {
+          "name": "startLine",
+          "number": 6,
+          "type": "int"
+        },
+        {
+          "name": "endLine",
+          "number": 7,
+          "type": "int"
+        },
+        {
+          "name": "startByte",
+          "number": 8,
+          "type": "int"
+        },
+        {
+          "name": "endByte",
+          "number": 9,
+          "type": "int"
+        },
+        {
+          "name": "fingerprint",
+          "number": 10,
+          "type": "string"
+        },
+        {
+          "name": "signature",
+          "number": 11,
+          "type": "string"
+        },
+        {
+          "name": "public",
+          "number": 12,
+          "type": "bool"
+        },
+        {
+          "name": "supports",
+          "number": 14,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        },
+        {
+          "name": "parent",
+          "number": 15,
+          "type": "string",
+          "description": "The qualified path of what it's written in, when that isn't its module: a trait's members, a type's fields and methods name it here."
+        },
+        {
+          "name": "visibility",
+          "number": 16,
+          "type": "string",
+          "description": "A visibility narrower than `public`, as written."
+        },
+        {
+          "name": "attrs",
+          "number": 17,
+          "type": "stringList",
+          "description": "Attributes that change what it means, as written (conditions, derives)."
+        }
+      ]
+    },
+    {
+      "id": "callable",
+      "number": 18,
+      "title": "Callable (fact)",
+      "tags": [
+        "code.entity"
+      ],
+      "description": "The shape under every function, method and closure.",
+      "predicate": true,
+      "key": [
+        "file",
+        "startByte",
+        "path"
+      ],
+      "fields": [
+        {
+          "name": "file",
+          "number": 3,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "krate",
+          "number": 4,
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "number": 5,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "number": 6,
+          "type": "string"
+        },
+        {
+          "name": "startLine",
+          "number": 7,
+          "type": "int"
+        },
+        {
+          "name": "endLine",
+          "number": 8,
+          "type": "int"
+        },
+        {
+          "name": "startByte",
+          "number": 9,
+          "type": "int"
+        },
+        {
+          "name": "endByte",
+          "number": 10,
+          "type": "int"
+        },
+        {
+          "name": "fingerprint",
+          "number": 11,
+          "type": "string"
+        },
+        {
+          "name": "signature",
+          "number": 12,
+          "type": "string"
+        },
+        {
+          "name": "public",
+          "number": 13,
+          "type": "bool"
+        },
+        {
+          "name": "supports",
+          "number": 14,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        },
+        {
+          "name": "parent",
+          "number": 15,
+          "type": "string",
+          "description": "The qualified path of what it's written in, when that isn't its module: a trait's members, a type's fields and methods name it here."
+        },
+        {
+          "name": "visibility",
+          "number": 16,
+          "type": "string",
+          "description": "A visibility narrower than `public`, as written."
+        },
+        {
+          "name": "attrs",
+          "number": 17,
+          "type": "stringList",
+          "description": "Attributes that change what it means, as written (conditions, derives)."
+        },
+        {
+          "name": "receiver",
+          "number": 1,
+          "type": "string",
+          "description": "How it takes its receiver, as written."
+        },
+        {
+          "name": "qualifiers",
+          "number": 2,
+          "type": "stringList",
+          "description": "Its modifiers, as written (`async`, `unsafe`)."
+        }
+      ]
+    },
+    {
+      "id": "reexport",
+      "number": 19,
+      "title": "Re-export (fact)",
+      "tags": [
+        "code.entity"
+      ],
+      "description": "Another name for an item elsewhere.",
+      "predicate": true,
+      "key": [
+        "file",
+        "startByte",
+        "path"
+      ],
+      "fields": [
+        {
+          "name": "file",
+          "number": 2,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "krate",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "number": 4,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "number": 5,
+          "type": "string"
+        },
+        {
+          "name": "startLine",
+          "number": 6,
+          "type": "int"
+        },
+        {
+          "name": "endLine",
+          "number": 7,
+          "type": "int"
+        },
+        {
+          "name": "startByte",
+          "number": 8,
+          "type": "int"
+        },
+        {
+          "name": "endByte",
+          "number": 9,
+          "type": "int"
+        },
+        {
+          "name": "fingerprint",
+          "number": 10,
+          "type": "string"
+        },
+        {
+          "name": "signature",
+          "number": 11,
+          "type": "string"
+        },
+        {
+          "name": "public",
+          "number": 12,
+          "type": "bool"
+        },
+        {
+          "name": "supports",
+          "number": 13,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        },
+        {
+          "name": "parent",
+          "number": 14,
+          "type": "string",
+          "description": "The qualified path of what it's written in, when that isn't its module: a trait's members, a type's fields and methods name it here."
+        },
+        {
+          "name": "visibility",
+          "number": 15,
+          "type": "string",
+          "description": "A visibility narrower than `public`, as written."
+        },
+        {
+          "name": "attrs",
+          "number": 16,
+          "type": "stringList",
+          "description": "Attributes that change what it means, as written (conditions, derives)."
+        },
+        {
+          "name": "target",
+          "number": 1,
+          "type": "string",
+          "description": "What a re-export names, when resolved."
+        }
+      ]
+    },
+    {
+      "id": "impl",
+      "number": 8,
+      "title": "Implementation (fact)",
+      "tags": [
+        "code.entity"
+      ],
+      "description": "An implementation block: what it's for and what it implements are its structure.",
+      "predicate": true,
+      "key": [
+        "file",
+        "startByte",
+        "path"
+      ],
+      "fields": [
+        {
+          "name": "file",
+          "number": 6,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "krate",
+          "number": 7,
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "number": 8,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "number": 9,
+          "type": "string"
+        },
+        {
+          "name": "startLine",
+          "number": 10,
+          "type": "int"
+        },
+        {
+          "name": "endLine",
+          "number": 11,
+          "type": "int"
+        },
+        {
+          "name": "startByte",
+          "number": 12,
+          "type": "int"
+        },
+        {
+          "name": "endByte",
+          "number": 13,
+          "type": "int"
+        },
+        {
+          "name": "fingerprint",
+          "number": 14,
+          "type": "string"
+        },
+        {
+          "name": "signature",
+          "number": 15,
+          "type": "string"
+        },
+        {
+          "name": "public",
+          "number": 16,
+          "type": "bool"
+        },
+        {
+          "name": "supports",
+          "number": 17,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        },
+        {
+          "name": "parent",
+          "number": 18,
+          "type": "string",
+          "description": "The qualified path of what it's written in, when that isn't its module: a trait's members, a type's fields and methods name it here."
+        },
+        {
+          "name": "visibility",
+          "number": 19,
+          "type": "string",
+          "description": "A visibility narrower than `public`, as written."
+        },
+        {
+          "name": "attrs",
+          "number": 20,
+          "type": "stringList",
+          "description": "Attributes that change what it means, as written (conditions, derives)."
+        },
+        {
+          "name": "forType",
+          "number": 4,
+          "type": "string",
+          "description": "The type it's for: qualified when resolved, else as written."
+        },
+        {
+          "name": "implements",
+          "number": 5,
+          "type": "string",
+          "description": "The interface it implements: qualified when resolved, else as written."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "number": 16,
+      "title": "Reference (fact)",
+      "predicate": true,
+      "key": [
+        "file",
+        "line",
+        "kind",
+        "text",
+        "from",
+        "resolved"
+      ],
+      "description": "A reference a language pack found (call, use, type, macro, path): where, from which item, and what it resolved to when it did.",
+      "fields": [
+        {
+          "name": "file",
+          "number": 1,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "line",
+          "number": 2,
+          "type": "int",
+          "required": true
+        },
+        {
+          "name": "from",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "kind",
+          "number": 4,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "text",
+          "number": 5,
+          "type": "string"
+        },
+        {
+          "name": "resolved",
+          "number": 6,
+          "type": "string"
+        },
+        {
+          "name": "supports",
+          "number": 7,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        }
+      ]
+    },
+    {
+      "id": "limit",
+      "number": 17,
+      "title": "Pack limit (fact)",
+      "predicate": true,
+      "key": [
+        "file",
+        "krate",
+        "text"
+      ],
+      "description": "Something the pack could not do, about a file, a crate or the whole inventory; a problem when it makes facts incomplete.",
+      "fields": [
+        {
+          "name": "problem",
+          "number": 1,
+          "type": "bool"
+        },
+        {
+          "name": "file",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "krate",
+          "number": 3,
+          "type": "string"
+        },
+        {
+          "name": "text",
+          "number": 4,
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "supports",
+          "number": 5,
+          "type": "int",
+          "description": "How many contributions this one logical fact has (two identical calls on a line are one fact with two supports)."
+        }
+      ]
+    },
+    {
+      "id": "call-site",
+      "number": 11,
+      "title": "Call site",
+      "description": "One place in the code that calls something: its span, and how the call resolved.",
+      "fields": [
+        {
+          "name": "span",
+          "number": 1,
+          "type": "json"
+        },
+        {
+          "name": "resolution",
+          "number": 2,
+          "type": "string",
+          "description": "syntax | semantic | deep | unresolved"
+        }
+      ],
+      "links": [
+        {
+          "label": "target",
+          "number": 3,
+          "kind": "call",
+          "targets": [
+            "code.callable",
+            "architecture.stitch"
+          ],
+          "role": "back",
+          "delete": "back"
+        }
+      ]
+    }
   ]
 }

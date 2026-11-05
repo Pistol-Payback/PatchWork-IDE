@@ -684,7 +684,10 @@ impl Document {
                 RuntimeValue::Null
             }
             Op::Type => RuntimeValue::Str(self.block(this)?.ty.clone()),
-            Op::Is => RuntimeValue::Bool(registry.is_a(&self.block(this)?.ty, &text(0)?)),
+            Op::Is => {
+                let b = self.block(this)?;
+                RuntimeValue::Bool(registry.matches_block(&b.ty, b.template.as_deref(), &text(0)?))
+            }
             Op::Field => {
                 let field = self.block(this)?.fields.get(&text(0)?).cloned();
                 crate::functions::json_value(field.unwrap_or(serde_json::Value::Null))?
@@ -885,7 +888,7 @@ impl Document {
                 let mut texts = Vec::new();
                 for key in block.links.get(NOTES).into_iter().flatten() {
                     if let Some(n) = self.index.get(key).map(|i| self.at(*i)) {
-                        if registry.is_a(&n.ty, &kind) {
+                        if registry.matches_block(&n.ty, n.template.as_deref(), &kind) {
                             let text = n.fields.get("text").and_then(serde_json::Value::as_str);
                             texts.push(RuntimeValue::Str(text.unwrap_or_default().to_owned()));
                         }
@@ -903,7 +906,10 @@ impl Document {
             Op::SetNote => {
                 let kind = note_kind(registry, &text(0)?)?;
                 let body = text(1)?;
-                self.set_note(this, &kind, &body)?;
+                let (ty, template) = registry
+                    .note_kind(&kind)
+                    .ok_or_else(|| failure(format!("{kind} is not a kind of note")))?;
+                self.set_note(this, ty, template, &body)?;
                 RuntimeValue::Null
             }
             Op::Tagged => {
@@ -1085,7 +1091,13 @@ impl Document {
     }
     /// Writes a block's note of `kind`: its id comes from the owner, and the host stamps it at
     /// Apply, as `acf:note` does; a script never supplies a time.
-    fn set_note(&mut self, owner: &str, kind: &str, body: &str) -> Result<(), Diagnostic> {
+    fn set_note(
+        &mut self,
+        owner: &str,
+        ty: &str,
+        template: Option<&str>,
+        body: &str,
+    ) -> Result<(), Diagnostic> {
         self.charge(body.len())?;
         let existing = self
             .block(owner)?
@@ -1093,11 +1105,17 @@ impl Document {
             .get(NOTES)
             .into_iter()
             .flatten()
-            .find(|k| self.index.get(*k).is_some_and(|i| self.at(*i).ty == kind))
+            .find(|k| {
+                self.index.get(*k).is_some_and(|i| {
+                    let n = self.at(*i);
+                    n.ty == ty && n.template.as_deref() == template
+                })
+            })
             .cloned();
         let key = match existing {
             Some(key) => key,
             None => {
+                let kind = template.unwrap_or(ty);
                 let word = kind.rsplit('.').next().unwrap_or(kind);
                 let key = format!("{owner}.{word}");
                 self.new_id(&key)?;
@@ -1105,8 +1123,8 @@ impl Document {
                 let at = acf.blocks.len();
                 acf.blocks.push(Block {
                     id: key.clone(),
-                    ty: kind.to_owned(),
-                    template: None,
+                    ty: ty.to_owned(),
+                    template: template.map(str::to_owned),
                     name: None,
                     fields: Default::default(),
                     links: Default::default(),
@@ -1228,11 +1246,12 @@ impl Document {
     }
 }
 
-/// The note link and tag link every block type has (`core.abstract`).
+/// The note link and tag link every block has (common members).
 const NOTES: &str = "notes";
 const TAGS: &str = "tags";
 
-/// A note kind as a block type: qualified, or a core kind's word (`summary`); `""` is any note.
+/// A note kind, a type or a template: qualified, or a core kind's word (`summary`); `""` is any
+/// note.
 fn note_kind(registry: &Registry, kind: &str) -> Result<String, Diagnostic> {
     let full = if kind.is_empty() {
         NOTE.to_owned()
@@ -1241,7 +1260,7 @@ fn note_kind(registry: &Registry, kind: &str) -> Result<String, Diagnostic> {
     } else {
         format!("core.{kind}")
     };
-    if registry.get(&full).is_none() || !registry.is_a(&full, NOTE) {
+    if registry.note_kind(&full).is_none() {
         return Err(failure(format!("{kind} is not a kind of note")));
     }
     Ok(full)

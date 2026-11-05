@@ -169,7 +169,7 @@ impl<'a> Presenter<'a> {
             let work = b.links.get(NOTES).into_iter().flatten().filter(|n| {
                 by_id
                     .get(n)
-                    .is_some_and(|n| reg.note_show(n.ty) == Some(NoteShow::Work))
+                    .is_some_and(|n| reg.note_show(n.ty, n.template) == Some(NoteShow::Work))
             });
             let n = work.count();
             if n > 0 {
@@ -197,7 +197,7 @@ impl<'a> Presenter<'a> {
                 }
             }
         }
-        let tags = acf.blocks().filter(|b| reg.is_a(b.ty, TAG)).collect();
+        let tags = acf.blocks().filter(|b| reg.matches(b.ty, TAG)).collect();
         Presenter {
             reg,
             by_id,
@@ -284,7 +284,7 @@ impl<'a> Presenter<'a> {
             .into_iter()
             .flatten()
             .filter_map(|t| self.block(t))
-            .filter(|t| self.reg.is_a(t.ty, TAG))
+            .filter(|t| self.reg.matches(t.ty, TAG))
             .map(|t| self.tag(t))
             .collect()
     }
@@ -335,7 +335,7 @@ impl<'a> Presenter<'a> {
             .into_iter()
             .flatten()
             .filter_map(|n| self.block(n))
-            .filter(|n| self.reg.note_show(n.ty) == Some(NoteShow::Glance))
+            .filter(|n| self.reg.note_show(n.ty, n.template) == Some(NoteShow::Glance))
             .find_map(|n| self.text(n))
     }
 
@@ -350,11 +350,11 @@ impl<'a> Presenter<'a> {
 
     /// One note as it reads; `None` when `n` is not a note.
     pub fn note(&self, n: BlockRef<'_>) -> Option<NoteView> {
-        let show = self.reg.note_show(n.ty)?;
+        let show = self.reg.note_show(n.ty, n.template)?;
         let mut view = NoteView {
             id: n.id.to_owned(),
             kind: self.reg.label(n).to_owned(),
-            kind_id: n.ty.to_owned(),
+            kind_id: n.template.unwrap_or(n.ty).to_owned(),
             show,
             text: None,
             chips: vec![],
@@ -436,21 +436,25 @@ mod tests {
             "namespace": "p",
             "types": [
                 { "id": "thing", "title": "Thing", "links": [
-                    { "label": "parts", "kind": "child", "targets": ["core.abstract"],
+                    { "label": "parts", "kind": "child", "targets": ["*"],
                       "role": "forward", "delete": "back" }] },
-                { "id": "work", "title": "Work", "extends": "core.note", "show": "work",
+                { "id": "work", "title": "Work", "tags": ["core.note"], "show": "work",
                   "fields": [
+                      { "name": "text", "type": "string", "present": "text" },
+                      { "name": "status", "type": "string", "present": "chip" },
+                      { "name": "author", "type": "string", "present": "hidden" },
                       { "name": "class", "type": "string", "present": "chip" },
                       { "name": "where", "type": "stringList", "present": "locators" },
                       { "name": "receipt", "type": "json", "present": "hidden" },
                       { "name": "next", "type": "string" }],
-                  "links": [{ "label": "about", "kind": "reference", "targets": ["core.abstract"],
+                  "links": [{ "label": "about", "kind": "reference", "targets": ["*"],
                       "role": "back", "delete": "back", "cardinality": "one" }] },
-                { "id": "sharper-work", "title": "Sharper work", "extends": "p.work" },
-                { "id": "pointer", "title": "Pointer", "extends": "core.note", "show": "pointer",
-                  "fields": [{ "name": "doc", "type": "string", "present": "doc" }] },
-                { "id": "custom", "title": "Custom", "extends": "core.note",
-                  "fields": [{ "name": "severity", "type": "string" }] }
+                { "id": "sharper-work", "title": "Sharper work", "tags": ["core.note", "p.work"], "show": "work",
+                  "fields": [{ "name": "text", "type": "string", "present": "text" }] },
+                { "id": "pointer", "title": "Pointer", "tags": ["core.note"], "show": "pointer",
+                  "fields": [{ "name": "text", "type": "string", "present": "text" }, { "name": "doc", "type": "string", "present": "doc" }] },
+                { "id": "custom", "title": "Custom", "tags": ["core.note"],
+                  "fields": [{ "name": "text", "type": "string", "present": "text" }, { "name": "severity", "type": "string" }] }
             ],
             "templates": [
                 { "id": "fn", "base": "p.thing", "label": "Function", "tags": ["p.callable"] }
@@ -475,7 +479,7 @@ mod tests {
               "links": { "about": ["top"] } },
             { "id": "w2", "type": "p.sharper-work" },
             { "id": "w3", "type": "p.work" },
-            { "id": "s", "type": "core.summary", "fields": { "text": "What it is" } },
+            { "id": "s", "type": "core.note", "template": "core.summary", "fields": { "text": "What it is" } },
             { "id": "c", "type": "p.custom", "fields": { "text": "See", "severity": "high" } },
             { "id": "d", "type": "p.pointer", "fields": { "doc": "docs/x.md#y" } },
             { "id": "t1", "type": "core.tag", "name": "planned", "fields": {
@@ -490,7 +494,7 @@ mod tests {
         let reg = registry();
         let acf = file().document(&reg).unwrap();
         let p = Presenter::new(&reg, &acf);
-        assert_eq!(p.open("a"), 2, "a kind extending a work kind is work");
+        assert_eq!(p.open("a"), 2, "a kind that shows as work is work");
         assert_eq!(p.open("b"), 1);
         assert_eq!(p.open_within("a"), 3);
         assert_eq!(p.open_within("other"), 1);

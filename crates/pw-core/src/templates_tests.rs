@@ -9,7 +9,7 @@ use crate::registry::{BlockPack, Classification, Registry};
 
 const BASE: &str = r#"{"namespace":"code","types":[
     {"id":"symbol","number":1,"title":"Symbol","fields":[{"name":"path","number":1,"type":"string"}]},
-    {"id":"impl","number":2,"title":"Implementation","extends":"code.symbol"}]}"#;
+    {"id":"impl","number":2,"title":"Implementation","tags": ["code.symbol"]}]}"#;
 const LANG: &str = r#"{"namespace":"lang","templates":[
     {"id":"struct","number":1,"base":"code.symbol","label":"Struct","tags":["lang.value"],
      "labels":{"path":"Name"}},
@@ -136,9 +136,9 @@ fn a_block_of_another_type_cannot_take_the_template() {
     let reg = registry(true);
     let d = acf(vec![block("a", "core.abstract", Some("lang.struct"))]).validate(&reg);
     assert!(d.iter().any(|x| x.rule == "block.template-base"), "{d:?}");
-    // A subtype of the base is one.
+    // A tag isn't the base: only the base has its layout.
     let d = acf(vec![block("a", "code.impl", Some("lang.struct"))]).validate(&reg);
-    assert!(d.is_empty(), "{d:?}");
+    assert!(d.iter().any(|x| x.rule == "block.template-base"), "{d:?}");
 }
 
 #[test]

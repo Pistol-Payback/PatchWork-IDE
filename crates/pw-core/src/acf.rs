@@ -184,7 +184,7 @@ impl Document {
                 ));
             }
             if let Some(t) = b.template.and_then(|t| reg.template(t)) {
-                if !reg.is_a(b.ty, &t.decl.base) {
+                if b.ty != t.decl.base {
                     d.push(diag(
                         "block.template-base",
                         b.id,
@@ -207,9 +207,8 @@ impl Document {
 }
 
 /// What a validation needs to know about one type, read from the registry once per type of the
-/// document (the registry walks a type's ancestry on every call).
+/// document.
 struct TypeInfo<'r> {
-    ancestry: Vec<String>,
     links: Vec<&'r LinkDecl>,
     fields: Vec<&'r FieldDecl>,
     distinct: Vec<&'r Vec<String>>,
@@ -235,7 +234,6 @@ impl<'r> Types<'r> {
             info.insert(
                 b.ty.to_owned(),
                 TypeInfo {
-                    ancestry: reg.ancestry(b.ty).into_iter().map(str::to_owned).collect(),
                     links: reg.links(b.ty),
                     fields: reg.fields(b.ty),
                     distinct: reg.distinct_links(b.ty),
@@ -269,13 +267,6 @@ impl<'r> Types<'r> {
         match self.info.get(ty) {
             Some(i) => i.links.iter().copied().find(|l| l.owner),
             None => self.reg.owner_slot(ty),
-        }
-    }
-
-    fn is_a(&self, ty: &str, ancestor: &str) -> bool {
-        match self.info.get(ty) {
-            Some(i) => i.ancestry.iter().any(|a| a == ancestor),
-            None => self.reg.is_a(ty, ancestor),
         }
     }
 
@@ -446,10 +437,9 @@ fn check_links(
                 // An unregistered target type is already reported as `block.type-registered`.
                 Some(tb)
                     if types.known(tb.ty)
-                        && !decl
-                            .targets
-                            .iter()
-                            .any(|allowed| types.is_a(tb.ty, allowed)) =>
+                        && !decl.targets.iter().any(|allowed| {
+                            types.reg.matches_block(tb.ty, tb.template, allowed)
+                        }) =>
                 {
                     d.push(diag(
                         "block.link-target-type",

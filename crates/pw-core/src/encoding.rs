@@ -19,14 +19,15 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 use crate::acf::{qualifier, Block, ConceptFile, ACF_SCHEMA_VERSION, QUALIFIER};
+use crate::layout::COMMON;
 use crate::registry::{
-    diag, Cardinality, CrossingRole, DeletePolicy, Diagnostic, FieldType, Registry, Role,
-    CORE_NAMESPACE,
+    diag, Cardinality, CrossingRole, DeletePolicy, Diagnostic, FieldType, LinkOrdering, Registry,
+    Role, CORE_NAMESPACE,
 };
 
 pub const MAGIC: [u8; 4] = *b"ACF\0";
 pub const FORMAT_VERSION: u16 = 1;
-pub const DESCRIPTOR_ENCODING_VERSION: u16 = 3;
+pub const DESCRIPTOR_ENCODING_VERSION: u16 = 4;
 const HEADER_BYTES: usize = 24;
 const DIRECTORY_ENTRY_BYTES: usize = 28;
 
@@ -396,23 +397,21 @@ pub enum MemberShape {
     },
 }
 
-/// One member of an effective descriptor, with its declaring identity.
+/// One member of an effective descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
-    pub declaring_plugin: String,
-    pub declaring_type: u32,
     pub number: u32,
     pub name: String,
     pub shape: MemberShape,
 }
 
-/// A type with its inheritance flattened: what a reader needs to interpret its blocks.
+/// What a reader needs to interpret a type's blocks. Common members are the format's and aren't
+/// listed, and a type's own id isn't here, so two types may share a hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Descriptor {
-    pub ancestors: Vec<String>,
-    /// The type's line as `(plugin, type number)`, root first and itself last: what lays out its
-    /// struct, a parent's members before a child's.
-    pub lineage: Vec<(String, u32)>,
+    /// Block type tags, sorted.
+    pub tags: Vec<String>,
+    /// By member number.
     pub members: Vec<Member>,
     pub open_fields: bool,
     pub distinct: Vec<Vec<String>>,
@@ -427,8 +426,7 @@ impl Descriptor {
     /// A type no registry describes: all of its blocks' members are spill.
     pub fn empty() -> Descriptor {
         Descriptor {
-            ancestors: vec![],
-            lineage: vec![],
+            tags: vec![],
             members: vec![],
             open_fields: true,
             distinct: vec![],
@@ -437,11 +435,7 @@ impl Descriptor {
         }
     }
 
-    pub fn is_link(&self, i: usize) -> bool {
-        matches!(self.members[i].shape, MemberShape::Link { .. })
-    }
-
-    /// Canonical bytes (`descriptorEncodingVersion` 3): strings inline, independent of any
+    /// Canonical bytes (`descriptorEncodingVersion` 4): strings inline, independent of any
     /// file. What the type entry's hash covers.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::default();
@@ -459,19 +453,12 @@ impl Descriptor {
     /// The layout both forms share; `put` / `get` write and read a string (inline in the
     /// canonical form, a string-table index in a file).
     fn write_with(&self, w: &mut Writer, put: &mut dyn FnMut(&mut Writer, &str)) {
-        w.varuint(self.ancestors.len() as u64);
-        for a in &self.ancestors {
-            put(w, a);
-        }
-        w.varuint(self.lineage.len() as u64);
-        for (plugin, number) in &self.lineage {
-            put(w, plugin);
-            w.u32(*number);
+        w.varuint(self.tags.len() as u64);
+        for t in &self.tags {
+            put(w, t);
         }
         w.varuint(self.members.len() as u64);
         for m in &self.members {
-            put(w, &m.declaring_plugin);
-            w.u32(m.declaring_type);
             w.u32(m.number);
             put(w, &m.name);
             match &m.shape {
@@ -530,18 +517,11 @@ impl Descriptor {
     }
 
     fn read_with(r: &mut Reader, get: &mut dyn FnMut(&mut Reader) -> R<String>) -> R<Descriptor> {
-        let n = r.count(limits::TYPES, "ancestors")?;
-        let ancestors = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
-        let n = r.count(limits::TYPES, "lineage")?;
-        let mut lineage = Vec::with_capacity(n);
-        for _ in 0..n {
-            lineage.push((get(r)?, r.u32()?));
-        }
+        let n = r.count(limits::TYPES, "tags")?;
+        let tags = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         let n = r.count(limits::MEMBERS, "members")?;
         let mut members = Vec::with_capacity(n);
         for _ in 0..n {
-            let declaring_plugin = get(r)?;
-            let declaring_type = r.u32()?;
             let number = r.u32()?;
             let name = get(r)?;
             let shape = match r.u8()? {
@@ -571,8 +551,6 @@ impl Descriptor {
                 k => return Err(bad("encoding.descriptor", format!("member kind {k}"))),
             };
             members.push(Member {
-                declaring_plugin,
-                declaring_type,
                 number,
                 name,
                 shape,
@@ -589,8 +567,7 @@ impl Descriptor {
         let n = r.count(limits::MEMBERS, "key fields")?;
         let key = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         Ok(Descriptor {
-            ancestors,
-            lineage,
+            tags,
             members,
             open_fields,
             distinct,
@@ -611,89 +588,80 @@ fn value_kind(t: FieldType) -> u8 {
     }
 }
 
-/// The effective descriptor of an installed type: its ancestors and every member it declares or
-/// inherits, each with its declaring plugin and type number, ordered by declaring identity.
-/// Every type and member involved needs its permanent number (ADR 0019).
+/// The effective descriptor of an installed type: its tags and every member it declares. Every
+/// member needs its permanent number (ADR 0019). Lists a declaration's order means nothing in are
+/// sorted, so reordering one moves no hash.
 pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
     let rt = reg
         .get(ty)
         .ok_or_else(|| format!("type `{ty}` is not registered"))?;
-    let mut chain = reg.ancestry(ty);
+    rt.decl
+        .number
+        .ok_or_else(|| format!("type `{ty}` has no permanent number (ADR 0019)"))?;
+    let member_number = |n: Option<u32>, name: &str| {
+        n.ok_or_else(|| format!("member `{name}` of `{ty}` has no permanent number (ADR 0019)"))
+    };
     let mut members = Vec::new();
-    let mut lineage = Vec::new();
-    for t in &chain {
-        let declaring = reg
-            .get(t)
-            .ok_or_else(|| format!("type `{t}` is not registered"))?;
-        let number = declaring
-            .decl
-            .number
-            .ok_or_else(|| format!("type `{t}` has no permanent number (ADR 0019)"))?;
-        lineage.insert(0, (declaring.plugin.clone(), number));
-        let member_number = |n: Option<u32>, name: &str| {
-            n.ok_or_else(|| format!("member `{name}` of `{t}` has no permanent number (ADR 0019)"))
-        };
-        for f in &declaring.decl.fields {
-            members.push(Member {
-                declaring_plugin: declaring.plugin.clone(),
-                declaring_type: number,
-                number: member_number(f.number, &f.name)?,
-                name: f.name.clone(),
-                shape: MemberShape::Field {
-                    value_kind: value_kind(f.ty),
-                    required: f.required,
-                },
-            });
-        }
-        for l in &declaring.decl.links {
-            members.push(Member {
-                declaring_plugin: declaring.plugin.clone(),
-                declaring_type: number,
-                number: member_number(l.number, &l.label)?,
-                name: l.label.clone(),
-                shape: MemberShape::Link {
-                    kind: l.kind.clone(),
-                    role: match l.role {
-                        Role::Forward => 0,
-                        Role::Back => 1,
-                    },
-                    delete: match l.delete {
-                        DeletePolicy::Owned => 0,
-                        DeletePolicy::Back => 1,
-                    },
-                    cardinality: match l.cardinality {
-                        Cardinality::One => 0,
-                        Cardinality::Many => 1,
-                    },
-                    ordering: 0,
-                    owner: l.owner,
-                    crossing: match l.crossing {
-                        None => 0,
-                        Some(CrossingRole::Sides) => 1,
-                        Some(CrossingRole::Via) => 2,
-                    },
-                    required: l.required,
-                    targets: l.targets.clone(),
-                },
-            });
-        }
+    for f in &rt.decl.fields {
+        members.push(Member {
+            number: member_number(f.number, &f.name)?,
+            name: f.name.clone(),
+            shape: MemberShape::Field {
+                value_kind: value_kind(f.ty),
+                required: f.required,
+            },
+        });
     }
-    members.sort_by(|a, b| {
-        (&a.declaring_plugin, a.declaring_type, a.number).cmp(&(
-            &b.declaring_plugin,
-            b.declaring_type,
-            b.number,
-        ))
-    });
-    chain.remove(0);
+    for l in &rt.decl.links {
+        let mut targets = l.targets.clone();
+        targets.sort();
+        members.push(Member {
+            number: member_number(l.number, &l.label)?,
+            name: l.label.clone(),
+            shape: MemberShape::Link {
+                kind: l.kind.clone(),
+                role: match l.role {
+                    Role::Forward => 0,
+                    Role::Back => 1,
+                },
+                delete: match l.delete {
+                    DeletePolicy::Owned => 0,
+                    DeletePolicy::Back => 1,
+                },
+                cardinality: match l.cardinality {
+                    Cardinality::One => 0,
+                    Cardinality::Many => 1,
+                },
+                ordering: match l.ordering {
+                    LinkOrdering::Sequence => 0,
+                    LinkOrdering::Set => 1,
+                },
+                owner: l.owner,
+                crossing: match l.crossing {
+                    None => 0,
+                    Some(CrossingRole::Sides) => 1,
+                    Some(CrossingRole::Via) => 2,
+                },
+                required: l.required,
+                targets,
+            },
+        });
+    }
+    members.sort_by_key(|m| m.number);
+    let mut tags = rt.decl.tags.clone();
+    tags.sort();
+    let mut distinct: Vec<Vec<String>> = rt.decl.distinct_links.clone();
+    for group in &mut distinct {
+        group.sort();
+    }
+    distinct.sort();
     Ok(Descriptor {
-        ancestors: chain.into_iter().map(str::to_owned).collect(),
-        lineage,
+        tags,
         members,
         open_fields: rt.decl.open_fields,
-        distinct: reg.distinct_links(ty).into_iter().cloned().collect(),
-        predicate: reg.is_predicate(ty),
-        key: reg.predicate_key(ty).to_vec(),
+        distinct,
+        predicate: rt.decl.predicate,
+        key: rt.decl.key.clone(),
     })
 }
 
@@ -972,26 +940,33 @@ pub fn encode(
                 .map_or(0, |t| template_at[t] as u64 + 1),
         );
         w.varuint(b.name.as_deref().map_or(0, |n| strings.intern(n) + 1));
-        let mut members: Vec<(usize, bool)> = Vec::new();
+        // Wire indices: 0 to 3 are the common members, and a type's own start at 4.
+        let mut members: Vec<(usize, &str, bool)> = Vec::new();
         let mut declared_fields = HashSet::new();
         let mut declared_links = HashSet::new();
+        for (i, name) in COMMON.iter().enumerate() {
+            if b.links.contains_key(*name) {
+                declared_links.insert(*name);
+                members.push((i, name, true));
+            }
+        }
         for (i, m) in d.members.iter().enumerate() {
+            let at = COMMON.len() + i;
             match m.shape {
                 MemberShape::Field { .. } if b.fields.contains_key(&m.name) => {
                     declared_fields.insert(m.name.as_str());
-                    members.push((i, false));
+                    members.push((at, &m.name, false));
                 }
                 MemberShape::Link { .. } if b.links.contains_key(&m.name) => {
                     declared_links.insert(m.name.as_str());
-                    members.push((i, true));
+                    members.push((at, &m.name, true));
                 }
                 _ => {}
             }
         }
         w.varuint(members.len() as u64);
-        for (i, link) in members {
+        for (i, name, link) in members {
             w.varuint(i as u64);
-            let name = &d.members[i].name;
             if link {
                 refs(&mut w, &mut strings, &b.links[name]);
             } else {
@@ -1445,12 +1420,17 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         let mut links = BTreeMap::new();
         let n = br.count(limits::MEMBERS, "members")?;
         for _ in 0..n {
-            let m = br.index(d.members.len(), "member")?;
-            let member = &d.members[m];
-            if d.is_link(m) {
-                links.insert(member.name.clone(), targets(&mut br)?);
-            } else {
-                fields.insert(member.name.clone(), untagged(&mut br, &strings, 0)?);
+            let m = br.index(COMMON.len() + d.members.len(), "member")?;
+            match m.checked_sub(COMMON.len()).map(|i| &d.members[i]) {
+                None => {
+                    links.insert(COMMON[m].to_owned(), targets(&mut br)?);
+                }
+                Some(member) if matches!(member.shape, MemberShape::Link { .. }) => {
+                    links.insert(member.name.clone(), targets(&mut br)?);
+                }
+                Some(member) => {
+                    fields.insert(member.name.clone(), untagged(&mut br, &strings, 0)?);
+                }
             }
         }
         let n = br.count(limits::MEMBERS, "open fields")?;

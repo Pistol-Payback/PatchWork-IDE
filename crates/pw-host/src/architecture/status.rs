@@ -83,7 +83,7 @@ fn notes_of<'a>(
         .into_iter()
         .flatten()
         .filter_map(|n| by.get(n).copied())
-        .filter(|n| reg.is_a(n.ty, ty))
+        .filter(|n| reg.matches(n.ty, ty))
         .collect()
 }
 
@@ -202,7 +202,7 @@ fn rollup(
         }
     }
     let systems = out.clone();
-    for g in acf.blocks().filter(|b| reg.is_a(b.ty, GROUP)) {
+    for g in acf.blocks().filter(|b| reg.matches(b.ty, GROUP)) {
         let mut seen = BTreeSet::new();
         let mut stack: Vec<&str> = vec![g.id];
         let mut total = 0;
@@ -211,7 +211,7 @@ fn rollup(
                 continue;
             }
             if let Some(b) = by.get(x) {
-                if reg.is_a(b.ty, GROUP) {
+                if reg.matches(b.ty, GROUP) {
                     stack.extend(b.links.get("includes").into_iter().flatten());
                     total += own.get(x).copied().unwrap_or(0);
                 } else {
@@ -293,7 +293,7 @@ fn resolve_target(
     let owners = pw_core::acf::owners(reg, acf);
     let by_symbol: Vec<String> = acf
         .blocks()
-        .filter(|b| reg.is_a(b.ty, ENDPOINT) && str_of(*b, "symbol") == Some(target))
+        .filter(|b| reg.matches(b.ty, ENDPOINT) && str_of(*b, "symbol") == Some(target))
         .filter_map(|b| owners.get(b.id).map(|o| (*o).to_owned()))
         .collect();
     if !by_symbol.is_empty() {
@@ -393,7 +393,7 @@ fn system_context(
         .collect();
     let summary = notes_of(b, by, reg, pw_core::registry::NOTE)
         .iter()
-        .find(|n| n.ty == "core.summary")
+        .find(|n| n.template == Some("core.summary"))
         .and_then(|n| str_of(*n, "text"))
         .map(str::to_owned);
     let endpoints: Vec<&str> = b
@@ -439,7 +439,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 .map_or(200, |n| n.clamp(1, MAX_ROWS as u64)) as usize;
             let subjects: Vec<BlockRef<'_>> = acf
                 .blocks()
-                .filter(|b| reg.is_a(b.ty, SYSTEM) || reg.is_a(b.ty, GROUP))
+                .filter(|b| reg.matches(b.ty, SYSTEM) || reg.matches(b.ty, GROUP))
                 .collect();
             let own: BTreeMap<&str, usize> = subjects
                 .iter()
@@ -475,7 +475,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                     "id": b.id, "name": b.name, "type": b.ty, "tags": tags_of(b),
                     "open": todos.len(), "byClass": by_class,
                     "rollup": rolled.get(b.id).copied().unwrap_or(0),
-                    "rollupVia": if reg.is_a(b.ty, GROUP) { "includes" } else { "ownership" },
+                    "rollupVia": if reg.matches(b.ty, GROUP) { "includes" } else { "ownership" },
                     "specs": specs, "todos": listed,
                 }));
             }

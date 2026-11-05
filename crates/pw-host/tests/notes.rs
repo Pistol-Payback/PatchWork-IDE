@@ -67,7 +67,7 @@ fn notes_and_tags_land_at_once_and_structure_is_held() {
     assert_eq!(read("grp.pay").unwrap().links["notes"], ["grp.pay.intent"]);
     // A client-supplied time is never taken, and an update keeps `created`.
     pw_host::influence::set_caller("claude-opus-5-5");
-    let forged = json!({ "id": "grp.pay.intent", "type": "core.intent", "fields": {
+    let forged = json!({ "id": "grp.pay.intent", "type": "core.note", "template": "core.intent", "fields": {
         "text": "Keep this very small.", "created": "1999-01-01T00:00:00.000Z" } });
     call(
         &host,

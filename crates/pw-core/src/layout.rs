@@ -2,25 +2,28 @@
 //!
 //! A type's [`BlockLayout`] is computed by the host from its effective descriptor, so it exists
 //! for a plugin's type at run time and for a frozen block whose plugin is gone. Plugins never pass
-//! a layout: packs are data, and a subtype's members must sit after its parent's.
+//! a layout: packs are data.
 //!
-//! The struct of a type is its parent's struct followed by its own members, as in C, so **a
-//! member's offset is the same on every subtype of the type that declares it**. Wire order is not
-//! memory order: a descriptor sorts members by declaring plugin, which would not keep that.
+//! Types are flat (ADR 0031): every struct starts with the common members, at one offset on every
+//! type, then the type's own by member number. Any other offset belongs to its layout alone.
 //!
 //! ```text
 //!  0  key: FixedStringPtr            8  template: u32
 //!  4  name: Option<FixedStringPtr>  12  spill: u32
-//! 16  core.abstract's members, then each subtype's in lineage order, naturally aligned
+//! 16  the common members, then the type's own by number, naturally aligned
 //!  …  present bits, one per member
 //! ```
 //!
 //! Lean: `proofs/PatchWorkProofs/Layout.lean`.
 
-use crate::encoding::{Descriptor, Member, MemberShape};
+use crate::encoding::{Descriptor, MemberShape};
 
 /// The bytes before the first member.
 pub const HEADER_BYTES: u32 = 16;
+/// The common members, in identity and wire order: the format's, in every layout (ADR 0031).
+pub const COMMON: [&str; 4] = ["children", "references", "notes", "tags"];
+/// The type number common members are identified under, as `(core, 0, n)`.
+pub const COMMON_TYPE: u32 = 0;
 /// What a row is rounded up to.
 pub const ROW_ALIGN: u32 = 8;
 
@@ -122,48 +125,38 @@ pub fn place(start: u32, kinds: &[SlotKind]) -> (Vec<u32>, u32) {
 impl BlockLayout {
     /// The struct of `d`, whose descriptor hash is `hash`: each type of the lineage in turn, root
     /// first, each type's members in member-number order.
-    pub fn of(d: &Descriptor, hash: [u8; 32]) -> BlockLayout {
-        let rank = |m: &Member| {
-            d.lineage
-                .iter()
-                .position(|(p, t)| *p == m.declaring_plugin && *t == m.declaring_type)
-                .unwrap_or(d.lineage.len())
-        };
-        let mut order: Vec<u32> = (0..d.members.len() as u32).collect();
-        order.sort_by_key(|i| {
-            let m = &d.members[*i as usize];
-            (rank(m), m.number)
-        });
-        let kinds: Vec<SlotKind> = order
-            .iter()
-            .map(|i| SlotKind::of(&d.members[*i as usize].shape))
+    pub fn of(d: &Descriptor, hash: [u8; 32], plugin: &str, ty: u32) -> BlockLayout {
+        let common = COMMON.len();
+        let kinds: Vec<SlotKind> = std::iter::repeat_n(SlotKind::Links, common)
+            .chain(d.members.iter().map(|m| SlotKind::of(&m.shape)))
             .collect();
         let (offsets, end) = place(HEADER_BYTES, &kinds);
-        let mut by_member = vec![0; d.members.len()];
-        let slots = order
-            .iter()
-            .enumerate()
-            .map(|(at, i)| {
-                by_member[*i as usize] = at as u32;
-                let m = &d.members[*i as usize];
-                MemberSlot {
-                    member: *i,
-                    name: m.name.clone(),
-                    declaring_plugin: m.declaring_plugin.clone(),
-                    declaring_type: m.declaring_type,
-                    number: m.number,
-                    kind: kinds[at],
-                    offset: offsets[at],
-                    present: at as u32,
-                }
-            })
+        let slot = |at: usize, name: &str, plugin: &str, ty: u32, number: u32| MemberSlot {
+            member: at as u32,
+            name: name.to_owned(),
+            declaring_plugin: plugin.to_owned(),
+            declaring_type: ty,
+            number,
+            kind: kinds[at],
+            offset: offsets[at],
+            present: at as u32,
+        };
+        let core = crate::registry::CORE_NAMESPACE;
+        let slots: Vec<MemberSlot> = (COMMON.iter().enumerate())
+            .map(|(i, name)| slot(i, name, core, COMMON_TYPE, i as u32 + 1))
+            .chain(
+                d.members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| slot(common + i, &m.name, plugin, ty, m.number)),
+            )
             .collect();
         BlockLayout {
             hash,
-            slots,
-            by_member,
+            by_member: (0..slots.len() as u32).collect(),
             present_offset: end,
-            stride: align_to(end + (d.members.len() as u32).div_ceil(8), ROW_ALIGN),
+            stride: align_to(end + (slots.len() as u32).div_ceil(8), ROW_ALIGN),
+            slots,
         }
     }
 
@@ -176,13 +169,12 @@ impl BlockLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoding::Member;
 
-    fn field(plugin: &str, ty: u32, number: u32, name: &str, value_kind: u8) -> Member {
+    fn field(number: u32, name: &str, value_kind: u8) -> Member {
         Member {
-            declaring_plugin: plugin.into(),
-            declaring_type: ty,
             number,
-            name: name.into(),
+            name: name.to_owned(),
             shape: MemberShape::Field {
                 value_kind,
                 required: false,
@@ -190,74 +182,44 @@ mod tests {
         }
     }
 
-    fn descriptor(lineage: &[(&str, u32)], mut members: Vec<Member>) -> Descriptor {
-        members.sort_by(|a, b| {
-            (&a.declaring_plugin, a.declaring_type, a.number).cmp(&(
-                &b.declaring_plugin,
-                b.declaring_type,
-                b.number,
-            ))
-        });
+    fn descriptor(members: Vec<Member>) -> Descriptor {
         Descriptor {
-            ancestors: vec![],
-            lineage: lineage.iter().map(|(p, t)| ((*p).into(), *t)).collect(),
             members,
-            open_fields: false,
-            distinct: vec![],
-            predicate: false,
-            key: vec![],
+            ..Descriptor::empty()
         }
     }
 
     #[test]
-    fn a_group_is_a_struct_with_a_name_and_an_int() {
-        let d = descriptor(&[("core", 1)], vec![field("core", 1, 1, "renderType", 1)]);
-        let l = BlockLayout::of(&d, [0; 32]);
-        let render = l.slot("renderType").unwrap();
-        assert_eq!((render.kind, render.offset), (SlotKind::Int, 16));
-        assert_eq!((l.present_offset, l.stride), (24, 32));
-    }
-
-    #[test]
-    fn a_members_offset_holds_on_every_subtype_whichever_plugin_sorts_first() {
-        let base = descriptor(
-            &[("zeta", 1)],
-            vec![field("zeta", 1, 1, "a", 0), field("zeta", 1, 2, "b", 1)],
+    fn common_members_sit_at_one_offset_on_every_type() {
+        let one = descriptor(vec![field(1, "a", 3)]);
+        let (a, b) = (
+            BlockLayout::of(&one, [0; 32], "p", 1),
+            BlockLayout::of(&Descriptor::empty(), [1; 32], "", 0),
         );
-        // `alpha` sorts before `zeta` on the wire, and its member comes after theirs in memory.
-        let sub = descriptor(
-            &[("zeta", 1), ("alpha", 7)],
-            vec![
-                field("zeta", 1, 1, "a", 0),
-                field("zeta", 1, 2, "b", 1),
-                field("alpha", 7, 1, "c", 3),
-            ],
-        );
-        assert_eq!(sub.members[0].name, "c", "first on the wire");
-        let (b, s) = (
-            BlockLayout::of(&base, [0; 32]),
-            BlockLayout::of(&sub, [1; 32]),
-        );
-        for name in ["a", "b"] {
-            assert_eq!(b.slot(name).unwrap().offset, s.slot(name).unwrap().offset);
+        for (i, name) in COMMON.iter().enumerate() {
+            let (x, y) = (a.slot(name).unwrap(), b.slot(name).unwrap());
+            assert_eq!((x.offset, x.number), (y.offset, y.number));
+            assert_eq!(x.number, i as u32 + 1);
+            assert_eq!((x.declaring_plugin.as_str(), x.declaring_type), ("core", 0));
         }
-        assert_eq!(s.slot("c").unwrap().offset, b.present_offset);
+        let own = a.slot("a").unwrap();
+        assert_eq!(
+            (own.declaring_plugin.as_str(), own.declaring_type),
+            ("p", 1)
+        );
     }
 
     #[test]
     fn slots_are_aligned_and_never_overlap() {
-        let d = descriptor(
-            &[("p", 1)],
-            vec![
-                field("p", 1, 1, "flag", 3),
-                field("p", 1, 2, "n", 1),
-                field("p", 1, 3, "s", 0),
-                field("p", 1, 4, "list", 4),
-                field("p", 1, 5, "other", 3),
-                field("p", 1, 6, "x", 2),
-            ],
-        );
-        let l = BlockLayout::of(&d, [0; 32]);
+        let d = descriptor(vec![
+            field(1, "flag", 3),
+            field(2, "n", 1),
+            field(3, "s", 0),
+            field(4, "list", 4),
+            field(5, "other", 3),
+            field(6, "x", 2),
+        ]);
+        let l = BlockLayout::of(&d, [0; 32], "p", 1);
         let mut end = HEADER_BYTES;
         for s in &l.slots {
             assert_eq!(s.offset % s.kind.align(), 0, "{}", s.name);
@@ -265,6 +227,6 @@ mod tests {
             end = s.offset + s.kind.size();
         }
         assert!(end <= l.present_offset && l.stride.is_multiple_of(ROW_ALIGN));
-        assert_eq!(l.by_member.len(), d.members.len());
+        assert_eq!(l.by_member.len(), COMMON.len() + d.members.len());
     }
 }

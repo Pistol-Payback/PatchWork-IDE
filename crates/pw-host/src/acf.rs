@@ -232,7 +232,7 @@ pub(crate) fn stamp_notes(reg: &Registry, acf: &Document, e: Edit) -> Result<Edi
     let now = pw_store::influence::utc(pw_store::changes::now_ms());
     for b in blocks
         .iter_mut()
-        .filter(|b| reg.is_a(&b.ty, pw_core::registry::NOTE))
+        .filter(|b| reg.matches(&b.ty, pw_core::registry::NOTE))
     {
         let old = acf.blocks().find(|x| x.id == b.id);
         let bytes = b
@@ -285,7 +285,7 @@ fn ambiguous_tag(v: &View, reg: &Registry, tag: &str) -> Vec<String> {
     let same: Vec<String> = v
         .acf
         .blocks()
-        .filter(|b| reg.is_a(b.ty, pw_core::registry::TAG) && b.name == Some(tag))
+        .filter(|b| reg.matches(b.ty, pw_core::registry::TAG) && b.name == Some(tag))
         .map(|b| b.id.to_owned())
         .collect();
     if same.len() > 1 {
@@ -801,7 +801,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let tags: Vec<Value> = v
                 .acf
                 .blocks()
-                .filter(|t| reg.is_a(t.ty, pw_core::registry::TAG))
+                .filter(|t| reg.matches(t.ty, pw_core::registry::TAG))
                 .take(MAX_RESULTS)
                 .map(|t| {
                     let n = v
@@ -844,17 +844,18 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let file = text(a, "file").unwrap_or_default();
             let owner = text(a, "block").unwrap_or_default();
             let kind = text(a, "kind").unwrap_or_default();
-            let ty = if kind.contains('.') {
+            let full = if kind.contains('.') {
                 kind.to_owned()
             } else {
                 format!("core.{kind}")
             };
-            if !reg.is_a(&ty, pw_core::registry::NOTE) {
-                return Err(format!("`{ty}` is not a note type"));
-            }
+            let Some((ty, template)) = reg.note_kind(&full) else {
+                return Err(format!("`{full}` is not a note type"));
+            };
+            let (ty, template) = (ty.to_owned(), template.map(str::to_owned));
             let v = view(ctx, a)?;
             let mut o = v.get(owner).ok_or_else(|| format!("no block `{owner}`"))?.to_block();
-            let short = ty.rsplit('.').next().unwrap_or(&ty);
+            let short = full.rsplit('.').next().unwrap_or(&full);
             let key = match text(a, "slug") {
                 Some(s) => format!("{owner}.{short}.{s}"),
                 None => format!("{owner}.{short}"),
@@ -917,8 +918,8 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                 Some(t) => {
                     fields.insert("text".into(), json!(t));
                 }
-                None if !fields.contains_key("text") && ty.starts_with("core.") => {
-                    return Err(format!("`{ty}` needs its `text`"));
+                None if !fields.contains_key("text") && full.starts_with("core.") => {
+                    return Err(format!("`{full}` needs its `text`"));
                 }
                 None => {}
             }
@@ -933,7 +934,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let n = Block {
                 id: key.clone(),
                 ty,
-                template: None,
+                template,
                 name: None,
                 fields,
                 links: Default::default(),
@@ -982,7 +983,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let v = view(ctx, a)?;
             if !v
                 .get(tag)
-                .is_some_and(|t| ctx.plugins.registry.is_a(t.ty, pw_core::registry::TAG))
+                .is_some_and(|t| ctx.plugins.registry.matches(t.ty, pw_core::registry::TAG))
             {
                 return Err(format!("no tag `{tag}`: declare a `core.tag` block first"));
             }

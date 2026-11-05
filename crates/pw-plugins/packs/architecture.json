@@ -2,29 +2,36 @@
   "namespace": "architecture",
   "types": [
     {
-      "id": "system", "number": 1,
+      "id": "system",
+      "number": 1,
       "title": "System",
       "description": "A declared boundary: crate, service, module, package or a purely conceptual grouping.",
       "fields": [
         {
-          "name": "kind", "number": 1,
+          "name": "kind",
+          "number": 1,
           "type": "string",
           "description": "crate | service | module | package | abstract | ..."
         },
         {
-          "name": "paths", "number": 3,
-          "type": "stringList", "role": "code",
+          "name": "paths",
+          "number": 3,
+          "type": "stringList",
+          "role": "code",
           "description": "Globs of code that belongs to this System."
         },
         {
-          "name": "packages", "number": 4,
-          "type": "stringList", "role": "packages",
+          "name": "packages",
+          "number": 4,
+          "type": "stringList",
+          "role": "packages",
           "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
         }
-        ],
+      ],
       "links": [
         {
-          "label": "subsystems", "number": 6,
+          "label": "subsystems",
+          "number": 6,
           "kind": "child",
           "targets": [
             "architecture.system",
@@ -35,7 +42,8 @@
           "incoming": "Placed under"
         },
         {
-          "label": "owner", "number": 7,
+          "label": "owner",
+          "number": 7,
           "kind": "owner",
           "targets": [
             "architecture.system"
@@ -47,17 +55,19 @@
           "incoming": "Owns"
         },
         {
-          "label": "members", "number": 8,
+          "label": "members",
+          "number": 8,
           "kind": "child",
           "targets": [
-            "core.abstract"
+            "*"
           ],
           "role": "forward",
           "delete": "back",
           "incoming": "Member of"
         },
         {
-          "label": "endpoints", "number": 9,
+          "label": "endpoints",
+          "number": 9,
           "kind": "endpoint",
           "targets": [
             "architecture.endpoint"
@@ -67,7 +77,8 @@
           "incoming": "Owned by"
         },
         {
-          "label": "stitches", "number": 10,
+          "label": "stitches",
+          "number": 10,
           "kind": "stitch",
           "targets": [
             "architecture.stitch"
@@ -80,16 +91,22 @@
       ]
     },
     {
-      "id": "group", "number": 2,
+      "id": "group",
+      "number": 2,
       "title": "Group",
       "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
       "fields": [
-        { "name": "container", "number": 4, "type": "bool",
-          "description": "A container of related things that may not interact: a view of it hides outside connections until a member is selected." }
+        {
+          "name": "container",
+          "number": 4,
+          "type": "bool",
+          "description": "A container of related things that may not interact: a view of it hides outside connections until a member is selected."
+        }
       ],
       "links": [
         {
-          "label": "includes", "number": 2,
+          "label": "includes",
+          "number": 2,
           "kind": "child",
           "targets": [
             "architecture.system",
@@ -100,7 +117,8 @@
           "incoming": "In groups"
         },
         {
-          "label": "owner", "number": 3,
+          "label": "owner",
+          "number": 3,
           "kind": "owner",
           "targets": [
             "architecture.system"
@@ -114,19 +132,23 @@
       ]
     },
     {
-      "id": "stitch", "number": 3,
+      "id": "stitch",
+      "number": 3,
       "title": "Stitch",
       "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
       "fields": [
         {
-          "name": "contracts", "number": 2,
-          "type": "stringList", "role": "contracts",
+          "name": "contracts",
+          "number": 2,
+          "type": "stringList",
+          "role": "contracts",
           "description": "Ids of architecture contracts on this Stitch."
         }
-        ],
+      ],
       "links": [
         {
-          "label": "systems", "number": 4,
+          "label": "systems",
+          "number": 4,
           "kind": "side",
           "targets": [
             "architecture.system"
@@ -138,7 +160,8 @@
           "incoming": "Stitches"
         },
         {
-          "label": "endpoints", "number": 5,
+          "label": "endpoints",
+          "number": 5,
           "kind": "reference",
           "targets": [
             "architecture.endpoint"
@@ -152,31 +175,38 @@
       "concealInSimple": true
     },
     {
-      "id": "endpoint", "number": 4,
+      "id": "endpoint",
+      "number": 4,
       "title": "Endpoint",
       "description": "A function or API in a System's code that another System reaches. Owned by the System whose code defines it; Stitches reference it.",
       "fields": [
         {
-          "name": "symbol", "number": 1,
-          "type": "string", "role": "symbol",
+          "name": "symbol",
+          "number": 1,
+          "type": "string",
+          "role": "symbol",
           "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
         },
         {
-          "name": "signature", "number": 2,
+          "name": "signature",
+          "number": 2,
           "type": "string"
         },
         {
-          "name": "contracts", "number": 3,
-          "type": "stringList", "role": "contracts",
+          "name": "contracts",
+          "number": 3,
+          "type": "stringList",
+          "role": "contracts",
           "description": "Ids of architecture contracts on this Endpoint."
         }
-        ],
+      ],
       "links": [
         {
-          "label": "implementation", "number": 5,
+          "label": "implementation",
+          "number": 5,
           "kind": "reference",
           "targets": [
-            "core.abstract"
+            "*"
           ],
           "role": "back",
           "delete": "back",
@@ -186,46 +216,279 @@
       ]
     },
     {
-      "id": "spec", "number": 5,
+      "id": "spec",
+      "number": 5,
       "title": "Spec",
       "show": "pointer",
       "description": "A pointer from a System or Group to a section of a document that binds it. It says nothing itself: the document is the source of truth. `architecture:status` reports whether the section still says what was reviewed.",
-      "extends": "core.note",
+      "tags": [
+        "core.note"
+      ],
+      "concealInSimple": true,
+      "edit": "direct",
       "fields": [
-        { "name": "doc", "number": 1, "type": "string", "required": true, "present": "doc", "description": "root:path#anchor, or path#anchor in the home root." },
-        { "name": "reviewed", "number": 2, "type": "string", "present": "hidden", "description": "The digest of the section as last reviewed: the `current` that status reports." },
-        { "name": "authority", "number": 3, "type": "string", "present": "chip", "description": "An override of the authority read from the document: accepted-contract | accepted-adr | accepted-design | proposed-design | research | user-intent." }
+        {
+          "name": "text",
+          "number": 4,
+          "type": "string",
+          "present": "text",
+          "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out."
+        },
+        {
+          "name": "author",
+          "number": 5,
+          "type": "string",
+          "present": "hidden",
+          "description": "Who wrote it: a model id, user:<name>, or script:<action id>."
+        },
+        {
+          "name": "created",
+          "number": 6,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "updated",
+          "number": 7,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "status",
+          "number": 8,
+          "type": "string",
+          "present": "chip",
+          "description": "draft | current | stale | superseded."
+        },
+        {
+          "name": "basis",
+          "number": 9,
+          "type": "string",
+          "present": "hidden",
+          "description": "The fingerprint of what it described when written."
+        },
+        {
+          "name": "doc",
+          "number": 1,
+          "type": "string",
+          "required": true,
+          "present": "doc",
+          "description": "root:path#anchor, or path#anchor in the home root."
+        },
+        {
+          "name": "reviewed",
+          "number": 2,
+          "type": "string",
+          "present": "hidden",
+          "description": "The digest of the section as last reviewed: the `current` that status reports."
+        },
+        {
+          "name": "authority",
+          "number": 3,
+          "type": "string",
+          "present": "chip",
+          "description": "An override of the authority read from the document: accepted-contract | accepted-adr | accepted-design | proposed-design | research | user-intent."
+        }
       ]
     },
     {
-      "id": "todo", "number": 6,
+      "id": "todo",
+      "number": 6,
       "title": "To-do",
       "show": "work",
       "description": "One item left on a System or Group against its specs. It exists while open; closing it removes it and leaves a receipt saying why. Note status: draft is unverified, current is confirmed.",
-      "extends": "core.note",
+      "tags": [
+        "core.note"
+      ],
+      "concealInSimple": true,
+      "edit": "direct",
       "fields": [
-        { "name": "class", "number": 1, "type": "string", "required": true, "present": "chip", "description": "missing | partial | diverged | stale-doc | hardening." },
-        { "name": "size", "number": 2, "type": "string", "present": "chip", "description": "s | m | l." },
-        { "name": "evidence", "number": 3, "type": "stringList", "present": "locators", "description": "Selectors, in the form claims use (path, path#item, rust:path), never a line number." },
-        { "name": "receipt", "number": 4, "type": "json", "present": "hidden", "description": "For a claim of absence, the search behind it: query, scope, input identity, coverage, limits, results." },
-        { "name": "next", "number": 5, "type": "string", "description": "For a draft: what would verify it." }
+        {
+          "name": "text",
+          "number": 7,
+          "type": "string",
+          "present": "text",
+          "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out."
+        },
+        {
+          "name": "author",
+          "number": 8,
+          "type": "string",
+          "present": "hidden",
+          "description": "Who wrote it: a model id, user:<name>, or script:<action id>."
+        },
+        {
+          "name": "created",
+          "number": 9,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "updated",
+          "number": 10,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "status",
+          "number": 11,
+          "type": "string",
+          "present": "chip",
+          "description": "draft | current | stale | superseded."
+        },
+        {
+          "name": "basis",
+          "number": 12,
+          "type": "string",
+          "present": "hidden",
+          "description": "The fingerprint of what it described when written."
+        },
+        {
+          "name": "class",
+          "number": 1,
+          "type": "string",
+          "required": true,
+          "present": "chip",
+          "description": "missing | partial | diverged | stale-doc | hardening."
+        },
+        {
+          "name": "size",
+          "number": 2,
+          "type": "string",
+          "present": "chip",
+          "description": "s | m | l."
+        },
+        {
+          "name": "evidence",
+          "number": 3,
+          "type": "stringList",
+          "present": "locators",
+          "description": "Selectors, in the form claims use (path, path#item, rust:path), never a line number."
+        },
+        {
+          "name": "receipt",
+          "number": 4,
+          "type": "json",
+          "present": "hidden",
+          "description": "For a claim of absence, the search behind it: query, scope, input identity, coverage, limits, results."
+        },
+        {
+          "name": "next",
+          "number": 5,
+          "type": "string",
+          "description": "For a draft: what would verify it."
+        }
       ],
       "links": [
-        { "label": "spec", "number": 6, "kind": "reference", "targets": ["architecture.spec"], "role": "back", "delete": "back", "cardinality": "one", "incoming": "Open work" }
+        {
+          "label": "spec",
+          "number": 6,
+          "kind": "reference",
+          "targets": [
+            "architecture.spec"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "incoming": "Open work"
+        }
       ]
     },
     {
-      "id": "assessment", "number": 7,
+      "id": "assessment",
+      "number": 7,
       "title": "Assessment",
       "description": "A cited judgement that an implementation meets or contradicts a spec. Document freshness and location say nothing about conformance: this does, and it goes stale when the section it assessed changes.",
-      "extends": "core.note",
+      "tags": [
+        "core.note"
+      ],
+      "concealInSimple": true,
+      "edit": "direct",
       "fields": [
-        { "name": "verdict", "number": 1, "type": "string", "required": true, "present": "chip", "description": "supports | contradicts." },
-        { "name": "ref", "number": 2, "type": "string", "required": true, "present": "locators", "description": "The review, test, check or proof it rests on." },
-        { "name": "inputs", "number": 3, "type": "string", "present": "hidden", "description": "The section digest it was made against." }
+        {
+          "name": "text",
+          "number": 5,
+          "type": "string",
+          "present": "text",
+          "description": "The note itself (at most 4 KiB). A note kind that points rather than says may leave it out."
+        },
+        {
+          "name": "author",
+          "number": 6,
+          "type": "string",
+          "present": "hidden",
+          "description": "Who wrote it: a model id, user:<name>, or script:<action id>."
+        },
+        {
+          "name": "created",
+          "number": 7,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "updated",
+          "number": 8,
+          "type": "string",
+          "present": "hidden",
+          "description": "RFC 3339 in UTC, with milliseconds and Z."
+        },
+        {
+          "name": "status",
+          "number": 9,
+          "type": "string",
+          "present": "chip",
+          "description": "draft | current | stale | superseded."
+        },
+        {
+          "name": "basis",
+          "number": 10,
+          "type": "string",
+          "present": "hidden",
+          "description": "The fingerprint of what it described when written."
+        },
+        {
+          "name": "verdict",
+          "number": 1,
+          "type": "string",
+          "required": true,
+          "present": "chip",
+          "description": "supports | contradicts."
+        },
+        {
+          "name": "ref",
+          "number": 2,
+          "type": "string",
+          "required": true,
+          "present": "locators",
+          "description": "The review, test, check or proof it rests on."
+        },
+        {
+          "name": "inputs",
+          "number": 3,
+          "type": "string",
+          "present": "hidden",
+          "description": "The section digest it was made against."
+        }
       ],
       "links": [
-        { "label": "spec", "number": 4, "kind": "reference", "targets": ["architecture.spec"], "role": "back", "delete": "back", "cardinality": "one", "required": true, "incoming": "Assessed by" }
+        {
+          "label": "spec",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "architecture.spec"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "required": true,
+          "incoming": "Assessed by"
+        }
       ]
     }
   ]

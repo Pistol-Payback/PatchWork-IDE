@@ -955,6 +955,7 @@ const ROOT: &str = "core.root";
 const REPO: &str = "core.repo";
 const ACF: &str = "core.acf";
 const SUMMARY: &str = "core.summary";
+const NOTE: &str = pw_core::registry::NOTE;
 
 /// Where `PW_ROOTS` (`id=path;id=path`, set by `--root-path`) puts root `id`, overriding the
 /// definition: a worktree has no sibling of its repository, so a relative root would dangle.
@@ -1065,7 +1066,8 @@ impl Workspace {
                 return;
             }
             let id = format!("{}.summary", b.id);
-            let mut n = block(&id, SUMMARY, None);
+            let mut n = block(&id, NOTE, None);
+            n.template = Some(SUMMARY.to_owned());
             n.fields.insert("text".into(), text(description));
             b.links.insert("notes".into(), vec![id]);
             notes.push(n);
@@ -1406,7 +1408,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
         ids(b, "notes")
             .iter()
             .filter_map(|n| by_id(n))
-            .find(|n| ty(n) == SUMMARY)
+            .find(|n| n["template"].as_str() == Some(SUMMARY))
             .and_then(|n| text_field(n, "text"))
     };
     let strings = |b: &Value, name: &str| -> Vec<String> {

@@ -15,6 +15,81 @@
           "number": 5,
           "name": "implements",
           "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "krate",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 9,
+          "name": "name",
+          "kind": "field"
+        },
+        {
+          "number": 10,
+          "name": "startLine",
+          "kind": "field"
+        },
+        {
+          "number": 11,
+          "name": "endLine",
+          "kind": "field"
+        },
+        {
+          "number": 12,
+          "name": "startByte",
+          "kind": "field"
+        },
+        {
+          "number": 13,
+          "name": "endByte",
+          "kind": "field"
+        },
+        {
+          "number": 14,
+          "name": "fingerprint",
+          "kind": "field"
+        },
+        {
+          "number": 15,
+          "name": "signature",
+          "kind": "field"
+        },
+        {
+          "number": 16,
+          "name": "public",
+          "kind": "field"
+        },
+        {
+          "number": 17,
+          "name": "supports",
+          "kind": "field"
+        },
+        {
+          "number": 18,
+          "name": "parent",
+          "kind": "field"
+        },
+        {
+          "number": 19,
+          "name": "visibility",
+          "kind": "field"
+        },
+        {
+          "number": 20,
+          "name": "attrs",
+          "kind": "field"
         }
       ],
       "retiredMembers": [
@@ -326,6 +401,81 @@
           "number": 2,
           "name": "qualifiers",
           "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "krate",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "name",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "startLine",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "endLine",
+          "kind": "field"
+        },
+        {
+          "number": 9,
+          "name": "startByte",
+          "kind": "field"
+        },
+        {
+          "number": 10,
+          "name": "endByte",
+          "kind": "field"
+        },
+        {
+          "number": 11,
+          "name": "fingerprint",
+          "kind": "field"
+        },
+        {
+          "number": 12,
+          "name": "signature",
+          "kind": "field"
+        },
+        {
+          "number": 13,
+          "name": "public",
+          "kind": "field"
+        },
+        {
+          "number": 14,
+          "name": "supports",
+          "kind": "field"
+        },
+        {
+          "number": 15,
+          "name": "parent",
+          "kind": "field"
+        },
+        {
+          "number": 16,
+          "name": "visibility",
+          "kind": "field"
+        },
+        {
+          "number": 17,
+          "name": "attrs",
+          "kind": "field"
         }
       ]
     },
@@ -336,6 +486,81 @@
         {
           "number": 1,
           "name": "target",
+          "kind": "field"
+        },
+        {
+          "number": 2,
+          "name": "file",
+          "kind": "field"
+        },
+        {
+          "number": 3,
+          "name": "krate",
+          "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "name",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "startLine",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "endLine",
+          "kind": "field"
+        },
+        {
+          "number": 8,
+          "name": "startByte",
+          "kind": "field"
+        },
+        {
+          "number": 9,
+          "name": "endByte",
+          "kind": "field"
+        },
+        {
+          "number": 10,
+          "name": "fingerprint",
+          "kind": "field"
+        },
+        {
+          "number": 11,
+          "name": "signature",
+          "kind": "field"
+        },
+        {
+          "number": 12,
+          "name": "public",
+          "kind": "field"
+        },
+        {
+          "number": 13,
+          "name": "supports",
+          "kind": "field"
+        },
+        {
+          "number": 14,
+          "name": "parent",
+          "kind": "field"
+        },
+        {
+          "number": 15,
+          "name": "visibility",
+          "kind": "field"
+        },
+        {
+          "number": 16,
+          "name": "attrs",
           "kind": "field"
         }
       ]

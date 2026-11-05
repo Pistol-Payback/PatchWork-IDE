@@ -5,7 +5,8 @@
     {
       "number": 1,
       "id": "abstract",
-      "members": [
+      "members": [],
+      "retiredMembers": [
         {
           "number": 1,
           "name": "children",
@@ -117,6 +118,31 @@
           "number": 3,
           "name": "build",
           "kind": "field"
+        },
+        {
+          "number": 4,
+          "name": "path",
+          "kind": "field"
+        },
+        {
+          "number": 5,
+          "name": "role",
+          "kind": "field"
+        },
+        {
+          "number": 6,
+          "name": "exclude",
+          "kind": "field"
+        },
+        {
+          "number": 7,
+          "name": "architecture",
+          "kind": "link"
+        },
+        {
+          "number": 8,
+          "name": "entries",
+          "kind": "link"
         }
       ]
     },
@@ -405,21 +431,6 @@
       ]
     },
     {
-      "number": 13,
-      "id": "summary",
-      "members": []
-    },
-    {
-      "number": 14,
-      "id": "intent",
-      "members": []
-    },
-    {
-      "number": 15,
-      "id": "reason",
-      "members": []
-    },
-    {
       "number": 16,
       "id": "tag",
       "members": [
@@ -505,6 +516,34 @@
           "kind": "field"
         }
       ]
+    }
+  ],
+  "retiredTypes": [
+    {
+      "number": 13,
+      "id": "summary"
+    },
+    {
+      "number": 14,
+      "id": "intent"
+    },
+    {
+      "number": 15,
+      "id": "reason"
+    }
+  ],
+  "templates": [
+    {
+      "number": 1,
+      "id": "summary"
+    },
+    {
+      "number": 2,
+      "id": "intent"
+    },
+    {
+      "number": 3,
+      "id": "reason"
     }
   ]
 }

@@ -268,17 +268,12 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
   `Mount::open` still requires exact bytes: fidelity is semantic, and the header's encoder revision and its golden tests aren't built. Consent still reloads plugins in place: it should apply on restart.
   Templates have no `show`, and `architecture.todo`, `spec` and `assessment` must declare `core.note`'s fields themselves when `extends` goes.
-  Freezing still follows any descriptor difference: only what changes how a block reads should, with `encoding.type-revised`. Descriptors don't sort tags and targets, and `ordering` has no pack field.
+  Freezing still follows any descriptor difference: only what changes how a block reads should, with `encoding.type-revised`.
   Order of work: typed script writes need row candidates, so overlays come before compiled bindings.
 - **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Grown types, `encoding.open-field-claimed` and
-  `encoding.open-field-conflict` aren't built. Common members have no reserved identity, descriptors still list them, and `memberIndex` starts at 0 for a type's own members, which is a format change.
+  `encoding.open-field-conflict` aren't built.
 - **Layout name lists (ADR 0030 amendment): accepted, not built.** `MemberSlot` still owns `name` and `declaring_plugin` as strings and `BlockLayout::slot` compares text. There's no `names` list, `doc_names` or
   `doc_labels`, and template labels are the registry's `BTreeMap` of text.
-- **Flat block types (ADR 0031): accepted, not built.** The registry, packs, block-pack schema and code still have `extends`, ancestry and `is_a`. To do: remove `extends`
-  and the descriptor's `ancestors` and `lineage` (`descriptorEncodingVersion` 4, which adds block type tags); add `tags` to `BlockTypeDecl`, so any type can carry them;
-  make `children`, `references`, `notes` and `tags` common members of every layout; make link targets, `Is`, render profiles and `accepts` match type tags (54 production `is_a`
-  calls); turn `core.summary`, `core.intent`, `core.reason` and `aws.api-route` into templates and the other 15 extending types flat, tagged types. `place_prefix` then covers the common
-  members. Whether `code.callable`, `code.reexport` and `code.impl` stay types is the `code` pack's decision.
 - **PatchScript named fields and nullability (owner, 2026-11-05; ADR 0030 amendment).** The
   [accepted contract](contracts/patchscript.md#direct-fields-and-nullable-values-accepted-not-yet-implemented)
   has no Rust implementation or Lean model yet: direct field reads/assignments, `T?`, `null`,
@@ -291,7 +286,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   The compiler's plugin session pool and typed row bindings are pending.
   The compiled script header, `script-cache/`, `script.type-is-template`, `B.Unresolved`, [environment validation](contracts/plugins.md#environment-validation) with `patchwork:environment`, `hideInvalidScripts`, `script.frozen-type` and
   run-pinned layouts remain to implement and verify.
-  `Layout.lean` still states parent-first layouts and `place_prefix` over subtypes, and the plugin info pass has no Lean model yet.
+  The plugin info pass has no Lean model yet.
   Plugin info (ADR 0032) isn't built, and its lists need a new ABI version: `PluginInfo` has only id, version and API, with `version` a string; manifests have no `info`; `Host::load` queries and loads one plugin at a time; and packs are read before any query. Scripts load lazily. Dynamic/frozen records
   need concrete-layout bindings, including presence locations.
   Tests and a Lean model must cover null/empty/zero/false distinctions, narrowing, skipped

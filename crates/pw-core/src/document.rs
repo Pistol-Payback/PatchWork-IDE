@@ -213,7 +213,10 @@ impl Document {
                         descriptor: bytes,
                         descriptor_sha256: hash,
                     };
-                    (Arc::new(BlockLayout::of(&d, hash)), entry)
+                    let rt = reg.get(&b.ty);
+                    let plugin = rt.map_or("", |t| t.plugin.as_str());
+                    let number = rt.and_then(|t| t.decl.number).unwrap_or_default();
+                    (Arc::new(BlockLayout::of(&d, hash, plugin, number)), entry)
                 }
             };
             table_at.insert((&b.ty, k), doc.tables.len() as u32);
@@ -428,8 +431,16 @@ impl Document {
         doc.notes = d.notes.clone();
         for t in &d.types {
             let descriptor = Descriptor::from_bytes(&t.descriptor).map_err(|e| e.message)?;
+            let plugin = d.plugins.get((t.local_type >> 32) as usize);
+            let plugin = plugin.map_or("", |p| p.id.as_str());
+            let layout = BlockLayout::of(
+                &descriptor,
+                t.descriptor_sha256,
+                plugin,
+                t.local_type as u32,
+            );
             doc.tables.push(Table {
-                layout: Arc::new(BlockLayout::of(&descriptor, t.descriptor_sha256)),
+                layout: Arc::new(layout),
                 rows: Vec::new(),
             });
         }
@@ -632,7 +643,7 @@ impl Document {
         &self.table(b).0.layout
     }
 
-    /// A member's slot in the layout whose descriptor hash is `hash`, by its permanent identity.
+    /// A member's slot in the layout whose block type hash is `hash`, by its permanent identity.
     pub fn slot_by_ref(
         &self,
         hash: &[u8; 32],
@@ -898,12 +909,15 @@ mod tests {
                     { "name": "weight", "number": 2, "type": "int" }
                 ], "links": [{ "label": "to", "number": 3, "kind": "use", "targets": ["p.base"],
                                  "role": "back", "delete": "back" }] },
-                { "id": "sub", "number": 2, "title": "Sub", "extends": "p.base", "fields": [
+                { "id": "sub", "number": 2, "title": "Sub", "tags": ["p.base"], "fields": [
+                    { "name": "label", "number": 5, "type": "string" },
+                    { "name": "weight", "number": 6, "type": "int" },
                     { "name": "ok", "number": 1, "type": "bool" },
                     { "name": "rate", "number": 2, "type": "float" },
                     { "name": "labels", "number": 3, "type": "stringList" },
                     { "name": "extra", "number": 4, "type": "json" }
-                ] }
+                ], "links": [{ "label": "to", "number": 7, "kind": "use", "targets": ["p.base"],
+                                 "role": "back", "delete": "back" }] }
             ]
         }))
         .unwrap();
@@ -958,22 +972,6 @@ mod tests {
             d.strings.intern("hi").unwrap(),
             d.strings.find("hi").unwrap()
         );
-    }
-
-    #[test]
-    fn a_subtypes_inherited_members_sit_where_the_parent_has_them() {
-        let reg = registry();
-        let cf = acf(json!([
-            { "id": "a", "type": "p.sub", "fields": { "weight": 7 } },
-            { "id": "b", "type": "p.base", "fields": { "weight": 9 } }
-        ]));
-        let (d, _) = doc(&cf, &reg);
-        let (a, b) = (d.find("a").unwrap(), d.find("b").unwrap());
-        let (la, lb) = (d.layout(a), d.layout(b));
-        let offset = lb.slot("weight").unwrap().offset;
-        assert_eq!(la.slot("weight").unwrap().offset, offset);
-        assert_eq!(u64_at(d.row(a), offset) as i64, 7);
-        assert_eq!(u64_at(d.row(b), offset) as i64, 9);
     }
 
     #[test]

@@ -1381,7 +1381,7 @@ impl Session {
         let field = profile
             .nodes
             .iter()
-            .find(|r| reg.is_a(b.ty, &r.ty))?
+            .find(|r| reg.matches_block(b.ty, b.template, &r.ty))?
             .open
             .as_deref()?;
         let rel = b.fields.get(field)?.as_str()?;
@@ -3339,7 +3339,7 @@ impl Session {
                         if let Some(param) = &a.selection {
                             let applies = |id: &String| {
                                 acf.blocks().any(|x| {
-                                    x.id == id && a.applies_to.iter().any(|t| reg.is_a(x.ty, t))
+                                    x.id == id && a.applies_to.iter().any(|t| reg.matches(x.ty, t))
                                 })
                             };
                             let keys: Vec<&str> = if d.selection.contains(&n.id) {
@@ -5399,7 +5399,10 @@ mod tests {
                 self.registry.as_ref()?,
             );
             let b = acf.blocks().find(|b| b.id == id)?;
-            let rule = profile.nodes.iter().find(|r| reg.is_a(b.ty, &r.ty))?;
+            let rule = profile
+                .nodes
+                .iter()
+                .find(|r| reg.matches_block(b.ty, b.template, &r.ty))?;
             Some(
                 rule.enter
                     .as_ref()

@@ -90,11 +90,11 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let owners = pw_core::acf::owners(reg, &acf);
             Ok(acf
                 .blocks()
-                .filter(|b| reg.is_a(b.ty, "architecture.system"))
+                .filter(|b| reg.matches(b.ty, "architecture.system"))
                 .map(|b| {
                     let groups: Vec<&str> = acf
                         .blocks()
-                        .filter(|g| reg.is_a(g.ty, "architecture.group"))
+                        .filter(|g| reg.matches(g.ty, "architecture.group"))
                         .filter(|g| g.links.get("includes").is_some_and(|ts| ts.contains(b.id)))
                         .map(|g| g.id)
                         .collect();

@@ -1461,7 +1461,7 @@ mod tests {
         let p: pw_core::registry::BlockPack = serde_json::from_str(
             r#"{"namespace":"n","types":[
             {"id":"note","number":1,"title":"Note","edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
-            {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
+            {"id":"sub","number":2,"title":"Sub","tags": ["n.note"],"edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
             {"id":"tag","number":3,"title":"Tag"},
             {"id":"thing","number":4,"title":"Thing","links":[
               {"label":"labels","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},

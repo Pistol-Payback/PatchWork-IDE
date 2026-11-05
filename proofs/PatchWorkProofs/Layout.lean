@@ -2,9 +2,8 @@
 # Block layouts and interned strings (ADR 0030)
 
 A block in memory is a struct: the host computes each member's offset from its type's descriptor,
-parent members first. `pw_core::layout::place` is `place` here. An external holds an offset, so the
-guarantee it needs is `place_prefix`: **a type's offsets are unchanged on every subtype**, whatever
-the subtype adds, and whichever plugin declared it. `place_aligned` and `place_disjoint` say a
+common members first (ADR 0031). `pw_core::layout::place` is `place` here. The guarantee is
+`place_prefix`: **the common members' offsets are the same on every type**, whatever the type adds. `place_aligned` and `place_disjoint` say a
 slot is aligned and that slots never overlap.
 
 `pw_core::strings::FixedStringPool::intern` is `intern` here: a handle is an index into an

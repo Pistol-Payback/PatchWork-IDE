@@ -302,7 +302,7 @@ impl Codec {
                 let u: Unit = serde_json::from_value(Value::Object(m))
                     .map_err(|e| format!("unit {}: {e}", b.id))?;
                 f.units.extend(std::iter::repeat_n(u, n));
-            } else if self.registry.is_a(&b.ty, &p.entity) {
+            } else if self.registry.matches(&b.ty, &p.entity) {
                 let mut e = entity_of(m)?;
                 e.base = b.ty.clone();
                 e.template = b.template.clone().unwrap_or_default();
@@ -438,12 +438,57 @@ pub(crate) const TEST_PACK: &str = r#"{
       { "name": "parent", "number": 15, "type": "string" },
       { "name": "visibility", "number": 16, "type": "string" },
       { "name": "attrs", "number": 17, "type": "stringList" } ] },
-    { "id": "callable", "number": 6, "title": "Callable", "extends": "code.entity", "fields": [
+    { "id": "callable", "number": 6, "title": "Callable", "tags": ["code.entity"], "predicate": true, "key": ["file", "startByte", "path"], "fields": [
+      { "name": "file", "number": 100, "type": "string", "required": true },
+      { "name": "krate", "number": 101, "type": "string" },
+      { "name": "path", "number": 102, "type": "string", "required": true },
+      { "name": "name", "number": 103, "type": "string" },
+      { "name": "startLine", "number": 104, "type": "int" },
+      { "name": "endLine", "number": 105, "type": "int" },
+      { "name": "startByte", "number": 106, "type": "int" },
+      { "name": "endByte", "number": 107, "type": "int" },
+      { "name": "fingerprint", "number": 108, "type": "string" },
+      { "name": "signature", "number": 109, "type": "string" },
+      { "name": "public", "number": 110, "type": "bool" },
+      { "name": "supports", "number": 111, "type": "int" },
+      { "name": "parent", "number": 112, "type": "string" },
+      { "name": "visibility", "number": 113, "type": "string" },
+      { "name": "attrs", "number": 114, "type": "stringList" },
       { "name": "receiver", "number": 1, "type": "string" },
       { "name": "qualifiers", "number": 2, "type": "stringList" } ] },
-    { "id": "reexport", "number": 7, "title": "Re-export", "extends": "code.entity", "fields": [
+    { "id": "reexport", "number": 7, "title": "Re-export", "tags": ["code.entity"], "predicate": true, "key": ["file", "startByte", "path"], "fields": [
+      { "name": "file", "number": 100, "type": "string", "required": true },
+      { "name": "krate", "number": 101, "type": "string" },
+      { "name": "path", "number": 102, "type": "string", "required": true },
+      { "name": "name", "number": 103, "type": "string" },
+      { "name": "startLine", "number": 104, "type": "int" },
+      { "name": "endLine", "number": 105, "type": "int" },
+      { "name": "startByte", "number": 106, "type": "int" },
+      { "name": "endByte", "number": 107, "type": "int" },
+      { "name": "fingerprint", "number": 108, "type": "string" },
+      { "name": "signature", "number": 109, "type": "string" },
+      { "name": "public", "number": 110, "type": "bool" },
+      { "name": "supports", "number": 111, "type": "int" },
+      { "name": "parent", "number": 112, "type": "string" },
+      { "name": "visibility", "number": 113, "type": "string" },
+      { "name": "attrs", "number": 114, "type": "stringList" },
       { "name": "target", "number": 1, "type": "string" } ] },
-    { "id": "impl", "number": 8, "title": "Implementation", "extends": "code.entity", "fields": [
+    { "id": "impl", "number": 8, "title": "Implementation", "tags": ["code.entity"], "predicate": true, "key": ["file", "startByte", "path"], "fields": [
+      { "name": "file", "number": 100, "type": "string", "required": true },
+      { "name": "krate", "number": 101, "type": "string" },
+      { "name": "path", "number": 102, "type": "string", "required": true },
+      { "name": "name", "number": 103, "type": "string" },
+      { "name": "startLine", "number": 104, "type": "int" },
+      { "name": "endLine", "number": 105, "type": "int" },
+      { "name": "startByte", "number": 106, "type": "int" },
+      { "name": "endByte", "number": 107, "type": "int" },
+      { "name": "fingerprint", "number": 108, "type": "string" },
+      { "name": "signature", "number": 109, "type": "string" },
+      { "name": "public", "number": 110, "type": "bool" },
+      { "name": "supports", "number": 111, "type": "int" },
+      { "name": "parent", "number": 112, "type": "string" },
+      { "name": "visibility", "number": 113, "type": "string" },
+      { "name": "attrs", "number": 114, "type": "stringList" },
       { "name": "forType", "number": 1, "type": "string" },
       { "name": "implements", "number": 2, "type": "string" } ] },
     { "id": "reference", "number": 4, "title": "Reference", "predicate": true, "key": ["file", "line", "kind", "text", "from", "resolved"], "fields": [

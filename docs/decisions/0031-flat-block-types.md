@@ -1,6 +1,6 @@
 # ADR 0031 — Block types are flat: templates reuse a layout, tags group types
 
-- **Status:** accepted (owner, 2026-11-05). Not implemented; see
+- **Status:** accepted (owner, 2026-11-05). Built, except `Type` narrowing in the compiler; see
   [known gaps](../roadmap.md#known-gaps).
 - **Date:** 2026-11-05
 - **Amends:** ADR 0002 decision 4 (extending default types), ADR 0024 (tags belonged to templates),
@@ -27,7 +27,8 @@ Block type tags cover grouping.
    has, and no block type's layout depends on another's.
 2. **Every block has the common members.** `children`, `references`, `notes` and `tags` belong to the
    block format, at the same offsets on every type, after the header. They aren't inherited from
-   anything: changing them is a format change. Descriptors don't list them. Their identity is
+   anything: changing them is a format change. `*` is what a link target or a profile says to mean
+   any block, now that `core.abstract` isn't a root. Descriptors don't list them. Their identity is
    `(core, 0, 1…4)`, type number 0 being reserved, and wire member indices 0 to 3 are theirs. `core.abstract` stays as the free-form type with open
    fields that any concept can use, and is not a root other types descend from.
 3. **A template reuses a layout.** A template names a base block type and guarantees its layout, so

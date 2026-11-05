@@ -1568,7 +1568,7 @@ fn run(
                     .types()
                     .map(|t| {
                         json!({ "id": t.id, "title": t.decl.title, "plugin": t.plugin,
-                                     "extends": reg.ancestry(&t.id).get(1) })
+                                     "tags": t.decl.tags })
                     })
                     .collect();
                 return Ok((true, json!({ "types": types })));
@@ -1579,7 +1579,7 @@ fn run(
             Ok((
                 true,
                 json!({ "id": t.id, "title": t.decl.title, "description": t.decl.description,
-                        "plugin": t.plugin, "ancestry": reg.ancestry(&id), "openFields": t.decl.open_fields,
+                        "plugin": t.plugin, "tags": t.decl.tags, "openFields": t.decl.open_fields,
                         "fields": reg.fields(&id), "links": reg.links(&id) }),
             ))
         }

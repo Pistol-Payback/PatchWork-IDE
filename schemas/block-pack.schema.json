@@ -6,14 +6,14 @@
       "additionalProperties": false,
       "properties": {
         "concealInSimple": {
-          "description": "The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's `concealSupporting`, as for material blocks): no row of their own, their forward-link children shown in their place. Full mode shows them. Inherited by subtypes.",
+          "description": "The Concept Tree's Simple mode abstracts blocks of this type away (Nif Kit's `concealSupporting`, as for material blocks): no row of their own, their forward-link children shown in their place. Full mode shows them.",
           "type": "boolean"
         },
         "description": {
           "type": "string"
         },
         "distinctLinks": {
-          "description": "Groups of `one`-cardinality links whose targets must all differ on a block. Inherited by subtypes.",
+          "description": "Groups of `one`-cardinality links whose targets must all differ on a block.",
           "items": {
             "items": {
               "type": "string"
@@ -31,14 +31,7 @@
               "type": "null"
             }
           ],
-          "description": "How a person's edit of this type's blocks lands (ADR 0022 D12): `direct`, written at once even in influence mode (context with no structural implication, such as notes), or `influence` (the default), held as a pending proposal. Inherited; a subtype may declare its own. Behaviour, not interpretation: not part of the effective descriptor."
-        },
-        "extends": {
-          "description": "Qualified id of the parent type. Defaults to `core.abstract`.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "How a person's edit of this type's blocks lands (ADR 0022 D12): `direct`, written at once even in influence mode (context with no structural implication, such as notes), or `influence` (the default), held as a pending proposal. Behaviour, not interpretation: not part of the effective descriptor."
         },
         "fields": {
           "items": {
@@ -51,7 +44,7 @@
           "type": "string"
         },
         "key": {
-          "description": "A predicate's key fields: with its type and its scope (root and tier) they are a fact's logical identity, which survives re-encoding and compaction. Inherited unless a subtype declares its own.",
+          "description": "A predicate's key fields: with its type and its scope (root and tier) they are a fact's logical identity, which survives re-encoding and compaction.",
           "items": {
             "type": "string"
           },
@@ -66,18 +59,18 @@
         "number": {
           "description": "Permanent number within the pack (ADR 0019): a binary ACF names this type by it, so it keeps its meaning forever (`pw_core::ledger`). Required for plugins' packs.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
         "openFields": {
-          "description": "Accept fields that are not declared (not inherited by subtypes).",
+          "description": "Accept fields that are not declared.",
           "type": "boolean"
         },
         "predicate": {
-          "description": "A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact catalogue publishes, never claims anyone authors. A claims file holding one is invalid (`block.predicate-authored`), so no edit authors one and no view of a claims file shows one; fact segments are checked by the same schema and link rules. It classifies, never authorizes: a fact is visible only once the publisher admits it. Part of the effective descriptor; inherited by subtypes.",
+          "description": "A **predicate** (ADR 0021): its blocks are facts an analysis derives and the fact catalogue publishes, never claims anyone authors. A claims file holding one is invalid (`block.predicate-authored`), so no edit authors one and no view of a claims file shows one; fact segments are checked by the same schema and link rules. It classifies, never authorizes: a fact is visible only once the publisher admits it. Part of the effective descriptor.",
           "type": "boolean"
         },
         "show": {
@@ -89,7 +82,14 @@
               "type": "null"
             }
           ],
-          "description": "How a note kind reads on its block: only a note kind may declare it (`type.show-note`). Inherited; a subtype may declare its own. Presentation, not interpretation: not part of the effective descriptor."
+          "description": "How a note kind reads on its block: only a note kind may declare it (`type.show-note`). Presentation, not interpretation: not part of the effective descriptor."
+        },
+        "tags": {
+          "description": "Block type tags (ADR 0031): compile-time names this type also counts as. A tag promises no fields. Every type also carries its own id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "title": {
           "type": "string"
@@ -165,7 +165,7 @@
         "number": {
           "description": "Permanent member number within the declaring type (ADR 0019), shared with its links.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -335,7 +335,7 @@
           "description": "`direct` on a reference link (`role: back`, not owned, not an owner slot, no crossing role) lets a person apply or remove it at once, as a tag is (ADR 0022 D12); every other link is structure and always an influence."
         },
         "incoming": {
-          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` â†’ `Placed under`, `owner` â†’ `Owns`, `includes` â†’ `In groups`). Without one, Nif Kit's `Referenced by`.",
+          "description": "The name of this link seen from its targets: how Block Details titles the blocks that link to a block through it (`subsystems` → `Placed under`, `owner` → `Owns`, `includes` → `In groups`). Without one, Nif Kit's `Referenced by`.",
           "type": [
             "string",
             "null"
@@ -355,11 +355,19 @@
         "number": {
           "description": "Permanent member number within the declaring type (ADR 0019), shared with its fields.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
+        },
+        "ordering": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LinkOrdering"
+            }
+          ],
+          "description": "Whether target order means anything."
         },
         "owner": {
           "description": "The **owner slot** (Nif Skope's `Ptr`): a back link to the one block that owns this one. Ownership without placement: where a block shows in the tree (its forward links, e.g. a Group's `includes`) is for people; who owns it (scope, isolation, delete) is this slot. Role `back`, cardinality `one`, at most one per type.",
@@ -373,7 +381,7 @@
           "$ref": "#/definitions/Role"
         },
         "targets": {
-          "description": "Allowed target types (qualified); a target may be any subtype of one of them.",
+          "description": "What it may target: block types or block type tags, matched by a block's type tags, or [`ANY`].",
           "items": {
             "type": "string"
           },
@@ -388,6 +396,14 @@
         "targets"
       ],
       "type": "object"
+    },
+    "LinkOrdering": {
+      "description": "Whether a link's target order means anything.",
+      "enum": [
+        "sequence",
+        "set"
+      ],
+      "type": "string"
     },
     "NoteShow": {
       "description": "How a note kind reads on its block. Plugin data, so a new kind needs no change in any view.",
@@ -459,11 +475,22 @@
         "number": {
           "description": "Permanent number within the pack's templates (ADR 0019): a binary ACF records it, so a fact carries a number instead of a tag link. Required for plugins' packs.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
+        },
+        "show": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NoteShow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it reads on its block, on a template of a note kind (`type.show-note`)."
         },
         "tags": {
           "description": "What it means to a check: read by CLI, MCP, scripts and render plugins alike.",

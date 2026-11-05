@@ -31,7 +31,7 @@ fn block_members_read_the_candidate() {
             "report(f.Id + \" \" + f.Name + \" \" + f.Type)\n",
             "report(f.Is(\"code.function\"))\n",
             "report(f.Is(\"code.unit\"))\n",
-            "report(f.Is(\"core.abstract\"))\n",
+            "report(f.Is(\"*\"))\n",
             "report(f.Is(\"code.module\"))\n",
             "report(f.Field(\"threshold\"))\n",
             "report(join(f.GetLinkFields(), \",\"))\n",

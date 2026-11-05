@@ -383,7 +383,7 @@ impl Session {
                 if types.is_empty() {
                     a.block_types.iter().any(|t| t == catalogue::ALL)
                 } else {
-                    a.matches(&types, |t, anc| reg.is_a(t, anc))
+                    a.matches(&types, |t, anc| reg.matches(t, anc))
                 }
             })
             .collect();
@@ -1526,7 +1526,7 @@ impl Session {
             .filter(|a| {
                 a.block_types.iter().any(|t| {
                     t != catalogue::ALL
-                        && (block.ty == *t || self.loaded.registry.is_a(block.ty, t))
+                        && (block.ty == *t || self.loaded.registry.matches(block.ty, t))
                 })
             })
             .map(|a| ui::BlockAction {
