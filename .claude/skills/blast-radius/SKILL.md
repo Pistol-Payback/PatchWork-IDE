@@ -36,6 +36,7 @@ run are listed as `skipped`/`failed` with the reason — report them, don't read
 patchwork impact pw_isolate::plan                 # a function, type (with its methods) or module
 patchwork impact crates/pw-isolate/src/lib.rs:180 # the item spanning a line
 patchwork impact --diff HEAD                      # what your uncommitted changes could affect
+patchwork call impact:tests                       # before a commit: run the tests of the Endpoints reached
 ```
 
 Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential` with

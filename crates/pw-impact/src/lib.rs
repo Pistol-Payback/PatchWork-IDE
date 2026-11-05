@@ -20,6 +20,8 @@ use pw_isolate::code::Membership;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod select;
+
 /// Default bounds of a walk (hard rule 6: every walk is bounded and says when it was cut).
 pub const MAX_DEPTH: u32 = 8;
 pub const MAX_ITEMS: usize = 5000;
@@ -194,7 +196,23 @@ pub fn reach(
     max_depth: u32,
     max_items: usize,
 ) -> (Vec<(String, u32, Vec<String>)>, bool) {
-    let callers = callers_index(input.facts);
+    walk(
+        input,
+        &callers_index(input.facts),
+        start,
+        max_depth,
+        max_items,
+    )
+}
+
+/// [`reach`] over a callers index already built, so many walks build it once.
+fn walk(
+    input: &Input,
+    callers: &BTreeMap<String, Vec<String>>,
+    start: &[String],
+    max_depth: u32,
+    max_items: usize,
+) -> (Vec<(String, u32, Vec<String>)>, bool) {
     let m = input.membership;
     let mut seen: BTreeSet<String> = start.iter().cloned().collect();
     let mut queue: VecDeque<(String, u32, Vec<String>)> = start

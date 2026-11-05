@@ -352,11 +352,7 @@ fn holds_plugins(dir: &Path) -> bool {
 /// Work Space definition; without one, `dir` as one primary root). How tests and tools
 /// find PatchWork's plugins: through the Work Space, never a fixed path.
 pub fn plugin_dirs_near(dir: &Path) -> Vec<PathBuf> {
-    let at = dir
-        .ancestors()
-        .find(|d| definition_in(d).is_some())
-        .unwrap_or(dir);
-    Workspace::discover(at).plugin_dirs()
+    Workspace::discover(dir).plugin_dirs()
 }
 
 fn resolve(base: &Path, p: &str) -> PathBuf {
@@ -416,11 +412,19 @@ impl Workspace {
         let Some(file) = dir.ancestors().find_map(definition_in) else {
             return Workspace::app_owned(dir).unwrap_or_else(|| Workspace::implicit(dir));
         };
-        Workspace::load(&file).unwrap_or_else(|e| {
-            let mut ws = Workspace::implicit(dir);
-            ws.problems.push(e);
-            ws
-        })
+        match Workspace::load(&file) {
+            Ok(mut ws) => {
+                if let Ok(here) = dir.canonicalize() {
+                    ws.worktree_stands_in(&here);
+                }
+                ws
+            }
+            Err(e) => {
+                let mut ws = Workspace::implicit(dir);
+                ws.problems.push(e);
+                ws
+            }
+        }
     }
 
     /// The app's Work Space, when `dir` is in one of its primary roots: a folder needs no
@@ -1675,7 +1679,8 @@ mod tests {
             .as_deref()
             .is_some_and(|f| f.ends_with("architecture/workspace.acf") && f.is_file()));
         assert!(ws.stitches.is_none());
-        assert_eq!(ws.tests, Some(resolve(&repo(), "../../PatchWork-Test")));
+        let definition = ws.file.as_deref().and_then(Path::parent).unwrap();
+        assert_eq!(ws.tests, Some(resolve(definition, "../PatchWork-Test")));
         let groups: Vec<_> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(groups, ["Patchwork", "Plugins", "References"]);
         let primary: Vec<_> = ws.primary().map(|r| r.id.as_str()).collect();
@@ -2060,6 +2065,9 @@ mod tests {
         assert_eq!(ws.root("app").unwrap().path, wt);
         assert_eq!(ws.acf, Some(wt.join("architecture/w.acf")));
         assert_eq!(ws.root("lib").unwrap().path, lib, "the other roots stay");
+        // The definition is above every checkout, so finding it must do the same.
+        let found = Workspace::discover(&worktree.join("architecture"));
+        assert_eq!(found.root("app").unwrap().path, wt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

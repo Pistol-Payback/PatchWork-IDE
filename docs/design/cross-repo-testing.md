@@ -55,10 +55,53 @@ A script reads the same ACF whichever repository started it.
 | Scripts | ✅ Call `read` and `derive` functions, and `execute` ones when an action declares it and the user allowed its bytes; workers and `run:*` wait for `pw-run` | [patchscript](../contracts/patchscript.md#registered-functions) |
 | Language packs | Fixed methods, one pack per process, reached through `pw_index::pack` | [language-packs](language-packs.md) |
 | Long runs | `island:run` and `island:status`, registered from the CLI because `pw-run` is there | `apps/cli/src/islands.rs` |
+| Test selection | ✅ `impact:tests`, from a change in one repository to the tests of the Endpoints it reaches, with other repositories stubbed (see [below](#test-selection)) | `pw_impact::select`, `apps/cli/src/selection.rs` |
 | Gates | `check.ps1` and `check.sh` in each repository | |
 | Script failure | ✅ `patchwork:script_run` fails with `script.outcome` on anything but `passed` | `pw_host::builtin` |
 | Script output | ✅ Structured messages with counts, and one outcome | `pw_script::console` |
 | Native functions | Called synchronously in the host process, so a hang can't be interrupted | `pw_host::native` |
+
+## Test selection
+
+An AI session stays in one repository, and tests that repository and the Stitches it crosses, rather than running a
+gate after every commit. `impact:tests` is what it calls before a commit. It's one function, so a script can call it too.
+
+**From a change to Endpoints.** The diff's lines give the items changed, and an untracked file is all change. Callers are
+walked back from them, and every crossing touching what's reached is read from the membership's calls, not from the
+paths of the walk, which keeps only one way to each item. A crossing is `inbound` when something calls into what changed,
+and `outbound` when changed code calls out.
+
+**A missing crossing is an error, never a gap.** Stitches are the whole map of what crosses, so a call `check` would hold
+to an Endpoint (`needs_endpoint`) that has none fails the run, listed in `missing`. A `baselined` one still counts: the
+baseline says it's accepted for now, not that it's declared.
+
+**From Endpoints to tests.** A test is a `code.test` item that calls its way to the Endpoint or, outbound, to the changed
+caller. The syntax tier resolves neither a glob-imported name nor a method, and `use super::*` is how most test modules
+reach the code above them, so a test in the item's crate with an unresolved reference spelling the item's name counts
+too, marked `byName`. It runs, and it's a likely cover, not a proved one.
+
+**The far side is another repository.** The rest of this repository stays real. A test in another repository is listed
+as `far-side` and not run: it's that repository's to run, and a Stitch whose only tests are there isn't covered here.
+For a crate with a direction into another repository, E1 stubs those directions and runs the selected tests. Stubs panic,
+so a test that reaches one stops there as `stub`: it shows the Endpoint is reached, not what comes after.
+
+**What it reports it couldn't do:**
+
+| Limit | Where it shows | Why |
+|---|---|---|
+| Methods and associated functions stay real | `limits`, per Endpoint | E1 substitutes free functions only |
+| Tests outside a library run with the far side real | `limits`, and `isolation: real` per test | E1 builds unit tests |
+| A crate that doesn't build isolated runs real | `limits`, with why | A facade limit, or a System of many crates |
+| An ignored test never runs | `limits`, and status `not-run` | |
+| Deleted files, and changed files with no item | `limits` | Nothing to walk from |
+| Bounds cut a walk | `limits` | Hard rule 6 |
+| Calls through traits and receivers | `unknowns`, and `uncovered` says so | The syntax tier |
+
+**Facts about a run stay facts.** `passed` means every reached Endpoint was exercised here and `limits` is empty.
+Anything else fails the call with the report in its `result`, so the exit status can be trusted (`impact.tests`).
+
+**Runs in a repository beside the home root** use the same facts and the Rust pack's facades, built from that root.
+They don't execute a capture yet (§2): a plugin's path dependencies resolve to the checkouts beside it.
 
 ## 1. A run spans roots
 

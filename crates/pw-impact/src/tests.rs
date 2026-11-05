@@ -23,13 +23,13 @@ impl Fixture {
         w("crates/a/stub.unit", "package a\ndep b\n");
         w(
             "crates/a/src/lib.stub",
-            "fn main call:a::run\nfn run call:b::write\nfn idle\n",
+            "fn main call:a::run\nfn run call:b::write\nfn idle call:b::hidden\nfn check_run call:a::run\n",
         );
         w("crates/a/web/app.js", "export const x = 1;\n");
         w("crates/b/stub.unit", "package b\n");
         w(
             "crates/b/src/lib.stub",
-            "fn write body=x\nstruct Store\nmethod Store::save\n",
+            "fn write body=x\nfn hidden\nstruct Store\nmethod Store::save\nfn names_write ?call:write\n",
         );
         let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
             { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },
@@ -86,6 +86,80 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The fixture with `check_run` and `names_write` marked as the tests they stand for.
+fn with_tests(name: &str) -> Fixture {
+    let mut fx = Fixture::new(name);
+    for e in &mut fx.facts.entities {
+        if e.name == "check_run" || e.name == "names_write" {
+            e.tags.push(class::TEST.to_owned());
+        }
+    }
+    fx
+}
+
+#[test]
+fn a_reached_endpoint_names_its_tests_proved_and_by_name() {
+    let fx = with_tests("select-inbound");
+    let s = select::select(&fx.input(), &["b::write".to_owned()], MAX_DEPTH, MAX_ITEMS);
+    let [e] = s.endpoints.as_slice() else {
+        panic!("{s:?}");
+    };
+    assert_eq!(e.stitch, "stitch.a.b");
+    assert_eq!(e.endpoint, "ep.b.write");
+    assert_eq!(e.direction, select::Direction::Inbound);
+    assert_eq!(
+        (e.consumer.as_str(), e.provider.as_str()),
+        ("sys.a", "sys.b")
+    );
+    let found: Vec<(&str, bool)> = e
+        .tests
+        .iter()
+        .map(|t| (t.path.as_str(), t.by_name))
+        .collect();
+    assert_eq!(found, [("a::check_run", false), ("b::names_write", true)]);
+    assert_eq!(e.tests[0].name, "check_run", "without its crate");
+    assert!(s.missing.is_empty() && !s.truncated, "{s:?}");
+}
+
+#[test]
+fn a_changed_caller_reaches_the_endpoint_it_calls() {
+    let fx = with_tests("select-outbound");
+    let s = select::select(&fx.input(), &["a::run".to_owned()], MAX_DEPTH, MAX_ITEMS);
+    let [e] = s.endpoints.as_slice() else {
+        panic!("{s:?}");
+    };
+    assert_eq!(e.direction, select::Direction::Outbound);
+    assert_eq!(e.symbol, "b::write");
+    assert_eq!(
+        e.tests[0].path, "a::check_run",
+        "the test of the changed caller"
+    );
+}
+
+/// Stitches are the whole map of what crosses: this is an error, from either end of the call.
+#[test]
+fn a_call_no_endpoint_names_is_missing_not_uncovered() {
+    let fx = with_tests("select-missing");
+    for changed in ["b::hidden", "a::idle"] {
+        let s = select::select(&fx.input(), &[changed.to_owned()], MAX_DEPTH, MAX_ITEMS);
+        assert!(s.endpoints.is_empty(), "{s:?}");
+        let [m] = s.missing.as_slice() else {
+            panic!("{s:?}");
+        };
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("a::idle", "b::hidden"));
+        assert_eq!(m.needs, "endpoint", "a Stitch joins them");
+    }
+}
+
+#[test]
+fn a_stitch_is_found_from_a_second_path_into_the_same_caller() {
+    // `a::main` reaches `a::run` once, but the crossing is read from the calls, not from a path.
+    let fx = with_tests("select-paths");
+    let both = ["a::run".to_owned(), "b::write".to_owned()];
+    let s = select::select(&fx.input(), &both, MAX_DEPTH, MAX_ITEMS);
+    assert_eq!(s.endpoints.len(), 1, "{s:?}");
 }
 
 #[test]
