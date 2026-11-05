@@ -66,6 +66,10 @@ A script reads the same ACF whichever repository started it.
 An AI session stays in one repository, and tests that repository and the Stitches it crosses, rather than running a
 gate after every commit. `impact:tests` is what it calls before a commit. It's one function, so a script can call it too.
 
+This is a first cut on incomplete facts. It's as complete as the language pack beneath it, so until the pack is finished
+`incomplete` is its usual verdict ([where blast radius stands](blast-radius-precision.md#where-it-stands)). It runs before a
+commit and doesn't replace a repository's gate.
+
 **From a change to Endpoints.** The diff's lines give the items changed, and an untracked file is all change. Callers are
 walked back from them, and every crossing touching what's reached is read from the membership's calls, not from the
 paths of the walk, which keeps only one way to each item. A crossing is `inbound` when something calls into what changed,
@@ -83,6 +87,7 @@ what changed code calls directly is `outbound`.
 caller. The syntax tier resolves neither a glob-imported name nor a method, and `use super::*` is how most test modules
 reach the code above them, so a test in the item's crate with an unresolved reference spelling the item's name is
 selected too, marked `byName`. It runs, and it's a likely cover, not a proved one: it never makes an Endpoint `exercised`.
+This is a stopgap for the pack's syntax tier, and it goes when the pack resolves those calls.
 
 **The far side is another repository.** The rest of this repository stays real. A test in another repository is listed
 as `far-side` and not run: it's that repository's to run, and a Stitch whose only tests are there isn't covered here.

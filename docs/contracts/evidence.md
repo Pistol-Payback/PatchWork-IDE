@@ -63,6 +63,10 @@ producedAt, tool, details }`. Rules:
 
 ## Impact reports
 
+Reach is only as complete as the language pack's facts: blast radius isn't reliable until a finished pack fully defines
+the primitives of each language in use ([where it stands](../design/blast-radius-precision.md#where-it-stands)). A report
+never claims more: what the facts can't resolve is an unknown, not an absence.
+
 `patchwork impact <symbol | file:line | --diff [rev]>` (ADR 0012, `pw-impact`) builds one.
 Schema: `schemas/impact-report.schema.json`. Keeps **potential reach** (static),
 **observed reach** (per named workload, with sample counts), **criticality** (from

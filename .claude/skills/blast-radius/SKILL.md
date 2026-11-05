@@ -43,6 +43,10 @@ Read in this order: `unknowns` → `contracts`/`proofObligations` → `potential
 `criticality` → `observed` per workload → `recommendedTests`. Never drop an unknown from what
 you report.
 
+Blast radius is only as complete as the language pack's facts, and the pack isn't finished: close a gap in
+reach in the pack, not with a workaround in the impact engine. Don't write a full test suite for it yet: test the bug or
+behaviour at hand.
+
 **Known blind spots** ([blast-radius precision](../../../docs/design/blast-radius-precision.md)):
 the report does not yet list changed items that have no resolved caller (method calls are
 unresolved at the syntax tier), changed files in languages without a pack (JS, HTML, CSS),

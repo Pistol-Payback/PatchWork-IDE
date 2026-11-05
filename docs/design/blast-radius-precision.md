@@ -1,11 +1,47 @@
 # Design (proposed): a more representative blast radius
 
-- **Status:** proposed — findings and a plan; nothing here is built yet.
+- **Status:** proposed — findings and a plan; most of it isn't built. [Where it stands](#where-it-stands)
+  says what is, and what it depends on.
 - **Date:** 2026-11-01
 - **Builds on:** [ADR 0012](../decisions/0012-impact-engine.md) (impact engine),
   [language packs](language-packs.md) (ADR 0006, ADR 0009), ADR 0013 (Stitches and Endpoints),
   ADR 0014 (owner slots), contract `impact.unknowns-surfaced`.
 - **Skill:** `blast-radius`.
+
+## Where it stands
+
+**Blast radius is incomplete, and it can't be reliable yet.** It depends on a finished language pack plugin that fully
+defines the primitives of each language a repository uses in the ACF. Only that lets it cover the repositories
+completely: reach can only follow what the facts resolve. So a gap in reach is a gap in the pack, closed there, not worked
+around in the impact engine.
+
+| Depends on | Today | What that costs blast radius |
+|---|---|---|
+| A language pack for every language in use | Rust only | Other languages' files are listed as unknowns and not walked |
+| Primitives fully defined in the ACF ([ADR 0024](../decisions/0024-code-structure-is-derived.md)) | Rust's are registered as templates | Facts can name what they don't yet resolve |
+| Calls resolved | Syntax tier: `use` paths, `super::` and `crate::` | Glob-imported names, methods, trait dispatch and macro output aren't followed. A `use super::*` test usually can't be traced to what it calls |
+| The semantic tier as facts | `symbols:report` runs on request and changes no fact ([language packs](language-packs.md), L2) | Nothing it finds reaches blast radius |
+| Stitches declare every crossing | 159 accepted findings in the Work Space's baseline | A change that reaches one gets it reported as `missing`, which fails `impact:tests` until it's declared |
+
+What works on those facts today:
+
+| Part | State |
+|---|---|
+| `patchwork impact`, potential reach through resolved calls and Stitches | ✅ Bounded, and lists its unknowns. `recommendedTests` came back empty on the real Work Space (327 items reached, 2026-11-04): not yet explained |
+| `impact --diff` | Home root only |
+| `impact:tests`, tests of the Endpoints a change reaches, far side stubbed | First cut ([cross-repo-testing](cross-repo-testing.md#test-selection)) |
+| Stubbing another repository | Free functions in a library's unit tests. `acf-graph` falls back to real: the Rust pack's facades drop crate features |
+| Observed reach, bindings, data readers, flow | Not built |
+
+**What to expect until the pack is finished:**
+
+- `incomplete` is the usual verdict from `impact:tests`, and it reads as a limit of the facts, not of the change. Only
+  `failed` says something is wrong with the change or the ACF.
+- A clean report means nothing was seen, not that nothing is there. `unknowns` says what wasn't looked at.
+- `byName` matching is a stopgap for the calls the syntax tier can't resolve. It stays marked as unproved, and it goes when
+  the pack resolves them.
+- Tests stay targeted: each pins a confirmed bug or a behaviour being changed. There's no full suite for this feature while
+  its shape is moving.
 
 ## 1. Why: dogfooding `patchwork impact` on a real change
 

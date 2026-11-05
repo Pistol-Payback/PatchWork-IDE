@@ -39,6 +39,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 - ✅ Lean `Lift.lean` (`liftStitch_hidden`, `liftStitch_drawn`).
 - Coverage/trace ingest as Evidence; observed reach per workload; Bend kernels for sampling;
   criticality in contracts.
+- **Blast radius is incomplete and depends on a finished language pack** that fully defines the
+  primitives of each language in use ([where it stands](design/blast-radius-precision.md#where-it-stands)).
 - A more representative blast radius ([design](design/blast-radius-precision.md), from dogfooding
   `impact --diff` on 2026-11-01): list every changed item and file (unknown languages by
   ownership), cross-language bindings (Tauri commands, `data-cmd`, routes, env vars), data
@@ -141,7 +143,8 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 - Resident query daemon (optional), MCP bridge, demand-driven CFG/data flow, contract-driven
   test selection. ✅ First cut: `impact:tests` selects from Stitch Endpoints and `code.test` items
-  ([cross-repo-testing](design/cross-repo-testing.md#test-selection)); contracts don't steer it yet.
+  ([cross-repo-testing](design/cross-repo-testing.md#test-selection)); contracts don't steer it yet, and
+  it's as complete as the language pack beneath it.
 
 ## Open designs
 
