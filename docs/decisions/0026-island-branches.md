@@ -1,6 +1,6 @@
 # ADR 0026: Island branches
 
-- **Status:** accepted direction (owner, 2026-11-04). Step 1 of the design's order is built: `closure` and `island:branch_plan`. Islands themselves aren't.
+- **Status:** accepted direction (owner, 2026-11-04). Steps 1 and 2 of the design's order are built: `closure`, `island:branch_plan`, and `island:branch`'s tree, history and marks. Grants and landing aren't.
 - **Refines:** ADR 0018 (clone and merge), ADR 0020 (closure, copy-in), ADR 0005 and 0009 (islands), ADR 0022 (influence
   edits). Uses ADR 0025's capture and gate.
 - **Design:** [island-branches](../design/island-branches.md).

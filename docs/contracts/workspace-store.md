@@ -373,10 +373,32 @@ a request with no session listening is found by the next one.
 | `influence.mapping-confirmed` | An ACF Apply whose code-mapping report has warnings or unknowns (incomplete facts coverage included) needs a confirmation naming the report's digest (candidate, packs, facts generation, warnings, unknowns, omitted counts). |
 | `influence.lock-order` | A code Save or Apply takes the target's save lock, then the edits ACF; an ACF write admits inside the target's session, then records in the edits ACF. |
 
+## Island trees (ADR 0026, built: `pw_run::tree`)
+
+An island's tree is a folder outside every root with a history of its own, holding one selection and its closure, laid out as the
+definition places its roots: [island-branches](../design/island-branches.md#the-tree-and-its-history). `.patchwork/clone.json`
+records every file. The merged-down definition at its top (`Definition::merged_down`) makes the tree a Work Space of only what it
+holds: no test root, no edits ACF, no references. A folder in it opens that one, since the definition at or above it comes first.
+
+| Mark | Is | At landing |
+|---|---|---|
+| `own` | The selection's files, and the specs attached to it | Merges to its origin path |
+| `carried` | Brought along, with its origin path | Unchanged, nothing lands. Changed, it merges to that path |
+| `cut` | A subset of an origin file: the Work Space ACF | Merges back block by block |
+| `island` | Made or rewritten for the tree: the definition, manifests, lock files, plugin manifests | Never lands |
+
+An entry names `path`, `mark`, and, unless the tree made the file, `root`, `originPath`, `sha256` and `byteLength`, with
+`treeSha256` and `treeByteLength` when the tree's bytes differ. An island made inside another keeps the outermost `root` and
+`originPath`, and an `island` file stays `island`. Lean: `Island.lean`. Grants and landing aren't built: nothing yet enforces a mark.
+
 ## Rules
 
 | Rule | Statement |
 |---|---|
+| `clone.provenance-exact` | Every file of a tree that came from a root records its origin path and exact bytes, and every tracked file has an entry. |
+| `clone.references-untouched` | Making a tree writes only the tree: no root, and no reference, changes. |
+| `island.closure-complete` | A tree resolves under the pack's own locked, offline resolution with no path package outside it, or it isn't made. |
+| `island.landed-by-mark` | A file lands by its entry's mark at its origin, never by where it sits; one with no entry refuses the landing, and an `island` file never lands. Modelled and tested as `landing`; no landing runs yet. |
 | `workspace.bytes-canonical` | Stored bytes are returned byte-for-byte. Nothing regenerates source from a syntax tree. |
 | `workspace.write-is-transactional` | `write_file`/`delete_file` either produce exactly one new revision or change nothing. |
 | `workspace.optimistic-concurrency` | A write names the revision it was based on; if the file changed since, the write is rejected with `conflict` (never silently merged). |

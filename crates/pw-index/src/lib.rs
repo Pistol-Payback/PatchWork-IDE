@@ -1116,6 +1116,12 @@ pub fn pack_closure(roots: Value, select: Value) -> Result<Value, String> {
     pack::active()?.call("closure", json!({ "roots": roots, "select": select }))
 }
 
+/// Have the active pack make a captured tree stand on its own, and prove it (`tree` method, ADR
+/// 0026): what it rewrote, what it took out, and anything that still resolves outside the tree.
+pub fn pack_tree(params: Value) -> Result<Value, String> {
+    pack::active()?.call("tree", params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

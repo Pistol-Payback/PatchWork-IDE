@@ -11,6 +11,7 @@
 //!   and active scan).
 //! - [`faults`] — fault injection at `patchwork serve`'s outbound Stitches (reliability).
 
+pub mod capture;
 pub mod faults;
 pub mod fuzz;
 pub mod island;
@@ -18,6 +19,7 @@ pub mod proofs;
 pub mod session;
 pub mod stats;
 pub mod tests;
+pub mod tree;
 pub mod zap;
 
 use std::collections::{BTreeMap, BTreeSet};

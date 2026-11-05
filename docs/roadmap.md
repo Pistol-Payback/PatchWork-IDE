@@ -254,6 +254,12 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- Island trees (ADR 0026, step 2): a tree is plain git rather than `sys.vcs`, holds whole files (no item cuts), and doesn't carry pending
+  influence proposals yet (step 3). Nothing locks a file: a mark is a record until the grant and landing exist. `patchwork check` inside
+  a tree reports what's past its edge, by design, so a tree has no clean check of its own. `capture` serves trees only: Runs still take the
+  snapshot after their suites, and read an unreadable file as empty (`sys.run.todo.snapshot-after-execution`, ADR 0025's step 3). A
+  reused capture folder doesn't remove a file that's gone, which that step needs. A test reading files at run time from outside its package
+fails in a tree (10 of `acf`'s 38 unit tests), and the closure can't see that. `git` runs from `pw-run` for now, as `revision` does.
 - One repository per plugin (ADR 0027): the Work Space's gate is still `scripts/plugins-gate`, not a script over
   registered functions (ADR 0025), and the Work Space definition and reference list in the app's data folder have no git history. The
   shell `build.sh` scripts of `acf` and `patchwork-architecture` copy a Linux or macOS library, so `plugins-gate.sh`
