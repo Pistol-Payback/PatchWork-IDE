@@ -3,9 +3,9 @@
 //!
 //! The crossings come from the membership's calls, not from the paths of [`crate::reach`]: a walk
 //! keeps one path to each item, so a Stitch crossed only by a second path to it would be lost.
-//! **A crossing that needs an Endpoint and has none is an error in the ACF** ([`Missing`], with
-//! `check`'s rule, `needs_endpoint`): Stitches are the whole map of what crosses, so it's never a
-//! gap in coverage.
+//! **A crossing with no Stitch, or one `check` holds to an Endpoint (`needs_endpoint`) with none,
+//! is an error in the ACF** ([`Missing`]): Stitches are the whole map of what crosses, so it's never
+//! a gap in coverage. Reach runs through callers: what a reached caller also calls isn't reached.
 //!
 //! A test is an item the pack marks `code.test` that calls its way to the Endpoint. The syntax tier
 //! resolves neither a glob-imported name nor a method, which is how most tests in a module reach
@@ -115,7 +115,7 @@ pub fn select(input: &Input, start: &[String], max_depth: u32, max_items: usize)
             continue;
         };
         let (Some(stitch), Some(endpoint)) = (&c.stitch, &c.endpoint) else {
-            if needs_endpoint(c) {
+            if c.declared_by.is_empty() || needs_endpoint(c) {
                 missing.push(Missing {
                     from: c.from.clone(),
                     to: c.to.clone(),

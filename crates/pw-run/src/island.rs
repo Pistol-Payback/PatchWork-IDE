@@ -38,6 +38,8 @@ pub struct IslandRun {
     pub blocked: Vec<Blocked>,
     pub passed: u32,
     pub failed: u32,
+    /// Every test binary it started reported a result.
+    pub finished: bool,
     /// Each test, and where it stopped if a stand-in stopped it.
     pub tests: Vec<crate::tests::TestOutcome>,
     /// Stitches whose stub a test reached (proof the substitution was live).
@@ -283,7 +285,14 @@ pub fn run_tests(
     let stderr = String::from_utf8_lossy(&o.stderr);
     let results = crate::tests::parse_results(&stdout);
     let failures = crate::tests::parse_failures(&stdout);
-    let tests = crate::tests::outcomes(&stdout);
+    let stand_ins: std::collections::BTreeSet<String> = facades
+        .values()
+        .flatten()
+        .filter(|f| f["policy"] != "pass")
+        .filter_map(|f| f["id"].as_str().map(str::to_owned))
+        .collect();
+    let tests = crate::tests::outcomes(&stdout, &stand_ins);
+    let finished = crate::tests::finished(&stdout, &stderr);
     // Errors inside a facade are the projection failing to build, not bypasses.
     let (facade_errors, blocked): (Vec<Blocked>, Vec<Blocked>) = parse_blocked(&stderr, root)
         .into_iter()
@@ -348,6 +357,7 @@ pub fn run_tests(
         blocked,
         passed: results.iter().filter(|r| r.passed).count() as u32,
         failed: results.iter().filter(|r| !r.passed).count() as u32,
+        finished,
         tests,
         stub_hits,
         stub_failures,

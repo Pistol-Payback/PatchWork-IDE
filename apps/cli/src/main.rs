@@ -229,7 +229,10 @@ fn impact_start(
 fn workspace(arg: &Option<PathBuf>) -> Result<pw_store::workspace::Workspace, String> {
     use pw_store::workspace::Workspace;
     match arg {
-        Some(p) if p.is_file() => Workspace::load(p),
+        Some(p) if p.is_file() => {
+            let here = std::env::current_dir().map_err(|e| e.to_string())?;
+            Workspace::load(p).map(|ws| ws.stand_in_for(&here))
+        }
         Some(p) => Ok(Workspace::discover(p)),
         None => Ok(Workspace::discover(
             &std::env::current_dir().map_err(|e| e.to_string())?,

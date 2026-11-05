@@ -71,19 +71,27 @@ walked back from them, and every crossing touching what's reached is read from t
 paths of the walk, which keeps only one way to each item. A crossing is `inbound` when something calls into what changed,
 and `outbound` when changed code calls out.
 
-**A missing crossing is an error, never a gap.** Stitches are the whole map of what crosses, so a call `check` would hold
-to an Endpoint (`needs_endpoint`) that has none fails the run, listed in `missing`. A `baselined` one still counts: the
-baseline says it's accepted for now, not that it's declared.
+**A missing crossing is an error, never a gap.** Stitches are the whole map of what crosses, so a crossing of any kind
+with no Stitch fails the run, and so does one `check` holds to an Endpoint (`needs_endpoint`) that has none. Both are
+listed in `missing`. A `baselined` one still counts: the baseline says it's accepted for now, not that it's declared.
+
+**Reach runs through callers.** A caller reached transitively may also call out across another Stitch, and that crossing
+isn't reached: following it would take in most of what a large function does, whether the change touches it or not. Only
+what changed code calls directly is `outbound`.
 
 **From Endpoints to tests.** A test is a `code.test` item that calls its way to the Endpoint or, outbound, to the changed
 caller. The syntax tier resolves neither a glob-imported name nor a method, and `use super::*` is how most test modules
-reach the code above them, so a test in the item's crate with an unresolved reference spelling the item's name counts
-too, marked `byName`. It runs, and it's a likely cover, not a proved one.
+reach the code above them, so a test in the item's crate with an unresolved reference spelling the item's name is
+selected too, marked `byName`. It runs, and it's a likely cover, not a proved one: it never makes an Endpoint `exercised`.
 
 **The far side is another repository.** The rest of this repository stays real. A test in another repository is listed
 as `far-side` and not run: it's that repository's to run, and a Stitch whose only tests are there isn't covered here.
 For a crate with a direction into another repository, E1 stubs those directions and runs the selected tests. Stubs panic,
-so a test that reaches one stops there as `stub`: it shows the Endpoint is reached, not what comes after.
+so a test that reaches one stops there as `stub`: it shows that Endpoint is reached, not what comes after, so it says
+nothing of the next one. A test that passes under a stub of that direction never reached it. Only a stand-in this run
+installed counts as a stop: a failure quoting a stub's words is a failure.
+
+**Each target runs on its own,** so a test's result is never taken for another's of the same name.
 
 **What it reports it couldn't do:**
 
@@ -93,12 +101,12 @@ so a test that reaches one stops there as `stub`: it shows the Endpoint is reach
 | Tests outside a library run with the far side real | `limits`, and `isolation: real` per test | E1 builds unit tests |
 | A crate that doesn't build isolated runs real | `limits`, with why | A facade limit, or a System of many crates |
 | An ignored test never runs | `limits`, and status `not-run` | |
-| Deleted files, and changed files with no item | `limits` | Nothing to walk from |
-| Bounds cut a walk | `limits` | Hard rule 6 |
+| Deleted files, changed files with no item, and changed lines outside any item, such as imports | `limits` | Nothing to walk from |
+| Bounds cut a walk or the file list, or a root couldn't be indexed | `limits` | Hard rule 6, and what wasn't seen can hold a crossing |
 | Calls through traits and receivers | `unknowns`, and `uncovered` says so | The syntax tier |
 
-**Facts about a run stay facts.** `passed` means every reached Endpoint was exercised here and `limits` is empty.
-Anything else fails the call with the report in its `result`, so the exit status can be trusted (`impact.tests`).
+**Facts about a run stay facts.** `passed` means every reached Endpoint was `exercised` here, every test binary finished
+and `limits` is empty. Anything else fails the call with the report in its `result`, so the exit status can be trusted (`impact.tests`).
 
 **Runs in a repository beside the home root** use the same facts and the Rust pack's facades, built from that root.
 They don't execute a capture yet (§2): a plugin's path dependencies resolve to the checkouts beside it.

@@ -114,7 +114,7 @@ fn change(repo: &Repository, rev: &str) -> Result<Change, String> {
     // A new file isn't in a diff until it's added, and it's all change.
     for f in git(&repo.path, &["ls-files", "--others", "--exclude-standard"])?.lines() {
         let count = std::fs::read(repo.path.join(f))
-            .map_or(0, |b| b.iter().filter(|c| **c == b'\n').count() as u32);
+            .map_or(0, |b| String::from_utf8_lossy(&b).lines().count() as u32);
         lines.push((format!("{}{f}", repo.prefix), vec![(1, count.max(1))]));
     }
     Ok(Change { lines, limits })
@@ -136,6 +136,8 @@ struct TestRow {
     /// Found by name, not by a resolved call: a likely cover, not a proved one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     by_name: bool,
+    /// This run shows it reached the Endpoint.
+    exercised: bool,
 }
 
 /// One crate's tests, once.
@@ -147,6 +149,8 @@ struct CrateRun {
     system: String,
     selected: usize,
     built: bool,
+    /// Every test binary it started reported a result: one that died leaves passes behind it.
+    finished: bool,
     /// How many tests ran with the far side stubbed; the rest ran with it real.
     isolated: usize,
     /// The directions stubbed for them.
@@ -154,11 +158,25 @@ struct CrateRun {
     stubbed: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     detail: String,
+    /// By qualified path: two targets can each hold a test of the same name.
     #[serde(skip)]
     outcomes: BTreeMap<String, TestOutcome>,
     /// The tests in `outcomes` that ran isolated.
     #[serde(skip)]
     stubbed_tests: BTreeSet<String>,
+}
+
+impl CrateRun {
+    /// One target's results, under the crate name its tests' paths start with.
+    fn record(&mut self, target: &str, tests: Vec<TestOutcome>) -> BTreeSet<String> {
+        let mut paths = BTreeSet::new();
+        for t in tests {
+            let path = format!("{target}::{}", t.name);
+            paths.insert(path.clone());
+            self.outcomes.insert(path, t);
+        }
+        paths
+    }
 }
 
 /// Directions out of an island that lead to another repository. Packages outside the Work Space
@@ -177,16 +195,24 @@ fn far_side<'a>(
         .collect()
 }
 
-/// The repository each System's code is in, from where its first file is. A System with no file
-/// has none, so it's never taken for the far side.
-fn repositories(m: &Membership, home: &str) -> BTreeMap<String, String> {
-    m.files
+/// The repository each System's code is in, from where its first file is, or an item it owns when
+/// it owns no whole file. A System with neither has no code, so it has no far side to be.
+fn repositories(m: &Membership, facts: &pw_index::Facts, home: &str) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = m
+        .files
         .iter()
         .filter_map(|(system, files)| {
             let root = split_qualified(files.first()?).0.unwrap_or(home);
             Some((system.clone(), root.to_owned()))
         })
-        .collect()
+        .collect();
+    for e in &facts.entities {
+        if let Some(system) = m.entity_owner.get(&e.path) {
+            let root = split_qualified(&e.file).0.unwrap_or(home);
+            out.entry(system.clone()).or_insert_with(|| root.to_owned());
+        }
+    }
+    out
 }
 
 /// A run of one crate's selected tests: stubbed when it has a far side, else as it is.
@@ -241,7 +267,6 @@ impl Runner<'_> {
         selected: &Selected,
         limits: &mut Vec<String>,
     ) -> Result<CrateRun, String> {
-        let names = selected.names.as_slice();
         let m = self.membership;
         let opts = self.options();
         let (_, dir) = split_qualified(&krate.dir);
@@ -259,24 +284,31 @@ impl Runner<'_> {
         let mut run = CrateRun {
             krate: krate.name.clone(),
             system: krate.owner.clone(),
-            selected: names.len(),
-            built: false,
+            selected: selected.targets.values().map(|t| t.names.len()).sum(),
+            built: true,
+            finished: true,
             isolated: 0,
             stubbed: vec![],
             detail: String::new(),
             outcomes: BTreeMap::new(),
             stubbed_tests: BTreeSet::new(),
         };
+        let mut left: Vec<(&String, &Target)> = selected.targets.iter().collect();
         if !stubs.is_empty() && !sole {
             limits.push(format!(
                 "`{}` ran with the far side real: E1 isolates a System that owns exactly one crate, and {} owns more",
                 krate.name, krate.owner
             ));
         }
-        if !stubs.is_empty() && sole {
+        let library = left
+            .iter()
+            .position(|(_, t)| t.selector == ["--lib"])
+            .filter(|_| !stubs.is_empty() && sole);
+        if let Some(at) = library {
             if self.isolation.is_none() {
                 self.isolation = Some(pw_run::Context::load(&opts, self.ctx.workspace)?);
             }
+            let (name, target) = left[at];
             // The rest of this repository stays real: only other repositories are the far side.
             let inside: BTreeSet<String> = self
                 .repository_of
@@ -291,7 +323,7 @@ impl Runner<'_> {
                 policies: &stubs,
                 default: "pass",
                 inside: &inside,
-                only: names,
+                only: &target.names,
                 root: Some(&self.repo.path),
             };
             let isolated = pw_run::island::run_tests(
@@ -308,35 +340,10 @@ impl Runner<'_> {
                             .map(|u| format!("`{}`, isolated: {u}", krate.name)),
                     );
                     run.stubbed = stubs.keys().cloned().collect();
-                    run.built = true;
-                    run.stubbed_tests = r.tests.iter().map(|t| t.name.clone()).collect();
+                    run.finished &= r.finished;
                     run.isolated = r.tests.len();
-                    run.outcomes = r.tests.into_iter().map(|t| (t.name.clone(), t)).collect();
-                    // E1 builds a library's unit tests: the others can only run real.
-                    let left: Vec<String> = names
-                        .iter()
-                        .filter(|n| !run.outcomes.contains_key(*n))
-                        .cloned()
-                        .collect();
-                    let others: Vec<String> = selected
-                        .targets
-                        .iter()
-                        .filter(|t| *t != "--lib")
-                        .cloned()
-                        .collect();
-                    if !left.is_empty() && !others.is_empty() {
-                        limits.push(format!(
-                            "`{}`: tests outside its library ran with the far side real: E1 builds unit tests only",
-                            krate.name
-                        ));
-                        let real =
-                            pw_run::tests::run_named(&opts, &self.repo.path, dir, &others, &left)?;
-                        run.built = real.built;
-                        run.detail = real.detail;
-                        run.outcomes
-                            .extend(real.tests.into_iter().map(|t| (t.name.clone(), t)));
-                    }
-                    return Ok(run);
+                    run.stubbed_tests = run.record(name, r.tests);
+                    left.remove(at);
                 }
                 Ok(r) => limits.push(format!(
                     "`{}` ran with the far side real: it didn't build isolated: {}",
@@ -352,34 +359,59 @@ impl Runner<'_> {
                 Err(e) => limits.push(format!("`{}` ran with the far side real: {e}", krate.name)),
             }
         }
-        let plain =
-            pw_run::tests::run_named(&opts, &self.repo.path, dir, &selected.targets, names)?;
-        run.built = plain.built;
-        run.detail = plain.detail;
-        run.outcomes = plain
-            .tests
-            .into_iter()
-            .map(|t| (t.name.clone(), t))
-            .collect();
+        if !stubs.is_empty() && !left.is_empty() && library.is_some() && run.isolated > 0 {
+            limits.push(format!(
+                "`{}`: tests outside its library ran with the far side real: E1 builds unit tests only",
+                krate.name
+            ));
+        } else if !stubs.is_empty() && sole && library.is_none() {
+            limits.push(format!(
+                "`{}` ran with the far side real: E1 builds unit tests only, and none were selected",
+                krate.name
+            ));
+        }
+        for (name, target) in left {
+            let real = pw_run::tests::run_named(
+                &opts,
+                &self.repo.path,
+                dir,
+                &target.selector,
+                &target.names,
+            )?;
+            run.built &= real.built;
+            run.finished &= real.finished;
+            if !real.detail.is_empty() {
+                run.detail = real.detail;
+            }
+            run.record(name, real.tests);
+        }
         Ok(run)
     }
 }
 
 /// The crate a file is in: the longest folder holding it.
 fn crate_of<'a>(m: &'a Membership, file: &str) -> Option<&'a pw_isolate::code::Crate> {
+    let (root, path) = split_qualified(file);
     m.crates
         .iter()
         .filter(|c| {
-            file.strip_prefix(c.dir.as_str())
-                .is_some_and(|r| r.starts_with('/'))
+            let (krate_root, dir) = split_qualified(&c.dir);
+            krate_root == root
+                && (dir.is_empty() || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')))
         })
         .max_by_key(|c| c.dir.len())
 }
 
-/// One crate's tests to run, and the test targets that hold them.
-struct Selected {
+/// One build target's tests, and how to select it.
+struct Target {
+    selector: Vec<String>,
     names: Vec<String>,
-    targets: Vec<String>,
+}
+
+/// One crate's tests to run, by the crate name their paths start with. Each target runs on its
+/// own, so a test's result can't be taken for another's of the same name.
+struct Selected {
+    targets: BTreeMap<String, Target>,
 }
 
 /// The build target of a test's qualified path, by the crate name its first segment is. A target
@@ -431,17 +463,18 @@ fn plan_tests<'a>(
                     names.len()
                 ));
             }
-            let kept: Vec<&TestRef> = names.into_iter().take(MAX_TESTS_PER_CRATE).collect();
-            let targets: BTreeSet<Vec<String>> = kept
-                .iter()
-                .map(|t| selector(units, &c.name, &t.path))
-                .collect();
-            let unique: BTreeSet<&String> = kept.iter().map(|t| &t.name).collect();
-            let selected = Selected {
-                names: unique.into_iter().cloned().collect(),
-                targets: targets.into_iter().flatten().collect(),
-            };
-            (name, (c, selected))
+            let mut targets: BTreeMap<String, Target> = BTreeMap::new();
+            for t in names.into_iter().take(MAX_TESTS_PER_CRATE) {
+                let first = t.path.split("::").next().unwrap_or_default();
+                let target = targets.entry(first.to_owned()).or_insert_with(|| Target {
+                    selector: selector(units, &c.name, &t.path),
+                    names: vec![],
+                });
+                if !target.names.contains(&t.name) {
+                    target.names.push(t.name.clone());
+                }
+            }
+            (name, (c, Selected { targets }))
         })
         .collect()
 }
@@ -454,6 +487,7 @@ fn assess(
     m: &Membership,
     runs: &BTreeMap<String, CrateRun>,
 ) -> (Value, Option<Value>) {
+    let key = pw_isolate::item_key(&e.stitch, &e.consumer, &e.endpoint);
     let rows: Vec<TestRow> = e
         .tests
         .iter()
@@ -467,34 +501,46 @@ fn assess(
                     stopped_at: None,
                     isolation: None,
                     by_name: t.by_name,
+                    exercised: false,
                 };
             }
             let run = crate_of(m, &t.file).and_then(|c| runs.get(&c.name));
-            let outcome = run.and_then(|r| r.outcomes.get(&t.name));
+            let outcome = run.and_then(|r| r.outcomes.get(&t.path));
+            let stubbed = run.is_some_and(|r| r.stubbed_tests.contains(&t.path));
+            // Under a stub of this direction, passing means it never got there.
+            let stubs_it = stubbed
+                && run.is_some_and(|r| {
+                    r.stubbed
+                        .contains(&pw_isolate::direction_key(&e.stitch, &e.consumer))
+                });
+            let exercised = !t.by_name
+                && outcome.is_some_and(|o| match o.status.as_str() {
+                    "passed" => !stubs_it,
+                    "stub" => o.stopped_at.as_deref() == Some(&*key),
+                    _ => false,
+                });
             TestRow {
                 test: t.path.clone(),
                 repository,
                 status: outcome.map_or_else(|| "not-run".to_owned(), |o| o.status.clone()),
                 stopped_at: outcome.and_then(|o| o.stopped_at.clone()),
-                isolation: run.filter(|_| outcome.is_some()).map(|r| {
-                    if r.stubbed_tests.contains(&t.name) {
-                        "stubbed"
-                    } else {
-                        "real"
-                    }
-                }),
+                isolation: outcome.map(|_| if stubbed { "stubbed" } else { "real" }),
                 by_name: t.by_name,
+                exercised,
             }
         })
         .collect();
-    let exercised = rows
-        .iter()
-        .any(|t| matches!(t.status.as_str(), "passed" | "stub"));
+    let exercised = rows.iter().any(|t| t.exercised);
     let far = rows.iter().any(|t| t.status == "far-side");
+    let ran = |status: &str| rows.iter().any(|t| t.status == status);
     let why = (!exercised).then(|| {
-        if rows.iter().any(|t| t.status == "failed") {
+        if ran("failed") {
             "every test that reached it failed"
-        } else if rows.iter().any(|t| t.status == "not-run") {
+        } else if ran("passed") && rows.iter().all(|t| t.by_name || t.status != "passed") {
+            "only a test found by name passed: a likely cover, not a proved one"
+        } else if ran("passed") || ran("stub") {
+            "its tests ran but none reached it: they passed before it or stopped at another stub"
+        } else if ran("not-run") {
             "its tests here didn't run"
         } else if far {
             "its only tests are on the far side, which this repository doesn't run"
@@ -517,6 +563,31 @@ fn assess(
         |why| json!({ "stitch": e.stitch, "endpoint": e.endpoint, "symbol": e.symbol, "why": why }),
     );
     (row, gap)
+}
+
+/// Changed lines with text on them that no item spans: a blank line affects nothing, and a module's
+/// imports can.
+fn unplaced(
+    repo: &Repository,
+    facts: &pw_index::Facts,
+    file: &str,
+    ranges: &[(u32, u32)],
+) -> Vec<u32> {
+    let path = repo
+        .path
+        .join(file.strip_prefix(&repo.prefix).unwrap_or(file));
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    ranges
+        .iter()
+        .flat_map(|&(a, b)| a..=b.max(a))
+        .filter(|&l| {
+            lines
+                .get(l as usize - 1)
+                .is_some_and(|t| !t.trim().is_empty())
+        })
+        .filter(|&l| pw_impact::item_at(facts, file, l).is_none())
+        .collect()
 }
 
 fn baselined(acf_path: &Path) -> BTreeSet<EndpointFinding> {
@@ -568,11 +639,26 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
     let Change { lines, mut limits } = change(&repo, rev)?;
     let items = pw_impact::items_for_lines(&facts, &lines);
     let holding: BTreeSet<&str> = facts.entities.iter().map(|e| e.file.as_str()).collect();
-    for (file, _) in lines.iter().filter(|(f, _)| !holding.contains(f.as_str())) {
-        limits.push(format!(
-            "`{file}` changed, but no item of the code facts is in it: what it affects isn't traced"
-        ));
+    for (file, ranges) in &lines {
+        if !holding.contains(file.as_str()) {
+            limits.push(format!(
+                "`{file}` changed, but no item of the code facts is in it: what it affects isn't traced"
+            ));
+            continue;
+        }
+        let outside = unplaced(&repo, &facts, file, ranges);
+        if let Some(first) = outside.first() {
+            limits.push(format!(
+                "`{file}`: {} changed line(s) are in no item, from line {first}: what they affect isn't traced",
+                outside.len()
+            ));
+        }
     }
+    // What the inventory couldn't see can hold a crossing, so nothing here is proved clean.
+    if m.truncated {
+        limits.push("the file list was cut by a limit: there may be more code".to_owned());
+    }
+    limits.extend(facts.problems.iter().map(|p| format!("code facts: {p}")));
     let contracts = acf_path
         .parent()
         .unwrap_or(Path::new("."))
@@ -600,7 +686,7 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         pw_impact::MAX_ITEMS,
     );
 
-    let repository_of = repositories(&m, &home);
+    let repository_of = repositories(&m, &facts, &home);
     let planned = plan_tests(&selection, &facts.units, &m, &repo, &home, &mut limits);
     let mut runs: BTreeMap<String, CrateRun> = BTreeMap::new();
     if execute {
@@ -616,9 +702,13 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         for (name, (krate, selected)) in &planned {
             let run = runner.run(krate, selected, &mut limits)?;
             let missing: Vec<&String> = selected
-                .names
+                .targets
                 .iter()
-                .filter(|n| run.built && !run.outcomes.contains_key(*n))
+                .flat_map(|(first, t)| t.names.iter().map(move |n| (first, n)))
+                .filter(|(first, n)| {
+                    run.built && !run.outcomes.contains_key(&format!("{first}::{n}"))
+                })
+                .map(|(_, n)| n)
                 .collect();
             if !missing.is_empty() {
                 limits.push(format!(
@@ -665,15 +755,21 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         .filter(|r| !r.built)
         .map(|r| r.krate.as_str())
         .collect();
-    let verdict = if !missing.is_empty() || !failed.is_empty() || !unbuilt.is_empty() {
-        "failed"
-    } else if !execute {
-        "selected"
-    } else if !uncovered.is_empty() || !limits.is_empty() {
-        "incomplete"
-    } else {
-        "passed"
-    };
+    let died: Vec<&str> = runs
+        .values()
+        .filter(|r| r.built && !r.finished)
+        .map(|r| r.krate.as_str())
+        .collect();
+    let verdict =
+        if !missing.is_empty() || !failed.is_empty() || !unbuilt.is_empty() || !died.is_empty() {
+            "failed"
+        } else if !execute {
+            "selected"
+        } else if !uncovered.is_empty() || !limits.is_empty() {
+            "incomplete"
+        } else {
+            "passed"
+        };
     let inbound = selection
         .endpoints
         .iter()
@@ -690,7 +786,7 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         repo.id,
         selection.endpoints.len(),
         stitches.len(),
-        failed.len() + unbuilt.len(),
+        failed.len() + unbuilt.len() + died.len(),
         uncovered.len(),
         missing.len(),
     );
@@ -704,11 +800,12 @@ fn tests(ctx: &Context, a: &Args) -> Result<Value, String> {
         "ran": runs.values().collect::<Vec<_>>(),
         "failed": failed,
         "didNotBuild": unbuilt,
+        "didNotFinish": died,
         "uncovered": uncovered,
         "missing": missing,
         "limits": limits,
         "unknowns": impact.unknowns,
-        "read": "a test with status `stub` stopped at the far side: it shows the Endpoint is reached, not what comes after. `far-side` tests weren't run. `byName` means the test's reference spells the item but isn't resolved: a likely cover, not a proved one. E1 stubs free functions only: methods and whatever a test reaches through a re-exported type stay real, and `limits` names them. `limits` are this run's; `unknowns` hold for every impact report",
+        "read": "a test with status `stub` stopped at the far side: it shows the Endpoint is reached, not what comes after. `far-side` tests weren't run. `exercised` says this run shows a test reached that Endpoint: a test found `byName` never counts, since its reference spells the item but isn't resolved, a `stub` counts only for the Endpoint it stopped at, and a pass under this direction's stub means it never got there. Reach runs through callers: what a reached caller also calls isn't reached. E1 stubs free functions only: methods and whatever a test reaches through a re-exported type stay real, and `limits` names them. `limits` are this run's; `unknowns` hold for every impact report",
     });
     if verdict == "failed" || verdict == "incomplete" {
         return Err(Failure::new("impact.tests", summary)
@@ -745,7 +842,7 @@ impl Plugin for SelectionPlugin {
                     Param::optional("root", ParamType::Text, "The repository. Default: the one holding the caller's folder."),
                     Param::optional("run", ParamType::Bool, "False names the tests and runs nothing. Default: true."),
                 ],
-                returns: "{ verdict, summary, repository, diff, changed, reached, ran, failed, didNotBuild, uncovered, missing, limits, unknowns, read }".to_owned(),
+                returns: "{ verdict, summary, repository, diff, changed, reached, ran, failed, didNotBuild, didNotFinish, uncovered, missing, limits, unknowns, read }".to_owned(),
                 effects: Effects::Execute,
                 actions: vec![],
                 shares: None,
@@ -807,63 +904,117 @@ mod tests {
         }
     }
 
-    fn ran(krate: &str, outcomes: &[(&str, &str)]) -> BTreeMap<String, CrateRun> {
+    /// A run of `b` whose outcomes are by path: `(path, status, stopped at)`.
+    fn ran(
+        outcomes: &[(&str, &str, Option<&str>)],
+        stubbed: &[&str],
+    ) -> BTreeMap<String, CrateRun> {
         let run = CrateRun {
-            krate: krate.into(),
+            krate: "b".into(),
             system: "sys.b".into(),
             selected: outcomes.len(),
             built: true,
+            finished: true,
             isolated: 0,
-            stubbed: vec![],
+            stubbed: stubbed.iter().map(|s| (*s).to_owned()).collect(),
             detail: String::new(),
-            stubbed_tests: BTreeSet::new(),
+            stubbed_tests: outcomes
+                .iter()
+                .filter(|_| !stubbed.is_empty())
+                .map(|(p, _, _)| (*p).to_owned())
+                .collect(),
             outcomes: outcomes
                 .iter()
-                .map(|(n, s)| {
+                .map(|(p, s, stopped)| {
                     (
-                        (*n).to_owned(),
+                        (*p).to_owned(),
                         TestOutcome {
-                            name: (*n).into(),
+                            name: (*p).into(),
                             status: (*s).into(),
-                            stopped_at: None,
+                            stopped_at: stopped.map(str::to_owned),
                             detail: String::new(),
                         },
                     )
                 })
                 .collect(),
         };
-        BTreeMap::from([(krate.to_owned(), run)])
+        BTreeMap::from([("b".to_owned(), run)])
+    }
+
+    const LIB: &str = "crates/b/src/lib.rs";
+    const KEY: &str = "stitch.a.b@sys.a#ep.b.write";
+    const DIRECTION: &str = "stitch.a.b@sys.a";
+
+    fn judged(e: &EndpointReach, runs: &BTreeMap<String, CrateRun>) -> (Value, Option<Value>) {
+        let m = membership(&[("b", "crates/b", "sys.b")]);
+        assess(e, &repo("app", ""), "app", &m, runs)
     }
 
     #[test]
     fn an_endpoint_with_a_passing_test_here_is_covered() {
-        let m = membership(&[("b", "crates/b", "sys.b")]);
-        let e = endpoint(&[("b::tests::t", "crates/b/src/lib.rs")], false);
-        let (row, gap) = assess(
-            &e,
-            &repo("app", ""),
-            "app",
-            &m,
-            &ran("b", &[("tests::t", "passed")]),
-        );
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let (row, gap) = judged(&e, &ran(&[("b::tests::t", "passed", None)], &[]));
         assert_eq!(row["tests"][0]["status"], "passed");
         assert_eq!(row["tests"][0]["isolation"], "real");
+        assert_eq!(row["tests"][0]["exercised"], true);
         assert!(gap.is_none());
     }
 
     #[test]
-    fn a_test_stopped_at_a_stub_covers_it_and_says_so() {
-        let m = membership(&[("b", "crates/b", "sys.b")]);
-        let e = endpoint(&[("b::tests::t", "crates/b/src/lib.rs")], false);
-        let (row, gap) = assess(
-            &e,
-            &repo("app", ""),
-            "app",
-            &m,
-            &ran("b", &[("tests::t", "stub")]),
-        );
+    fn a_test_stopped_at_its_stub_covers_it_and_says_so() {
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let runs = ran(&[("b::tests::t", "stub", Some(KEY))], &[DIRECTION]);
+        let (row, gap) = judged(&e, &runs);
         assert_eq!(row["tests"][0]["status"], "stub");
+        assert_eq!(row["tests"][0]["stoppedAt"], KEY);
+        assert_eq!(row["tests"][0]["isolation"], "stubbed");
         assert!(gap.is_none());
+    }
+
+    /// It stopped at the first Endpoint, so it says nothing of the one after it.
+    #[test]
+    fn stopping_at_another_stub_covers_nothing_here() {
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let runs = ran(
+            &[("b::tests::t", "stub", Some("stitch.a.b@sys.a#ep.b.other"))],
+            &[DIRECTION],
+        );
+        let (row, gap) = judged(&e, &runs);
+        assert_eq!(row["tests"][0]["exercised"], false);
+        assert!(gap.unwrap()["why"]
+            .as_str()
+            .unwrap()
+            .contains("none reached it"));
+    }
+
+    /// Reaching a stub stops a test, so a test that passed under it never got there.
+    #[test]
+    fn a_pass_under_this_directions_stub_never_reached_it() {
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let runs = ran(&[("b::tests::t", "passed", None)], &[DIRECTION]);
+        let (row, gap) = judged(&e, &runs);
+        assert_eq!(row["tests"][0]["exercised"], false);
+        assert!(gap.is_some());
+    }
+
+    #[test]
+    fn a_test_found_by_name_runs_but_proves_nothing() {
+        let mut e = endpoint(&[("b::tests::t", LIB)], false);
+        e.tests[0].by_name = true;
+        let (row, gap) = judged(&e, &ran(&[("b::tests::t", "passed", None)], &[]));
+        assert_eq!(row["tests"][0]["status"], "passed");
+        assert_eq!(row["tests"][0]["byName"], true);
+        assert_eq!(row["tests"][0]["exercised"], false);
+        assert!(gap.unwrap()["why"].as_str().unwrap().contains("by name"));
+    }
+
+    /// `tests::t` in the library was ignored; the same name in an integration target passed.
+    #[test]
+    fn a_test_is_not_covered_by_another_targets_of_the_same_name() {
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let (row, gap) = judged(&e, &ran(&[("flow::tests::t", "passed", None)], &[]));
+        assert_eq!(row["tests"][0]["status"], "not-run");
+        assert!(gap.is_some());
     }
 
     #[test]
@@ -878,35 +1029,43 @@ mod tests {
 
     #[test]
     fn no_test_on_a_method_says_the_walk_cannot_tell() {
-        let m = membership(&[]);
-        let (_, gap) = assess(
-            &endpoint(&[], true),
-            &repo("app", ""),
-            "app",
-            &m,
-            &BTreeMap::new(),
-        );
+        let none = BTreeMap::new();
+        let (_, gap) = judged(&endpoint(&[], true), &none);
         assert!(gap.unwrap()["why"]
             .as_str()
             .unwrap()
             .contains("can't follow"));
-        let (_, gap) = assess(
-            &endpoint(&[], false),
-            &repo("app", ""),
-            "app",
-            &m,
-            &BTreeMap::new(),
-        );
+        let (_, gap) = judged(&endpoint(&[], false), &none);
         assert_eq!(gap.unwrap()["why"], "no test reaches it");
     }
 
     #[test]
     fn a_selected_test_that_never_ran_is_not_covered() {
-        let m = membership(&[("b", "crates/b", "sys.b")]);
-        let e = endpoint(&[("b::tests::t", "crates/b/src/lib.rs")], false);
-        let (row, gap) = assess(&e, &repo("app", ""), "app", &m, &ran("b", &[]));
+        let e = endpoint(&[("b::tests::t", LIB)], false);
+        let (row, gap) = judged(&e, &ran(&[], &[]));
         assert_eq!(row["tests"][0]["status"], "not-run");
         assert_eq!(gap.unwrap()["why"], "its tests here didn't run");
+    }
+
+    #[test]
+    fn a_package_at_a_roots_top_holds_its_files() {
+        let m = membership(&[("app", "", "sys.app"), ("p", "plug:", "sys.p")]);
+        assert_eq!(crate_of(&m, "src/lib.rs").unwrap().name, "app");
+        assert_eq!(crate_of(&m, "plug:src/lib.rs").unwrap().name, "p");
+    }
+
+    #[test]
+    fn a_blank_line_needs_no_item_and_text_outside_one_does() {
+        let dir = std::env::temp_dir().join(format!("pw-selection-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "use x::y;\n\nfn f() {}").unwrap();
+        let r = Repository {
+            path: dir.clone(),
+            ..repo("app", "")
+        };
+        let facts = pw_index::Facts::default();
+        assert_eq!(unplaced(&r, &facts, "a.rs", &[(1, 3)]), [1, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

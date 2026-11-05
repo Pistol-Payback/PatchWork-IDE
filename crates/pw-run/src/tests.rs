@@ -2,7 +2,7 @@
 //! fails every time is an error; one that both passes and fails is flaky (a warning). A crate
 //! that does not build is an error on its System.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -94,15 +94,18 @@ pub struct TestOutcome {
     pub detail: String,
 }
 
-/// One outcome per test: a name two targets run is `failed` if either failed.
-pub fn outcomes(stdout: &str) -> Vec<TestOutcome> {
+/// One outcome per test: a name two targets run is `failed` if either failed. A test stopped at a
+/// stand-in only if `stand_ins` holds the key it names: text in a failure proves nothing, and a run
+/// that installed none has none to stop at.
+pub fn outcomes(stdout: &str, stand_ins: &BTreeSet<String>) -> Vec<TestOutcome> {
     let failures = parse_failures(stdout);
     let mut out: BTreeMap<String, TestOutcome> = BTreeMap::new();
     for line in parse_results(stdout) {
         let text = failures.get(&line.name).map_or("", String::as_str);
         let stand_in = ["blocked", "stub"].into_iter().find_map(|kind| {
             let rest = text.split(&format!("PatchWork {kind}: ")).nth(1)?;
-            Some((kind, rest.split_whitespace().next()?.to_owned()))
+            let key = rest.split_whitespace().next()?;
+            stand_ins.contains(key).then(|| (kind, key.to_owned()))
         });
         let (status, stopped_at) = match (line.passed, stand_in) {
             (true, _) => ("passed", None),
@@ -134,11 +137,27 @@ pub fn outcomes(stdout: &str) -> Vec<TestOutcome> {
     out.into_values().collect()
 }
 
+/// Whether every test binary cargo started reported a result: one that dies, by an abort or an
+/// overflow, can leave passing lines behind it and no failing one.
+pub fn finished(stdout: &str, stderr: &str) -> bool {
+    let started = stderr
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Running "))
+        .count();
+    let reported = stdout
+        .lines()
+        .filter(|l| l.starts_with("test result:"))
+        .count();
+    reported >= started
+}
+
 /// A run of named tests in one crate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedRun {
     pub built: bool,
+    /// Every test binary it started reported a result.
+    pub finished: bool,
     pub tests: Vec<TestOutcome>,
     /// The compiler's first errors, when it didn't build.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -180,12 +199,15 @@ pub fn run_named(
         .args(&args)
         .output()
         .map_err(|e| format!("cargo: {e}"))?;
-    let tests = outcomes(&String::from_utf8_lossy(&o.stdout));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    // The tests failing is an exit that says so: `finished` is what tells them from a crash.
+    let tests = outcomes(&stdout, &BTreeSet::new());
     let built = o.status.success() || !tests.is_empty();
     let detail = if built {
         String::new()
     } else {
-        String::from_utf8_lossy(&o.stderr)
+        stderr
             .lines()
             .skip_while(|l| !l.starts_with("error"))
             .take(12)
@@ -196,6 +218,7 @@ pub fn run_named(
     command.extend(args);
     Ok(NamedRun {
         built,
+        finished: finished(&stdout, &stderr),
         tests,
         detail,
         command,
@@ -447,7 +470,11 @@ failures:
 
 test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ";
-        let got = outcomes(out);
+        let installed = BTreeSet::from([
+            "stitch.a.b@sys.a#ep.b.write".to_owned(),
+            "stitch.a.c@sys.a#ep.c.read".to_owned(),
+        ]);
+        let got = outcomes(out, &installed);
         let of = |n: &str| got.iter().find(|o| o.name == n).unwrap();
         assert_eq!(of("a::passes").status, "passed");
         assert_eq!(of("a::stopped").status, "stub");
@@ -463,7 +490,26 @@ test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; 
     #[test]
     fn a_name_two_targets_run_fails_if_either_failed() {
         let out = "test t ... FAILED\n\n---- t stdout ----\nboom\n\ntest result: FAILED.\n\ntest t ... ok\n";
-        assert_eq!(outcomes(out)[0].status, "failed");
+        assert_eq!(outcomes(out, &BTreeSet::new())[0].status, "failed");
+    }
+
+    /// A panic that quotes a stub's words isn't one: only a stand-in this run installed stops a test.
+    #[test]
+    fn failure_text_cannot_pass_for_a_stub() {
+        let out = "test t ... FAILED\n\n---- t stdout ----\npanicked: PatchWork stub: made.up (x)\n\ntest result: FAILED.\n";
+        let got = outcomes(out, &BTreeSet::new());
+        assert_eq!(got[0].status, "failed");
+        assert_eq!(got[0].stopped_at, None);
+        let got = outcomes(out, &BTreeSet::from(["other.key".to_owned()]));
+        assert_eq!(got[0].status, "failed", "a key this run didn't install");
+    }
+
+    #[test]
+    fn a_binary_that_died_leaves_a_run_unfinished() {
+        let stderr = "     Running unittests src/lib.rs\n     Running tests/a.rs\n";
+        assert!(!finished("test t ... ok\ntest result: ok.\n", stderr));
+        assert!(finished("test result: ok.\ntest result: ok.\n", stderr));
+        assert!(finished("", "error: could not compile"), "nothing started");
     }
 
     #[test]

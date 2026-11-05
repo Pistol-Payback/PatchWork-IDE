@@ -413,12 +413,7 @@ impl Workspace {
             return Workspace::app_owned(dir).unwrap_or_else(|| Workspace::implicit(dir));
         };
         match Workspace::load(&file) {
-            Ok(mut ws) => {
-                if let Ok(here) = dir.canonicalize() {
-                    ws.worktree_stands_in(&here);
-                }
-                ws
-            }
+            Ok(ws) => ws.stand_in_for(dir),
             Err(e) => {
                 let mut ws = Workspace::implicit(dir);
                 ws.problems.push(e);
@@ -455,10 +450,23 @@ impl Workspace {
         Some(ws)
     }
 
+    /// [`Workspace::worktree_stands_in`] for a definition loaded by name: the caller's folder says
+    /// which checkout it means, however the definition was found.
+    pub fn stand_in_for(mut self, dir: &Path) -> Workspace {
+        if let Ok(here) = dir.canonicalize() {
+            self.worktree_stands_in(&here);
+        }
+        self
+    }
+
     /// A git worktree beneath a root (`.git` is a file there) is that root on another branch: the
-    /// run works on its files, and the other roots stay where the definition puts them.
+    /// run works on its files, and the other roots stay where the definition puts them. A submodule
+    /// has a `.git` file too, and it's a repository of its own.
     fn worktree_stands_in(&mut self, here: &Path) {
-        let Some(worktree) = here.ancestors().find(|d| d.join(".git").is_file()) else {
+        let Some(worktree) = here.ancestors().find(|d| {
+            std::fs::read_to_string(d.join(".git"))
+                .is_ok_and(|g| !g.replace('\\', "/").contains("/modules/"))
+        }) else {
             return;
         };
         let Some(root) = self
@@ -2068,6 +2076,16 @@ mod tests {
         // The definition is above every checkout, so finding it must do the same.
         let found = Workspace::discover(&worktree.join("architecture"));
         assert_eq!(found.root("app").unwrap().path, wt);
+        // Named by file, the caller's folder still decides.
+        let named = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        let named = named.stand_in_for(&worktree.join("architecture"));
+        assert_eq!(named.root("app").unwrap().path, wt);
+        // A submodule isn't this root on another branch.
+        let module = dir.join("app/vendor/sub");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join(".git"), "gitdir: ../../.git/modules/sub").unwrap();
+        let ws = Workspace::discover(&module);
+        assert_ne!(ws.root("app").unwrap().path, module.canonicalize().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

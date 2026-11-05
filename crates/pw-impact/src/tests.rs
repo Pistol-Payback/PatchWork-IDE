@@ -153,6 +153,33 @@ fn a_call_no_endpoint_names_is_missing_not_uncovered() {
     }
 }
 
+/// Only a call must go through an Endpoint, but every crossing needs a Stitch.
+#[test]
+fn a_type_no_stitch_declares_is_missing_too() {
+    let mut fx = with_tests("select-type");
+    let c = fx
+        .membership
+        .calls
+        .iter_mut()
+        .find(|c| c.to == "b::hidden")
+        .unwrap();
+    c.kind = "type".into();
+    c.declared_by.clear();
+    let s = select::select(&fx.input(), &["b::hidden".to_owned()], MAX_DEPTH, MAX_ITEMS);
+    assert_eq!(s.missing[0].needs, "stitch", "{s:?}");
+
+    // With a Stitch, a type needs no Endpoint: `check` reports it and doesn't hold it to one.
+    let c = fx
+        .membership
+        .calls
+        .iter_mut()
+        .find(|c| c.to == "b::hidden")
+        .unwrap();
+    c.declared_by = vec!["stitch.a.b".into()];
+    let s = select::select(&fx.input(), &["b::hidden".to_owned()], MAX_DEPTH, MAX_ITEMS);
+    assert!(s.missing.is_empty(), "{s:?}");
+}
+
 #[test]
 fn a_stitch_is_found_from_a_second_path_into_the_same_caller() {
     // `a::main` reaches `a::run` once, but the crossing is read from the calls, not from a path.
