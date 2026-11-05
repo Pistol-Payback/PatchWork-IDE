@@ -6,10 +6,13 @@
 # and lock stay in references/.
 param([switch]$Update, [string[]]$Only, [string]$Root = $env:PW_REFERENCES_DIR)
 $ErrorActionPreference = 'Continue'
+# The list is the app's, beside its Work Space definition (ADR 0027).
 $repo = Split-Path -Parent $PSScriptRoot
-$refs = Join-Path $repo 'references'
+$definition = if ($env:PW_WORKSPACE) { $env:PW_WORKSPACE } else { [IO.Path]::GetFullPath((Join-Path $repo '../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json')) }
+$library = @((Get-Content -Raw $definition | ConvertFrom-Json).groups | Where-Object { $_.referenceManifest })[0].referenceManifest
+$refs = Join-Path (Split-Path -Parent $definition) (Split-Path -Parent $library.path)
 $manifest = Get-Content (Join-Path $refs 'manifest.json') -Raw | ConvertFrom-Json
-$clones = if ($Root) { $Root } else { $refs }
+$clones = if ($Root) { $Root } else { $library.clones }
 New-Item -ItemType Directory -Force $clones | Out-Null
 $lock = [ordered]@{}
 # Accept `-Only a,b` from PowerShell and `-Only "a,b"` from other shells.

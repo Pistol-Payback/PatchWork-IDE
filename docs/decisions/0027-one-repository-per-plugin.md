@@ -1,6 +1,6 @@
 # ADR 0027: One repository per plugin
 
-- **Status:** accepted (owner, 2026-11-04).
+- **Status:** accepted (owner, 2026-11-04). Decision 9 amended the same day: the Work Space's files are the app's.
 - **Replaces:** ADR 0016 decision 2 (the default plugins as one repository). **Amends:** ADR 0025 decision 7 (one gate).
 - **Refines:** ADR 0017 (the master registry), ADR 0018 (the one Work Space ACF).
 
@@ -13,8 +13,8 @@ give any of them a history, a release or a branch of its own. "Plugins" is how t
 ## Decisions
 
 1. **Every default plugin is a git repository of its own**, with its `plugin.json` at the top and its history kept.
-2. **One root folder holds them, flat.** PatchWork and each plugin are direct children of `J:\PatchWork-Root`. The folder
-   is plain: no `.git`, no files of its own. `../PatchWork` is the same path from every plugin.
+2. **One root folder holds them, flat.** PatchWork and each plugin are direct children of `J:\PatchWork-Root`, so
+   `../PatchWork` is the same path from every plugin. The folder isn't a repository.
 
    ```text
    J:\PatchWork-Root\
@@ -40,12 +40,21 @@ give any of them a history, a release or a branch of its own. "Plugins" is how t
    line calling it. A test that starts in one repository and loads another stays an ordinary test there (ADR 0025 decision
    11): `patchwork-architecture`'s tests name `../acf/native` and `../patchwork-rust/native` as development dependencies.
 8. **Tests find the other plugins through the Work Space,** never by a path that assumes a shared folder.
+9. **The IDE owns the Work Space's files** (owner, 2026-11-04). `patchwork.workspace.json` and the reference list are the
+   app's configuration, kept in its portable data folder at `data/workspaces/<name>/`, with absolute paths to the roots.
+   No repository carries them. The researched clones are kept once, in `J:\PatchWork-Root\references`, and the
+   definition names that folder. A folder inside a primary root opens that Work Space through the app's preferences.
+   A tool built from a repository has another data folder, so `PW_WORKSPACE` names the definition; `.cargo/config.toml`
+   and the gates point it at the test copy's. A git worktree beneath a root stands in for that root.
 
 ## Consequences
 
-- Building or testing a plugin needs its siblings beside it, as the Work Space places them. A pair checkout becomes a
-  folder holding a `PatchWork` worktree and a worktree of each plugin; `--root-path` / `PW_ROOTS` still moves a root for
-  one run.
+- Building or testing a plugin needs its siblings beside it, as the Work Space places them. `--root-path` / `PW_ROOTS`
+  still moves a root for one run, and a worktree sets `PW_WORKSPACE` to the absolute path.
+- Each app copy has its own data folder. The test copy, `J:\PatchWork-Test\New`, holds the definition the repositories'
+  tools read, and a Rebuild keeps it (`keep: ["data"]`). Deleting that folder loses it.
+- The definition and the reference list have no git history and no remote. A clone of PatchWork alone, with no app
+  naming it, is a Work Space of one root.
 - `J:\PatchWork-Test` stays where it is, so the Work Space's `tests` path is `../../PatchWork-Test`.
 - The history of the old repository's shared files (`Cargo.toml`, the scripts) isn't in any plugin's history. A commit
   that touched several plugins appears in each, holding that plugin's part.

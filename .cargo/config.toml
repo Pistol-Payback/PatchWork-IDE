@@ -1,0 +1,4 @@
+# The Work Space definition is the app's, in its data folder (ADR 0027); tests and `cargo run`
+# read the test copy's. An environment variable of the same name wins (a worktree sets one).
+[env]
+PW_WORKSPACE = { value = "../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json", relative = true }

@@ -5957,7 +5957,9 @@ mod tests {
         let mut s = session();
         let root = s.roots[0].clone();
         // The config file opens as its view, built in memory (ADR 0018 amendment 1).
-        let ws = root.join("patchwork.workspace.json");
+        let ws = pw_store::workspace::Workspace::discover(&root)
+            .file
+            .unwrap();
         let p = s.open_path(&ws);
         assert!(s.last_error.is_none(), "{:?}", s.last_error);
         drop(p);

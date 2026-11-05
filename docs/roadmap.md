@@ -255,7 +255,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 ## Known gaps
 
 - One repository per plugin (ADR 0027): the Work Space's gate is still `scripts/plugins-gate`, not a script over
-  registered functions (ADR 0025), and a pair checkout means a worktree per root, with no tool to make one. The
+  registered functions (ADR 0025), and the Work Space definition and reference list in the app's data folder have no git history. The
   shell `build.sh` scripts of `acf` and `patchwork-architecture` copy a Linux or macOS library, so `plugins-gate.sh`
   over every root runs only there; Windows uses `plugins-gate.ps1`.
 - Templates (ADR 0024): the `template.*` and `ledger.template-kept` rules, `block.template-base` and the

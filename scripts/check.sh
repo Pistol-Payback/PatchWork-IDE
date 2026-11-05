@@ -2,6 +2,8 @@
 # PatchWork gate: fmt, clippy, tests, architecture check, Lean proofs, Bend kernels.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
+export PW_WORKSPACE="${PW_WORKSPACE:-$(cd ./../.. && pwd)/PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json}"
 
 LAKE="${HOME}/.elan/bin/lake"
 [ -x "$LAKE" ] || [ -x "$LAKE.exe" ] || LAKE=lake
@@ -21,8 +23,8 @@ export PW_DATA_DIR="$target/gate-data"
 rm -rf "$PW_DATA_DIR"
 step "build the Rust pack from its root"
 pack="$(python3 -I -c '
-import json, shlex
-root = next(r for g in json.load(open("patchwork.workspace.json"))["groups"] for r in g.get("roots", []) if r["id"] == "patchwork-rust")
+import json, os, shlex
+root = next(r for g in json.load(open(os.environ["PW_WORKSPACE"]))["groups"] for r in g.get("roots", []) if r["id"] == "patchwork-rust")
 print(root["path"])
 for s in root["build"]["steps"]: print(shlex.join(s["run"]))
 ')"

@@ -3,6 +3,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
+if (-not $env:PW_WORKSPACE) { $env:PW_WORKSPACE = [IO.Path]::GetFullPath((Join-Path $root '../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json')) }
+$workspace = Get-Content -Raw $env:PW_WORKSPACE | ConvertFrom-Json
 
 $lake = Join-Path $env:USERPROFILE '.elan\bin\lake.exe'
 if (-not (Test-Path $lake)) { $lake = 'lake' }
@@ -25,8 +28,8 @@ $target = if (-not $env:CARGO_TARGET_DIR) { Join-Path $root 'target' } elseif ([
 $env:PW_DATA_DIR = Join-Path $target 'gate-data'
 if (Test-Path $env:PW_DATA_DIR) { Remove-Item -Recurse -Force $env:PW_DATA_DIR }
 Step 'build the Rust pack from its root' {
-    $pack = (Get-Content -Raw patchwork.workspace.json | ConvertFrom-Json).groups.roots | Where-Object { $_.id -eq 'patchwork-rust' }
-    $dir = Join-Path $root $pack.path
+    $pack = $workspace.groups.roots | Where-Object { $_.id -eq 'patchwork-rust' }
+    $dir = $pack.path
     if (-not (Test-Path (Join-Path $dir 'plugin.json'))) { Write-Host "the patchwork-rust root isn't here: $dir"; $global:LASTEXITCODE = 1; return }
     $env:PW_PLUGINS_TARGET = $target
     Push-Location $dir

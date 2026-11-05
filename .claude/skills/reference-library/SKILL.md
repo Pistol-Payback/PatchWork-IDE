@@ -8,9 +8,9 @@ description: Use before designing or implementing any PatchWork subsystem that a
 PatchWork is built on researched prior art, not from scratch (ADRs 0001, 0002, 0005, 0006).
 The source of every researched project is cloned locally so you can read real code and docs.
 
-- **Where:** `references/<id>/` in the repo (git-ignored), or `$PW_REFERENCES_DIR/<id>/` if set.
+- **Where:** `J:\PatchWork-Root\references\<id>\`, or `$PW_REFERENCES_DIR/<id>/` if set.
   The exact commit of each clone is in `references/lock.json`; the list and purpose of each is in
-  `references/manifest.json`. Nif Kit, the base, is local at `J:\NifKit\NifKit`.
+  `references/manifest.json`, both beside the Work Space definition in the app's data folder (ADR 0027). Nif Kit, the base, is local at `J:\NifKit\NifKit`.
   Modfolio, the future host PatchWork pushes to, is local at `F:\Mods in Exile\Plugins Plus Page`
   (reference root `modfolio`; read only, its credential files are never searched).
 - **Missing or stale?** `powershell -ExecutionPolicy Bypass -File scripts/references.ps1`
