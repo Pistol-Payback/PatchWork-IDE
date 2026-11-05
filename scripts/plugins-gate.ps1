@@ -7,6 +7,9 @@ param([string]$Plugin = '')
 $ErrorActionPreference = 'Stop'
 $patchwork = Split-Path -Parent $PSScriptRoot
 Set-Location $patchwork
+# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
+if (-not $env:PW_WORKSPACE) { $env:PW_WORKSPACE = [IO.Path]::GetFullPath((Join-Path $patchwork '../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json')) }
+$workspace = Get-Content -Raw $env:PW_WORKSPACE | ConvertFrom-Json
 
 $target = if (-not $env:CARGO_TARGET_DIR) { Join-Path $patchwork 'target' } elseif ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path $patchwork $env:CARGO_TARGET_DIR)) }
 $env:CARGO_TARGET_DIR = $target
@@ -22,12 +25,12 @@ function Step([string]$name, [scriptblock]$body) {
 }
 
 $cli = { param([string[]]$a) cargo run -q --locked -p patchwork-cli -- @a }
-$roots = @((Get-Content -Raw patchwork.workspace.json | ConvertFrom-Json).groups | Where-Object { $_.name -eq 'Plugins' } | ForEach-Object { $_.roots })
+$roots = @($workspace.groups | Where-Object { $_.name -eq 'Plugins' } | ForEach-Object { $_.roots })
 $selected = if ($Plugin) { @($roots | Where-Object { $_.id -eq $Plugin }) } else { $roots }
 if ($selected.Count -eq 0) { Write-Host "no root `"$Plugin`" in the Plugins group"; exit 1 }
 
 foreach ($r in $selected) {
-    $dir = [IO.Path]::GetFullPath((Join-Path $patchwork $r.path))
+    $dir = $r.path
     if (-not (Test-Path (Join-Path $dir 'plugin.json'))) { Write-Host "the plugin root isn't here: $dir"; exit 1 }
     $manifest = Join-Path $dir 'Cargo.toml'
     if (Test-Path $manifest) {
@@ -74,14 +77,15 @@ Step 'patchwork: a branch plan through the Rust pack' { & $cli @('call', 'island
 Step 'patchwork: architecture scene through the libraries' { & $cli @('scene', 'architecture/workspace.acf', '--focus', 'sys.patchwork') | Out-Null }
 # The Work Space writes its view as a plain ACF (core.* blocks); the ACF tools read only ACF files.
 Step 'patchwork: the Work Space view' { & $cli @('workspace', '--view') | Out-Null }
-Step 'patchwork: Work Space scene through the libraries' { & $cli @('scene', '.patchwork/workspace.view.acf') | Out-Null }
+$view = Join-Path (Split-Path -Parent $env:PW_WORKSPACE) '.patchwork/workspace.view.acf'
+Step 'patchwork: Work Space scene through the libraries' { & $cli @('scene', $view) | Out-Null }
 Step 'patchwork: example scene through the libraries' { & $cli @('scene', 'examples/aws-shop.acf', '--focus', 'sys.shop', '--plugins', 'examples/plugins') | Out-Null }
 Step 'patchwork: an architecture function' { & $cli @('call', 'patchwork-architecture:systems', '--arg', 'file=architecture/workspace.acf') | Out-Null }
 # The acf plugin's registered functions, as an agent reaches them (read-only on PatchWork's files).
 Step 'patchwork: acf functions' {
     & $cli @('call', 'acf:info', '--arg', 'file=architecture/workspace.acf') | Out-Null
     if ($LASTEXITCODE -eq 0) { & $cli @('call', 'acf:get', '--arg', 'file=architecture/workspace.acf', '--arg', 'key=sys.workspace') | Out-Null }
-    if ($LASTEXITCODE -eq 0) { & $cli @('call', 'acf:walk', '--arg', 'file=.patchwork/workspace.view.acf', '--arg', 'depth=2') | Out-Null }
+    if ($LASTEXITCODE -eq 0) { & $cli @('call', 'acf:walk', '--arg', "file=$view", '--arg', 'depth=2') | Out-Null }
 }
 
 Write-Host 'All checks passed.' -ForegroundColor Green

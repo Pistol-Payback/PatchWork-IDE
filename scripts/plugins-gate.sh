@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 patchwork="$PWD"
 plugin="${1:-}"
+# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
+export PW_WORKSPACE="${PW_WORKSPACE:-$(cd ./../.. && pwd)/PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json}"
 
 case "${CARGO_TARGET_DIR:-}" in /*) target="$CARGO_TARGET_DIR" ;; "") target="$patchwork/target" ;; *) target="$patchwork/$CARGO_TARGET_DIR" ;; esac
 export CARGO_TARGET_DIR="$target" PW_PLUGINS_TARGET="$target" PW_DATA_DIR="$target/plugin-gate-data"
@@ -20,7 +22,7 @@ cli() { cargo run -q --locked -p patchwork-cli -- "$@"; }
 roots="$(PLUGIN="$plugin" python3 -I -c '
 import json, os, shlex
 want = os.environ["PLUGIN"]
-for g in json.load(open("patchwork.workspace.json"))["groups"]:
+for g in json.load(open(os.environ["PW_WORKSPACE"]))["groups"]:
     if g["name"] != "Plugins": continue
     for r in g["roots"]:
         if want in ("", r["id"]):
@@ -29,7 +31,7 @@ for g in json.load(open("patchwork.workspace.json"))["groups"]:
 [ -n "$roots" ] || { echo "no root \"$plugin\" in the Plugins group"; exit 1; }
 
 while IFS=$'\t' read -r id path run; do
-  dir="$patchwork/$path"
+  dir="$path"
   [ -f "$dir/plugin.json" ] || { echo "the plugin root isn't here: $dir"; exit 1; }
   if [ -f "$dir/Cargo.toml" ]; then
     step "$id: cargo fmt";    cargo fmt --all --manifest-path "$dir/Cargo.toml" -- --check
@@ -75,7 +77,8 @@ cli scene architecture/workspace.acf --focus sys.patchwork > /dev/null
 step "patchwork: Work Space scene through the libraries"
 # The Work Space writes its view as a plain ACF (core.* blocks); the ACF tools read only ACF files.
 cli workspace --view > /dev/null
-cli scene .patchwork/workspace.view.acf > /dev/null
+view="$(dirname "$PW_WORKSPACE")/.patchwork/workspace.view.acf"
+cli scene "$view" > /dev/null
 step "patchwork: example scene through the libraries"
 cli scene examples/aws-shop.acf --focus sys.shop --plugins examples/plugins > /dev/null
 step "patchwork: an architecture function"
@@ -84,6 +87,6 @@ cli call patchwork-architecture:systems --arg file=architecture/workspace.acf > 
 step "patchwork: acf functions"
 cli call acf:info --arg file=architecture/workspace.acf > /dev/null
 cli call acf:get --arg file=architecture/workspace.acf --arg key=sys.workspace > /dev/null
-cli call acf:walk --arg file=.patchwork/workspace.view.acf --arg depth=2 > /dev/null
+cli call acf:walk --arg "file=$view" --arg depth=2 > /dev/null
 
 echo "All checks passed."

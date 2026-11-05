@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 
 /// The Work Space definition: a config file (ADR 0018 amendment 1).
 pub const FILE_NAME: &str = "patchwork.workspace.json";
+/// Names the app's Work Space for tools run outside the app: the definition is the app's, in its
+/// data folder, and a tool built from a repository has another data folder (ADR 0027).
+pub const WORKSPACE_ENV: &str = "PW_WORKSPACE";
 /// The retired W1a form, an ACF of the built-in `core.*` types: still read when a folder has no
 /// `patchwork.workspace.json` (reported), converted by `patchwork workspace --migrate`.
 pub const RETIRED_ACF_NAME: &str = "patchwork.workspace.acf";
@@ -334,13 +337,63 @@ impl Workspace {
     /// The definition at or above `dir` (ADR 0007 D4: `patchwork.workspace.json`, else the
     /// retired `patchwork.workspace.acf`), else an implicit Work Space of `dir`.
     pub fn discover(dir: &Path) -> Workspace {
-        match dir.ancestors().find_map(definition_in) {
-            Some(file) => Workspace::load(&file).unwrap_or_else(|e| {
+        let Some(file) = dir.ancestors().find_map(definition_in) else {
+            return Workspace::app_owned(dir).unwrap_or_else(|| Workspace::implicit(dir));
+        };
+        Workspace::load(&file).unwrap_or_else(|e| {
+            let mut ws = Workspace::implicit(dir);
+            ws.problems.push(e);
+            ws
+        })
+    }
+
+    /// The app's Work Space, when `dir` is in one of its primary roots: a folder needs no
+    /// definition of its own (ADR 0027). `PW_WORKSPACE` names it, else the app's preferences.
+    fn app_owned(dir: &Path) -> Option<Workspace> {
+        let named = std::env::var_os(WORKSPACE_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| crate::prefs::load().workspace)?;
+        let file = if named.is_file() {
+            named
+        } else {
+            definition_in(&named)?
+        };
+        let here = dir.canonicalize().ok()?;
+        let mut ws = match Workspace::load(&file) {
+            Ok(ws) => ws,
+            Err(e) => {
                 let mut ws = Workspace::implicit(dir);
                 ws.problems.push(e);
-                ws
-            }),
-            None => Workspace::implicit(dir),
+                return Some(ws);
+            }
+        };
+        if !ws.primary().any(|r| here.starts_with(&r.path)) {
+            return None;
+        }
+        ws.worktree_stands_in(&here);
+        Some(ws)
+    }
+
+    /// A git worktree beneath a root (`.git` is a file there) is that root on another branch: the
+    /// run works on its files, and the other roots stay where the definition puts them.
+    fn worktree_stands_in(&mut self, here: &Path) {
+        let Some(worktree) = here.ancestors().find(|d| d.join(".git").is_file()) else {
+            return;
+        };
+        let Some(root) = self
+            .roots
+            .iter_mut()
+            .filter(|r| worktree.starts_with(&r.path) && worktree != r.path)
+            .max_by_key(|r| r.path.components().count())
+        else {
+            return;
+        };
+        let home = std::mem::replace(&mut root.path, worktree.to_path_buf());
+        for file in [&mut self.acf, &mut self.edits, &mut self.stitches] {
+            if let Some(rest) = file.as_ref().and_then(|f| f.strip_prefix(&home).ok()) {
+                *file = Some(worktree.join(rest));
+            }
         }
     }
 
@@ -1802,6 +1855,31 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_beneath_a_root_stands_in_for_it() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-worktree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let worktree = dir.join("app/.claude/worktrees/w");
+        std::fs::create_dir_all(worktree.join("architecture")).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "acf": "app/architecture/w.acf", "roots": [
+                { "id": "app", "path": "app", "role": "primary" },
+                { "id": "lib", "path": "lib", "role": "primary" }] }"#,
+        )
+        .unwrap();
+        let mut ws = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        let lib = ws.root("lib").unwrap().path.clone();
+        let wt = worktree.canonicalize().unwrap();
+        ws.worktree_stands_in(&wt.join("architecture"));
+        assert_eq!(ws.root("app").unwrap().path, wt);
+        assert_eq!(ws.acf, Some(wt.join("architecture/w.acf")));
+        assert_eq!(ws.root("lib").unwrap().path, lib, "the other roots stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn root_qualified_paths_split_at_a_root_id() {
         assert_eq!(split_qualified("acf:native/**"), (Some("acf"), "native/**"));
         assert_eq!(split_qualified("crates/**"), (None, "crates/**"));
@@ -1893,7 +1971,7 @@ mod tests {
     fn references_are_excluded_from_the_primary_root_and_from_plugins() {
         let ws = Workspace::discover(&repo());
         let main = ws.root("patchwork").unwrap();
-        assert!(main.excludes(&main.path.join("references/scip/scip.proto")));
+        assert!(!ws.root("scip").unwrap().path.starts_with(&main.path));
         assert!(!main.excludes(&main.path.join("crates/pw-core")));
         for d in ws.plugin_dirs() {
             assert!(

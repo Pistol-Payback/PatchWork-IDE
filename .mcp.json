@@ -3,7 +3,10 @@
     "patchwork": {
       "command": "${PW_BIN:-target/debug/patchwork}",
       "args": ["mcp"],
-      "env": { "PW_CALLER": "${PW_CALLER:-claude-code}" }
+      "env": {
+        "PW_CALLER": "${PW_CALLER:-claude-code}",
+        "PW_WORKSPACE": "${PW_WORKSPACE:-../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json}"
+      }
     }
   }
 }
