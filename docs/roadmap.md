@@ -144,6 +144,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
 
 ## Open designs
 
+- [A Work Space root, its local version control and a resident service](decisions/0028-work-space-root-and-resident-service.md) (ADR 0028, accepted direction, not built): a Work Space root, `.patchwork` as its local version control, and one resident service
 - [Derived code structure](decisions/0024-code-structure-is-derived.md) (ADR 0024, accepted direction, not
   built): the ACF is largely a database of the code. Language plugins derive code structure as templates over
   shared shapes, Endpoints are derived from observed calls, and only intent is authored, with the Stitch as

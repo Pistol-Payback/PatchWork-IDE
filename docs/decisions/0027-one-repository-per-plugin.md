@@ -3,6 +3,7 @@
 - **Status:** accepted (owner, 2026-11-04). Decision 9 amended the same day: the Work Space's files are the app's.
 - **Replaces:** ADR 0016 decision 2 (the default plugins as one repository). **Amends:** ADR 0025 decision 7 (one gate).
 - **Refines:** ADR 0017 (the master registry), ADR 0018 (the one Work Space ACF).
+- **Amended by:** ADR 0028, accepted direction, not built (decisions 2 and 9: a Work Space root).
 
 ## Context
 

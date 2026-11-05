@@ -4,6 +4,7 @@
 - **Refines:** ADR 0018 (clone and merge), ADR 0020 (closure, copy-in), ADR 0005 and 0009 (islands), ADR 0022 (influence
   edits). Uses ADR 0025's capture and gate.
 - **Design:** [island-branches](../design/island-branches.md).
+- **Refined by:** ADR 0028, accepted direction, not built (the grant held by a resident service, island records in `.patchwork`).
 
 ## Context
 
