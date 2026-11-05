@@ -16,6 +16,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Clone / merge Systems, version control, multi-root builds, launch, Modfolio as remote | [clone-merge-build](docs/design/clone-merge-build.md), ADR 0018 | `reference-library`, `blast-radius` |
 | Island branches: a System and its closure, a whitelist, landing (design stage) | ADR 0026, [island-branches](docs/design/island-branches.md) | `reference-library`, `blast-radius` |
 | CLI commands, JSON output | [cli](docs/contracts/cli.md) | `patchwork-cli` |
+| Work Space root, places and locations, `.patchwork`, Work Space revisions, root moves, the resident service, registered sessions (accepted direction, not built) | ADR 0028 | `reference-library` |
 | PatchScript, plugins, the master registry; one repository per plugin | [patchscript](docs/contracts/patchscript.md), [plugins](docs/contracts/plugins.md), ADR 0017, ADR 0027, [master-registry](docs/design/master-registry.md), [patchscript-acf-runtime](docs/design/patchscript-acf-runtime.md) (proposed) | — |
 | Desktop UI | [ui-workspace](docs/contracts/ui-workspace.md) | — |
 | Human UI edits as influences: Save records, Apply writes; check pending proposals before writing | ADR 0022, [workspace-store](docs/contracts/workspace-store.md#influence-proposals-adr-0022-built-pw_storeinfluence) | `acf` |

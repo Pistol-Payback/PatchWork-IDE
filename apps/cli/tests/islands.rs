@@ -45,10 +45,24 @@ fn a_branch_plan_is_the_closure_placed_on_systems() {
         .find(|r| r["system"] == "sys.core")
         .unwrap();
     assert_eq!(core["selected"], true);
-    assert_eq!(d["truncated"]["scan"], false);
+    assert_eq!(d["truncated"]["unknowns"], false);
 
     let far = call(&["island:branch_plan", "--arg", "systems=sys.nope"]);
     assert_ne!(far["status"], "ok", "{far}");
+}
+
+/// A plan reads what a capture takes: a root's `exclude` hides a folder from search, and a package
+/// there is still a dependency.
+#[test]
+fn a_branch_plan_sees_a_dependency_a_root_excludes_from_search() {
+    let v = call(&["island:branch_plan", "--arg", "systems=sys.index"]);
+    let d = &v["data"]["result"];
+    let units = d["units"].to_string();
+    assert!(units.contains("pw-pack-stub"), "{units}");
+    assert!(
+        !d["unknowns"].to_string().contains("unresolved-path"),
+        "{v}"
+    );
 }
 
 #[test]

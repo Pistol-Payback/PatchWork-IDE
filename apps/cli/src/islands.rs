@@ -1,7 +1,7 @@
 //! Islands as registered functions: `island:plan` says what would be isolated and what wouldn't,
 //! `island:run` starts it, `island:status` reads the outcome. They live here because `pw-run` does.
 //! `island:branch_plan` says what a branch island would hold (ADR 0026): it's the language pack's
-//! closure, with its files placed back on Systems.
+//! closure, with its files placed back on Systems, and `island:branch` makes one (`pw_run::tree`).
 //!
 //! An island's build can outlast a tool call, so `run` starts `patchwork island` in the background
 //! and `status` reads what it wrote. E1 links the owner behind its facade and can't substitute
@@ -21,9 +21,19 @@ use serde_json::{json, Value};
 /// How long a run with no result is `running` before it's reported as unknown.
 const MAX_RUN_MS: u64 = 60 * 60 * 1000;
 
-/// Files a branch plan reads across the Work Space, and lists in its answer.
-const MAX_PLAN_FILES: usize = 200_000;
+/// Files a branch plan lists in its answer.
 const LISTED_FILES: usize = 200;
+
+/// How an agent knows how to work: carried read-only from the home root (ADR 0026).
+const CONTEXT: [&str; 5] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "architecture/contracts/**",
+    "docs/contracts/**",
+    ".claude/skills/**",
+];
+
+const NOT_GUARDED: &str = "no grant yet (ADR 0026's order, step 3) and no sandbox: this is a tree and a history, and nothing stops a write in it";
 
 const ADVISORY: &str = "advisory: E1 is enforced at build time, per input, and the System's own tests decide what it reaches";
 
@@ -146,9 +156,15 @@ fn plan(ctx: &Context, a: &Args) -> Result<Value, String> {
     }))
 }
 
-/// What a branch island over `systems` would hold, across every primary root: nothing is created.
-fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
-    let systems = pw_host::list(a, "systems");
+/// What the language pack says `systems` need, over what each primary root holds: the files a
+/// capture would take, so a plan shows exactly what a tree gets.
+struct Held {
+    members: BTreeSet<String>,
+    claims: Vec<(String, Vec<String>)>,
+    closure: Value,
+}
+
+fn held(ctx: &Context, systems: &[String]) -> Result<Held, String> {
     let reg = &ctx.plugins.registry;
     let acf = ctx.acf(&acf_of(ctx)?.to_string_lossy())?;
     if systems.is_empty() {
@@ -161,39 +177,46 @@ fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
     let members = pw_isolate::island(&acf, reg, &roots);
 
     let claims = pw_host::builtin::claims(ctx);
-    let home = ctx.workspace.primary().next().map(|r| r.id.clone());
-    let at = |root: &str, rel: &str| {
-        if Some(root) == home.as_deref() {
-            rel.to_owned()
-        } else {
-            format!("{root}:{rel}")
-        }
-    };
-    let (listed, cut_short) = pw_store::search::list_files(
-        ctx.workspace,
-        Some(pw_store::workspace::Role::Primary),
-        MAX_PLAN_FILES,
-    );
-    let mut by_root: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut select = Vec::new();
-    for f in &listed {
-        by_root.entry(&f.root).or_default().push(&f.rel);
-        let owners = pw_host::builtin::owners_of(&claims, &at(&f.root, &f.rel));
-        if owners.iter().any(|o| members.contains(o)) {
-            select.push(json!({ "root": f.root, "file": f.rel }));
+    let mut listing = Vec::new();
+    for root in ctx.workspace.primary().filter(|r| r.exists) {
+        let files = pw_run::capture::listed(ctx.workspace, &root.id)?;
+        for f in &files {
+            let owners = pw_host::builtin::owners_of(&claims, &located(ctx, &root.id, f));
+            if owners.iter().any(|o| members.contains(o)) {
+                select.push(json!({ "root": root.id, "file": f }));
+            }
         }
+        listing.push(json!({ "id": root.id, "path": root.path, "files": files }));
     }
     if select.is_empty() {
         return Err(format!("{} claim no file", systems.join(", ")));
     }
-    let roots: Vec<Value> = by_root
-        .iter()
-        .map(|(id, files)| {
-            let path = ctx.workspace.root(id).map(|r| r.path.clone());
-            json!({ "id": id, "path": path, "files": files })
-        })
-        .collect();
-    let closure = pw_index::pack_closure(json!(roots), json!(select))?;
+    let closure = pw_index::pack_closure(json!(listing), json!(select))?;
+    Ok(Held {
+        members,
+        claims,
+        closure,
+    })
+}
+
+/// A file as a claim names it: qualified, outside the home root.
+fn located(ctx: &Context, root: &str, rel: &str) -> String {
+    if ctx.workspace.primary().next().is_some_and(|r| r.id == root) {
+        rel.to_owned()
+    } else {
+        format!("{root}:{rel}")
+    }
+}
+
+/// What a branch island over `systems` would hold, across every primary root: nothing is created.
+fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
+    let systems = pw_host::list(a, "systems");
+    let Held {
+        members,
+        claims,
+        closure,
+    } = held(ctx, &systems)?;
 
     let files = closure["files"].as_array().cloned().unwrap_or_default();
     let units = closure["units"].as_array().cloned().unwrap_or_default();
@@ -203,8 +226,8 @@ fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
     for f in &files {
         let root = f["root"].as_str().unwrap_or_default();
         repositories.entry(root).or_default().0 += 1;
-        let owners =
-            pw_host::builtin::owners_of(&claims, &at(root, f["path"].as_str().unwrap_or_default()));
+        let path = f["path"].as_str().unwrap_or_default();
+        let owners = pw_host::builtin::owners_of(&claims, &located(ctx, root, path));
         unowned += usize::from(owners.is_empty());
         for o in owners {
             *reach.entry(o).or_default() += 1;
@@ -237,11 +260,217 @@ fn branch_plan(ctx: &Context, a: &Args) -> Result<Value, String> {
         "unknowns": closure["unknowns"],
         "files": files.iter().take(LISTED_FILES).collect::<Vec<_>>(),
         "truncated": {
-            "scan": cut_short,
             "files": files.len() > LISTED_FILES,
             "unknowns": closure["truncated"],
         },
         "pending": "the default grant and overlaps with other islands: ADR 0026's order, step 3",
+    }))
+}
+
+/// Every plugin's block types, so the tree can read its own ACF: a pack can stand on another's
+/// types, so all of them come, as data. `(root, source files, its manifest cut to them)`. A
+/// plugin's code stays out unless the closure reaches it.
+fn block_packs(ctx: &Context) -> Vec<(String, Vec<String>, Value)> {
+    let mut out = Vec::new();
+    for root in ctx.workspace.primary() {
+        let text = std::fs::read_to_string(root.path.join("plugin.json")).unwrap_or_default();
+        let Ok(mut manifest) = serde_json::from_str::<pw_plugins::Manifest>(&text) else {
+            continue;
+        };
+        manifest
+            .components
+            .retain(|c| matches!(c, pw_plugins::Component::Blocks { .. }));
+        manifest.context.clear();
+        let files: Vec<String> = manifest
+            .components
+            .iter()
+            .flat_map(|c| match c {
+                pw_plugins::Component::Blocks { source, ledger, .. } => {
+                    std::iter::once(source.clone()).chain(ledger.clone())
+                }
+                _ => unreachable!("the others were just taken out"),
+            })
+            .collect();
+        if !files.is_empty() {
+            out.push((root.id.clone(), files, json!(manifest)));
+        }
+    }
+    out
+}
+
+/// Create a branch island: the tree and its history, with every file marked. The grant comes with
+/// step 3 of ADR 0026's order, so `own` here is the selection's files, and nothing is enforced.
+fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
+    use pw_run::tree::{CutFile, Mark, Planned, Request};
+
+    let systems = pw_host::list(a, "systems");
+    let Held {
+        members,
+        claims,
+        closure,
+    } = held(ctx, &systems)?;
+    if closure["truncated"] == json!(true) {
+        return Err(
+            "the closure's unknowns were cut short, so it can't be proved whole".to_owned(),
+        );
+    }
+    let files = closure["files"].as_array().cloned().unwrap_or_default();
+    let reg = &ctx.plugins.registry;
+    let acf_path = acf_of(ctx)?;
+    let acf = ctx.acf(&acf_path.to_string_lossy())?;
+
+    let mut planned: BTreeMap<(String, String), Mark> = BTreeMap::new();
+    let mut reach = members.clone();
+    for f in &files {
+        let (root, path) = (
+            f["root"].as_str().unwrap_or_default(),
+            f["path"].as_str().unwrap_or_default(),
+        );
+        reach.extend(pw_host::builtin::owners_of(
+            &claims,
+            &located(ctx, root, path),
+        ));
+        let mark = if f["as"] == "selected" {
+            Mark::Own
+        } else {
+            Mark::Carried
+        };
+        planned.insert((root.to_owned(), path.to_owned()), mark);
+    }
+
+    let home = ctx
+        .workspace
+        .primary()
+        .next()
+        .ok_or("the Work Space has no primary root")?
+        .id
+        .clone();
+    let documents =
+        |list: &[String], mark: Mark, planned: &mut BTreeMap<(String, String), Mark>| {
+            for doc in list {
+                let (root, path) = pw_store::workspace::split_qualified(doc);
+                let path = path.split('#').next().unwrap_or(path);
+                planned
+                    .entry((root.unwrap_or(&home).to_owned(), path.to_owned()))
+                    .or_insert(mark);
+            }
+        };
+    let selected: Vec<String> = members.iter().cloned().collect();
+    let specs = pw_isolate::cut(&acf, reg, &selected);
+    documents(&specs.documents, Mark::Own, &mut planned);
+    let reached: Vec<String> = reach.iter().cloned().collect();
+    let cut = pw_isolate::cut(&acf, reg, &reached);
+    documents(&cut.documents, Mark::Carried, &mut planned);
+    for f in pw_run::capture::listed(ctx.workspace, &home)? {
+        if CONTEXT.iter().any(|g| pw_isolate::code::glob_match(g, &f)) {
+            planned.entry((home.clone(), f)).or_insert(Mark::Carried);
+        }
+    }
+    let mut made = Vec::new();
+    for (root, files, manifest) in block_packs(ctx) {
+        for f in files {
+            planned.entry((root.clone(), f)).or_insert(Mark::Carried);
+        }
+        let key = (root.clone(), "plugin.json".to_owned());
+        if let std::collections::btree_map::Entry::Vacant(e) = planned.entry(key) {
+            e.insert(Mark::Carried);
+            let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+            made.push(CutFile {
+                root,
+                path: "plugin.json".to_owned(),
+                bytes: (text + "\n").into_bytes(),
+            });
+        }
+    }
+
+    // The Work Space ACF always comes, cut: it's what the tree says about itself.
+    let acf_root = ctx
+        .workspace
+        .primary()
+        .filter(|r| acf_path.starts_with(&r.path))
+        .max_by_key(|r| r.path.components().count())
+        .ok_or("the Work Space ACF isn't in a primary root")?;
+    let acf_rel = acf_path
+        .strip_prefix(&acf_root.path)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    planned
+        .entry((acf_root.id.clone(), acf_rel.clone()))
+        .or_insert(Mark::Carried);
+
+    // A document a block names may not exist: that's reported, and never a capture failure.
+    let held_roots: BTreeSet<String> = planned.keys().map(|(root, _)| root.clone()).collect();
+    let mut present = BTreeSet::new();
+    for root in held_roots {
+        for f in pw_run::capture::listed(ctx.workspace, &root)? {
+            present.insert((root.clone(), f));
+        }
+    }
+    let missing: Vec<String> = planned
+        .keys()
+        .filter(|k| !present.contains(*k))
+        .map(|(root, path)| format!("{root}:{path}"))
+        .collect();
+    planned.retain(|k, _| present.contains(k));
+
+    let id = format!(
+        "{}-{}",
+        systems[0].replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
+        pw_store::changes::now_ms()
+    );
+    let into = match (text(a, "into"), &ctx.workspace.tests) {
+        (Some(into), _) => ctx.path(into),
+        (None, Some(tests)) => tests.join("islands").join(&id),
+        (None, None) => return Err("this Work Space has no test root: name `into`".to_owned()),
+    };
+    let record = pw_run::tree::create(&Request {
+        ws: ctx.workspace,
+        id: id.clone(),
+        into: into.clone(),
+        selection: systems,
+        files: planned
+            .into_iter()
+            .map(|((root, path), mark)| Planned { root, path, mark })
+            .collect(),
+        cut: Some(CutFile {
+            root: acf_root.id.clone(),
+            path: acf_rel,
+            bytes: pw_core::edit::canonical(&cut.file).into_bytes(),
+        }),
+        made,
+        stubs: cut.stubs,
+        units: closure["units"].clone(),
+        // The tree settles `workspace-members`: its entries and `dropped` say how.
+        unknowns: closure["unknowns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|u| u["kind"] != "workspace-members")
+            .cloned()
+            .collect(),
+    })?;
+    let count = |mark: Mark| record.entries.iter().filter(|e| e.mark == mark).count();
+    Ok(json!({
+        "id": id,
+        "tree": into,
+        "size": {
+            "files": record.entries.len(),
+            "own": count(Mark::Own),
+            "carried": count(Mark::Carried),
+            "cut": count(Mark::Cut),
+            "island": count(Mark::Island),
+        },
+        "base": record.base,
+        "manifestDigest": record.manifest_digest,
+        "stubs": record.stubs.len(),
+        "dropped": record.dropped,
+        "unknowns": record.unknowns,
+        "limits": record.limits,
+        "missing": missing,
+        "record": pw_run::tree::RECORD,
+        "guarded": NOT_GUARDED,
+        "pending": "the grant, the origin's registry, pending proposals and landing: ADR 0026's order, steps 3 to 5",
     }))
 }
 
@@ -369,6 +598,19 @@ impl Plugin for IslandPlugin {
                 },
             })),
             Box::new(branch_plan),
+        )?;
+        r.function(
+            decl(
+                "island:branch",
+                "Create a branch island (ADR 0026): a new folder with a history of its own, holding these Systems, their closure and the context an agent needs, laid out as the Work Space places its roots, with every file's origin and mark in its record. Refuses dirty files in the closure and a tree that doesn't resolve on its own. No grant yet: nothing in the tree is locked.",
+                vec![
+                    Param::required("systems", ParamType::List, "The Systems to select."),
+                    Param::optional("into", ParamType::Path, "An empty folder outside every root. Default: `islands/<id>` in the test root."),
+                ],
+                "{ id, tree, size, base, manifestDigest, stubs, dropped, unknowns, limits, missing, record, guarded, pending }",
+                Effects::Execute,
+            ),
+            Box::new(branch),
         )?;
         r.function(
             decl(

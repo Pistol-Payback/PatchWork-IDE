@@ -4,6 +4,7 @@
 - **Amended by:** ADR 0029 (the `Plugins` folder replaces decision 2; three of these plugins are built in, three removed).
 - **Replaces:** ADR 0016 decision 2 (the default plugins as one repository). **Amends:** ADR 0025 decision 7 (one gate).
 - **Refines:** ADR 0017 (the master registry), ADR 0018 (the one Work Space ACF).
+- **Amended by:** ADR 0028, accepted direction, not built (decisions 2 and 9: a Work Space root).
 
 ## Context
 

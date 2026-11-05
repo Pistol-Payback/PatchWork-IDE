@@ -268,6 +268,20 @@ fn cut(params: &Value) -> Result<Value, String> {
     }))
 }
 
+/// `tree`: the fixtures have nothing to rewrite. A `tree.fail` file at the top of a held root is a
+/// tree that doesn't stand on its own, for a test of what the host does then.
+fn tree(params: &Value) -> Result<Value, String> {
+    let top = Path::new(params["top"].as_str().ok_or("tree: missing `top`")?);
+    let dirs = params["roots"].as_array().cloned().unwrap_or_default();
+    let problems: Vec<String> = dirs
+        .iter()
+        .filter_map(|r| {
+            std::fs::read_to_string(top.join(r["dir"].as_str()?).join("tree.fail")).ok()
+        })
+        .collect();
+    Ok(json!({ "rewritten": [], "dropped": [], "outside": [], "problems": problems }))
+}
+
 /// Answer one request.
 pub fn handle(request: &Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -275,6 +289,7 @@ pub fn handle(request: &Value) -> Value {
     let result = match request["method"].as_str() {
         Some("initialize") => Ok(capabilities()),
         Some("cut") => cut(&params),
+        Some("tree") => tree(&params),
         Some(m) => Err(format!("unknown method `{m}`")),
         None => Err("missing `method`".into()),
     };
