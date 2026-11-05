@@ -673,6 +673,7 @@ mod tests {
             shape: NodeShape::Circle,
             enter: None,
             open: None,
+            container: None,
             code: true,
             related: vec![],
             related_incoming: vec![],
