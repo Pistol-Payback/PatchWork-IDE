@@ -158,6 +158,9 @@ pub struct Request<'a> {
     pub unknowns: Vec<Value>,
 }
 
+/// Where a Work Space keeps its trees, under its root (ADR 0028).
+pub const TREES: &str = ".patchwork/trees";
+
 /// The record of the tree this Work Space is, when it is one.
 pub fn outer(ws: &Workspace) -> Option<Record> {
     let folder = ws.file.as_ref()?.parent()?;
@@ -168,6 +171,19 @@ pub fn outer(ws: &Workspace) -> Option<Record> {
 /// Refuse a folder a tree can't be made in: inside a root, a package manager would take the
 /// root's manifest for its own, and the origin would hold the tree.
 fn check_into(ws: &Workspace, into: &Path) -> Result<(), String> {
+    let trees = ws.home().map(|home| home.join(TREES));
+    if !trees.is_some_and(|trees| into.starts_with(trees)) {
+        outside_every_root(ws, into)?;
+    }
+    let empty = std::fs::read_dir(into).map_or(true, |mut d| d.next().is_none());
+    if empty {
+        Ok(())
+    } else {
+        Err(format!("{} already holds something", into.display()))
+    }
+}
+
+fn outside_every_root(ws: &Workspace, into: &Path) -> Result<(), String> {
     let top = crate::plain(
         &into
             .ancestors()
@@ -187,12 +203,7 @@ fn check_into(ws: &Workspace, into: &Path) -> Result<(), String> {
             r.id
         ));
     }
-    let empty = std::fs::read_dir(into).map_or(true, |mut d| d.next().is_none());
-    if empty {
-        Ok(())
-    } else {
-        Err(format!("{} already holds something", into.display()))
-    }
+    Ok(())
 }
 
 /// A git command in the tree, with the bytes kept as they are and no hook or user configuration.
@@ -374,13 +385,13 @@ fn make(req: &Request) -> Result<Record, String> {
         .collect();
     let mut acf_at = None;
     if let Some(c) = &req.cut {
-        let at = format!("{}/{}", layout[&c.root].dir, c.path);
+        let at = capture::at(&layout[&c.root], &c.path);
         write_file(&top, &at, &c.bytes)?;
         changed(&at, Mark::Cut)?;
         acf_at = Some(at);
     }
     for m in &req.made {
-        let at = format!("{}/{}", layout[&m.root].dir, m.path);
+        let at = capture::at(&layout[&m.root], &m.path);
         write_file(&top, &at, &m.bytes)?;
         changed(&at, Mark::Island)?;
     }
@@ -396,6 +407,7 @@ fn make(req: &Request) -> Result<Record, String> {
 
     let roots: Vec<Value> = placed
         .iter()
+        .filter(|(id, _)| id.as_str() != capture::WORKSPACE_ROOT)
         .map(|(id, dir)| json!({ "id": id, "dir": dir }))
         .collect();
     let stood = pw_index::pack_tree(json!({

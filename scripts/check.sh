@@ -2,8 +2,8 @@
 # PatchWork gate: fmt, clippy, tests, architecture check, Lean proofs, Bend kernels.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# The Work Space definition is the app's, in its data folder (ADR 0027); this is where the test copy keeps it.
-export PW_WORKSPACE="${PW_WORKSPACE:-$(cd ./../.. && pwd)/PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json}"
+# The Work Space definition is at the Work Space root (ADR 0028).
+export PW_WORKSPACE="$(cd .. && pwd)/patchwork.workspace.json"
 
 LAKE="${HOME}/.elan/bin/lake"
 [ -x "$LAKE" ] || [ -x "$LAKE.exe" ] || LAKE=lake
@@ -13,8 +13,8 @@ step() { echo "==> $1"; }
 step "cargo fmt";       cargo fmt --all -- --check
 step "cargo clippy";    cargo clippy --all-targets --locked -- -D warnings
 step "cargo test";      cargo test --locked
-# The default plugins are plugins like any other (ADR 0017): each is a repository of its own beside
-# this one (ADR 0027), with its own gate (scripts/plugins-gate.sh runs them all). The one plugin
+# The default plugins are plugins like any other (ADR 0017): each is a repository of its own
+# (ADR 0027), with its own gate (the Work Space root's scripts/plugins-gate.sh runs them all). The one plugin
 # program that runs in this gate is the Rust pack, built from its root by the Work Space's recipe
 # and allowed in the gate's own store. A root the gate can't reach fails it (ADR 0025), and the
 # user's own decisions are never read.
@@ -25,7 +25,7 @@ step "build the Rust pack from its root"
 pack="$(python3 -I -c '
 import json, os, shlex
 root = next(r for g in json.load(open(os.environ["PW_WORKSPACE"]))["groups"] for r in g.get("roots", []) if r["id"] == "patchwork-rust")
-print(root["path"])
+print(os.path.join(os.path.dirname(os.environ["PW_WORKSPACE"]), root["place"]))
 for s in root["build"]["steps"]: print(shlex.join(s["run"]))
 ')"
 dir="$(echo "$pack" | head -n 1)"
@@ -34,7 +34,7 @@ echo "$pack" | tail -n +2 | while read -r run; do (cd "$dir" && PW_PLUGINS_TARGE
 cargo run -q --locked -p patchwork-cli -- plugins allow patchwork-rust > /dev/null
 step "patchwork check"; cargo run -q --locked -p patchwork-cli -- check --require-pack
 # Every ACF round-trips through the binary encoding exactly (ADR 0019, until the cutover).
-step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
+step "binary ACF round trip"; cargo run -q --locked -p patchwork-cli -- acf convert --check ../architecture/workspace.acf examples/aws-shop.acf --plugins examples/plugins > /dev/null
 # Every plugin loads; the only reports allowed are about native code, which never runs here.
 step "patchwork plugins"
 { cargo run -q --locked -p patchwork-cli -- plugins --plugins examples/plugins || true; } | python3 -I -c '

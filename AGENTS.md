@@ -26,7 +26,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Testing across repositories and plugins: PatchScript as the harness, suites as registered functions (design stage) | ADR 0025, [cross-repo-testing](docs/design/cross-repo-testing.md) | `blast-radius` |
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
 | Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `patchwork-rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
-| Looking up how a researched project does something | `references/manifest.json` in the app's data folder (ADR 0027), `patchwork search --role reference` | `reference-library` |
+| Looking up how a researched project does something | `references/manifest.json` at the Work Space root (ADR 0028), `patchwork search --role reference` | `reference-library` |
 | Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | Derived code structure: templates, Rust primitives, derived Endpoints, authored intent | ADR 0024, [derived-code-structure](docs/design/derived-code-structure.md) | `block-mapping` |
 | How agents query and traverse a Work Space: questions, answers, System scope | [ai-traversal-and-query](docs/design/ai-traversal-and-query.md) (proposed), [cli](docs/contracts/cli.md) | `acf` |
@@ -65,7 +65,16 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
     file layout or API directly and update every caller, fixture and data file in the same change.
     Robustness is not legacy support: crash recovery, concurrency guards and honest reporting stay.
 
-## Gate
+## Testing
 
-`scripts/check.ps1` (Windows) / `scripts/check.sh` — must pass before finishing. A plugin's own
-gate is `check.ps1` / `check.sh` in its repository; `scripts/plugins-gate.ps1` / `.sh` runs them all.
+Boundaries are what make testing fast: work in one repository, and test that repository and the
+Stitches it crosses.
+
+- **While working:** the tests the change touches (`cargo test -p <crate>`, or the one that failed).
+- **Before a commit:** `patchwork impact --diff` says what the change reaches across Stitches. Add or run
+  unit tests for those Stitch Endpoints, stubbing what's on the far side, rather than running the other
+  repository's suite.
+- **Before landing:** that repository's own gate, once, on the final head: `scripts/check.ps1` / `check.sh`
+  here, `check.ps1` / `check.sh` in a plugin. Not after every commit.
+- **The Work Space gate** (`scripts/plugins-gate.ps1` / `.sh` at the Work Space root) is for a change that
+  really spans repositories: a boundary or Stitch changed, or a move across them.

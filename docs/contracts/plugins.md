@@ -55,7 +55,7 @@ profile `acf-graph:block-graph` and the Work Space profile `acf-graph:workspace`
 references and the Stitches between repositories, ADR 0018); other plugins' profiles name its
 renderers ([design](../design/ide-canvas-and-acf-plugin.md), phase C1). They are **real plugins**: PatchWork's production code never links one (ADR 0025). Each repository
 builds against the PatchWork checkout next to it and tests itself: its `check.ps1` /
-`check.sh` runs `scripts/plugins-gate` for that plugin (fmt, clippy, its tests, the release build, and
+`check.sh` runs the Work Space root's `scripts/plugins-gate` for that plugin (fmt, clippy, its tests, the release build, and
 PatchWork's CLI loading it from a gate-only store). With no plugin named, that script gates every root in
 the group and runs the built libraries together. PatchWork's gate never runs a plugin's own tests. PatchWork's tests of
 generic behaviour use fixture plugins (`tests/fixtures/plugins`, excluded from the Work Space) and a

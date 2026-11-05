@@ -105,10 +105,6 @@
             "null"
           ]
         },
-        "path": {
-          "description": "Absolute, or relative to the definition file.",
-          "type": "string"
-        },
         "remote": {
           "type": [
             "string",
@@ -124,11 +120,15 @@
             "string",
             "null"
           ]
+        },
+        "place": {
+          "description": "Where the root sits in the Work Space, relative to the definition (ADR 0028). This machine's checkout is at its place unless a location says otherwise.",
+          "type": "string"
         }
       },
       "required": [
         "id",
-        "path",
+        "place",
         "role"
       ],
       "type": "object"
@@ -199,6 +199,13 @@
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"
+    },
+    "id": {
+      "description": "The Work Space's stable id (ADR 0028): its `.patchwork` and this machine's locations are bound to it.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

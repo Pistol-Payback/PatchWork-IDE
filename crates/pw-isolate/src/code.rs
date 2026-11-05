@@ -3008,12 +3008,14 @@ mod tests {
         use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));
-        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
+        let text =
+            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+                .unwrap();
         let ws = Workspace::discover(&root);
         // The Work Space ACF describes both repositories (ADR 0018 amendment 2).
         let (files, truncated, _) = pw_store::search::code_files_for(
             &ws,
-            &root.join("architecture/workspace.acf"),
+            &pw_store::workspace::Workspace::discover(&root).acf.unwrap(),
             &[],
             100_000,
         );

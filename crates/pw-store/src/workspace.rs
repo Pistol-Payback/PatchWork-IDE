@@ -94,7 +94,9 @@ pub struct RootDecl {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Absolute, or relative to the definition file.
+    /// Where the root sits in the Work Space, relative to the definition (ADR 0028). This
+    /// machine's checkout is at its place unless a location says otherwise.
+    #[serde(rename = "place", alias = "path")]
     pub path: String,
     pub role: Role,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -146,6 +148,10 @@ pub struct GroupDecl {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Definition {
     pub workspace_version: u32,
+    /// The Work Space's stable id (ADR 0028): its `.patchwork` and this machine's locations are
+    /// bound to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -209,6 +215,7 @@ impl Definition {
             .collect();
         Definition {
             workspace_version: self.workspace_version,
+            id: self.id.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
             tests: None,
@@ -287,6 +294,9 @@ pub struct Workspace {
     /// The definition file, or `None` for an implicit single-root Work Space.
     pub file: Option<PathBuf>,
     pub roots: Vec<Root>,
+    /// The Work Space root as a root, for its own files ([`Workspace::top_of`]).
+    #[serde(skip)]
+    pub top: Option<Root>,
     /// Problems found while resolving (unreadable manifest, duplicate ids, …).
     pub problems: Vec<String>,
     /// The test root, resolved (`tests` on the Work Space; ADR 0018): where Rebuild puts
@@ -396,6 +406,7 @@ impl Workspace {
             acf: None,
             edits: None,
             definition: None,
+            top: None,
         }
     }
 
@@ -575,7 +586,9 @@ impl Workspace {
         let mut roots: Vec<Root> = Vec::new();
         for g in &groups {
             for r in &g.roots {
-                let path = root_override(&r.id).unwrap_or_else(|| resolve(base, &r.path));
+                let path = root_override(&r.id)
+                    .or_else(|| location(def.id.as_deref(), &r.id))
+                    .unwrap_or_else(|| resolve(base, &r.path));
                 roots.push(Root {
                     id: r.id.clone(),
                     name: r.name.clone().unwrap_or_else(|| r.id.clone()),
@@ -681,6 +694,25 @@ impl Workspace {
             reference_manifest: None,
             ..def.clone()
         };
+        let folder = file.parent().unwrap_or(file);
+        let top = Root {
+            id: "workspace".to_owned(),
+            name: definition.name.clone(),
+            group: String::new(),
+            path: folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.to_path_buf()),
+            role: Role::Primary,
+            read_only: false,
+            description: String::new(),
+            area: None,
+            exclude: vec![],
+            vcs: None,
+            remote: None,
+            architecture: vec![],
+            build: None,
+            exists: true,
+        };
         Ok(Workspace {
             name: def.name,
             description: def.description,
@@ -699,6 +731,7 @@ impl Workspace {
             acf,
             edits,
             definition: Some(definition),
+            top: Some(top),
         })
     }
 
@@ -712,6 +745,30 @@ impl Workspace {
 
     pub fn root(&self, id: &str) -> Option<&Root> {
         self.roots.iter().find(|r| r.id == id)
+    }
+
+    /// The Work Space root as a root, when `path` is one of its own files: the definition, or what's
+    /// under `architecture` or `scripts`. No System claims code here (ADR 0028), and everything
+    /// else below it belongs to a repository.
+    pub fn top_of(&self, path: &Path) -> Option<&Root> {
+        let top = self.top.as_ref()?;
+        let path = lexical(path);
+        let folder = self.home()?;
+        let rel = path
+            .strip_prefix(&top.path)
+            .or_else(|_| path.strip_prefix(&folder))
+            .ok()?;
+        let first = rel.components().next()?.as_os_str().to_str()?;
+        let own = rel == Path::new(FILE_NAME) || ["architecture", "scripts"].contains(&first);
+        own.then_some(top)
+    }
+
+    /// The Work Space root: the definition's folder (ADR 0028), else the first primary root.
+    pub fn home(&self) -> Option<PathBuf> {
+        let folder = self.file.as_ref().and_then(|f| f.parent());
+        folder
+            .map(Path::to_path_buf)
+            .or_else(|| self.primary().next().map(|r| r.path.clone()))
     }
 
     /// Where the definition places a root, lexically: its layout, whichever checkout stands in
@@ -897,6 +954,19 @@ fn root_override(id: &str) -> Option<PathBuf> {
         .find(|(k, _)| *k == id)
         .map(|(_, v)| PathBuf::from(v))
 }
+
+/// Where this machine keeps root `id`, when that isn't its place: local data, in the app's data
+/// folder, never tracked (ADR 0028).
+fn location(workspace: Option<&str>, id: &str) -> Option<PathBuf> {
+    let file = crate::prefs::data_dir()
+        .join("workspaces")
+        .join(workspace?)
+        .join("locations.json");
+    let locations: BTreeMap<String, PathBuf> =
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    locations.get(id).cloned()
+}
+
 /// How deep groups may nest inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
 /// The view's Work Space block when there is no Stitches ACF to take the id from.
@@ -943,6 +1013,7 @@ impl Workspace {
                 .ok()
         });
         let empty = Definition {
+            id: None,
             workspace_version: WORKSPACE_VERSION,
             name: self.name.clone(),
             description: String::new(),
@@ -1032,11 +1103,12 @@ impl Workspace {
                 let workspace_acf =
                     home.as_ref()
                         .filter(|(id, ..)| *id == r.id)
-                        .map(|(_, path, a)| {
-                            a.strip_prefix(path)
-                                .unwrap_or(a)
+                        .map(|(_, path, a)| match a.strip_prefix(path) {
+                            Ok(rel) => rel
                                 .to_string_lossy()
-                                .replace(std::path::MAIN_SEPARATOR, "/")
+                                .replace(std::path::MAIN_SEPARATOR, "/"),
+                            // Beside the roots, at the Work Space root (ADR 0028).
+                            Err(_) => a.to_string_lossy().into_owned(),
                         });
                 for (i, a) in r
                     .architecture
@@ -1185,6 +1257,7 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         }
     }
     let def = Definition {
+        id: None,
         workspace_version: WORKSPACE_VERSION,
         name: name.clone(),
         description: String::new(),
@@ -1513,6 +1586,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
     }
     Ok((
         Definition {
+            id: None,
             workspace_version: WORKSPACE_VERSION,
             name: ws["name"].as_str().unwrap_or("Work Space").to_owned(),
             description: summary_of(ws).unwrap_or_default(),
@@ -1608,13 +1682,13 @@ mod tests {
         assert_eq!(primary[..2], ["patchwork", "acf-graph"]);
         assert_eq!(
             primary.len(),
-            10,
-            "PatchWork and one root per plugin (ADR 0027)"
+            4,
+            "PatchWork and one root per plugin (ADR 0029)"
         );
         let me = ws.root("patchwork").unwrap();
         assert_eq!(me.vcs.as_deref(), Some("git"));
         assert!(ws.primary().all(|r| r.architecture.is_empty()));
-        assert!(ws.is_workspace_acf(&me.path.join("architecture/workspace.acf")));
+        assert!(ws.is_workspace_acf(ws.acf.as_ref().unwrap()));
         // A plugin's repository is itself a plugin folder.
         let plugin = ws.root("acf-graph").unwrap();
         assert!(ws.plugin_dirs().contains(&plugin.path));
@@ -1640,8 +1714,8 @@ mod tests {
             ["patchwork.architecture"]
         );
         assert_eq!(
-            b("patchwork.architecture").fields["path"],
-            "architecture/workspace.acf"
+            Path::new(b("patchwork.architecture").fields["path"].as_str().unwrap()),
+            ws.acf.as_deref().unwrap()
         );
         assert!(!b("acf-graph").links.contains_key("architecture"));
         assert!(!b("ws").links.contains_key("stitches"));
@@ -1940,6 +2014,28 @@ mod tests {
             ws.acf_identity(&plugin.path.join("x.acf")),
             "acf-graph:x.acf"
         );
+    }
+
+    #[test]
+    fn the_work_space_root_holds_only_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("pw-ws-top-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::create_dir_all(dir.join("architecture")).unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "workspaceVersion": 1, "name": "T", "acf": "architecture/w.acf", "groups": [
+                { "name": "A", "roots": [{ "id": "app", "place": "app", "role": "primary" }] }] }"#,
+        )
+        .unwrap();
+        let ws = Workspace::load(&dir.join(FILE_NAME)).unwrap();
+        assert!(ws.top_of(&dir.join(FILE_NAME)).is_some());
+        assert!(ws.top_of(&dir.join("architecture/w.acf")).is_some());
+        assert!(ws.top_of(&dir.join("scripts/gate.sh")).is_some());
+        assert!(ws.top_of(&dir.join("app/src/lib.rs")).is_none());
+        assert!(ws.top_of(&dir.join("notes.txt")).is_none());
+        assert!(ws.top_of(&dir.join("../elsewhere/w.acf")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

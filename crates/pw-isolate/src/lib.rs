@@ -461,7 +461,8 @@ mod tests {
         dirs.push(root.join("examples/plugins"));
         let loaded = pw_plugins::load(&dirs);
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let path = root.ancestors().map(|a| a.join(file)).find(|p| p.is_file());
+        let text = std::fs::read_to_string(path.unwrap()).unwrap();
         (serde_json::from_str(&text).unwrap(), loaded.registry)
     }
 

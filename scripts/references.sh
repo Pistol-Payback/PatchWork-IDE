@@ -7,8 +7,8 @@ update=${1:-}
 python3 - "$update" <<'PY'
 import json, os, subprocess, sys, pathlib
 update = sys.argv[1] == "--update"
-# The list is the app's, beside its Work Space definition (ADR 0027).
-definition = pathlib.Path(os.environ.get("PW_WORKSPACE") or "../../PatchWork-Test/New/data/workspaces/PatchWork/patchwork.workspace.json").resolve()
+# The list is beside the Work Space definition, at the Work Space root (ADR 0028).
+definition = pathlib.Path("../patchwork.workspace.json").resolve()
 library = next(g["referenceManifest"] for g in json.loads(definition.read_text())["groups"] if "referenceManifest" in g)
 refs = definition.parent / pathlib.Path(library["path"]).parent
 clones = pathlib.Path(os.environ.get("PW_REFERENCES_DIR") or library["clones"])

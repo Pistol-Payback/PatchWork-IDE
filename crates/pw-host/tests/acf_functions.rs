@@ -34,7 +34,9 @@ fn fx(name: &str) -> Fx {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(
-        patchwork().join("architecture/workspace.acf"),
+        pw_store::workspace::Workspace::discover(&patchwork())
+            .acf
+            .unwrap(),
         dir.join("arch.acf"),
     )
     .unwrap();

@@ -383,14 +383,14 @@ mod tests {
             !collapsed.contains("docs-as-reference") && !collapsed.contains(r#"ex-name">guide"#),
             "a closed group shows nothing"
         );
-        open.insert(r.join("architecture"));
+        open.insert(r.join("examples"));
         let html = render(
             &groups(),
             &roots(),
             &open,
-            Some(&r.join("architecture/workspace.acf")),
+            Some(&r.join("examples/aws-shop.acf")),
         );
-        assert!(html.contains("workspace.acf") && html.contains("ex-badge"));
+        assert!(html.contains("aws-shop.acf") && html.contains("ex-badge"));
         assert!(html.contains("ex-row acf active"));
         open.insert(group_key("Reading"));
         let html = render(&groups(), &roots(), &open, None);

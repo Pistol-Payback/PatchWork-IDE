@@ -990,7 +990,7 @@ mod tests_lib {
             .unwrap();
         let mut opts = Options::new(
             &root,
-            &root.join("architecture/workspace.acf"),
+            &pw_store::workspace::Workspace::discover(&root).acf.unwrap(),
             pw_store::workspace::plugin_dirs_near(&root),
         );
         opts.systems = vec!["sys.ui".into()];

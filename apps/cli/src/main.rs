@@ -22,6 +22,18 @@ use serde_json::{json, Value};
 
 /// PatchWork's Work Space ACF (ADR 0018 amendment 2): its whole architecture, every repository.
 const DEFAULT_ARCHITECTURE: &str = "architecture/workspace.acf";
+
+/// The Work Space ACF of the Work Space this folder is in, else the usual place in this folder.
+fn default_architecture() -> PathBuf {
+    static ACF: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ACF.get_or_init(|| {
+        std::env::current_dir()
+            .ok()
+            .and_then(|dir| pw_store::workspace::Workspace::discover(&dir).acf)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_ARCHITECTURE))
+    })
+    .clone()
+}
 const SCHEMAS: &str =
     "`block-pack`, `acf`, `render-profile`, `plugin-manifest`, `language-pack` or `workspace`";
 
@@ -244,7 +256,7 @@ enum Command {
     /// add findings to an existing baseline unless `--allow-new`, and refuses without the
     /// language pack's facts or while the pack reports problems.
     Check {
-        #[arg(default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(default_value_os_t = default_architecture())]
         path: PathBuf,
         #[arg(long)]
         write_baseline: bool,
@@ -292,14 +304,14 @@ enum Command {
     /// List a block's tree children (forward links), or the ACF's roots.
     Children {
         block: Option<String>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// A block's outgoing links and its derived incoming links, grouped by label
     /// (for a System: sub-Systems, owned Stitches, and Stitches naming it owner or caller).
     Links {
         block: String,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Isolation sessions (ADR 0005): islands of selected blocks and their boundary.
@@ -319,7 +331,7 @@ enum Command {
         depth: u32,
         #[arg(long, default_value_t = pw_impact::MAX_ITEMS)]
         max: usize,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Edit the ACF one block per line (line-preserving; refuses edits that make it invalid).
@@ -364,7 +376,7 @@ enum Command {
         /// Port on 127.0.0.1 (0 = any free port).
         #[arg(long, default_value_t = 0)]
         port: u16,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Run suites against Systems and store the evidence (ADR 0008): tests (repeated, for
@@ -390,7 +402,7 @@ enum Command {
         /// zap.bat / zap.sh (default: PW_ZAP, then the standard install location).
         #[arg(long)]
         zap: Option<PathBuf>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Build one System in isolation (E1, ADR 0009): its crate against facades of the crates its
@@ -408,7 +420,7 @@ enum Command {
         /// Policy for outbound Endpoints not named by `--policy`.
         #[arg(long, default_value = "pass")]
         default: String,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Language packs and their declared capabilities: what each resolves, and what it does
@@ -469,12 +481,12 @@ enum SessionCommand {
         /// `together` (one island, default) or `separately` (one per selected block).
         #[arg(long, default_value = "together")]
         mode: String,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Sessions in the ACF: selection, mode, suites and Stitch policies (ADR 0010).
     List {
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Create or update a session (a `testing.session` block, one line in the ACF).
@@ -490,7 +502,7 @@ enum SessionCommand {
         suites: Vec<String>,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Set the policy on one direction of a Stitch (`<stitch>@<calling System>`) or one
@@ -502,14 +514,14 @@ enum SessionCommand {
         /// For `fault`: error | panic | delay:<ms>, optionally @<rate>.
         #[arg(long)]
         fault: Option<String>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Run a session: each suite inside its islands (tests in E1 projections, faults by
     /// policy, proofs from contracts). Stores the run; exit 1 when a finding is an error.
     Run {
         session: String,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
 }
@@ -524,14 +536,14 @@ enum AcfCommand {
         /// Also make these block ids roots of the ACF.
         #[arg(long, value_delimiter = ',')]
         root: Vec<String>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Remove blocks (and their roots entries). Refused while other blocks still link to them.
     Remove {
         #[arg(required = true)]
         ids: Vec<String>,
-        #[arg(long, default_value = DEFAULT_ARCHITECTURE)]
+        #[arg(long, default_value_os_t = default_architecture())]
         file: PathBuf,
     },
     /// Convert between the JSON and binary ACF encodings (ADR 0019). With `--check`, round-trip

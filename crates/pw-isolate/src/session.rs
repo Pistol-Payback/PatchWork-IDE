@@ -328,18 +328,21 @@ mod tests {
     fn fixture() -> (ConceptFile, Registry) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
-        let text = std::fs::read_to_string(root.join("architecture/workspace.acf")).unwrap();
+        let text =
+            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
+                .unwrap();
         (serde_json::from_str(&text).unwrap(), reg)
     }
 
     #[test]
     fn sessions_round_trip_through_acf_edits_and_validate() {
         let (acf, reg) = fixture();
-        let text = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../architecture/workspace.acf"),
-        )
-        .unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root
+            .ancestors()
+            .map(|a| a.join("architecture/workspace.acf"));
+        let text =
+            std::fs::read_to_string(path.into_iter().find(|p| p.is_file()).unwrap()).unwrap();
         let s = session_block(
             &acf,
             &reg,

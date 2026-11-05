@@ -286,7 +286,13 @@ mod tests {
     fn the_isolation_islands_contracts_name_its_proofs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let blocks: BTreeSet<String> = ["sys.isolate".to_owned()].into();
-        let t = targets(&root.join("architecture/contracts"), &blocks);
+        let t = targets(
+            &pw_store::workspace::Workspace::discover(&root)
+                .acf
+                .unwrap()
+                .with_file_name("contracts"),
+            &blocks,
+        );
         let theorems: Vec<&str> = t.iter().map(|p| p.theorem.as_str()).collect();
         assert!(theorems.contains(&"island_mono_sel"), "{theorems:?}");
         assert!(t.iter().all(|p| p.module == "PatchWorkProofs.Isolation"));

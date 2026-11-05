@@ -183,9 +183,11 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   reference roots go to `References`.
 
 - **Roles:** `primary` — the code being built; ACF files and plugins are discovered only here.
-  The definition may be the app's, in its data folder (ADR 0027): a folder with no definition at
-  or above it opens the Work Space `PW_WORKSPACE` or the app's preferences name, when it's inside
-  one of its primary roots, and a git worktree beneath a root stands in for that root.
+  The definition is at the Work Space root (ADR 0028), found by walking up. A root's `place` says where
+  it sits there, and this machine's `locations.json` in the app's data folder can put its checkout
+  elsewhere. A folder with no definition at or above it opens the Work Space `PW_WORKSPACE` or the app's
+  preferences name, when it's inside one of its primary roots, and a git worktree beneath a root stands
+  in for that root.
   A primary root that is a plugin (a plugin's own repository, ADR 0027) or directly holds plugin
   folders is a plugin folder; otherwise folders named `plugins` within two levels are. Tools and tests find
   plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.

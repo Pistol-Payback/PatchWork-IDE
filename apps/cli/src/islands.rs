@@ -61,10 +61,8 @@ fn decl(
 
 fn home(ctx: &Context) -> Result<PathBuf, String> {
     ctx.workspace
-        .primary()
-        .next()
-        .map(|r| r.path.clone())
-        .ok_or_else(|| "the Work Space has no primary root".to_owned())
+        .home()
+        .ok_or_else(|| "the Work Space has no root".to_owned())
 }
 
 fn acf_of(ctx: &Context) -> Result<PathBuf, String> {
@@ -384,20 +382,33 @@ fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
     }
 
     // The Work Space ACF always comes, cut: it's what the tree says about itself.
-    let acf_root = ctx
+    let held_by = ctx
         .workspace
         .primary()
         .filter(|r| acf_path.starts_with(&r.path))
-        .max_by_key(|r| r.path.components().count())
-        .ok_or("the Work Space ACF isn't in a primary root")?;
+        .max_by_key(|r| r.path.components().count());
+    let (acf_root, acf_top) = match held_by {
+        Some(r) => (r.id.clone(), r.path.clone()),
+        None => (pw_run::capture::WORKSPACE_ROOT.to_owned(), self::home(ctx)?),
+    };
     let acf_rel = acf_path
-        .strip_prefix(&acf_root.path)
+        .strip_prefix(&acf_top)
         .map_err(|e| e.to_string())?
         .to_string_lossy()
         .replace('\\', "/");
     planned
-        .entry((acf_root.id.clone(), acf_rel.clone()))
+        .entry((acf_root.clone(), acf_rel.clone()))
         .or_insert(Mark::Carried);
+    // Contracts sit beside the Work Space ACF, so they come from where it is.
+    if held_by.is_none() {
+        for f in pw_run::capture::listed(ctx.workspace, &acf_root)? {
+            if CONTEXT.iter().any(|g| pw_isolate::code::glob_match(g, &f)) {
+                planned
+                    .entry((acf_root.clone(), f))
+                    .or_insert(Mark::Carried);
+            }
+        }
+    }
 
     // A document a block names may not exist: that's reported, and never a capture failure.
     let held_roots: BTreeSet<String> = planned.keys().map(|(root, _)| root.clone()).collect();
@@ -419,10 +430,9 @@ fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
         systems[0].replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
         pw_store::changes::now_ms()
     );
-    let into = match (text(a, "into"), &ctx.workspace.tests) {
-        (Some(into), _) => ctx.path(into),
-        (None, Some(tests)) => tests.join("islands").join(&id),
-        (None, None) => return Err("this Work Space has no test root: name `into`".to_owned()),
+    let into = match text(a, "into") {
+        Some(into) => ctx.path(into),
+        None => self::home(ctx)?.join(pw_run::tree::TREES).join(&id),
     };
     let record = pw_run::tree::create(&Request {
         ws: ctx.workspace,
@@ -434,7 +444,7 @@ fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
             .map(|((root, path), mark)| Planned { root, path, mark })
             .collect(),
         cut: Some(CutFile {
-            root: acf_root.id.clone(),
+            root: acf_root.clone(),
             path: acf_rel,
             bytes: pw_core::edit::canonical(&cut.file).into_bytes(),
         }),

@@ -28,6 +28,9 @@ pub struct Placed {
     pub dir: String,
 }
 
+/// The Work Space root in a layout: its top, which no System claims code in by default (ADR 0028).
+pub const WORKSPACE_ROOT: &str = "workspace";
+
 /// Every primary root's place, from what the definition declares and not from the disk. The top
 /// stands for the deepest folder above all of them, so a root keeps its name and its siblings.
 pub fn layout(ws: &Workspace) -> Result<BTreeMap<String, Placed>, String> {
@@ -51,7 +54,14 @@ pub fn layout(ws: &Workspace) -> Result<BTreeMap<String, Placed>, String> {
     if !declared.iter().all(|(_, _, at)| at.has_root()) || shared == 0 {
         return Err("the Work Space's roots share no folder, so they have no layout".to_owned());
     }
-    declared
+    // Places are relative to the definition, so its folder is where they start (ADR 0028).
+    let folder = ws
+        .file
+        .as_ref()
+        .and_then(|f| f.parent())
+        .filter(|f| declared.iter().all(|(_, _, at)| at.starts_with(f)));
+    let shared = folder.map_or(shared, |f| f.components().count());
+    let mut placed: BTreeMap<String, Placed> = declared
         .iter()
         .map(|(id, source, at)| {
             let dir: Vec<String> = at
@@ -68,18 +78,44 @@ pub fn layout(ws: &Workspace) -> Result<BTreeMap<String, Placed>, String> {
             };
             Ok(((*id).to_owned(), placed))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    if let Some(folder) = ws.file.as_ref().and_then(|f| f.parent()) {
+        placed.insert(
+            WORKSPACE_ROOT.to_owned(),
+            Placed {
+                source: crate::plain(folder),
+                dir: String::new(),
+            },
+        );
+    }
+    Ok(placed)
+}
+
+/// `path` of `placed`, from the top of a tree.
+pub fn at(placed: &Placed, path: &str) -> String {
+    if placed.dir.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", placed.dir)
+    }
 }
 
 /// What `id` holds: git's tracked files and its untracked ones that aren't ignored, less what's
 /// been deleted, dirty edits included. A root that isn't a git work tree lists what the Work
 /// Space lists.
 pub fn listed(ws: &Workspace, id: &str) -> Result<Vec<String>, String> {
-    let root = ws.root(id).ok_or_else(|| format!("no root `{id}`"))?;
+    let folder = match ws.file.as_ref().and_then(|f| f.parent()) {
+        Some(folder) if id == WORKSPACE_ROOT => folder.to_path_buf(),
+        _ => ws
+            .root(id)
+            .ok_or_else(|| format!("no root `{id}`"))?
+            .path
+            .clone(),
+    };
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
-            .current_dir(&root.path)
+            .current_dir(&folder)
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -204,7 +240,7 @@ pub fn capture(
                 return Err(format!("`{root}:{path}` can't be captured"));
             }
             let from = placed.source.join(path);
-            let at = format!("{}/{path}", placed.dir);
+            let at = at(placed, path);
             let to = into.join(&at);
             let parent = to.parent().unwrap_or(into);
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
