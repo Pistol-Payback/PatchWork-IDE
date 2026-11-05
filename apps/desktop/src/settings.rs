@@ -211,7 +211,7 @@ impl Session {
                 let (functions, views) = of(&i.id);
                 ui::BuiltinRow {
                     id: i.id.clone(),
-                    version: i.version.clone(),
+                    version: i.version.to_string(),
                     functions: functions.len(),
                     views,
                 }

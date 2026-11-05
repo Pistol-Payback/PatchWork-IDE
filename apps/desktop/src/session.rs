@@ -1320,15 +1320,18 @@ impl Session {
     }
 
     /// The user's Allow or Deny on a plugin's native code (the Warnings dropdown's buttons, ADR
-    /// 0017): recorded for its libraries as they are now, then plugins reload.
+    /// 0017): recorded for its libraries as they are now. Like every plugin change it applies on
+    /// restart, so nothing changes under a running plugin session (ADR 0032).
     pub fn admit_plugin(&mut self, plugin: &str, allow: bool) -> Patch {
         match pw_host::Host::decide(plugin, allow, &self.plugin_dirs) {
             Ok(_) => {
                 self.notice = Some(format!(
-                    "{} native code of `{plugin}`",
+                    "{} native code of `{plugin}`: restart to apply it",
                     if allow { "Allowed" } else { "Refused" }
                 ));
-                self.refresh()
+                let mut p = Patch::new();
+                p.insert("status", self.status_html());
+                p
             }
             Err(e) => {
                 self.last_error = Some(e);
@@ -5737,7 +5740,8 @@ mod tests {
         fn info(&self) -> pw_host::PluginInfo {
             pw_host::PluginInfo {
                 id: "test-stand-ins".into(),
-                version: "0".into(),
+                version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+                links: Default::default(),
                 api: pw_host::HOST_API,
             }
         }

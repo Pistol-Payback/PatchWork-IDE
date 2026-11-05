@@ -554,7 +554,8 @@ impl Plugin for IslandPlugin {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "island".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }

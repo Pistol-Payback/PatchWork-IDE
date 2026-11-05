@@ -18,7 +18,8 @@ impl Plugin for Probe {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "probe".into(),
-            version: "1".into(),
+            version: pw_host::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }

@@ -127,8 +127,17 @@ impl Local {
         let i = plugin.info();
         let info = serde_json::to_vec(&abi::PluginInfo {
             id: i.id,
-            version: i.version,
+            version: i.version.to_string(),
             api: i.api,
+            masters: (i.links.masters.iter())
+                .map(|m| abi::PluginMaster {
+                    id: m.id.clone(),
+                    min_version: m.min_version.to_string(),
+                })
+                .collect(),
+            conflicts: i.links.conflicts,
+            load_after: i.links.load_after,
+            load_before: i.links.load_before,
         })
         .unwrap_or_default();
         let functions = host

@@ -1,7 +1,7 @@
 # ADR 0032 — Plugins describe themselves, and one validation checks the environment
 
-- **Status:** accepted (owner, 2026-11-05). Not implemented; see
-  [known gaps](../roadmap.md#known-gaps).
+- **Status:** accepted (owner, 2026-11-05). Plugin info is built; see
+  [known gaps](../roadmap.md#known-gaps) for the rest.
 - **Date:** 2026-11-05
 - **Spec:** [plugins](../contracts/plugins.md#plugin-info),
   [environment validation](../contracts/plugins.md#environment-validation).
@@ -42,8 +42,7 @@ and never compares it.
 
 ## Consequences
 
-- `Host::load` queries and loads one plugin at a time today, and packs are read from manifests first, so
-  both have to move behind the pass.
+- Packs are read from manifests before the pass, but nothing of them registers until after it.
 - A native plugin waiting for consent has no info yet. It isn't loaded, so a master naming it reports
   that it's waiting rather than that it's missing.
-- Passing lists across the C ABI needs an ABI version.
+- The lists cross the C ABI in the query's JSON, so they need no new ABI version.

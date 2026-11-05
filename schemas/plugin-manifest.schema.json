@@ -141,6 +141,12 @@
               },
               "type": "array"
             },
+            "handlers": {
+              "default": [],
+              "description": "Event handlers (ADR 0017): `{ event, function, priority, filters }`.",
+              "items": true,
+              "type": "array"
+            },
             "id": {
               "type": "string"
             },
@@ -162,6 +168,57 @@
           "type": "object"
         }
       ]
+    },
+    "PluginLinks": {
+      "additionalProperties": false,
+      "description": "What a plugin needs of the others. A plugin with a query passes this in its `PluginInfo`, and any other puts it in its manifest's `info`.",
+      "properties": {
+        "conflicts": {
+          "description": "Plugins it can't run beside, at any version.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "loadAfter": {
+          "description": "Order only: a plugin named here that isn't installed is ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "loadBefore": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "masters": {
+          "description": "Required plugins. One missing, or older than its minimum, keeps this plugin out.",
+          "items": {
+            "$ref": "#/definitions/PluginMaster"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "PluginMaster": {
+      "additionalProperties": false,
+      "description": "A plugin another one requires, at this version or newer.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "minVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "minVersion"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -185,9 +242,20 @@
       "description": "Must equal the folder name. Action ids are `<plugin id>:<action id>`.",
       "type": "string"
     },
+    "info": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/PluginLinks"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What it needs of other plugins (ADR 0032). A plugin with a query passes this there instead."
+    },
     "manifestVersion": {
       "format": "uint32",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "title": {

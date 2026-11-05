@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use pw_core::document::Document;
 use pw_core::registry::Diagnostic;
+pub use pw_plugins::info::{PluginLinks, PluginVersion};
 use pw_plugins::Loaded;
 use pw_store::workspace::Workspace;
 use serde::Serialize;
@@ -46,9 +47,16 @@ pub const MAX_ACF_BYTES: u64 = 16 * 1024 * 1024;
 pub struct PluginInfo {
     /// Its id: the namespace of everything it registers (`<id>:<name>`).
     pub id: String,
-    pub version: String,
+    pub version: pw_plugins::info::PluginVersion,
     /// The [`HOST_API`] it was built against.
     pub api: u32,
+    /// What it needs of other plugins (ADR 0032).
+    pub links: pw_plugins::info::PluginLinks,
+}
+
+/// This build's version, as the built-in plugins report it.
+pub(crate) fn host_version() -> pw_plugins::info::PluginVersion {
+    pw_plugins::info::PluginVersion::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
 }
 
 /// A plugin that brings code (ADR 0017: a plugin that is not scripts-only owns its code).
@@ -732,6 +740,28 @@ impl Registrar<'_> {
     }
 }
 
+/// The plugins in `dirs`, queried and put through plugin info (ADR 0032), in the user's order.
+fn ordered(dirs: &[PathBuf]) -> Loaded {
+    let store = admission::Store::load();
+    let order = pw_store::prefs::load().plugin_order;
+    pw_plugins::load_queried(dirs, &order, &|p| native::query(p, &store))
+}
+
+/// Keep an order plugin info corrected, as Plugins Plus writes its back. An order nobody set
+/// stays unset: it's corrected the same way every time.
+fn save_corrected(loaded: &Loaded) {
+    let mut prefs = pw_store::prefs::load();
+    if !loaded.corrected || prefs.plugin_order.is_empty() {
+        return;
+    }
+    prefs.plugin_order = loaded
+        .plugins
+        .iter()
+        .map(|p| p.manifest.id.clone())
+        .collect();
+    let _ = pw_store::prefs::save(&prefs);
+}
+
 /// A parse of `name@version`.
 fn split_version(name: &str) -> Result<(&str, Option<u32>), String> {
     match name.split_once('@') {
@@ -792,7 +822,7 @@ impl Host {
     /// Admit and load the native components of the plugins in `dirs`.
     pub fn load_natives(&mut self, dirs: &[PathBuf]) {
         // In the load order: a later plugin's render plugins rank first (`views_for`).
-        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let data = ordered(dirs);
         let store = admission::Store::load();
         for p in &data.plugins {
             for c in &p.natives {
@@ -859,7 +889,7 @@ impl Host {
     /// Admit the language packs of the plugins in `dirs` and nothing else: what a command that
     /// reads code needs, without loading a host.
     pub fn load_language_packs(dirs: &[PathBuf]) {
-        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let data = ordered(dirs);
         let store = admission::Store::load();
         for p in &data.plugins {
             for c in &p.language_packs {
@@ -1178,8 +1208,9 @@ impl Host {
     /// the registered render plugins: a profile naming one this host does not have is left out
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
-        let mut loaded = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let mut loaded = ordered(dirs);
         crate::acf::documents().set_labels(&loaded.registry);
+        save_corrected(&loaded);
         let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();
         for p in std::mem::take(&mut loaded.profiles) {

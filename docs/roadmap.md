@@ -264,7 +264,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
-- **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either. Consent still reloads plugins in place: it should apply on restart.
+- **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Frozen bytes.** Fidelity compares documents, so a frozen block's meaning is checked and its exact bytes aren't: `encoding::encode` writes it through a rebuilt string table, whose indices can move. Bytes values (wire tag 7) can't be told from numeric arrays.
 - **Review fixes (ADR 0030, 0031): accepted, not built.** The compiler still narrows on `Is("t")` (`where` included), with no `Type` narrowing, and bindings don't exist to carry hashes. Typed script writes need row candidates, so overlays come before compiled bindings.
 - **PatchScript named fields and nullability (owner, 2026-11-05; ADR 0030 amendment).** The
@@ -280,7 +280,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   The compiled script header, `script-cache/`, `script.type-is-template`, `B.Unresolved`, [environment validation](contracts/plugins.md#environment-validation) with `patchwork:environment`, `hideInvalidScripts`, `script.frozen-type` and
   run-pinned layouts remain to implement and verify.
   The plugin info pass has no Lean model yet.
-  Plugin info (ADR 0032) isn't built, and its lists need a new ABI version: `PluginInfo` has only id, version and API, with `version` a string; manifests have no `info`; `Host::load` queries and loads one plugin at a time; and packs are read before any query. Scripts load lazily. Dynamic/frozen records
+ Scripts load lazily. Dynamic/frozen records
   need concrete-layout bindings, including presence locations.
   Tests and a Lean model must cover null/empty/zero/false distinctions, narrowing, skipped
   releases and stale-binding rejection. This spec update changes no runtime

@@ -292,8 +292,9 @@ impl Plugin for NativePlugin {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: self.info.id.clone(),
-            version: self.info.version.clone(),
+            version: pw_plugins::info::PluginVersion::parse(&self.info.version).unwrap_or_default(),
             api: self.info.api,
+            links: links_of(&self.info),
         }
     }
 
@@ -780,6 +781,62 @@ pub(crate) fn admit_pack(
     status
 }
 
+/// A library's info as the pass reads it. A master whose version doesn't parse demands the newest,
+/// so it can't pass by accident.
+fn links_of(i: &abi::PluginInfo) -> pw_plugins::info::PluginLinks {
+    use pw_plugins::info::{PluginLinks, PluginMaster, PluginVersion};
+    PluginLinks {
+        masters: (i.masters.iter())
+            .map(|m| PluginMaster {
+                id: m.id.clone(),
+                min_version: PluginVersion::parse(&m.min_version).unwrap_or(PluginVersion::new(
+                    u16::MAX,
+                    u8::MAX,
+                    u8::MAX,
+                )),
+            })
+            .collect(),
+        conflicts: i.conflicts.clone(),
+        load_after: i.load_after.clone(),
+        load_before: i.load_before.clone(),
+    }
+}
+
+/// What a plugin's query says, before anything loads: only an allowed library can answer.
+pub(crate) fn query(p: &pw_plugins::LoadedPlugin, store: &Store) -> pw_plugins::Query {
+    use pw_plugins::Query;
+    let Some(c) = p.natives.first() else {
+        return Query::Manifest;
+    };
+    let Ok((sha, _)) = admission::fingerprint(&c.library) else {
+        return Query::Manifest;
+    };
+    match store.decision(&p.manifest.id, &sha) {
+        None => Query::Waiting,
+        Some(Decision::Deny) => Query::Manifest,
+        Some(Decision::Allow) => match open(c, &sha).and_then(|l| l.info()) {
+            Ok(i) => Query::Queried {
+                links: links_of(&i),
+                id: i.id,
+                version: i.version,
+            },
+            Err(_) => Query::Manifest,
+        },
+    }
+}
+
+/// An allowed library, opened once per process.
+fn open(c: &pw_plugins::NativeComponent, sha: &str) -> Result<&'static Lib, String> {
+    let mut libs = loaded().lock().unwrap();
+    if let Some(l) = libs.get(sha) {
+        return Ok(l);
+    }
+    let copy = cached(&c.library, sha, std::env::consts::DLL_SUFFIX)?;
+    let l = Lib::open(&copy)?;
+    libs.insert(sha.to_owned(), l);
+    Ok(l)
+}
+
 /// Admit and load one native component of `plugin` into `host`.
 pub(crate) fn admit_and_load(
     host: &mut Host,
@@ -819,24 +876,11 @@ pub(crate) fn admit_and_load(
         }
         Some(Decision::Allow) => {}
     }
-    let lib = {
-        let mut libs = loaded().lock().unwrap();
-        match libs.get(&sha) {
-            Some(l) => *l,
-            None => {
-                let opened = cached(&component.library, &sha, std::env::consts::DLL_SUFFIX)
-                    .and_then(|copy| Lib::open(&copy));
-                match opened {
-                    Ok(l) => {
-                        libs.insert(sha.clone(), l);
-                        l
-                    }
-                    Err(e) => {
-                        status.message = Some(e);
-                        return status;
-                    }
-                }
-            }
+    let lib = match open(component, &sha) {
+        Ok(l) => l,
+        Err(e) => {
+            status.message = Some(e);
+            return status;
         }
     };
     let info = match lib.info() {

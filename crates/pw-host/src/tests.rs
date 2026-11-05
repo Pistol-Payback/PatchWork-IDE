@@ -19,7 +19,8 @@ impl Plugin for Toy {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "toy".into(),
-            version: "1".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: self.api,
         }
     }
@@ -204,7 +205,8 @@ impl Plugin for Cut {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "cut".into(),
-            version: "1".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }
@@ -507,7 +509,8 @@ impl Plugin for OldAcf {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "acf-graph".into(),
-            version: "0".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }

@@ -12,8 +12,10 @@ use pw_core::registry::{BlockPack, Diagnostic, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod info;
 pub mod render;
 
+use info::{Candidate, PluginLinks, PluginVersion};
 use render::RenderProfile;
 
 /// The block type packs PatchWork ships, `(namespace, pack, ledger)`: the concepts the IDE itself
@@ -65,6 +67,9 @@ pub struct Manifest {
     /// Files people and agents should read to use the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<String>,
+    /// What it needs of other plugins (ADR 0032). A plugin with a query passes this there instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<PluginLinks>,
     pub components: Vec<Component>,
 }
 
@@ -202,6 +207,8 @@ pub struct Loaded {
     pub registry: Registry,
     pub profiles: Vec<RegisteredProfile>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Whether plugin info changed the order `plugins` came in: `plugins` is the corrected one.
+    pub corrected: bool,
 }
 
 impl Loaded {
@@ -273,6 +280,29 @@ pub fn plugin_folders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// follow in discovery order. A plugin later in the order wins: its render profiles are tried
 /// first.
 pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
+    load_queried(dirs, order, &|_| Query::Manifest)
+}
+
+/// What a plugin's query answered, before anything loads.
+pub enum Query {
+    /// It has no query, or none that can run: its manifest speaks for it.
+    Manifest,
+    /// A native plugin waiting for consent.
+    Waiting,
+    Queried {
+        id: String,
+        version: String,
+        links: PluginLinks,
+    },
+}
+
+/// [`load_ordered`] with each plugin's query, then the pass over plugin info (ADR 0032): a plugin
+/// that fails stays out, and nothing of it registers.
+pub fn load_queried(
+    dirs: &[PathBuf],
+    order: &[String],
+    query: &dyn Fn(&LoadedPlugin) -> Query,
+) -> Loaded {
     let mut plugins = Vec::new();
     let mut diagnostics = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
@@ -324,6 +354,22 @@ pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
     // Stable: listed plugins in the order's order, then the rest as discovered.
     let rank = |id: &str| order.iter().position(|o| o == id).unwrap_or(order.len());
     plugins.sort_by_key(|p: &LoadedPlugin| rank(&p.manifest.id));
+    let mut candidates = Vec::new();
+    plugins.retain(|p| match candidate(p, query(p)) {
+        Ok(c) => {
+            candidates.push(c);
+            true
+        }
+        Err(d) => {
+            diagnostics.push(d);
+            false
+        }
+    });
+    let resolved = info::resolve(&candidates, &built_ins());
+    diagnostics.extend(resolved.diagnostics);
+    plugins.retain(|p| !resolved.left_out.contains(&p.manifest.id));
+    let place = |id: &str| resolved.order.iter().position(|x| x == id);
+    plugins.sort_by_key(|p: &LoadedPlugin| place(&p.manifest.id));
     // A pack without permanent numbers, or one that breaks its published ledger, is rejected as
     // a whole like any pack rule (ADR 0019).
     let mut packs = built_in_packs();
@@ -373,7 +419,54 @@ pub fn load_ordered(dirs: &[PathBuf], order: &[String]) -> Loaded {
         registry,
         profiles,
         diagnostics,
+        corrected: resolved.corrected,
     }
+}
+
+/// What's always there for a master to name, at this build's version.
+fn built_ins() -> Vec<(String, PluginVersion)> {
+    let version = PluginVersion::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default();
+    let packs = BUILT_IN_PACKS.iter().map(|(namespace, _, _)| *namespace);
+    (["core", "patchwork", "console"].into_iter().chain(packs))
+        .map(|id| (id.to_owned(), version))
+        .collect()
+}
+
+fn candidate(p: &LoadedPlugin, query: Query) -> Result<Candidate, Diagnostic> {
+    let id = &p.manifest.id;
+    let version = PluginVersion::parse(&p.manifest.version).ok_or_else(|| {
+        let v = &p.manifest.version;
+        diag(
+            "plugin.version-invalid",
+            id,
+            format!("`{v}` isn't major.minor.patch"),
+        )
+    })?;
+    let manifest = p.manifest.info.clone().unwrap_or_default();
+    let (links, waiting) = match query {
+        Query::Manifest => (manifest, false),
+        Query::Waiting => (manifest, true),
+        Query::Queried {
+            id: queried,
+            version: said,
+            links,
+        } => {
+            if queried != *id || said != p.manifest.version || p.manifest.info.is_some() {
+                return Err(diag(
+                    "plugin.info-mismatch",
+                    id,
+                    format!("its query says `{queried}` {said}, and its manifest `{id}` {version}, which must leave `info` out"),
+                ));
+            }
+            (links, false)
+        }
+    };
+    Ok(Candidate {
+        id: id.clone(),
+        version,
+        links,
+        waiting,
+    })
 }
 
 fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {

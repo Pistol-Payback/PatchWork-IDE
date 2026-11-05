@@ -216,6 +216,22 @@ pub struct PluginInfo {
     pub id: String,
     pub version: String,
     pub api: u32,
+    #[serde(default)]
+    pub masters: Vec<PluginMaster>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub load_after: Vec<String>,
+    #[serde(default)]
+    pub load_before: Vec<String>,
+}
+
+/// A plugin another one requires, at this version or newer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMaster {
+    pub id: String,
+    pub min_version: String,
 }
 
 /// A function declaration as it crosses (the host's `FunctionDecl`).

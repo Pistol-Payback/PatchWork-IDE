@@ -94,7 +94,7 @@ depends on PatchWork's crates so the pack needn't.
 
 ## Plugin info
 
-**Accepted, not yet implemented (ADR 0032; Plugins Plus's `KitInfo`).** Every plugin describes itself to the
+**ADR 0032; Plugins Plus's `KitInfo`.** Every plugin describes itself to the
 registry in one struct, which load order and [environment validation](#environment-validation) read:
 
 ```rust
@@ -153,11 +153,11 @@ nothing changes under a running session. A **file session** is a different thing
    works through [plugin info](#plugin-info) before loading any:
    - **Conflicts:** a plugin naming an installed plugin stays out (`plugin.conflict`).
    - **Masters:** a plugin whose master is missing, or older than its minimum, stays out
-     (`plugin.master-missing`, `plugin.master-version`). A master loading after what needs it moves
+     (`plugin.master-missing`, `plugin.master-version`, `plugin.master-waiting`). A master loading after what needs it moves
      ahead of it.
    - **Positions:** `loadAfter` and `loadBefore` move a plugin.
    A plugin left out is checked for again in everything that named it. Masters in a cycle all stay out
-   (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning. A corrected order is
+   (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning (`plugin.load-hint-cycle`). A corrected order is
    saved to `pluginOrder` and reported. Then it loads them in order, with their packs and ledgers, and
    checks what crosses plugins: a template's base, a link target or a block type tag that no installed plugin
    provides, and conflicting ids or numbers.

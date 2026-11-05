@@ -82,8 +82,9 @@ impl Plugin for Console {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "console".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::host_version(),
             api: HOST_API,
+            links: Default::default(),
         }
     }
 

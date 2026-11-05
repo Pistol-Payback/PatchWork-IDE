@@ -19,8 +19,9 @@ pub fn plugins() -> Vec<Box<dyn Plugin>> {
 fn info(id: &str) -> PluginInfo {
     PluginInfo {
         id: id.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: crate::host_version(),
         api: HOST_API,
+        links: Default::default(),
     }
 }
 

@@ -89,7 +89,7 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     std::fs::create_dir_all(probe.join("bin")).unwrap();
     std::fs::write(
         probe.join("plugin.json"),
-        json!({ "manifestVersion": 1, "id": "probe", "title": "Probe", "version": "1",
+        json!({ "manifestVersion": 1, "id": "probe", "title": "Probe", "version": "1.0.0",
                 "components": [{ "kind": "native", "id": "code", "title": "Probe code",
                                  "library": "bin/pw_native_probe" }] })
         .to_string(),
