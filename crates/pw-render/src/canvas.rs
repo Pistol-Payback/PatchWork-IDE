@@ -340,6 +340,18 @@ pub enum Shape {
         half: f32,
         color: Rgba,
     },
+    /// A line between two boxes' sides, each at `dy` from its anchor, ending in an arrowhead:
+    /// from one row of a table to a row of another. Each end takes the side facing the other.
+    Link {
+        from: u32,
+        to: u32,
+        from_half: Len,
+        to_half: Len,
+        from_dy: Len,
+        to_dy: Len,
+        width: f32,
+        color: Rgba,
+    },
     /// Direction flow: small arrowheads sliding from `from`'s rim to `to`'s on the IDE's clock.
     Flow { from: u32, to: u32, color: Rgba },
     /// A particle stream leaving `from`'s rim at `t0 + delay`, reaching `to`'s rim one `step`
@@ -464,6 +476,7 @@ impl Shape {
             | Shape::Chip { at, .. }
             | Shape::Panel { at, .. } => *at,
             Shape::Line { to, .. }
+            | Shape::Link { to, .. }
             | Shape::Arrow { to, .. }
             | Shape::Flow { to, .. }
             | Shape::Stream { to, .. } => *to,
@@ -473,6 +486,7 @@ impl Shape {
     fn anchors(&self) -> [u32; 2] {
         match self {
             Shape::Line { from, to, .. }
+            | Shape::Link { from, to, .. }
             | Shape::Arrow { from, to, .. }
             | Shape::Flow { from, to, .. }
             | Shape::Stream { from, to, .. } => [*from, *to],
@@ -1328,6 +1342,34 @@ impl Canvas {
                     b += edge - r;
                 }
                 prims.push(Prim::arrow(along(b + len), along(b), *half, alpha(*color)));
+            }
+            Shape::Link {
+                from,
+                to,
+                from_half,
+                to_half,
+                from_dy,
+                to_dy,
+                width,
+                color,
+            } => {
+                let (ra, rb) = (self.radius(*from, cam.scale), self.radius(*to, cam.scale));
+                let (a, b) = (self.at(*from), self.at(*to));
+                let side = if b[0] >= a[0] { 1.0 } else { -1.0 };
+                let p = [
+                    a[0] + side * from_half.eval(ra) / cam.scale,
+                    a[1] + from_dy.eval(ra) / cam.scale,
+                ];
+                let q = [
+                    b[0] - side * to_half.eval(rb) / cam.scale,
+                    b[1] + to_dy.eval(rb) / cam.scale,
+                ];
+                prims.push(Prim::line(p, q, *width, alpha(*color)));
+                let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+                let back = 9.0 / cam.scale / l;
+                let base = [q[0] - dx * back, q[1] - dy * back];
+                prims.push(Prim::arrow(base, q, 4.5, alpha(*color)));
             }
             Shape::Flow { from, to, color } => {
                 let rims = (self.radius(*from, cam.scale), self.radius(*to, cam.scale));

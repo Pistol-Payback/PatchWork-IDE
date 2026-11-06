@@ -274,6 +274,9 @@ System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
   revealing a row goes to the level its table is drawn at. A table is sized by its rows, for layout, for what the
   camera fits and for where an arrow stops. A level with tables opens with them already apart, box by box.
   A foreign key's row is marked, and hovered it says where the key points. Zoomed far out the rows are bars, with no text.
+- **A level of tables floats** (ADR 0039): tables alone, with nothing drawn between them. Selecting one opens it, adding the
+  functions working on it without moving anything; what isn't connected fades, tables included; and its foreign keys run from
+  row to row. `F` cycles the level through on selection, foreign keys and everything, said on the status line.
 - **A function** (a code rule's `subroutine` tag, ADR 0038) reads as what it is: **API** when an Endpoint names it on a Stitch
   from outside its server, ringed and filled; **Domain** on a Stitch from a System of its server, ringed; **Subroutine**,
   plain; **Unknown** when nothing is seen calling it. One no Endpoint names folds into what calls it, shown at each caller's
