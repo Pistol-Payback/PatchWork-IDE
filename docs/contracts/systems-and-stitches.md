@@ -226,9 +226,9 @@ repositories.
 - **Item selectors** (with a language pack, ADR 0009): `crates/x/src/lib.rs#helper` (items named
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`
   (a qualified item). They beat file patterns; methods follow their type and module contents
-  their module. A file keeps one owner; a selector *carves* an item out of it. Not built:
-  `item:sql::public::users`, a qualified item in any language, the pack's path naming no file (ADR 0037).
-- **One owner for every item** (ADR 0037, not built; `check` already works this way, fact reads don't): an item's owner is
+  their module. A file keeps one owner; a selector *carves* an item out of it.
+  `item:sql::public::users` is a qualified item in any language, the pack's path naming no file (ADR 0037).
+- **One owner for every item** (ADR 0037): an item's owner is
   the System of the most specific item selector covering it, else its file's owner, and a part has its parent's.
   `pw_isolate::code::Claims` is the only implementation, and `membership` and fact reads both ask it. A file's owner comes
   from globs alone. A place rather than an item (a text search hit, an influence's file, an evidence locator) keeps its

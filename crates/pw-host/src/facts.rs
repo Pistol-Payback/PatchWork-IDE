@@ -298,9 +298,13 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         }
     }
     let src = source(ctx, a, cursor.as_ref())?;
+    let unscoped;
     let claims = match &scope {
-        Some(s) => s.claims().clone(),
-        None => crate::builtin::claims(ctx),
+        Some(s) => s.claims(),
+        None => {
+            unscoped = crate::builtin::claims(ctx);
+            &unscoped
+        }
     };
     let items = items.get_or_init(|| claims.item_owners(&src.facts));
     // The budget is the scan's: a cold open must not starve the read it serves. `notes` reports
@@ -332,7 +336,7 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         for list in ["rows", "possible"] {
             if let Some(rows) = v[list].as_array_mut() {
                 rows.iter_mut()
-                    .for_each(|r| place(r, &claims, items, home, &mut seen));
+                    .for_each(|r| place(r, claims, items, home, &mut seen));
             }
         }
     }
