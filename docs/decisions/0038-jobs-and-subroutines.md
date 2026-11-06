@@ -1,6 +1,6 @@
 # ADR 0038 — Jobs and subroutines
 
-- **Status:** accepted (owner, 2026-11-06). Being built.
+- **Status:** accepted (owner, 2026-11-06). Built, and verified on Modfolio.
 - **Date:** 2026-11-06
 - **Builds on:** [ADR 0024](0024-code-structure-is-derived.md) (derived structure), [ADR 0036](0036-full-stack-work-spaces.md)
   (full-stack Work Spaces) and [ADR 0037](0037-one-owner-for-every-item.md) (one owner for every item).
