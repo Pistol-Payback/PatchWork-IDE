@@ -324,6 +324,9 @@ The ACF render plugin's **Tables** tool lists the tables its scope holds. Clicki
 with what acts on it to its left (functions, tables keyed into it, and outside Systems as one node each) and what it acts on to its
 right (tables it keys into, functions its triggers run). **Show all** returns to the level.
 
+A selected node's edges animate in the direction they run, as a Stitch's do, and so do a table's foreign keys and every edge of an
+item shown alone.
+
 **Jump To** (ADR 0041) works the same way on any node a view offers it on, by right click or by double-clicking inside a jump:
 `ViewInfo.jumps` names the ids that offer it, and the IDE goes to the level `jump:<id>`, so Back retraces each jump. A jump shows
 everything the node connects to, across the whole server and to outside Systems, whatever the level it came from showed.

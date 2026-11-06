@@ -1397,6 +1397,14 @@ impl Canvas {
                 let back = 9.0 / cam.scale / l;
                 let base = [q[0] - dx * back, q[1] - dy * back];
                 prims.push(Prim::arrow(base, q, 4.5, alpha(*color)));
+                prims.extend(flow(
+                    cam.to_screen(p),
+                    cam.to_screen(q),
+                    (0.0, 0.0),
+                    time,
+                    alpha(*color),
+                    cam,
+                ));
             }
             Shape::Flow { from, to, color } => {
                 let rims = (self.radius(*from, cam.scale), self.radius(*to, cam.scale));

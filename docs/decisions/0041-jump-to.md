@@ -1,6 +1,6 @@
 # ADR 0041 — Jump To
 
-- **Status:** accepted (owner, 2026-11-06). Being built.
+- **Status:** accepted (owner, 2026-11-06). Built, and seen on Modfolio.
 - **Date:** 2026-11-06
 - **Builds on:** [ADR 0040](0040-render-drawer-and-tools.md) (one item alone).
 
