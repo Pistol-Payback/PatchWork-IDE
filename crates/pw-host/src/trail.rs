@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::{FieldRole, NOTE, TAG};
 use serde_json::{json, Value};
 
@@ -32,7 +32,7 @@ fn split_at(at: &str) -> (&str, Option<u32>) {
 }
 
 /// The block above `id`: its owner, else what places it.
-fn parent<'a>(ctx: &Context, acf: &'a Document, id: &str) -> Option<&'a str> {
+fn parent<'a>(ctx: &Context, acf: &'a PwDocument, id: &str) -> Option<&'a str> {
     let reg = &ctx.plugins.registry;
     if let Some(o) = pw_core::acf::owners(reg, acf).get(id) {
         return Some(o);
@@ -50,7 +50,7 @@ fn parent<'a>(ctx: &Context, acf: &'a Document, id: &str) -> Option<&'a str> {
 }
 
 /// One level: what the block is, and what's been written on it.
-fn level(ctx: &Context, acf: &Document, id: &str) -> Value {
+fn level(ctx: &Context, acf: &PwDocument, id: &str) -> Value {
     let reg = &ctx.plugins.registry;
     let Some(b) = acf.blocks().find(|b| b.id == id) else {
         return json!({ "key": id, "missing": true });
@@ -90,7 +90,7 @@ fn level(ctx: &Context, acf: &Document, id: &str) -> Value {
 }
 
 /// The block an Endpoint-like role names `symbol` on, if one does.
-fn symbol_block<'a>(ctx: &Context, acf: &'a Document, symbol: &str) -> Option<&'a str> {
+fn symbol_block<'a>(ctx: &Context, acf: &'a PwDocument, symbol: &str) -> Option<&'a str> {
     let reg = &ctx.plugins.registry;
     acf.blocks()
         .find(|b| {

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::Library;
+use pw_core::document::{Document, PwDocument};
 use pw_plugin_abi as abi;
 use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
 use pw_render::canvas::Update;
@@ -44,13 +45,13 @@ struct Lib {
     _lib: Library,
     info: unsafe extern "C" fn() -> PwStr,
     load: unsafe extern "C" fn(*const PwHost) -> i32,
-    call: unsafe extern "C" fn(u64, PwStr, PwStr, *mut PwBuf) -> i32,
+    call: unsafe extern "C" fn(u64, PwStr, PwStr, *const PwCore, *mut PwBuf) -> i32,
     render_new: unsafe extern "C" fn(u64) -> *mut c_void,
     render_drop: unsafe extern "C" fn(*mut c_void),
     push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
     canvas: unsafe extern "C" fn(*mut c_void, f32, *mut PwBuf) -> i32,
-    panel: unsafe extern "C" fn(*mut c_void, PwStr, *mut PwBuf) -> i32,
+    panel: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     free: unsafe extern "C" fn(PwBuf),
 }
 
@@ -217,10 +218,14 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             };
             let c = serde_json::to_vec(&call_ctx).map_err(|e| e.to_string())?;
             let a = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-            let mut out = PwBuf::EMPTY;
-            // SAFETY: the entry point of a loaded library, with valid buffers for the call.
-            let code =
-                unsafe { (lib.call)(fid, PwStr::from_bytes(&c), PwStr::from_bytes(&a), &mut out) };
+            let (code, out) = with_table(std::ptr::null_mut(), |core| {
+                let mut out = PwBuf::EMPTY;
+                let (c, a) = (PwStr::from_bytes(&c), PwStr::from_bytes(&a));
+                // SAFETY: the entry point of a loaded library, with buffers and a core valid for
+                // the call.
+                let code = unsafe { (lib.call)(fid, c, a, core, &mut out) };
+                (code, out)
+            });
             let bytes = lib.take(code, out)?;
             serde_json::from_slice(&bytes).map_err(|e| format!("result: {e}"))
         };
@@ -306,6 +311,7 @@ impl Plugin for NativePlugin {
         };
         let host = PwHost {
             abi: abi::ABI_VERSION,
+            layout: pw_core::shared::LAYOUT,
             ctx: &mut lc as *mut LoadCtx as *mut c_void,
             register_function,
             register_render_plugin,
@@ -337,210 +343,129 @@ enum CoreRef<'a> {
     Read(&'a dyn RenderCore),
 }
 
+/// One call's documents, released when it ends.
+#[derive(Default)]
+struct Scope {
+    pins: std::cell::RefCell<Vec<Arc<Document>>>,
+}
+
 thread_local! {
-    /// The documents this call opened: what its rows and strings borrow from.
-    static PINNED: std::cell::RefCell<Vec<std::sync::Arc<pw_core::document::Document>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// The call running on this thread: all `doc_open` honours.
+    static ACTIVE: std::cell::Cell<*const Scope> = const { std::cell::Cell::new(std::ptr::null()) };
+    /// In a library: the core of the function call running on this thread.
+    static CALL: std::cell::Cell<*const PwCore> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-fn pinned(doc: u32) -> Option<std::sync::Arc<pw_core::document::Document>> {
-    PINNED.with(|p| p.borrow().get(doc as usize).cloned())
+/// Puts the call before this one back, however this one ends.
+struct Restore(*const Scope);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        ACTIVE.with(|a| a.set(self.0));
+    }
 }
 
-unsafe extern "C" fn doc_open(path: PwStr, out: *mut u32) -> i32 {
-    // SAFETY: the library passes `len` bytes at `ptr` for the call.
-    let bytes = unsafe { str_bytes(path) };
-    let Ok(path) = std::str::from_utf8(bytes) else {
-        return abi::ERR;
-    };
-    let Ok(doc) = crate::acf::documents().open(Path::new(path)) else {
-        return abi::ERR;
-    };
-    PINNED.with(|p| {
-        let mut p = p.borrow_mut();
-        p.push(doc);
-        // SAFETY: `out` points at the library's `u32`.
-        unsafe { *out = p.len() as u32 - 1 };
-    });
-    abi::OK
-}
-
-unsafe extern "C" fn doc_row(doc: u32, key: PwStr, out: *mut abi::PwRow) -> i32 {
-    // SAFETY: the library passes `len` bytes at `ptr` for the call.
-    let key = std::str::from_utf8(unsafe { str_bytes(key) }).unwrap_or_default();
-    let Some(d) = pinned(doc) else {
-        return abi::ERR;
-    };
-    let Some(b) = d.find(key) else {
-        return abi::ERR;
-    };
-    let row = d.row(b);
-    // The pin keeps the document, and so these bytes, until the call ends.
-    // SAFETY: `out` points at the library's `PwRow`.
-    unsafe {
-        *out = abi::PwRow {
-            ptr: row.as_ptr(),
-            len: row.len(),
-            layout: d.layout(b).hash.as_ptr(),
-        }
-    };
-    abi::OK
-}
-
-unsafe extern "C" fn doc_slot(
-    doc: u32,
-    hash: *const u8,
-    plugin: PwStr,
-    ty: u32,
-    number: u32,
-    out: *mut abi::PwSlot,
+unsafe extern "C" fn doc_open(
+    scope: *mut c_void,
+    path: PwStr,
+    out: *mut *const c_void,
+    error: *mut PwBuf,
 ) -> i32 {
-    // SAFETY: the library passes `len` bytes at `ptr` for the call.
-    let plugin = std::str::from_utf8(unsafe { str_bytes(plugin) }).unwrap_or_default();
-    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
-    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
-    let Some(d) = pinned(doc) else {
-        return abi::ERR;
-    };
-    let Some(slot) = d.slot_by_ref(hash, plugin, ty, number) else {
-        return abi::ERR;
-    };
-    let present_offset = d.present_offset(hash).unwrap_or(0);
-    // SAFETY: `out` points at the library's `PwSlot`.
-    unsafe {
-        *out = abi::PwSlot {
-            offset: slot.offset,
-            present_offset,
-            present_bit: slot.present,
-            spill_offset: pw_core::document::SPILL_AT,
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let active = ACTIVE.with(|a| a.get());
+        if active.is_null() || scope as *const Scope != active {
+            return Err("a document opens only during PatchWork's call, on its thread".to_owned());
         }
-    };
-    abi::OK
-}
-
-unsafe extern "C" fn doc_spill(
-    doc: u32,
-    key: PwStr,
-    plugin: PwStr,
-    ty: u32,
-    number: u32,
-    out: *mut abi::PwValue,
-) -> i32 {
-    use pw_core::document::Tagged;
-    // SAFETY: the library passes `len` bytes at `ptr` for the call.
-    let (key, plugin) = unsafe { (str_bytes(key), str_bytes(plugin)) };
-    let key = std::str::from_utf8(key).unwrap_or_default();
-    let plugin = std::str::from_utf8(plugin).unwrap_or_default();
-    let Some(d) = pinned(doc) else {
-        return abi::ERR;
-    };
-    let Some(b) = d.find(key) else {
-        return abi::ERR;
-    };
-    let value = d
-        .slot_of(b, plugin, ty, number)
-        .and_then(|s| d.spilled(b, s));
-    let Some(value) = value else {
-        return abi::ERR;
-    };
-    let (tag, bits) = match value {
-        Tagged::Null => (abi::VALUE_NULL, 0),
-        Tagged::Bool(x) => (abi::VALUE_BOOL, x as u64),
-        Tagged::Int(x) => (abi::VALUE_INT, x as u64),
-        Tagged::UInt(x) => (abi::VALUE_UINT, x),
-        Tagged::Float(x) => (abi::VALUE_FLOAT, x),
-        Tagged::Str(x) => (abi::VALUE_STR, x.raw() as u64),
-        Tagged::Array(_) | Tagged::Object(_) => (abi::VALUE_OTHER, 0),
-    };
-    // SAFETY: `out` points at the library's `PwValue`.
-    unsafe { *out = abi::PwValue { tag, bits } };
-    abi::OK
-}
-
-unsafe extern "C" fn doc_names(doc: u32, hash: *const u8, out: *mut abi::PwU32s) -> i32 {
-    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
-    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
-    let Some(names) = pinned(doc).and_then(|d| {
-        let n = d.names(hash)?;
-        // The pin keeps the document, and so these handles, until the call ends.
-        Some((n.as_ptr().cast::<u32>(), n.len()))
-    }) else {
-        return abi::ERR;
-    };
-    // SAFETY: `out` points at the library's `PwU32s`; a `FixedStringPtr` is a transparent `u32`.
-    unsafe {
-        *out = abi::PwU32s {
-            ptr: names.0,
-            len: names.1,
+        // SAFETY: the library passes `len` bytes at `ptr` for the call.
+        let path = std::str::from_utf8(unsafe { str_bytes(path) }).map_err(|e| e.to_string())?;
+        let doc = crate::acf::shared(Path::new(path))?;
+        let header: *const PwDocument = &**doc;
+        // SAFETY: `active` is the scope `with_table` is holding on this thread's stack.
+        unsafe { &*active }.pins.borrow_mut().push(doc);
+        Ok(header)
+    }));
+    let reason = match run {
+        Ok(Ok(header)) => {
+            // SAFETY: `out` is the library's slot, and the scope pins what it points at.
+            unsafe { *out = header as *const c_void };
+            return abi::OK;
         }
+        Ok(Err(e)) => e,
+        Err(_) => "panic in the core".to_owned(),
     };
-    abi::OK
+    // SAFETY: `error` is the library's slot for the reason, freed with `host_free`.
+    unsafe { *error = PwBuf::from_vec(reason.into_bytes()) };
+    abi::ERR
 }
 
-unsafe extern "C" fn doc_labels(
-    doc: u32,
-    hash: *const u8,
-    template: PwStr,
-    out: *mut abi::PwU32s,
-) -> i32 {
-    // SAFETY: the library passes `len` bytes at `ptr` for the call.
-    let template = std::str::from_utf8(unsafe { str_bytes(template) }).unwrap_or_default();
-    // SAFETY: `hash` points at the 32 bytes of a `PwRow`'s layout.
-    let hash: &[u8; 32] = unsafe { &*(hash as *const [u8; 32]) };
-    let Some(list) = pinned(doc).and_then(|d| {
-        let l = d.labels(hash, template)?;
-        // The pin keeps the document, and so this list, until the call ends.
-        Some((l.as_ptr(), l.len()))
-    }) else {
-        return abi::ERR;
-    };
-    // SAFETY: `out` points at the library's `PwU32s`.
-    unsafe {
-        *out = abi::PwU32s {
-            ptr: list.0,
-            len: list.1,
-        }
-    };
-    abi::OK
-}
-
-unsafe extern "C" fn doc_text(doc: u32, handle: u32, out: *mut PwStr) -> i32 {
-    let Some(d) = pinned(doc) else {
-        return abi::ERR;
-    };
-    let Some(text) = pw_core::strings::FixedStringPtr::from_raw(handle)
-        .filter(|_| handle as usize <= d.strings.len())
-        .map(|p| d.strings.get(p))
-    else {
-        return abi::ERR;
-    };
-    // SAFETY: `out` points at the library's `PwStr`; the pin keeps the text until the call ends.
-    unsafe { *out = PwStr::from_bytes(text.as_bytes()) };
-    abi::OK
-}
-
-/// The core table with `ctx`, and the documents the call pinned released when it ends.
+/// The core table with `ctx`, and what the call opened released when it ends.
 pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    let scope = Scope::default();
     let table = PwCore {
         ctx,
         request: core_request,
         free: host_free,
+        scope: &scope as *const Scope as *mut c_void,
         doc_open,
-        doc_row,
-        doc_slot,
-        doc_text,
-        doc_spill,
-        doc_names,
-        doc_labels,
     };
-    let before = PINNED.with(|p| p.borrow().len());
-    let out = f(&table);
-    PINNED.with(|p| p.borrow_mut().truncate(before));
-    out
+    let _restore = Restore(ACTIVE.with(|a| a.replace(&scope)));
+    f(&table)
+}
+
+/// The document at `path` from the host, for as long as `core` is good: a call's core is only
+/// borrowed for that call, and what it opens stays pinned until the call ends.
+pub fn open_document<'a>(core: &'a PwCore, path: &Path) -> Result<&'a PwDocument, String> {
+    let path = path.to_string_lossy();
+    let (mut doc, mut error) = (std::ptr::null(), PwBuf::EMPTY);
+    // SAFETY: the host's table, valid for the call this runs inside.
+    let code = unsafe {
+        (core.doc_open)(core.scope, PwStr::from_bytes(path.as_bytes()), &mut doc, &mut error)
+    };
+    if code == abi::OK {
+        // SAFETY: the one place a header is taken from a pointer. The ABI version and the layout
+        // fingerprint matched at load, `doc_open` answered with a live header, and its scope pins
+        // it for the lifetime of `core`.
+        return Ok(unsafe { &*(doc as *const PwDocument) });
+    }
+    let reason = if error.ptr.is_null() || error.len > abi::MAX_MESSAGE_BYTES {
+        format!("{path}: the host gave no reason")
+    } else {
+        // SAFETY: the host returned `len` bytes at `ptr`.
+        let bytes = unsafe { std::slice::from_raw_parts(error.ptr, error.len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    if !error.ptr.is_null() {
+        // SAFETY: freed once, by the host that allocated it.
+        unsafe { (core.free)(error) };
+    }
+    Err(reason)
+}
+
+/// `f` with `core` serving this thread's document reads: a function in a library reads what its
+/// host holds, a run's candidate included, and not the file.
+pub fn with_call<T>(core: &PwCore, f: impl FnOnce() -> T) -> T {
+    struct Back(*const PwCore);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            CALL.with(|c| c.set(self.0));
+        }
+    }
+    let _back = Back(CALL.with(|c| c.replace(core)));
+    f()
+}
+
+/// The document at `path`, when this thread is in a library's function call.
+pub(crate) fn shared<'a>(path: &Path) -> Option<Result<&'a PwDocument, String>> {
+    let core = CALL.with(|c| c.get());
+    // SAFETY: `with_call` holds this for the call, and a `Context` doesn't outlive the call.
+    (!core.is_null()).then(|| open_document(unsafe { &*core }, path))
 }
 
 unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return Err("a function call has no core to ask".to_owned());
+        }
         // SAFETY: `ctx` is the `CoreRef` the push or rail call passed, alive for the call.
         let core = unsafe { &mut *(ctx as *mut CoreRef) };
         // SAFETY: the library passes `len` bytes at `ptr` for the call.
@@ -672,12 +597,20 @@ impl RenderPlugin for NativeRender {
         self.canvas_bytes(tick)
     }
 
-    fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
+    fn panel(
+        &self,
+        req: &pw_render::panel::PanelRequest,
+        core: &dyn RenderCore,
+    ) -> Option<pw_render::panel::Panel> {
         let r = serde_json::to_vec(req).ok()?;
-        let mut out = PwBuf::EMPTY;
-        // SAFETY: a loaded library's entry point, with valid buffers for the call.
-        let code = unsafe { (self.lib.panel)(self.inst, PwStr::from_bytes(&r), &mut out) };
-        let bytes = self.lib.take(code, out).ok()?;
+        let (lib, inst) = (self.lib, self.inst);
+        let (code, out) = self.with_core(CoreRef::Read(core), |table| {
+            let mut out = PwBuf::EMPTY;
+            // SAFETY: a loaded library's entry point, with valid buffers; `table` is valid for the call.
+            let code = unsafe { (lib.panel)(inst, PwStr::from_bytes(&r), table, &mut out) };
+            (code, out)
+        });
+        let bytes = lib.take(code, out).ok()?;
         if bytes.is_empty() {
             return None;
         }

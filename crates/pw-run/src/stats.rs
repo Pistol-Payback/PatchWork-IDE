@@ -304,7 +304,7 @@ pub fn rollup_rust(ctx: &Context, stats: &[SystemStats]) -> Vec<Rollup> {
 /// System reached through two paths counts once. Computed in Rust only: the Bend kernel folds
 /// the ownership tree, where every System has one parent.
 pub fn group_rollups(
-    acf: &pw_core::document::Document,
+    acf: &pw_core::document::PwDocument,
     reg: &pw_core::registry::Registry,
     stats: &[SystemStats],
 ) -> Vec<Rollup> {

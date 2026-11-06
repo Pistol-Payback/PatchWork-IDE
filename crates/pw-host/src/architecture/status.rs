@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 use pw_core::view::BlockRef;
 use pw_store::influence as inf;
@@ -50,7 +50,7 @@ fn file_param() -> Param {
     )
 }
 
-fn load(ctx: &Context, a: &Args) -> Result<std::sync::Arc<Document>, String> {
+fn load<'a>(ctx: &'a Context, a: &Args) -> Result<crate::Snapshot<'a>, String> {
     match text(a, "file") {
         Some(f) => ctx.acf(f),
         None => {
@@ -68,7 +68,7 @@ fn str_of<'a>(b: BlockRef<'a>, k: &str) -> Option<&'a str> {
     b.fields.get(k).and_then(|v| v.as_str())
 }
 
-fn index(acf: &Document) -> BTreeMap<&str, BlockRef<'_>> {
+fn index(acf: &PwDocument) -> BTreeMap<&str, BlockRef<'_>> {
     acf.blocks().map(|b| (b.id, b)).collect()
 }
 
@@ -186,7 +186,7 @@ fn todo_row(ctx: &Context, t: BlockRef<'_>) -> Value {
 /// Open to-dos under each block: Systems through ownership, Groups through `includes`, since a
 /// Group owns nothing. Bounded by the walk's `seen` sets.
 fn rollup(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     by: &BTreeMap<&str, BlockRef<'_>>,
     own: &BTreeMap<&str, usize>,
@@ -276,7 +276,7 @@ fn strip_home<'a>(ctx: &Context, file: &'a str) -> &'a str {
 
 fn resolve_target(
     ctx: &Context,
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     claims: &[(String, Vec<String>)],
     target: &str,
@@ -343,7 +343,7 @@ struct Resolved {
 
 fn system_context(
     ctx: &Context,
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     by: &BTreeMap<&str, BlockRef<'_>>,
     claims: &[(String, Vec<String>)],

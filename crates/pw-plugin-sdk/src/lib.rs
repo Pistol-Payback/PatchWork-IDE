@@ -56,9 +56,10 @@ macro_rules! export_plugin {
             fid: u64,
             ctx: $crate::abi::PwStr,
             args: $crate::abi::PwStr,
+            core: *const $crate::abi::PwCore,
             out: *mut $crate::abi::PwBuf,
         ) -> i32 {
-            unsafe { $crate::call(__pw_local(), fid, ctx, args, out) }
+            unsafe { $crate::call(__pw_local(), fid, ctx, args, core, out) }
         }
         #[no_mangle]
         pub extern "C" fn pw_render_new(rid: u64) -> *mut ::std::ffi::c_void {
@@ -102,14 +103,15 @@ macro_rules! export_plugin {
             unsafe { $crate::render_canvas(inst, tick, out) }
         }
         /// # Safety
-        /// `inst` from `pw_render_new`; buffers valid for the call.
+        /// `inst` from `pw_render_new`; buffers and `core` valid for the call.
         #[no_mangle]
         pub unsafe extern "C" fn pw_render_panel(
             inst: *mut ::std::ffi::c_void,
             req: $crate::abi::PwStr,
+            core: *const $crate::abi::PwCore,
             out: *mut $crate::abi::PwBuf,
         ) -> i32 {
-            unsafe { $crate::render_panel(inst, req, out) }
+            unsafe { $crate::render_panel(inst, req, core, out) }
         }
         /// # Safety
         /// `buf` was returned by this library, freed once.
@@ -204,7 +206,8 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
         return abi::ERR;
     }
     let host = unsafe { &*host };
-    if host.abi != abi::ABI_VERSION || !local.host.diagnostics.is_empty() {
+    let same = host.abi == abi::ABI_VERSION && host.layout == pw_core::shared::LAYOUT;
+    if !same || !local.host.diagnostics.is_empty() {
         return abi::ERR;
     }
     for (fid, f) in local.host.functions().into_iter().enumerate() {
@@ -268,9 +271,20 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
 }
 
 /// # Safety
-/// Buffers valid for the call.
-pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut PwBuf) -> i32 {
+/// Buffers and `core` valid for the call.
+pub unsafe fn call(
+    local: &Local,
+    fid: u64,
+    ctx: PwStr,
+    args: PwStr,
+    core: *const PwCore,
+    out: *mut PwBuf,
+) -> i32 {
     let (ctx, args) = unsafe { (bytes(ctx), bytes(args)) };
+    if core.is_null() {
+        return unsafe { answer(out, Err("no core".to_owned())) };
+    }
+    let core = unsafe { &*core };
     let r = guard(|| {
         let name = local
             .functions
@@ -287,17 +301,19 @@ pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut P
         let dirs: Vec<PathBuf> = c.plugin_dirs.iter().map(PathBuf::from).collect();
         let plugins = pw_plugins::load(&dirs);
         let cwd = PathBuf::from(&c.cwd);
-        let result = local.host.call(
-            name,
-            &a,
-            &pw_host::Context {
-                workspace: &ws,
-                plugins: &plugins,
-                plugin_dirs: &dirs,
-                cwd: &cwd,
-                invocation: pw_host::Invocation::top(),
-            },
-        )?;
+        let result = pw_host::native::with_call(core, || {
+            local.host.call(
+                name,
+                &a,
+                &pw_host::Context {
+                    workspace: &ws,
+                    plugins: &plugins,
+                    plugin_dirs: &dirs,
+                    cwd: &cwd,
+                    invocation: pw_host::Invocation::top(),
+                },
+            )
+        })?;
         serde_json::to_vec(&result).map_err(|e| e.to_string())
     });
     unsafe { answer(out, r) }
@@ -366,122 +382,9 @@ impl RemoteCore<'_> {
     }
 }
 
-/// A document as a library reads it: structs by offset, across the C ABI (ADR 0030).
-pub struct RemoteRows<'a> {
-    core: &'a PwCore,
-    doc: u32,
-}
-
-/// Open `path` for the rest of this call.
-pub fn remote_rows<'a>(core: &'a PwCore, path: &Path) -> Option<RemoteRows<'a>> {
-    let path = path.to_string_lossy();
-    let mut doc = 0;
-    // SAFETY: the host's core table, valid for the call this runs inside.
-    let code = unsafe { (core.doc_open)(PwStr::from_bytes(path.as_bytes()), &mut doc) };
-    (code == abi::OK).then_some(RemoteRows { core, doc })
-}
-
-impl pw_render::RowReader for RemoteRows<'_> {
-    fn row(&self, key: &str) -> Option<(&[u8], [u8; 32])> {
-        let mut out = abi::PwRow {
-            ptr: std::ptr::null(),
-            len: 0,
-            layout: std::ptr::null(),
-        };
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code =
-            unsafe { (self.core.doc_row)(self.doc, PwStr::from_bytes(key.as_bytes()), &mut out) };
-        if code != abi::OK {
-            return None;
-        }
-        // SAFETY: the host pins the document for the call: `len` bytes at `ptr`, 32 at `layout`.
-        let (row, hash) = unsafe {
-            (
-                std::slice::from_raw_parts(out.ptr, out.len),
-                std::slice::from_raw_parts(out.layout, 32),
-            )
-        };
-        Some((row, hash.try_into().ok()?))
-    }
-
-    fn slot(
-        &self,
-        layout: &[u8; 32],
-        plugin: &str,
-        ty: u32,
-        number: u32,
-    ) -> Option<pw_render::RowSlot> {
-        let mut out = abi::PwSlot::default();
-        let name = PwStr::from_bytes(plugin.as_bytes());
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code =
-            unsafe { (self.core.doc_slot)(self.doc, layout.as_ptr(), name, ty, number, &mut out) };
-        (code == abi::OK).then_some(pw_render::RowSlot {
-            offset: out.offset,
-            present_offset: out.present_offset,
-            present_bit: out.present_bit,
-            spill_offset: out.spill_offset,
-        })
-    }
-
-    fn spilled(&self, key: &str, plugin: &str, ty: u32, number: u32) -> Option<pw_render::Spilled> {
-        use pw_render::Spilled;
-        let mut out = abi::PwValue::default();
-        let (k, p) = (
-            PwStr::from_bytes(key.as_bytes()),
-            PwStr::from_bytes(plugin.as_bytes()),
-        );
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code = unsafe { (self.core.doc_spill)(self.doc, k, p, ty, number, &mut out) };
-        (code == abi::OK).then_some(match out.tag {
-            abi::VALUE_NULL => Spilled::Null,
-            abi::VALUE_BOOL => Spilled::Bool(out.bits != 0),
-            abi::VALUE_INT => Spilled::Int(out.bits as i64),
-            abi::VALUE_UINT => Spilled::UInt(out.bits),
-            abi::VALUE_FLOAT => Spilled::Float(f64::from_bits(out.bits)),
-            abi::VALUE_STR => Spilled::Str(out.bits as u32),
-            _ => Spilled::Other,
-        })
-    }
-
-    fn names(&self, layout: &[u8; 32]) -> Option<&[u32]> {
-        let mut out = abi::PwU32s {
-            ptr: std::ptr::null(),
-            len: 0,
-        };
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code = unsafe { (self.core.doc_names)(self.doc, layout.as_ptr(), &mut out) };
-        // SAFETY: the host pins the document for the call: `len` handles at `ptr`.
-        (code == abi::OK).then(|| unsafe { std::slice::from_raw_parts(out.ptr, out.len) })
-    }
-
-    fn labels(&self, layout: &[u8; 32], template: &str) -> Option<&[u32]> {
-        let mut out = abi::PwU32s {
-            ptr: std::ptr::null(),
-            len: 0,
-        };
-        let name = PwStr::from_bytes(template.as_bytes());
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code = unsafe { (self.core.doc_labels)(self.doc, layout.as_ptr(), name, &mut out) };
-        // SAFETY: the host pins the document for the call: `len` handles at `ptr`.
-        (code == abi::OK).then(|| unsafe { std::slice::from_raw_parts(out.ptr, out.len) })
-    }
-
-    fn text(&self, handle: u32) -> Option<&str> {
-        let mut out = PwStr::from_bytes(&[]);
-        // SAFETY: the host's core table, valid for the call this runs inside.
-        let code = unsafe { (self.core.doc_text)(self.doc, handle, &mut out) };
-        if code != abi::OK {
-            return None;
-        }
-        // SAFETY: the host pins the document for the call: `len` bytes at `ptr`.
-        std::str::from_utf8(unsafe { std::slice::from_raw_parts(out.ptr, out.len) }).ok()
-    }
-}
-
 impl RenderCore for RemoteCore<'_> {
-    fn rows(&self, path: &Path) -> Option<Box<dyn pw_render::RowReader + '_>> {
-        remote_rows(self.core, path).map(|r| Box::new(r) as Box<dyn pw_render::RowReader + '_>)
+    fn document(&self, path: &Path) -> Result<&pw_core::document::PwDocument, String> {
+        pw_host::native::open_document(self.core, path)
     }
 
     fn select(&mut self, id: &str) {
@@ -631,14 +534,25 @@ pub unsafe fn render_canvas(inst: *mut c_void, tick: f32, out: *mut PwBuf) -> i3
 }
 
 /// # Safety
-/// As [`plugin`]; buffers valid for the call.
-pub unsafe fn render_panel(inst: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
+/// As [`render_push`].
+pub unsafe fn render_panel(
+    inst: *mut c_void,
+    req: PwStr,
+    core: *const PwCore,
+    out: *mut PwBuf,
+) -> i32 {
     let req = unsafe { bytes(req) };
     let r = unsafe { plugin(inst) }.and_then(|p| {
+        if core.is_null() {
+            return Err("no core".into());
+        }
+        let remote = RemoteCore {
+            core: unsafe { &*core },
+        };
         guard(|| {
             let req: pw_render::panel::PanelRequest =
                 serde_json::from_slice(req).map_err(|e| e.to_string())?;
-            match p.panel(&req) {
+            match p.panel(&req, &remote) {
                 Some(panel) => serde_json::to_vec(&panel).map_err(|e| e.to_string()),
                 None => Ok(Vec::new()),
             }

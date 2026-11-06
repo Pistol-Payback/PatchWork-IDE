@@ -1257,7 +1257,7 @@ impl Session {
             .unwrap_or_default();
         notice
             + &pw_ui::runs::panel(
-                self.doc.as_ref().map(|d| &*d.acf),
+                self.doc.as_ref().map(|d| &**d.acf),
                 self.run.as_ref(),
                 &state,
                 &root,
@@ -1722,7 +1722,11 @@ impl Session {
     /// A rail panel from the graph's renderer (phase C3): the tree's rows, Block Details' own
     /// sections, occurrence keys.
     fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
-        self.graph_view.as_ref()?.panel(req)
+        let core = ViewCore {
+            s: self,
+            calls: ViewCalls::default(),
+        };
+        self.graph_view.as_ref()?.panel(req, &core)
     }
 
     /// Occurrence keys the renderer says to expand (to reveal `id`, or a file's roots).
@@ -4996,7 +5000,7 @@ impl Session {
                     .map(|d| pw_isolate::session::sessions(&d.acf))
                     .unwrap_or_default();
                 pw_ui::isolation::render(
-                    self.doc.as_ref().map(|d| &*d.acf),
+                    self.doc.as_ref().map(|d| &**d.acf),
                     &self.loaded.registry,
                     self.island_plan.as_ref(),
                     self.iso_mode,
@@ -5188,7 +5192,7 @@ impl Session {
     fn info_html(&self) -> String {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
-            d.map(|d| &*d.acf),
+            d.map(|d| &**d.acf),
             &self.loaded.registry,
             d.and_then(|d| d.canvas.info.as_ref()),
             d.map_or("", |d| d.profile.as_str()),
@@ -5602,7 +5606,7 @@ mod tests {
         /// The least panels the session needs: every block as a flat row (search: text in id,
         /// name or type), and a block's identity, fields and outgoing links as one group. The
         /// real Concept Tree and Block Details are the `acf` plugin's (its tests).
-        fn panel(&self, req: &PanelRequest) -> Option<Panel> {
+        fn panel(&self, req: &PanelRequest, _core: &dyn pw_render::RenderCore) -> Option<Panel> {
             let (acf, reg) = (self.acf.as_ref()?, self.registry.as_ref()?);
             let entry = |id: &str| {
                 let b = acf.blocks().find(|b| b.id == id);

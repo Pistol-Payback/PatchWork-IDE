@@ -1,7 +1,7 @@
 //! Smaller panes: left-rail tools (block types, render profiles), Plugins tab, the render
 //! window's Information bar and the status bar.
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_plugins::render::Admission;
 use pw_plugins::Loaded;
 use pw_render::canvas::ViewInfo;
@@ -102,7 +102,7 @@ pub fn plugins(loaded: &Loaded) -> String {
 /// Render window → Information bar: breadcrumb (clickable), counts, the profile and selection.
 /// `view`: what the active renderer says it shows.
 pub fn info(
-    acf: Option<&Document>,
+    acf: Option<&PwDocument>,
     reg: &pw_core::registry::Registry,
     view: Option<&ViewInfo>,
     profile: &str,

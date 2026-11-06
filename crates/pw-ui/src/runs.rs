@@ -5,13 +5,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_run::{Finding, Run, Severity, Suite};
 use serde_json::json;
 
 use crate::{cmd, esc, label};
 
-fn name<'a>(acf: &'a Document, id: &'a str) -> &'a str {
+fn name<'a>(acf: &'a PwDocument, id: &'a str) -> &'a str {
     acf.blocks().find(|b| b.id == id).map_or(id, label)
 }
 
@@ -36,7 +36,7 @@ pub struct PanelState<'a> {
     pub zap_minutes: u32,
 }
 
-fn finding_row(acf: &Document, f: &Finding, root: &Path, show_system: bool) -> String {
+fn finding_row(acf: &PwDocument, f: &Finding, root: &Path, show_system: bool) -> String {
     let (icon, class) = sev(f.severity);
     let mut meta = vec![format!(
         r#"<span class="suite-badge">{}</span>"#,
@@ -124,7 +124,7 @@ fn suite_toggles(state: &PanelState) -> String {
 }
 
 /// The Runs panel: suites, scope, the Run button, live progress, and the last run's findings.
-pub fn panel(acf: Option<&Document>, run: Option<&Run>, state: &PanelState, root: &Path) -> String {
+pub fn panel(acf: Option<&PwDocument>, run: Option<&Run>, state: &PanelState, root: &Path) -> String {
     let scope = match (acf, state.scope.is_empty()) {
         (_, true) => "every System with code".to_owned(),
         (Some(a), false) => state
@@ -215,7 +215,7 @@ Snapshot {}
 
 /// A session run's islands (each crate's isolated build, the policy on each boundary Stitch)
 /// and the Lean proofs its contracts name (ADR 0010).
-fn session_evidence(acf: &Document, run: &Run) -> String {
+fn session_evidence(acf: &PwDocument, run: &Run) -> String {
     let Some(id) = &run.session else {
         return String::new();
     };
@@ -278,7 +278,7 @@ fn session_evidence(acf: &Document, run: &Run) -> String {
 
 /// The notice over stale evidence: these Systems' code changed after the run
 /// (`evidence.stale-visible`). Empty when nothing is stale.
-pub fn stale_notice(acf: &Document, stale: &[String]) -> String {
+pub fn stale_notice(acf: &PwDocument, stale: &[String]) -> String {
     if stale.is_empty() {
         return String::new();
     }
@@ -294,7 +294,7 @@ pub fn stale_notice(acf: &Document, stale: &[String]) -> String {
 /// selected block and what it contains — data it names that is not here (code, a type, a link
 /// target, a function) and rules it breaks. Each row names its block (which selects it), the
 /// message and the rule.
-pub fn workspace_problems(acf: &Document, problems: &[&pw_core::registry::Diagnostic]) -> String {
+pub fn workspace_problems(acf: &PwDocument, problems: &[&pw_core::registry::Diagnostic]) -> String {
     let rows: String = problems
         .iter()
         .take(200)
@@ -326,7 +326,7 @@ pub fn workspace_problems(acf: &Document, problems: &[&pw_core::registry::Diagno
 
 /// has no evidence there. Returns (problem count, body).
 pub fn errors_tab(
-    acf: &Document,
+    acf: &PwDocument,
     run: &Run,
     id: &str,
     ids: &BTreeSet<String>,

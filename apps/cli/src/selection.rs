@@ -219,7 +219,7 @@ fn repositories(m: &Membership, facts: &pw_index::Facts, home: &str) -> BTreeMap
 struct Runner<'a> {
     ctx: &'a Context<'a>,
     acf_path: &'a Path,
-    acf: &'a pw_core::document::Document,
+    acf: &'a pw_core::document::PwDocument,
     repo: &'a Repository,
     membership: &'a Membership,
     repository_of: &'a BTreeMap<String, String>,

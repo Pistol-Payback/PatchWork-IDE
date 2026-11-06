@@ -151,7 +151,7 @@ fn find_text(ctx: &Context, a: &Args, mut q: pw_store::search::Query) -> Result<
 
 /// Blocks a block's crossing-side links join it to: the Systems its Stitches reach, by the
 /// registry's roles, never by type.
-fn stitched(ctx: &Context, acf: &pw_core::document::Document, id: &str) -> Vec<String> {
+fn stitched(ctx: &Context, acf: &pw_core::document::PwDocument, id: &str) -> Vec<String> {
     use pw_core::registry::CrossingRole;
     let reg = &ctx.plugins.registry;
     let mut out = Vec::new();

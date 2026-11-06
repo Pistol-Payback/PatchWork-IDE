@@ -40,7 +40,7 @@ pub fn hash(s: &str) -> u64 {
     })
 }
 
-const FIRST_CHUNK: usize = 1 << 10;
+pub(crate) const FIRST_CHUNK: usize = 1 << 10;
 
 type Chunk = Box<[StringEntry]>;
 

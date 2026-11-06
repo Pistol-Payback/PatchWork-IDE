@@ -14,7 +14,7 @@ mod selection;
 mod symbols;
 
 use clap::{Parser, Subcommand};
-use pw_core::document::Document;
+use pw_core::document::{Document, PwDocument};
 use pw_core::registry::{BlockPack, Diagnostic, Registry, Role};
 use pw_core::view::BlockRef;
 use pw_plugins::render::RenderProfile;
@@ -66,7 +66,7 @@ struct Cli {
 /// (function-level ownership, exact symbols, call crossings). `save` remembers this snapshot's
 /// bindings for the next one.
 fn code_membership(
-    acf: &Document,
+    acf: &PwDocument,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
@@ -90,7 +90,7 @@ fn root_files(parts: &[pw_store::search::CodeRoot]) -> Vec<pw_index::RootFiles> 
 /// Code membership plus the language pack's facts, the primary root they were read from, and
 /// what the ACF's binding history said (`code.bindingHistory`).
 fn code_facts(
-    acf: &Document,
+    acf: &PwDocument,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     ws_arg: &Option<PathBuf>,
@@ -110,7 +110,7 @@ fn code_facts(
 /// [`code_facts`] in a Work Space already loaded, which keeps a worktree standing in for its root.
 fn code_facts_in(
     ws: &pw_store::workspace::Workspace,
-    acf: &Document,
+    acf: &PwDocument,
     acf_path: &Path,
     reg: &pw_core::registry::Registry,
     save: bool,
@@ -793,7 +793,7 @@ fn influence_hook(ws_arg: &Option<PathBuf>) -> ExitCode {
 
 /// Each tag with a lifecycle role, and how many blocks it suppresses checks on.
 fn reg_lifecycle(
-    acf: &pw_core::document::Document,
+    acf: &pw_core::document::PwDocument,
     reg: &pw_core::registry::Registry,
 ) -> Vec<Value> {
     reg.lifecycle_tags(acf)
@@ -1230,13 +1230,13 @@ fn contract_ids(dir: &Path) -> Result<HashSet<String>, String> {
     Ok(ids)
 }
 
-fn find<'a>(acf: &'a Document, id: &str) -> Result<BlockRef<'a>, String> {
+fn find<'a>(acf: &'a PwDocument, id: &str) -> Result<BlockRef<'a>, String> {
     acf.blocks()
         .find(|b| b.id == id)
         .ok_or_else(|| format!("unknown block `{id}`"))
 }
 
-fn summary(acf: &Document, id: &str) -> Value {
+fn summary(acf: &PwDocument, id: &str) -> Value {
     match acf.blocks().find(|b| b.id == id) {
         Some(b) => json!({ "id": b.id, "type": b.ty, "name": b.name }),
         None => json!({ "id": id, "missing": true }),

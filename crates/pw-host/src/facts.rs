@@ -54,7 +54,7 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
 }
 
 /// The roots `acf` describes, with their files as discovery finds them now.
-fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::Document) -> Discovery {
+fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::PwDocument) -> Discovery {
     let claimed = pw_store::search::claimed_roots(file, &ctx.plugins.registry);
     let (_, truncated, parts) = pw_store::search::code_files_for(
         ctx.workspace,
@@ -77,14 +77,14 @@ fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::Document) -> Di
 
 /// What a read starts from: the catalogue (or why none can be kept), the ACF, what discovery
 /// found, and the claims files the ACF binds (it and every file its mounts read, decision 5).
-struct Scope {
+struct Scope<'a> {
     store: Result<Store, String>,
-    file: std::sync::Arc<pw_core::document::Document>,
+    file: crate::Snapshot<'a>,
     found: Discovery,
     claims: Vec<ClaimFile>,
 }
 
-fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
+fn scope<'a>(ctx: &'a Context, acf: &Path) -> Result<Scope<'a>, String> {
     let file = ctx.acf(&acf.to_string_lossy())?;
     let found = discover(ctx, acf, &file);
     let home = found

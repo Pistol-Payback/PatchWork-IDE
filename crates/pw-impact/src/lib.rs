@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_index::{class, Facts};
 use pw_isolate::code::Membership;
 use schemars::JsonSchema;
@@ -74,7 +74,7 @@ pub struct Report {
 
 /// What an impact analysis reads.
 pub struct Input<'a> {
-    pub acf: &'a Document,
+    pub acf: &'a PwDocument,
     pub membership: &'a Membership,
     pub facts: &'a Facts,
     /// `architecture/contracts` (contracts constraining what is reached), when there is one.

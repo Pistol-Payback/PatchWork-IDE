@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 use pw_isolate::code::IslandCode;
 use pw_isolate::session::{Session, POLICIES};
@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::icons::{icon, Icon};
 use crate::{cmd, esc, label};
 
-fn name<'a>(acf: &'a Document, id: &'a str) -> &'a str {
+fn name<'a>(acf: &'a PwDocument, id: &'a str) -> &'a str {
     acf.blocks().find(|b| b.id == id).map_or(id, label)
 }
 
@@ -43,7 +43,7 @@ pub struct SessionPanel<'a> {
     pub running: bool,
 }
 
-fn sessions_section(acf: &Document, s: &SessionPanel) -> String {
+fn sessions_section(acf: &PwDocument, s: &SessionPanel) -> String {
     let mut body: String = s
         .sessions
         .iter()
@@ -83,7 +83,7 @@ fn policy_control(stitch: &str, current: &str) -> String {
 }
 
 fn crossing_rows(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     cs: &[Crossing],
     policies: Option<&BTreeMap<String, String>>,
@@ -127,7 +127,7 @@ fn section(title: &str, class: &str, n: usize, body: &str) -> String {
 /// The island in code: files and crates, plus undeclared crossings (coupling the boundary
 /// cannot cut), references the pack could not resolve, and members with no code, all shown as
 /// unknowns.
-fn code_section(acf: &Document, c: &IslandCode) -> String {
+fn code_section(acf: &PwDocument, c: &IslandCode) -> String {
     let mut body = format!(
         r#"<div class="rel-row"><span class="end">{} file{}{} · syntax tier</span></div>"#,
         c.files,
@@ -266,7 +266,7 @@ fn code_section(acf: &Document, c: &IslandCode) -> String {
 }
 
 fn island(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     i: &IslandPlan,
     code: Option<&IslandCode>,
@@ -326,7 +326,7 @@ fn session_actions(s: &SessionPanel) -> String {
 
 /// `code`: per island of `plan`, what it stands for in code (empty when the ACF maps no code).
 pub fn render(
-    acf: Option<&Document>,
+    acf: Option<&PwDocument>,
     reg: &Registry,
     plan: Option<&Plan>,
     mode: Mode,

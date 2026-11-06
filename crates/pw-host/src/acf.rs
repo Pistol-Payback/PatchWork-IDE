@@ -93,13 +93,24 @@ pub fn current(path: &Path) -> Result<View, String> {
     }
     let v = sessions().read(path)?;
     match crate::candidate::of(path) {
-        Some(acf) => Ok(View::of(
-            path,
-            std::sync::Arc::new(Document::of_candidate(&acf)?),
-            v.bytes,
-        )),
+        Some(doc) => Ok(View::of(path, doc?, v.bytes)),
         None => Ok(v),
     }
+}
+
+/// The snapshot a plugin reads at `path`, as [`current`] sees it, with no bytes to carry: a plain
+/// file with no open session stays out of the session table.
+pub fn shared(path: &Path) -> Result<std::sync::Arc<Document>, String> {
+    if let Some(doc) = crate::candidate::of(path) {
+        return doc;
+    }
+    if plan_path(path).exists() {
+        return Err(format!("{}: a move of this file is unfinished", path.display()));
+    }
+    if sessions().revision(path).is_some() {
+        return sessions().read(path).map(|v| v.acf);
+    }
+    documents().open(path)
 }
 
 fn decl(

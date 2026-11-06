@@ -203,6 +203,66 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         other => panic!("{other:?}"),
     }
 
+    // A full walk in the library reads what the host holds, from a function, a push and a panel:
+    // types sharing a hash, spilled fields and links, an open field, an unresolved target, labels.
+    let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
+        { "name": "weight", "number": 1, "type": "int" } ] },
+        { "id": "same", "number": 10, "title": "Same", "fields": [
+        { "name": "weight", "number": 1, "type": "int" } ] }],
+        "templates": [{ "id": "tag", "number": 1, "base": "p.t", "label": "Tag",
+            "labels": { "weight": "Mass" } }] }"#;
+    let (reg, problems) =
+        pw_core::registry::Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
+        { "id": "a", "type": "p.t", "template": "p.tag", "fields": { "weight": 1, "open": [1, "x"] },
+          "links": { "to": ["twin", "q/mounted"], "open": ["a"] } },
+        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615 } },
+        { "id": "twin", "type": "p.same", "fields": { "weight": 5 } } ] }"#;
+    let walked = tmp.join("walk.acf");
+    let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
+    std::fs::write(&walked, bytes).unwrap();
+    let hosted = pw_host::acf::documents().open(&walked).unwrap();
+    let expected = serde_json::to_string(&*hosted).unwrap();
+    let walk = |ctx: &pw_host::Context| {
+        host.call("probe:walk", json!({ "file": walked }).as_object().unwrap(), ctx)
+    };
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: &tmp,
+        invocation: pw_host::Invocation::top(),
+    };
+    let out = walk(&ctx).unwrap();
+    assert_eq!(out["generation"], hosted.generation, "the same snapshot, not a copy");
+    assert_eq!(out["acf"], serde_json::to_value(&*hosted).unwrap());
+    let file = walked.to_string_lossy().into_owned();
+    let command = Push::Command {
+        name: "walk",
+        id: Some(&file),
+    };
+    assert!(view.push(&command, &mut core));
+    assert_eq!(core.status.as_deref(), Some(expected.as_str()));
+    let req = pw_render::panel::PanelRequest::Details {
+        id: file.clone(),
+        filters: Default::default(),
+    };
+    match view.panel(&req, &core) {
+        Some(pw_render::panel::Panel::Keys { keys }) => assert_eq!(keys, [expected.clone()]),
+        other => panic!("{other:?}"),
+    }
+    // A run's candidate stands in for the file, in the library too.
+    let candidate = pw_core::acf::ConceptFile {
+        schema_version: 1,
+        roots: vec![],
+        blocks: vec![],
+    };
+    let during = pw_host::candidate::with(walked.clone(), 1, &candidate, || walk(&ctx).unwrap());
+    pw_host::candidate::clear();
+    assert_eq!(during["acf"]["blocks"], json!([]));
+    assert_eq!(walk(&ctx).unwrap()["generation"], hosted.generation);
+
     // Changed bytes need deciding again.
     let mut bytes = std::fs::read(&placed).unwrap();
     bytes.extend_from_slice(b"changed");
@@ -211,11 +271,9 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     drop(view);
 }
 
-/// A plugin reads a block of a type it knows by offset, through the C ABI, with no JSON and no
-/// member name: the struct the host laid out.
+/// A plugin reads the host's own memory through one header, and sees what the host sees.
 #[test]
-fn a_library_reads_a_blocks_struct_by_offset() {
-    use pw_render::RowReader;
+fn a_library_reads_the_hosts_document_through_one_header() {
     let dir = std::env::temp_dir().join(format!("pw-sdk-rows-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("rows.acf");
@@ -242,42 +300,57 @@ fn a_library_reads_a_blocks_struct_by_offset() {
     std::fs::write(&path, bytes).unwrap();
     pw_host::acf::documents().set_labels(&reg);
     pw_host::native::with_table(std::ptr::null_mut(), |core| {
-        use pw_render::{Member, Spilled};
-        let rows = pw_plugin_sdk::remote_rows(core, &path).unwrap();
-        let (row, layout) = rows.row("a").unwrap();
-        let weight = rows.slot(&layout, "p", 9, 2).unwrap();
-        assert_eq!(weight.int(row), Member::Set(42));
-        let label = rows.slot(&layout, "p", 9, 1).unwrap();
-        assert_eq!(rows.text(label.handle(row).set().unwrap()), Some("hello"));
-        // A clear present bit isn't absence while the block has a spill.
-        let ratio = rows.slot(&layout, "p", 9, 3).unwrap();
-        assert_eq!(ratio.float(row), Member::Absent);
-        // Names only when something asks, in slot order, with a template's labels beside them.
-        let names = rows.names(&layout).unwrap();
-        let text: Vec<&str> = names.iter().map(|n| rows.text(*n).unwrap()).collect();
-        assert_eq!(text[3..], ["tags", "label", "weight", "ratio"]);
-        let labels = rows.labels(&layout, "p.tag").unwrap();
+        let doc = pw_host::native::open_document(core, &path).unwrap();
+        let again = pw_host::native::open_document(core, &path).unwrap();
+        assert_eq!(doc.generation, again.generation);
+        let hosted = pw_host::acf::documents().open(&path).unwrap();
+        let header: *const pw_core::document::PwDocument = &**hosted;
+        assert!(std::ptr::eq(doc, header), "one copy of the data");
+        let a = doc.get("a").unwrap();
+        assert_eq!(a.fields.get("label").unwrap(), serde_json::json!("hello"));
+        assert_eq!(a.fields.get("weight").unwrap().as_i64(), Some(42));
+        // By permanent identity, in the slot, with the spill beside it.
+        let slot = doc.slot_of(a.ix, "p", 9, 2).unwrap();
+        assert_eq!(doc.slot_ref(a.ix, slot).unwrap().as_i64(), Some(42));
+        let big = doc.find("big").unwrap();
+        let slot = doc.slot_of(big, "p", 9, 2).unwrap();
+        assert!(doc.slot_ref(big, slot).is_none());
+        assert!(doc.spilled(big, slot).is_some(), "a clear bit isn't absence");
+        assert_eq!(doc.get("big").unwrap().fields.get("weight").unwrap().as_u64(), Some(u64::MAX));
+        // Two types with one hash answer for themselves.
+        let twin = doc.find("twin").unwrap();
+        assert_eq!(doc.layout(twin).hash, doc.layout(a.ix).hash);
+        assert_eq!(doc.type_name(twin), "p.same");
+        assert!(doc.slot_of(twin, "p", 9, 2).is_none());
+        // A template's labels line up with the layout's names.
+        let hash = doc.layout(a.ix).hash;
+        let labels = doc.labels(&hash, "p.tag").unwrap();
+        let names = doc.names(&hash).unwrap();
         assert_eq!(labels.len(), names.len());
-        assert_eq!(rows.text(labels[5]), Some("Mass"));
-        assert_eq!(labels[4], 0, "0 is the real name");
-        assert!(rows.labels(&layout, "p.none").is_none());
-        // A second type with the same members shares the hash, and answers for itself.
-        let (twin, twin_layout) = rows.row("twin").unwrap();
-        assert_eq!(twin_layout, layout);
-        let same = rows.slot(&twin_layout, "p", 10, 2).unwrap();
-        assert_eq!(same.int(twin), Member::Set(5));
-        assert_eq!(rows.spilled("twin", "p", 10, 3), Some(Spilled::Int(1)));
-        let (big, _) = rows.row("big").unwrap();
-        assert_eq!(weight.int(big), Member::Spilled);
-        let spilled = rows.spilled("big", "p", 9, 2);
-        assert_eq!(spilled, Some(Spilled::UInt(u64::MAX)));
-        assert_eq!(ratio.float(big), Member::Spilled);
-        let spilled = rows.spilled("big", "p", 9, 3).unwrap();
-        assert_eq!((spilled, spilled.float()), (Spilled::Int(2), Some(2.0)));
-        // Only the spill can say a member is absent.
-        assert_eq!(label.handle(big), Member::Spilled);
-        assert_eq!(rows.spilled("big", "p", 9, 1), None);
-        assert!(rows.row("nope").is_none() && rows.slot(&layout, "p", 9, 99).is_none());
+        let weight = names.iter().position(|n| doc.strings.get(*n) == "weight").unwrap();
+        let mass = pw_core::strings::FixedStringPtr::from_raw(labels[weight]).unwrap();
+        assert_eq!(doc.strings.get(mass), "Mass");
+        assert!(doc.labels(&hash, "p.none").is_none());
+        assert!(doc.get("nope").is_none());
     });
+    // A call can't open anything once it's over, or from another thread.
+    pw_host::native::with_table(std::ptr::null_mut(), |core| {
+        let scope = core.scope as usize;
+        let open = core.doc_open;
+        let path = path.to_string_lossy().into_owned();
+        let refused = std::thread::spawn(move || {
+            let (mut out, mut error) = (std::ptr::null(), pw_plugin_abi::PwBuf::EMPTY);
+            let p = pw_plugin_abi::PwStr::from_bytes(path.as_bytes());
+            let code = unsafe { open(scope as *mut _, p, &mut out, &mut error) };
+            (code, unsafe { error.into_vec() })
+        });
+        let (code, why) = refused.join().unwrap();
+        assert_eq!(code, pw_plugin_abi::ERR);
+        assert!(String::from_utf8_lossy(&why).contains("during PatchWork's call"));
+    });
+    let err = pw_host::native::with_table(std::ptr::null_mut(), |core| {
+        pw_host::native::open_document(core, &dir.join("gone.acf")).map(|_| ()).unwrap_err()
+    });
+    assert!(err.contains("gone.acf"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

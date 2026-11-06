@@ -409,6 +409,85 @@ impl std::fmt::Debug for PwDocument {
     }
 }
 
+/// A number for everything a binary has to agree on about this memory: sizes, offsets, tags and
+/// sentinels. A plugin compares it at load, so a change nobody bumped `ABI_VERSION` for is a refused
+/// load, and not memory read wrongly.
+pub const LAYOUT: u64 = {
+    use std::mem::{offset_of as at, size_of as size};
+
+    use crate::layout::{MemberSlot, PwLayout, SlotKind};
+    use crate::view::{KEY_AT, NAME_AT, SPILL_AT, TEMPLATE_AT};
+
+    let parts: [usize; 56] = [
+        size::<PwSlice<u8>>(),
+        size::<Span>(),
+        size::<Target>(),
+        size::<PwValue>(),
+        at!(PwValue, small),
+        at!(PwValue, wide),
+        size::<BlockAt>(),
+        size::<PwEntry>(),
+        at!(PwEntry, value),
+        size::<PwSpillLink>(),
+        size::<PwSpill>(),
+        size::<StringEntry>(),
+        at!(StringEntry, hash),
+        at!(StringEntry, len),
+        size::<MemberSlot>(),
+        at!(MemberSlot, raw_kind),
+        at!(MemberSlot, offset),
+        at!(MemberSlot, present),
+        size::<PwLayout>(),
+        at!(PwLayout, present_offset),
+        size::<PwLabels>(),
+        size::<PwTable>(),
+        at!(PwTable, rows),
+        at!(PwTable, type_ix),
+        at!(PwTable, number),
+        size::<PwStrings>(),
+        at!(PwStrings, limit),
+        at!(PwStrings, find),
+        size::<PwDocument>(),
+        at!(PwDocument, tables),
+        at!(PwDocument, blocks),
+        at!(PwDocument, roots),
+        at!(PwDocument, targets),
+        at!(PwDocument, lists),
+        at!(PwDocument, values),
+        at!(PwDocument, entries),
+        at!(PwDocument, spills),
+        at!(PwDocument, spill_fields),
+        at!(PwDocument, spill_links),
+        at!(PwDocument, templates),
+        at!(PwDocument, labels),
+        at!(PwDocument, strings),
+        at!(PwDocument, find_key),
+        KEY_AT as usize,
+        NAME_AT as usize,
+        TEMPLATE_AT as usize,
+        SPILL_AT as usize,
+        NO_BLOCK as usize,
+        NO_TYPE as usize,
+        CHUNKS,
+        crate::strings::FIRST_CHUNK,
+        SlotKind::Links as usize,
+        SlotKind::Json as usize,
+        VALUE_TAGS,
+        crate::layout::HEADER_BYTES as usize,
+        crate::layout::ROW_ALIGN as usize,
+    ];
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut i = 0;
+    while i < parts.len() {
+        hash = (hash ^ parts[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+};
+
+/// How many value tags there are.
+const VALUE_TAGS: usize = 8;
+
 const _: () = {
     use std::mem::{offset_of, size_of};
 

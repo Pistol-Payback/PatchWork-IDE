@@ -36,7 +36,7 @@ pub mod trail;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
-pub const HOST_API: u32 = 5;
+pub const HOST_API: u32 = pw_plugin_abi::ABI_VERSION;
 /// Functions one plugin may register (bounded, as every registry is).
 pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
 /// The largest ACF a function reads.
@@ -468,6 +468,24 @@ impl Invocation {
     }
 }
 
+/// A document a function reads: a snapshot this process holds, or, in a library, one its host does.
+#[derive(Clone)]
+pub enum Snapshot<'a> {
+    Owned(std::sync::Arc<Document>),
+    Shared(&'a pw_core::document::PwDocument),
+}
+
+impl std::ops::Deref for Snapshot<'_> {
+    type Target = pw_core::document::PwDocument;
+
+    fn deref(&self) -> &pw_core::document::PwDocument {
+        match self {
+            Snapshot::Owned(d) => d,
+            Snapshot::Shared(d) => d,
+        }
+    }
+}
+
 /// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
 /// from), the caller's folder, and what this call runs under.
 pub struct Context<'a> {
@@ -501,14 +519,17 @@ impl Context<'_> {
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
     /// function, the run's own document reads as the run's candidate (S0), never the saved
     /// file.
-    pub fn acf(&self, rel: &str) -> Result<std::sync::Arc<Document>, String> {
+    pub fn acf(&self, rel: &str) -> Result<Snapshot<'_>, String> {
         let path = self.path(rel);
-        if let Some(acf) = candidate::of(&path) {
-            return Document::of_candidate(&acf).map(std::sync::Arc::new);
+        if let Some(doc) = native::shared(&path) {
+            return doc.map(Snapshot::Shared);
+        }
+        if let Some(doc) = candidate::of(&path) {
+            return doc.map(Snapshot::Owned);
         }
         // An edit through this process's session is what it reads next (H1).
         if acf::sessions().revision(&path).is_some() {
-            return acf::sessions().read(&path).map(|v| v.acf);
+            return acf::sessions().read(&path).map(|v| Snapshot::Owned(v.acf));
         }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?
@@ -521,7 +542,7 @@ impl Context<'_> {
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         pw_core::encoding::read_document(&bytes)
-            .map(std::sync::Arc::new)
+            .map(|d| Snapshot::Owned(std::sync::Arc::new(d)))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
@@ -1258,17 +1279,20 @@ mod tests;
 /// on the calling thread, keyed by the document's path and edit generation, so `Context::acf`
 /// reads the candidate a script sees. Native plugin functions read files themselves and do not
 /// see it (their ACF functions move into the IDE, design §1).
-pub(crate) mod candidate {
+#[doc(hidden)]
+pub mod candidate {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use pw_core::acf::ConceptFile;
+    use pw_core::document::Document;
 
     struct Current {
         path: PathBuf,
         generation: u64,
-        acf: Arc<ConceptFile>,
+        /// Laid out when it's published, so reading it costs nothing and a reader sees one snapshot.
+        doc: Result<Arc<Document>, String>,
         active: bool,
     }
 
@@ -1300,7 +1324,7 @@ pub(crate) mod candidate {
                 *c = Some(Current {
                     path,
                     generation,
-                    acf: Arc::new(acf.clone()),
+                    doc: Document::of_candidate(acf).map(Arc::new),
                     active: true,
                 });
             } else if let Some(x) = c.as_mut() {
@@ -1317,12 +1341,12 @@ pub(crate) mod candidate {
     }
 
     /// The candidate standing in for `path`, during a call.
-    pub fn of(path: &Path) -> Option<ConceptFile> {
+    pub fn of(path: &Path) -> Option<Result<Arc<Document>, String>> {
         CURRENT.with(|c| {
             c.borrow()
                 .as_ref()
                 .filter(|x| x.active && same(&x.path, path))
-                .map(|x| (*x.acf).clone())
+                .map(|x| x.doc.clone())
         })
     }
 }

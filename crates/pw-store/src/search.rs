@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 
 use crate::workspace::{Role, Root, Workspace};
@@ -356,14 +356,14 @@ pub struct CodeRoot {
 
 /// A digest of an ACF's content (its claims among it), as a binding history records what it was
 /// observed against (H3).
-pub fn claims_digest(acf: &Document) -> String {
+pub fn claims_digest(acf: &PwDocument) -> String {
     let text = serde_json::to_string(acf).unwrap_or_default();
     format!("{:016x}", crate::files::fingerprint(text.as_bytes()))
 }
 
 /// The primary roots `acf`'s code claims name by qualifier (`acf:**`), read by role
 /// (the field its types give the `code` role), in first-claimed order.
-pub fn claimed_roots(acf: &Document, reg: &Registry) -> Vec<String> {
+pub fn claimed_roots(acf: &PwDocument, reg: &Registry) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for b in acf.blocks() {
         for c in reg.role_strings(b, pw_core::registry::FieldRole::Code) {
