@@ -478,3 +478,17 @@ fn no_index_replaces_a_whole_list() {
     );
     assert_eq!(reports(body), ["2", "1", "c"]);
 }
+
+#[test]
+fn an_input_is_never_nullable() {
+    // An input is a value the form gives; absence is a default, so `T?` is refused with why.
+    assert_eq!(
+        code(
+            "Input string? Who
+Scope File
+pass()
+end"
+        ),
+        "script.input"
+    );
+}

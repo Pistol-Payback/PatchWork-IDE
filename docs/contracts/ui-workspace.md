@@ -550,7 +550,7 @@ their own.
   it; only **Allow native code** records an allow, for those exact bytes; Cancel changes
   nothing. **Deny** records a refusal. Either applies on restart. PatchWork's own built-in plugins
   are listed read-only. Then the **load order** (drag a row, or ↑ / ↓; later wins; a pending
-  change offers Restart; each row shows its version, and an order [plugin info](plugins.md#plugin-info) corrected says why), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
+  change offers Restart; each row shows its version, and an order [plugin info](plugins.md#plugin-info) corrected is explained in the load problems), the **plugin folders** (Add folder…, Remove, Use discovery; noted when
   `PW_PLUGIN_DIRS` overrides them) and **default views**: every file pattern a view declares,
   plus any saved one, with a select of the views that open it (or the load order's winner) and
   Clear. Load problems are listed last.

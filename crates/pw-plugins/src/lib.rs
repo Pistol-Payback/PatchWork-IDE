@@ -367,6 +367,17 @@ pub fn load_queried(
     });
     let resolved = info::resolve(&candidates, &built_ins());
     diagnostics.extend(resolved.diagnostics);
+    // An order nobody set is corrected the same way every time, so only a saved one is news.
+    if resolved.corrected && !order.is_empty() {
+        diagnostics.push(diag(
+            "plugin.order-corrected",
+            "pluginOrder",
+            format!(
+                "the load order is now {}: a master loads before what needs it, and load hints move the rest",
+                resolved.order.join(", ")
+            ),
+        ));
+    }
     plugins.retain(|p| !resolved.left_out.contains(&p.manifest.id));
     let place = |id: &str| resolved.order.iter().position(|x| x == id);
     plugins.sort_by_key(|p: &LoadedPlugin| place(&p.manifest.id));

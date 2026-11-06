@@ -422,6 +422,14 @@ pub struct BatchRun {
     pub schedule: pw_script::Schedule,
 }
 
+/// A type `header` binds that's frozen in `m`.
+fn frozen_type(header: &pw_script::ScriptHeader, m: &Mount) -> Option<String> {
+    let frozen = |key: &String| m.acf.get(key).map(|b| b.ty);
+    (header.types.keys())
+        .find(|t| m.frozen.iter().any(|k| frozen(k) == Some(t.as_str())))
+        .cloned()
+}
+
 /// Run `source` (already bound to `arguments`) on one document: mount it, run on a copy, and
 /// keep the mount for [`apply`]. Nothing is written.
 #[allow(clippy::too_many_arguments)]
@@ -481,10 +489,7 @@ pub fn run_documents(
     let header = pw_script::header(source, env).ok();
     let snapshot = |path: &Path| -> Result<Mount, String> {
         let m = crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()))?;
-        let frozen = |key: &String| m.acf.get(key).map(|b| b.ty);
-        let types = header.iter().flat_map(|h| h.types.keys());
-        let mut named = types.filter(|t| m.frozen.iter().any(|k| frozen(k) == Some(t.as_str())));
-        match named.next() {
+        match header.as_ref().and_then(|h| frozen_type(h, &m)) {
             Some(t) => Err(format!(
                 "script.frozen-type: `{t}` is frozen in {}, so this script doesn't run on it",
                 path.display()
@@ -1358,6 +1363,44 @@ pub fn source_of(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_script_binding_a_type_frozen_in_a_file_is_refused_there() {
+        let pack = |ty: &str| {
+            let text = format!(
+                r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
+                    {{"name":"a","number":1,"type":"{ty}"}}]}}]}}"#
+            );
+            let (reg, d) = pw_core::registry::Registry::build([(
+                "p".to_owned(),
+                serde_json::from_str(&text).unwrap(),
+            )]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let cf: pw_core::acf::ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"p.t","fields":{"a":1}}]}"#,
+        )
+        .unwrap();
+        let bytes =
+            pw_core::encoding::encode(&cf, &pack("int"), &Default::default(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-frozen-type-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.acf");
+        std::fs::write(&path, bytes).unwrap();
+        let bound = pw_script::ScriptHeader {
+            types: [("p.t".to_owned(), String::new())].into(),
+            ..Default::default()
+        };
+        // Retyped, the block is frozen, and a script binding the type is refused.
+        let m = Mount::open(&path, &pack("string")).unwrap();
+        assert_eq!(frozen_type(&bound, &m).as_deref(), Some("p.t"));
+        assert_eq!(frozen_type(&Default::default(), &m), None);
+        // The same file under its own type isn't.
+        let m = Mount::open(&path, &pack("int")).unwrap();
+        assert_eq!(frozen_type(&bound, &m), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use pw_core::acf::Block;
 

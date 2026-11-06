@@ -269,8 +269,7 @@ NVSE resolves a trait name at run time; PatchScript uses the registry to bind na
 The hash-bound offset design below is accepted and built (owner, 2026-11-05).
 
 - **Static block types.** A block expression has a static type when the compiler can know it:
-  - `this` under `Scope Block where this.Type == "t"`, or an explicit `Scope Block architecture.system`,
-    which filters on exact `Type`;
+  - `this` under `Scope Block where this.Type == "t"`;
   - `file.NewBlock(t, id)` with a literal `t`: `t`;
   - inside `if B.Type == "t"` (literal), `B` is narrowed to `t` in that branch, which covers `t`'s
     templates. `B.Is("t")` classifies and narrows nothing: a flat type can carry that tag with other

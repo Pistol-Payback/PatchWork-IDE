@@ -158,7 +158,7 @@ nothing changes under a running session. A **file session** is a different thing
    - **Positions:** `loadAfter` and `loadBefore` move a plugin.
    A plugin left out is checked for again in everything that named it. Masters in a cycle all stay out
    (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning (`plugin.load-hint-cycle`). A corrected order is
-   saved to `pluginOrder` and reported. Then it loads them in order, with their packs and ledgers, and
+   saved to `pluginOrder` and reported (`plugin.order-corrected`), on the Plugins page and in Warnings. Then it loads them in order, with their packs and ledgers, and
    checks what crosses plugins: a template's base, a link target or a block type tag that no installed plugin
    provides, and conflicting ids or numbers.
 2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
