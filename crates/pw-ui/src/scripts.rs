@@ -208,11 +208,6 @@ pub struct SourceBar {
     pub path: String,
 }
 
-/// A `data-menu` attribute: right-click on a row or heading (`context_menu`).
-fn menu(target: serde_json::Value) -> String {
-    format!(r#"data-menu="{}""#, esc(&target.to_string()))
-}
-
 fn row(r: &ScriptRow, category: Option<&str>) -> String {
     format!(
         r#"<li class="script-row{sel}{off}" title="{tip}" draggable="true" data-script-ref="{reference}"{from} {menu}><button type="button" class="script-name" {select}>{title}</button>{shared}{missing}</li>"#,
@@ -233,7 +228,7 @@ fn row(r: &ScriptRow, category: Option<&str>) -> String {
                 format!("\n{}", r.description)
             }
         )),
-        menu = menu(json!({ "script": r.reference, "category": category })),
+        menu = crate::menu_attr(json!({ "script": r.reference, "category": category })),
         select = cmd("script_select", json!({ "reference": r.reference })),
         title = esc(&r.title),
         shared = if r.memberships > 1 {
@@ -261,7 +256,7 @@ fn heading(key: &str, title: &str, open: bool, extra: &str, target: serde_json::
     format!(
         r#"<button type="button" class="script-section" aria-expanded="{open}"{drop} {toggle} {menu}><span class="caret" aria-hidden="true">{arrow}</span>{title}{extra}</button>"#,
         toggle = cmd("script_category_toggle", json!({ "id": key })),
-        menu = menu(target),
+        menu = crate::menu_attr(target),
         arrow = if open { "▾" } else { "▸" },
         title = esc(title),
     )

@@ -98,7 +98,7 @@ fn crossing_rows(
                 // the name selects the Stitch.
                 r#"<div class="rel-row iso-row"><button class="link" title="{}" {}><span class="link-name">{} → {}</span></button>{}</div>"#,
                 esc(name(acf, &c.block)),
-                cmd("select_block", json!({ "id": c.block })),
+                crate::block_link(&c.block),
                 esc(name(acf, &c.consumer)),
                 esc(name(acf, &c.provider)),
                 match policies {

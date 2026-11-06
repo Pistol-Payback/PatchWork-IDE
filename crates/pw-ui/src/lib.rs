@@ -231,6 +231,32 @@ pub fn context_menu(label: &str, items: &[MenuItem]) -> String {
     )
 }
 
+/// A `data-menu` attribute: right-click opens the context menu of `target`
+/// (`Session::context_menu`).
+pub fn menu_attr(target: serde_json::Value) -> String {
+    format!(r#"data-menu="{}""#, esc(&target.to_string()))
+}
+
+/// Right-click on anything that stands for block `id`: its one menu, whichever panel lists it.
+pub fn block_menu(id: &str) -> String {
+    menu_attr(serde_json::json!({ "block": id }))
+}
+
+/// Right-click on anything that stands for the file at `path`: its one menu, whichever panel
+/// lists it.
+pub fn file_menu(path: &std::path::Path) -> String {
+    menu_attr(serde_json::json!({ "file": path }))
+}
+
+/// A control that stands for block `id`: a click selects it, a right-click opens its menu.
+pub fn block_link(id: &str) -> String {
+    format!(
+        "{} {}",
+        cmd("select_block", serde_json::json!({ "id": id })),
+        block_menu(id)
+    )
+}
+
 /// Nif Kit's spinning activity wheel, matching the line; decorative, so label its owner.
 pub fn activity_wheel(large: bool) -> String {
     format!(
@@ -253,6 +279,28 @@ mod tests {
             esc(r#"<a href="x">'&'</a>"#),
             "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn a_file_carries_one_menu_wherever_it_is_listed() {
+        let root = std::path::PathBuf::from("/w");
+        let abs = root.join("a.acf");
+        let menu = file_menu(&abs);
+        let concepts = files::render(
+            &[files::FileEntry {
+                root,
+                rel: "a.acf".into(),
+                abs: abs.clone(),
+            }],
+            false,
+            "",
+            None,
+        );
+        let explorer = explorer::render_search(&[(abs.clone(), "a.acf".into())], false, None);
+        let render_tab = editor::tabs(Some("a.acf"), Some(&abs), &[], None);
+        for html in [concepts, explorer, render_tab] {
+            assert!(html.contains(&menu), "{html}");
+        }
     }
 
     #[test]
