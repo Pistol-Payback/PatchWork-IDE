@@ -339,9 +339,9 @@ pub struct PwTable {
     /// The type's plugin, empty for an unregistered type, and its permanent number.
     pub plugin: FixedStringPtr,
     pub number: u32,
-    /// Non-zero when the installed type can't read this table, which makes the file read-only
-    /// (ADR 0034).
-    pub locked: u32,
+    /// The name readers see and look a block's type up by. A locked type's is a name no registry
+    /// holds, so nothing installed can apply to it, and it makes the file read-only (ADR 0034).
+    pub shown: FixedStringPtr,
 }
 
 impl PwTable {
@@ -450,7 +450,7 @@ pub const LAYOUT: u64 = {
         at!(PwTable, rows),
         at!(PwTable, type_ix),
         at!(PwTable, number),
-        at!(PwTable, locked),
+        at!(PwTable, shown),
         size::<PwStrings>(),
         at!(PwStrings, limit),
         at!(PwStrings, find),

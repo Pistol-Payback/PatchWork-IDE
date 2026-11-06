@@ -706,15 +706,6 @@ impl Registry {
         })
     }
 
-    /// The links block `b` may have: only the common ones if its type is locked, since the
-    /// installed definition doesn't apply (ADR 0034).
-    pub fn links_of(&self, b: BlockRef<'_>) -> Vec<&LinkDecl> {
-        if b.doc.is_locked(b.ix) {
-            return common_links().iter().collect();
-        }
-        self.links(b.ty)
-    }
-
     /// The owner slot of type `id`, if it has one.
     pub fn owner_slot(&self, id: &str) -> Option<&LinkDecl> {
         self.links(id).into_iter().find(|l| l.owner)
@@ -846,15 +837,6 @@ impl Registry {
     pub fn fields(&self, id: &str) -> Vec<&FieldDecl> {
         self.get(id)
             .map_or(vec![], |t| t.decl.fields.iter().collect())
-    }
-
-    /// The fields block `b` declares: none if its type is locked, since the installed definition
-    /// doesn't apply (ADR 0034).
-    pub fn fields_of(&self, b: BlockRef<'_>) -> Vec<&FieldDecl> {
-        if b.doc.is_locked(b.ix) {
-            return vec![];
-        }
-        self.fields(b.ty)
     }
 
     /// Names a pack refers to that are neither registered, a block type tag, nor its own.

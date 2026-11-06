@@ -640,7 +640,6 @@ impl pw_render::RenderCore for ViewCore<'_> {
     fn view_context(&self) -> pw_render::ViewContext {
         pw_render::ViewContext {
             profile: self.s.doc.as_ref().map(|d| d.profile.clone()),
-            plugin_dirs: self.s.plugin_dirs.clone(),
         }
     }
     fn call(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -5544,7 +5543,9 @@ mod tests {
             match push {
                 pw_render::Push::Open { path } | pw_render::Push::Changed { path } => {
                     let ctx = core.view_context();
-                    let loaded = pw_plugins::load(&ctx.plugin_dirs);
+                    let Ok(loaded) = core.session() else {
+                        return false;
+                    };
                     let Ok(acf) = std::fs::read(path)
                         .map_err(|e| e.to_string())
                         .and_then(|b| {
@@ -5559,7 +5560,7 @@ mod tests {
                         .iter()
                         .find(|p| Some(&p.id) == ctx.profile.as_ref())
                         .map(|p| p.profile.clone());
-                    self.registry = Some(loaded.registry);
+                    self.registry = Some(loaded.registry.clone());
                     if matches!(push, pw_render::Push::Open { .. }) {
                         self.focus = None;
                         self.expanded.clear();

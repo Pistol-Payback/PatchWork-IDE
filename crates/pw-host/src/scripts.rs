@@ -421,11 +421,16 @@ pub struct BatchRun {
     pub schedule: pw_script::Schedule,
 }
 
-/// A type `header` binds that's locked in `m`.
-fn locked_type(header: &pw_script::ScriptHeader, m: &Mount) -> Option<String> {
-    (header.types.keys())
-        .find(|t| m.acf.locked_types().any(|l| l == t.as_str()))
-        .cloned()
+/// Refused on a read-only file: a run reads its draft, whose blocks carry their true type names,
+/// and an installed definition doesn't apply to a locked type (ADR 0034).
+fn runnable(m: &Mount) -> Result<(), String> {
+    match m.acf.locked_types().next() {
+        Some(t) => Err(format!(
+            "script.locked-type: `{t}` is locked in {}, so scripts don't run on it",
+            m.path.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Run `source` (already bound to `arguments`) on one document: mount it, run on a copy, and
@@ -482,18 +487,10 @@ pub fn run_documents(
                 |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
             )
     };
-    // A locked type's offsets aren't the installed type's, so a script that binds it doesn't run
-    // on the file. Everything else about it was settled when the session started.
-    let header = pw_script::header(source, env).ok();
     let snapshot = |path: &Path| -> Result<Mount, String> {
         let m = crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()))?;
-        match header.as_ref().and_then(|h| locked_type(h, &m)) {
-            Some(t) => Err(format!(
-                "script.locked-type: `{t}` is locked in {}, so this script doesn't run on it",
-                path.display()
-            )),
-            None => Ok(m),
-        }
+        runnable(&m)?;
+        Ok(m)
     };
     /// What a target needs after its jobs: its mount and its write authority.
     struct Read {
@@ -1362,7 +1359,7 @@ pub fn source_of(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_script_binding_a_type_locked_in_a_file_is_refused_there() {
+    fn a_script_is_refused_on_a_file_with_a_locked_type() {
         let pack = |ty: &str| {
             let text = format!(
                 r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
@@ -1385,17 +1382,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f.acf");
         std::fs::write(&path, bytes).unwrap();
-        let bound = pw_script::ScriptHeader {
-            types: [("p.t".to_owned(), String::new())].into(),
-            ..Default::default()
-        };
-        // Retyped, the type is locked, and a script binding it is refused.
+        // Retyped, the type is locked, and no script runs on the file.
         let m = Mount::open(&path, &pack("string")).unwrap();
-        assert_eq!(locked_type(&bound, &m).as_deref(), Some("p.t"));
-        assert_eq!(locked_type(&Default::default(), &m), None);
-        // The same file under its own type isn't.
-        let m = Mount::open(&path, &pack("int")).unwrap();
-        assert_eq!(locked_type(&bound, &m), None);
+        assert!(runnable(&m)
+            .unwrap_err()
+            .starts_with("script.locked-type: `p.t`"));
+        // The same file under its own type runs.
+        assert!(runnable(&Mount::open(&path, &pack("int")).unwrap()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

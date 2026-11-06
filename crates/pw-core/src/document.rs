@@ -33,8 +33,8 @@ struct Table {
     name: FixedStringPtr,
     plugin: FixedStringPtr,
     number: u32,
-    /// The installed type can't read this table (ADR 0034).
-    locked: bool,
+    /// The name readers see: `name`, or for a locked type one no registry holds (ADR 0034).
+    shown: FixedStringPtr,
     layout: Arc<BlockLayout>,
     rows: Vec<u8>,
 }
@@ -179,7 +179,7 @@ impl Document {
                 name: t.name,
                 plugin: t.plugin,
                 number: t.number,
-                locked: t.locked as u32,
+                shown: t.shown,
             })
             .collect();
         self.label_heads = (self.labels.iter())
@@ -224,12 +224,13 @@ impl Document {
         layout: Arc<BlockLayout>,
         type_ix: Option<TypeIx>,
     ) -> Result<Table, String> {
+        let name = self.strings.intern(name)?;
         Ok(Table {
             type_ix,
-            name: self.strings.intern(name)?,
+            name,
             plugin: self.strings.intern(plugin)?,
             number,
-            locked: false,
+            shown: name,
             layout,
             rows: Vec::new(),
         })
@@ -367,7 +368,11 @@ impl Document {
             )?;
             let mut table =
                 doc.new_table(&t.qualified_name, plugin, number, Arc::new(layout), None)?;
-            table.locked = d.locked.contains(&t.qualified_name);
+            if d.locked.contains(&t.qualified_name) {
+                table.shown = doc
+                    .strings
+                    .intern(&format!("{} (locked)", t.qualified_name))?;
+            }
             doc.tables.push(table);
         }
         let table_of = |ty: &str| d.types.iter().position(|t| t.qualified_name == ty);
@@ -571,7 +576,7 @@ impl Document {
     /// they're locked, and its templates to their labels.
     pub fn bind(&mut self, reg: &Registry) -> Result<(), String> {
         for (at, table) in self.tables.iter_mut().enumerate() {
-            if !table.locked {
+            if table.shown == table.name {
                 table.type_ix = reg.ix(&self.types[at].qualified_name);
             }
         }
@@ -590,7 +595,7 @@ impl Document {
                 continue;
             }
             for (at, table) in self.tables.iter().enumerate() {
-                if self.types[at].qualified_name != base || table.locked {
+                if self.types[at].qualified_name != base || table.shown != table.name {
                     continue;
                 }
                 let list = (table.layout.names.iter())

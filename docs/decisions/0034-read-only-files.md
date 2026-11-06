@@ -24,15 +24,18 @@ the encoder, per-block rules in mounts and scripts, and a state every new reader
 2. **One locked type makes the file read-only.** Nothing in it can be edited or saved: the rule is `session.read-only`,
    and it names the type and why. Restoring the plugin reopens the file for editing, with no trace.
 3. **What stays is the soundness rule.** A locked type's blocks decode through the file's embedded descriptors, and no
-   installed definition is ever applied to them. Their values are shown, with no declared fields or links.
+   installed definition applies to them. A block's `ty` is `p.t (locked)`, a name no registry holds, so every lookup
+   by name finds nothing, as with a missing plugin, and no reader has to remember. `type_name` and `to_block` keep the
+   true name for an export. Their values are shown, with no declared fields or links.
 4. **Validation doesn't judge what it can't read.** A read-only file reports `acf.read-only` once per locked type and
    nothing else, so false findings can't bury the cause, and a gate over such a file fails.
 5. **Every read takes the registry.** `read_document` and `View::open` need it, so the same file reads the same way
    everywhere and no path can miss that it's locked.
 6. **The encoder writes only types it can resolve.** Recorded types, byte-exact write-back and index pinning are gone.
-7. **Scripts:** one binding a locked type doesn't run on that file (`script.locked-type`), since its offsets don't
-   apply. Others read it, and a write ends at `session.read-only`.
-8. **`PwTable.locked` says so in shared memory.** That changes the layout, so `ABI_VERSION` is 8.
+7. **Scripts don't run on a read-only file** (`script.locked-type`). A run reads its draft, whose blocks carry their true
+   type names, so an installed definition would apply.
+8. **`PwTable.shown` holds that name in shared memory,** and a table is locked when it differs from `name`. That changes
+   the layout, so `ABI_VERSION` moves.
 
 ## Consequences
 

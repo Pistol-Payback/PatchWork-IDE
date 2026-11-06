@@ -27,6 +27,7 @@ fn a_library_sees_a_locked_type_in_the_hosts_memory() {
         let (a, b) = (doc.get("a").unwrap(), doc.get("b").unwrap());
         assert!(doc.is_locked(a.ix) && !doc.is_locked(b.ix));
         assert_eq!(doc.type_ix(a.ix), None);
+        assert_eq!((a.ty, doc.type_name(a.ix)), ("p.t (locked)", "p.t"));
         assert_eq!(a.fields.get("weight").unwrap().as_i64(), Some(42));
         assert_eq!(doc.validate(&core)[0].rule, "acf.read-only");
     });

@@ -172,8 +172,8 @@ step 2 and that open-data check run, for that file.
 
 The result is one report: the header's Warnings, and `patchwork:environment` for agents and the CLI, which
 validates only what a call needs. **A finding disables only what it names.** A plugin that fails stays out. A script that doesn't compile
-can't run. A script whose header names a type locked in a file doesn't run on that file, and a run
-that tries gets `script.locked-type`. That file is read-only. Everything else keeps working: nothing
+can't run. A file with a locked type is read-only, and a script that tries to run on it gets
+`script.locked-type`. Everything else keeps working: nothing
 here stops the IDE from opening.
 
 ## Native packages (explicit enable, later)
@@ -244,7 +244,7 @@ last call (`tick` ≥ 0 first advances a live animation), encoded as `PWC1`, the
 position count (`u32` LE), the JSON description, then positions as `f32` LE pairs; empty for
 none. During a push or rail call the plugin calls the core through one request entry
 (`select` with `additive`, `open`, `requestRedraw`, `setStatus`, `report`, `fileFacts`,
-`viewContext`: the render profile and plugin folders). Layout and simulation are the plugin's:
+`viewContext`: the render profile). Layout and simulation are the plugin's:
 there is no `pw_render_layout`. A function declaration may name the file patterns it highlights
 (`highlights`, the text viewer API). Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
 `pw_render::canvas::MAX_UPDATE_BYTES` and the canvas bounds, refused whole and reported.

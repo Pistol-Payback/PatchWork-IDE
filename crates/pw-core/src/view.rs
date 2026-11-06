@@ -40,6 +40,8 @@ pub struct BlockRef<'d> {
     pub doc: &'d PwDocument,
     pub ix: BlockIx,
     pub id: &'d str,
+    /// The type's qualified name, to read and to look up. A locked type's resolves to nothing, as
+    /// a missing plugin's does; [`PwDocument::type_name`] and [`Self::to_block`] keep the true one.
     pub ty: &'d str,
     pub template: Option<&'d str>,
     pub name: Option<&'d str>,
@@ -459,7 +461,7 @@ impl PwDocument {
             doc: self,
             ix: b,
             id: self.key(b),
-            ty: self.type_name(b),
+            ty: self.strings.get(self.table(b).0.shown),
             template: self.template_of(b),
             name: self.name(b),
             fields: FieldsRef { doc: self, ix: b },
@@ -668,15 +670,16 @@ impl PwDocument {
         FixedStringPtr::from_raw(labels.list[at]).map(|l| self.strings.get(l))
     }
 
-    /// Whether block `b`'s type is locked: no installed definition applies to it (ADR 0034).
+    /// Whether block `b`'s type is locked: `ty` is then a name no registry holds (ADR 0034).
     pub fn is_locked(&self, b: BlockIx) -> bool {
-        self.table(b).0.locked != 0
+        let t = self.table(b).0;
+        t.shown != t.name
     }
 
     /// The types that make this file read-only, each once.
     pub fn locked_types(&self) -> impl Iterator<Item = &str> + '_ {
         (self.tables.iter())
-            .filter(|t| t.locked != 0)
+            .filter(|t| t.shown != t.name)
             .map(|t| self.strings.get(t.name))
     }
 

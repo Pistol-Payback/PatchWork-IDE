@@ -156,7 +156,7 @@ fn stitched(ctx: &Context, acf: &pw_core::document::PwDocument, id: &str) -> Vec
     let reg = &ctx.plugins.registry;
     let mut out = Vec::new();
     for b in acf.blocks() {
-        for l in reg.links_of(b) {
+        for l in reg.links(b.ty) {
             if l.crossing != Some(CrossingRole::Sides) {
                 continue;
             }

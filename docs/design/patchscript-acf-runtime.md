@@ -291,7 +291,7 @@ The hash-bound offset design below is accepted and built (owner, 2026-11-05).
   plugin change) the IDE validates every script and recompiles those that differ, so two branches that
   changed a type differently can't share offsets. One that doesn't compile can't run, and is listed
   with why or hidden. Plugin release versions and plugin-wide flags do not substitute for this. A
-  locked type is the per-file exception (`script.locked-type`). A validated script stays good for
+  read-only file is the per-file exception (`script.locked-type`). A validated script stays good for
   the session, so
   statically bound reads do not repeat the check.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type

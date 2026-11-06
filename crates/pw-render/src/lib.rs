@@ -132,12 +132,11 @@ pub struct FileFacts {
 }
 
 /// What a profile-driven renderer needs to read its file the way the IDE does: the render
-/// profile chosen for it (qualified id) and the plugin folders the registry is built from.
+/// profile chosen for it (qualified id). Its registry is the session's.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewContext {
     pub profile: Option<String>,
-    pub plugin_dirs: Vec<PathBuf>,
 }
 
 /// A problem a renderer reports: the core files it in Warnings under the renderer.
@@ -167,7 +166,7 @@ pub trait RenderCore {
     fn report(&mut self, problem: Problem);
     /// Facts about a file in the Work Space.
     fn file_facts(&self, path: &Path) -> Option<FileFacts>;
-    /// The profile and plugin folders for the open file.
+    /// The profile for the open file.
     fn view_context(&self) -> ViewContext {
         ViewContext::default()
     }

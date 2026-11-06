@@ -39,7 +39,7 @@ fn parent<'a>(ctx: &Context, acf: &'a PwDocument, id: &str) -> Option<&'a str> {
     }
     acf.blocks()
         .find(|b| {
-            reg.links_of(*b).iter().any(|l| {
+            reg.links(b.ty).iter().any(|l| {
                 l.kind == "child"
                     && b.links
                         .get(&l.label)

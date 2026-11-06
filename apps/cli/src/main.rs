@@ -2117,7 +2117,6 @@ impl pw_render::RenderCore for HeadlessCore<'_> {
     fn view_context(&self) -> pw_render::ViewContext {
         pw_render::ViewContext {
             profile: Some(self.profile.clone()),
-            plugin_dirs: self.plugin_dirs.clone(),
         }
     }
     fn call(&self, name: &str, args: &Value) -> Result<Value, String> {

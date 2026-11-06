@@ -1410,10 +1410,12 @@ mod tests {
             assert_eq!(m.notes[0].rule, why);
             let x = m.acf.get("x").unwrap();
             assert_eq!(x.fields.get("a").and_then(|v| v.as_i64()), Some(1));
-            assert!(
-                reg.fields_of(x).is_empty(),
-                "no installed definition applies"
-            );
+            // Nothing installed applies, and the true name stays for an export.
+            assert_eq!(x.ty, "p.t (locked)");
+            assert!(reg.get(x.ty).is_none() && reg.fields(x.ty).is_empty());
+            assert_eq!(reg.label(x), "p.t (locked)");
+            assert!(!reg.matches(x.ty, pw_core::registry::ANY));
+            assert_eq!(m.acf.to_concept_file().blocks[0].ty, "p.t");
             // The cause, once, and none of what a wrong definition would say.
             let found = m.acf.validate(&reg);
             assert_eq!(found.len(), 1, "{found:?}");
