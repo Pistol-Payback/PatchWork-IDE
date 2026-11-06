@@ -59,7 +59,7 @@ by registering functions.
 
 Encapsulation is where the saving comes from: it shrinks the search before a file is read.
 
-1. **Find the symbol.** `patchwork:entities name=planned` gives its path, root and owner.
+1. **Find the symbol.** `patchwork:entities name=planned` gives its path, root and owner (today its file's; the item's under ADR 0037).
 2. **Bound it.** The owner's Stitches name the Systems that can reach it. `reach=sys.core` is those
    Systems and the owner itself, because a System's own callers cross no Stitch.
 3. **Search inside that.** `patchwork:references name=… reach=sys.core`.
