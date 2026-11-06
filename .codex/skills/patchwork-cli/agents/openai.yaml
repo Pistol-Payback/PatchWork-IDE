@@ -1,4 +1,4 @@
 interface:
   display_name: "PatchWork CLI"
-  short_description: "Use the PatchWork CLI and its registered functions"
-  default_prompt: "Use $patchwork-cli to do this through the PatchWork CLI."
+  short_description: "Add or change a CLI command, its output or its MCP bridge"
+  default_prompt: "Use $patchwork-cli to add or change this patchwork CLI command."
