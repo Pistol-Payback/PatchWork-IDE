@@ -5855,6 +5855,7 @@ mod tests {
                     nodes,
                     links: vec![],
                     cut: 0,
+                    tools: vec![],
                 }),
                 ..Default::default()
             });
@@ -5993,6 +5994,7 @@ mod tests {
                         results: !q.is_empty(),
                     })
                 }
+                PanelRequest::Drawer { .. } => return None,
                 PanelRequest::Reveal { .. } | PanelRequest::Roots => Panel::Keys { keys: vec![] },
                 // What a renderer holds beyond the file (code items) has details all the same.
                 PanelRequest::Details { id, .. } if id.starts_with("fact:") => {
