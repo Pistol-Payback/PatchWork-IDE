@@ -38,7 +38,8 @@ struct Table {
     rows: Vec<u8>,
 }
 
-/// What a snapshot's key and text lookups need. Boxed, so a moved document keeps its address.
+/// What a snapshot's key and text lookups need, which the header points at. In an `Arc`, because a
+/// `Box` is unique: moving one would invalidate that pointer.
 #[derive(Debug, Clone)]
 pub(crate) struct Lookup {
     pub(crate) keys: FixedStringIdMap<BlockIx>,
@@ -71,7 +72,7 @@ pub struct Document {
     labels: Vec<(u32, u32, Box<[u32]>)>,
     label_heads: Vec<PwLabels>,
     template_names: Vec<FixedStringPtr>,
-    lookup: Box<Lookup>,
+    lookup: Arc<Lookup>,
     roots: Vec<Target>,
     targets: Vec<Target>,
     lists: Vec<FixedStringPtr>,
@@ -107,7 +108,7 @@ impl Clone for Document {
             labels: self.labels.clone(),
             label_heads: Vec::new(),
             template_names: self.template_names.clone(),
-            lookup: self.lookup.clone(),
+            lookup: Arc::clone(&self.lookup),
             roots: self.roots.clone(),
             targets: self.targets.clone(),
             lists: self.lists.clone(),
@@ -138,7 +139,7 @@ pub use crate::view::{KEY_AT, NAME_AT, SPILL_AT, TEMPLATE_AT};
 impl Document {
     /// A document with nothing in it.
     pub fn empty(schema_version: u32, strings: Arc<FixedStringPool>) -> Document {
-        let lookup = Box::new(Lookup {
+        let lookup = Arc::new(Lookup {
             keys: FixedStringIdMap::new(),
             strings: Arc::clone(&strings),
         });
@@ -204,7 +205,7 @@ impl Document {
         view.templates = PwSlice::of(&self.template_names);
         view.labels = PwSlice::of(&self.label_heads);
         self.strings.directory(&mut view.strings);
-        view.strings.owner = &*self.lookup as *const Lookup as *const std::ffi::c_void;
+        view.strings.owner = Arc::as_ptr(&self.lookup) as *const std::ffi::c_void;
     }
 
     /// Finish a document: its templates' names as handles, then the header.
@@ -339,8 +340,9 @@ impl Document {
         }
         for (ix, b) in draft.blocks.iter().enumerate() {
             let key = doc.strings.intern(&b.id)?;
-            if doc.lookup.keys.get(key).is_none() {
-                doc.lookup.keys.insert(key, ix as BlockIx);
+            let lookup = Arc::get_mut(&mut doc.lookup).expect("a document being built");
+            if lookup.keys.get(key).is_none() {
+                lookup.keys.insert(key, ix as BlockIx);
             }
         }
         for b in &draft.blocks {
@@ -398,8 +400,9 @@ impl Document {
         // Keys first: a link names a block by its index whichever comes first.
         for (ix, b) in d.acf.blocks.iter().enumerate() {
             let key = doc.strings.intern(&b.id)?;
-            if doc.lookup.keys.get(key).is_none() {
-                doc.lookup.keys.insert(key, ix as BlockIx);
+            let lookup = Arc::get_mut(&mut doc.lookup).expect("a document being built");
+            if lookup.keys.get(key).is_none() {
+                lookup.keys.insert(key, ix as BlockIx);
             }
         }
         for b in &d.acf.blocks {
