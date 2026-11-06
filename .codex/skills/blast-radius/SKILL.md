@@ -47,7 +47,7 @@ Blast radius is only as complete as the language pack's facts, and the pack isn'
 reach in the pack, not with a workaround in the impact engine. Don't write a full test suite for it yet: test the bug or
 behaviour at hand.
 
-**Known blind spots** ([blast-radius precision](../../../docs/design/blast-radius-precision.md)):
+**Known blind spots** (`docs/design/blast-radius-precision.md`):
 the report does not yet list changed items that have no resolved caller (method calls are
 unresolved at the syntax tier), changed files in languages without a pack (JS, HTML, CSS),
 configuration and data (block type packs, ACFs, `tauri.conf.json`), or calls made by name across
@@ -62,7 +62,7 @@ out. When you hit a new blind spot, add it to that design doc.
 - Never multiply edge probabilities along correlated paths.
 - Statistics choose where to look; proofs decide what is true.
 
-## Bend kernels (`analysis/bend/`)
+## Bend kernels (`analysis/bend/`, in PatchWork's repository)
 
 ```bash
 bend run-rs analysis/bend/reach.bend

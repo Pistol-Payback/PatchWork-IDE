@@ -1,0 +1,4 @@
+interface:
+  display_name: "PatchWork Setup"
+  short_description: "Connect a project and an agent to PatchWork"
+  default_prompt: "Use $patchwork-setup to set PatchWork up for this project."

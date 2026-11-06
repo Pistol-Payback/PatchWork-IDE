@@ -168,6 +168,15 @@ fn copy_dir(
     Ok(())
 }
 
+/// One `{from, to}` output: a file, or a folder with everything in it.
+fn copy_output(from: &Path, to: &Path, count: &mut usize) -> Result<(), String> {
+    if from.is_dir() {
+        return copy_dir(from, to, &|_| false, count);
+    }
+    std::fs::copy(from, to).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// `YYYYMMDD-HHMMSS` in UTC.
 fn version() -> String {
     let secs = std::time::SystemTime::now()
@@ -360,7 +369,7 @@ fn build_repo(l: &Layout, root: &Root, build: &Path, logs: &Path) -> Result<Valu
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::copy(&from, &to)
+        copy_output(&from, &to, &mut count)
             .map_err(|e| format!("`{}` output {}: {e}", root.id, from.display()))?;
         collected.push(json!(to.strip_prefix(build).unwrap_or(&to)));
     }
@@ -650,6 +659,27 @@ pub fn launch(ws: &Workspace, repos: &[String]) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_output_is_a_file_or_a_whole_folder() {
+        let dir = std::env::temp_dir().join(format!("pw-make-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs/agents")).unwrap();
+        std::fs::write(dir.join("docs/agents/setup.md"), "setup").unwrap();
+        std::fs::write(dir.join("one.md"), "one").unwrap();
+        let build = dir.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let mut count = 0;
+        copy_output(&dir.join("one.md"), &build.join("ONE.md"), &mut count).unwrap();
+        copy_output(&dir.join("docs"), &build.join("docs"), &mut count).unwrap();
+        assert_eq!(std::fs::read_to_string(build.join("ONE.md")).unwrap(), "one");
+        assert_eq!(
+            std::fs::read_to_string(build.join("docs/agents/setup.md")).unwrap(),
+            "setup"
+        );
+        assert!(copy_output(&dir.join("missing"), &build.join("x"), &mut count).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_test_root_is_a_plain_path() {

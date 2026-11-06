@@ -33,6 +33,9 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Derived code structure: templates, Rust primitives, derived Endpoints, authored intent | ADR 0024, [derived-code-structure](docs/design/derived-code-structure.md) | `block-mapping` |
 | How agents query and traverse a Work Space: questions, answers, System scope | [ai-traversal-and-query](docs/design/ai-traversal-and-query.md) (proposed), [cli](docs/contracts/cli.md) | `acf` |
 | What's left on a System: specs, to-dos, tags | `architecture:status`, [roadmap](docs/roadmap.md#whats-left-by-system) | `acf` |
+| Connecting a project or agent: MCP, hooks, skills, the portable folder | [setup](docs/agents/setup.md), [agent-workflow](docs/contracts/agent-workflow.md#agent-setup) | `patchwork-setup` |
+| Calling the CLI or MCP tools from outside | [cli](docs/contracts/cli.md) | `using-patchwork` |
+| Creating a project's first ACF | [systems-and-stitches](docs/contracts/systems-and-stitches.md) | `acf-authoring` |
 | How to work here | [agent-workflow](docs/contracts/agent-workflow.md) | `acf` |
 
 ## Hard rules

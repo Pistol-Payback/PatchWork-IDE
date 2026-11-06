@@ -185,7 +185,9 @@ wrapper, an AI front end over the user's existing harnesses.
 Getting an agent onto this workflow is a document and a command, so it's the same for a person and for an AI.
 
 - **`docs/agents/setup.md`** is one page both can read: how to add PatchWork's MCP server to a harness, which capabilities to
-  grant, how to install the hooks, and how to check it worked. It's written when AG1 ships, so it only describes what exists.
+  grant, how to install the hooks, and how to check it worked. It's built, ahead of AG1, and only describes what exists, so it
+  changes as these steps do. It ships in the portable folder with `START-HERE.md` and the skills that work outside the
+  repository ([agent-workflow](../contracts/agent-workflow.md#agent-setup)).
 - **`patchwork setup <harness>`** does those steps for a harness: it writes the MCP entry and the hooks, and prints what it
   changed. A harness is known through its plugin once AG5 exists. Until then, Claude Code's is built in.
 - **`patchwork doctor`** (or `patchwork:context`) reports whether this session is registered, what it can do and what's missing.

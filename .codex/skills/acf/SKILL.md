@@ -29,7 +29,7 @@ files, through the `patchwork` MCP server's tools or `patchwork call`; grep is t
 | Whether a System can be isolated, and how far | `island:plan`, then `island:run` and `island:status` |
 
 You have questions, not commands: ask the database until you can walk it yourself
-([ai-traversal-and-query](../../../docs/design/ai-traversal-and-query.md)). Start from the System, not
+(`docs/design/ai-traversal-and-query.md`). Start from the System, not
 the text. Find the name, read its owner, bound the question with `reach`, and only then search. Each
 answer gives identities and `ask`, the next questions as exact calls, and offers only what the database
 can answer. `architecture:context` on a System is the map: claimed paths, Endpoints, Stitches,
@@ -45,11 +45,11 @@ kinds were resolved at all. Empty results over incomplete coverage are not evide
 fact page names its coverage and unknowns. A failure has a stable `code`, and `recovery` and `allowed`
 say what to do instead.
 
-Work in this order ([agent-workflow](../../../docs/contracts/agent-workflow.md)): **orient, locate,
+Work in this order (`docs/contracts/agent-workflow.md`): **orient, locate,
 understand, plan, execute, verify, hand off.**
 
 PatchWork is an AI-first IDE: a semantic code database you query, with ACF files as its visual
-and editable form ([vision](../../../docs/vision.md)). People steer you less by chat than by
+and editable form (`docs/vision.md`). People steer you less by chat than by
 **editing what they look at**; those edits reach you as **influence proposals**.
 
 ## Repeat tasks and isolation
@@ -92,7 +92,8 @@ Docs are the source of truth. The ACF says where each System stands against them
 - It also has an **edits ACF** (`edits`, `architecture/workspace.edits.acf`): pending proposals.
   It is never a claims file; never mount it, link into it, or edit it with `acf:set` — use the
   `influence:*` functions.
-- A new Work Space: `patchwork workspace --init [--name]` (or `patchwork:workspace_create`).
+- A new Work Space: `patchwork workspace --init [--name]` (or `patchwork:workspace_create`). To
+  fill its ACF, use the `acf-authoring` skill.
 
 ## Reading
 

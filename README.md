@@ -32,6 +32,11 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | `docs/` | Vision, architecture, contracts (normative), ADRs, roadmap |
 | `.codex/skills/` | Skills, shared by every agent |
 
+## Portable folder
+
+A Rebuild installs a complete, portable PatchWork: the IDE, the CLI, plugins, `docs/`, `skills/` and `START-HERE.md`. New
+projects start from [`docs/agents/setup.md`](docs/agents/setup.md).
+
 ## Toolchains
 
 | Tool | Version | Install |

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Using PatchWork"
+  short_description: "Call the PatchWork CLI and MCP tools and read their answers"
+  default_prompt: "Use $using-patchwork to find and call the right PatchWork function."
