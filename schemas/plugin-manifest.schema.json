@@ -110,6 +110,11 @@
               },
               "type": "array"
             },
+            "onRequest": {
+              "default": false,
+              "description": "Whether it runs only in a Work Space that names it (`languagePack`, ADR 0036).",
+              "type": "boolean"
+            },
             "program": {
               "type": "string"
             },
@@ -255,7 +260,7 @@
     },
     "manifestVersion": {
       "format": "uint32",
-      "minimum": 0,
+      "minimum": 0.0,
       "type": "integer"
     },
     "title": {

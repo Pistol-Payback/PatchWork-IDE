@@ -138,7 +138,7 @@ variable to a file in the tree, for a build configuration that names one. A pack
 | **L3b Rust closure** ✅ (ADR 0020, ADR 0026: `closure` over cargo packages across roots, its Lean law, `island:branch_plan`) | The least packages a selection needs, with why each is there, its externals and its unknowns | A law proved in `law/`, the Rust held to it, and a plan over PatchWork's own Systems |
 | **L3c Rust tree** ✅ (ADR 0026: `tree`, the qualification in `native/qualification/tests/tree.rs`) | A captured closure made to stand on its own: members, dev dependencies, `[env]`, the lock file | A closure across two repositories tests in its tree under `--locked --offline`; a wrong sibling isn't built |
 | **L4 Rust flow** | Charon-backed `flow` for one function | `flow.cfg` for a function renders in the block graph |
-| **L5 Second language** | TypeScript pack (scip-typescript + tree-sitter CFG + path aliasing) | Same L2–L4 exit criteria on a TS sample |
+| **L5 Second language** ⚠️ syntax tier done (ADR 0036: `patchwork-web`'s combined pack, with Svelte and SQL) | TypeScript pack (scip-typescript + tree-sitter CFG + path aliasing) | Same L2–L4 exit criteria on a TS sample |
 | **L6 Fallback** | Joern adapter as optional `flow` provider | Joern CPG for a Java/Go sample maps to `flow.*` |
 | **R Aeneas** (research) | Charon → Aeneas → Lean for a small Stitch | A Lean lemma about real Rust code checks in `lake build` |
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pw-core", "crates/pw-plugins", "crates/pw-render", "crates/pw-ui", "crates/pw-isolate", "crates/pw-store", "crates/pw-fault", "crates/pw-serve", "crates/pw-fuzz", "crates/pw-fuzz-targets", "crates/pw-run", "crates/pw-index", "crates/pw-impact", "crates/pw-host", "crates/pw-plugin-abi", "crates/pw-plugin-sdk", "crates/pw-script", "crates/pw-native-probe", "tests/fixtures/pack-stub", "apps/cli", "apps/desktop"]
+members = ["crates/pw-core", "crates/pw-plugins", "crates/pw-render", "crates/pw-ui", "crates/pw-isolate", "crates/pw-store", "crates/pw-fault", "crates/pw-pack-model", "crates/pw-serve", "crates/pw-fuzz", "crates/pw-fuzz-targets", "crates/pw-run", "crates/pw-index", "crates/pw-impact", "crates/pw-host", "crates/pw-plugin-abi", "crates/pw-plugin-sdk", "crates/pw-script", "crates/pw-native-probe", "tests/fixtures/pack-stub", "apps/cli", "apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"
