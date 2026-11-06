@@ -965,6 +965,25 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_naming_a_template_tag_reaches_the_template_base() {
+        let mut packs = built_in_packs();
+        let pack = serde_json::json!({ "namespace": "stack", "templates": [
+            { "id": "server", "number": 1, "base": "architecture.system", "label": "Server",
+              "tags": ["stack.tier"] }] });
+        packs.push(("stack".into(), serde_json::from_value(pack).unwrap()));
+        let (reg, diags) = Registry::build(packs);
+        assert!(diags.is_empty(), "{diags:?}");
+        let profile = serde_json::json!({
+            "id": "p", "label": "P", "plugin": "p@1", "admits": ["stack.tier"],
+            "nodes": [{ "type": "stack.tier", "shape": "box", "enter": "subsystems",
+                        "related": ["stitches"], "relatedIncoming": ["systems"] }],
+        });
+        let profile: render::RenderProfile = serde_json::from_value(profile).unwrap();
+        let found = render::validate("p", &profile, &reg);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
     fn profiles_are_validated_against_the_registry() {
         let reg = Registry::with_core();
         let p: RenderProfile = serde_json::from_value(serde_json::json!({
