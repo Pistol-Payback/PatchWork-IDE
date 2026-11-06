@@ -1362,13 +1362,9 @@ impl Session {
         });
     }
 
-    /// Reload plugins and rescan files (header refresh button).
+    /// Rescan files and read the open ACF again (header refresh button). Plugins stay as they are:
+    /// a plugin session starts only at boot (ADR 0032), so a plugin change applies on restart.
     pub fn refresh(&mut self) -> Patch {
-        self.host = std::sync::Arc::new(pw_host::Host::with_plugins(&self.plugin_dirs));
-        self.text_view = self.host.render_plugin("text@1");
-        self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
-        // Scripts come from the plugins: read them again when next needed.
-        self.settings.scripts.scripts = None;
         let (files, truncated) =
             pw_ui::files::discover(&acf_roots(&self.ws), &hidden_dirs(&self.ws));
         self.files = files;

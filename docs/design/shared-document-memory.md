@@ -1,6 +1,6 @@
 # Shared document memory
 
-**Status: proposal for review (owner direction, 2026-11-05). Nothing here is accepted or built.** It
+**Status: accepted direction (owner, 2026-11-05, after Astra's reviews); being built.** It
 replaces the row-by-row read path of [ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7 for
 traversal, and needs its own ADR once reviewed.
 
@@ -36,14 +36,13 @@ Adding about ten more calls and making the logic generic over a read trait would
 ### One call, one header
 
 `doc_open` returns a pointer to a `#[repr(C)]` header describing a document generation. Everything the plugin needs
-hangs off it as pointer and length pairs. There is no call per field, per block or per link.
+hangs off it as pointer and length pairs. There is no call per field, per block or per link. It's built once, when the
+snapshot is published, so `doc_open` builds nothing and scans nothing.
 
 ```rust
 #[repr(C)]
 pub struct PwDocument {
-    pub size: u32,                  // of this struct, checked at load
-    pub layout: [u8; 32],           // hash of the shared definitions
-    pub generation: u64,
+    pub generation: u64,            // process-wide, never reused
     pub tables: PwSlice<PwTable>,   // one per layout: its rows and its PwLayout
     pub blocks: PwSlice<PwBlockAt>, // BlockIx to (table, row)
     pub roots: PwSlice<PwTarget>,
@@ -53,7 +52,6 @@ pub struct PwDocument {
     pub entries: PwSlice<PwEntry>,  // object arena
     pub spills: PwSlice<PwSpill>,
     pub templates: PwSlice<PwTemplate>,
-    pub keys: PwSlice<PwKeySlot>,   // key handle to BlockIx
     pub strings: PwStrings,
 }
 ```
@@ -92,12 +90,16 @@ Two rules keep this safe:
   Files keep plugin plus permanent type number, which is what those numbers are for, and a header keeps the type id.
 - **A frozen block has no `TypeIx`.** Its type may be gone or changed, so its table says none, and it keeps its
   recorded descriptor and name.
+- **Indices are stable for the process.** A plugin session starts only at boot, so nothing changes them while it runs,
+  consent included. The header refresh button rescans files and leaves plugins alone.
 
 ### What a plugin keeps
 
-The definitions and code, not the data. `pw_core` no longer needs to be compiled into a plugin to read an ACF. A
-plugin may still use `pw_core` for other things, and `acf-graph` still loads its own `Registry`
-([open question 7](#open-questions)).
+The definitions and code, not the data. `pw_core` no longer needs to be compiled into a plugin to read an ACF.
+
+A plugin never builds its own `Registry`: a host index and a plugin index could mean different types, so indices come
+from the host. Before `acf-graph` moves, the metadata its profile admission, scene construction and `Presenter` read
+is listed and supplied as small immutable records or occasional host queries. A full shared registry isn't needed.
 
 ### Writes
 
@@ -122,41 +124,58 @@ Rows need nothing: they're already plain bytes at a known stride.
 
 ### Strings
 
-The pool is append-only and shared by a file session's generations, and reading it takes no lock. Chunks never move.
-A plugin needs a table of chunk pointers and the rule `place(i)`, which is pure arithmetic and can live in the shared
-crate. Its `Vec<u8>`-backed text becomes pointer and length. `find` by text needs the pool's hash index, which is a
-`Mutex<HashMap>` today, so `PwStrings` either exposes a frozen open-addressed index per generation or leaves `find` as
-a host call. See [open question 3](#open-questions).
+The pool is append-only and shared by a file session's generations, and chunks never move, but the set of chunks grows
+and a directory that changes isn't safe to read. So each published snapshot carries an **immutable string directory**: a
+small array of chunk pointers and a handle limit, fully initialized before publication. It points at the shared text
+and copies none of it. The limit also bounds every range the Rust view borrows, so it never makes a slice over entries
+another thread is still initializing.
+
+`find` by text stays a **host call**. It's for occasional name resolution, and it keeps the pool's hash index private.
+Traversal uses indices and resolved handles, so it never needs it. For the same reason the key table isn't exported:
+`doc_find(key)` returns a `BlockIx`.
+
+Rows are plain bytes with no alignment guarantee, so the view reads them with byte-based reads, as `Document` does.
 
 ## Lifetime
 
-A view is good while the host keeps the generation alive. `Document` generations are immutable, and each edit makes a
-new one, so memory never changes under a reader.
 
-Today's pin lasts one host call, which covers a push or a rail. Two additions:
+A snapshot is immutable, and a publish never changes one. An `Arc` holds everything reachable from it: rows, layouts,
+arenas, the string directory and template metadata. So:
 
+- **`Mount` holds `Arc<Document>`.** An edit publishes a new snapshot and leaves the old one alive for whoever holds it.
+- **A nested host call may write while a plugin holds a view.** That publishes a new snapshot, and the view stays on the
+  old one until the callback ends. Reopening gets the new one.
+- **The pin is a guard,** released on every exit path, and no document lock is held across plugin code.
+- **The Rust view exists only inside a callback:** `with_view(core, path, |view| …)`. Its lifetime is tied to that
+  guard, and a safe constructor can't invent one from a raw pointer. Holding a view past the callback, or passing it to
+  asynchronous work, is not allowed in the first cut.
 - **`panel` gets the core,** as `pw_render_push` has: the `pw_render_panel` signature changes.
-- **A held view is out of scope for the first cut.** A plugin that caches across calls keeps derived data and the
-  `generation` it came from, and asks again when that moves. A lease (`doc_retain` / `doc_release`) can come later if
-  a real need appears.
+
+A plugin that caches across calls keeps derived data and the `generation` it came from, and compares it next time.
+**`generation` is a process-wide counter,** allocated at process scope, not in a `Host` or a plugin library, and never
+reused. Every distinct readable snapshot gets its own, including candidates and reopened documents. Repeated borrows of
+one snapshot keep its number. So equal numbers mean interchangeable input, and no other identity is needed.
 
 ## Candidates
 
-`doc_open` should resolve through what the host already knows: a run's candidate if there is one (`acf::current`), else
-the mount, else a read. A candidate today is a draft, not rows, so it's laid out on demand, or the overlay work below
-makes it cheap.
+`doc_open` resolves through what the host already knows: a run's candidate if there is one, else the mount, else a read.
+A candidate is **laid out when it's published**, so borrowing stays predictable and the cost shows up in producing the
+candidate, not during rendering. An existing view stays a snapshot after a write, and reopening gets the new candidate.
 
 An overlay could later be a second `PwDocument` plus a "patched blocks" table the view consults. Not part of the first
 cut.
 
 ## Compatibility
 
-Three checks, cheapest first:
+**Compatible binaries load, and incompatible binaries are refused. Rebuilding is required after an ABI change.** There is no
+evolution across versions, because PatchWork has no need for it yet.
 
-1. `ABI_VERSION` at load, as today: a plugin built for another version is refused.
-2. `PwDocument.size` and `layout`, the hash of the shared definitions, checked once when a view is built, so a
-   definition changed without a version bump fails loudly and never misreads.
-3. Compile-time `size_of` and `offset_of` assertions in the shared crate, so a build can't change a layout silently.
+- `ABI_VERSION` is checked when a plugin loads, before any header is read, so no bootstrap prefix is needed. Any
+  incompatible change to a reachable representation **or its interpretation** bumps it: nested structures, tag values and
+  sentinels included. Sharing a crate helps, but separately built binaries can hold different revisions of it.
+- Compile-time `size_of` and `offset_of` assertions in the shared crate cover every reachable type, recursively.
+- Every span is checked once, when the snapshot is built: bounds, overflow, and empty slices as a null pointer of length 0.
+- Supported targets are 64-bit, in one process.
 
 Native plugins are consented code, and already run in-process with full access: read-only is a convention here, not
 a sandbox. That's unchanged by this design.
@@ -182,37 +201,23 @@ its type is in `PwTable`, so a hash is never used to find anything.
 
 1. Move the registry to a `Vec` with `TypeIx`, tags as indices, and tables holding their index. This stands alone,
    changes no ABI, and can be measured on its own with `scripts/bench`.
-2. Size the `Document` reshaping with a spike: `Tagged`, `Target` and the spill in `#[repr(C)]` form, measured with
-   `scripts/bench`.
-3. Create the shared crate, move the read types onto `DocumentView`, and keep `Document` as its owner.
-4. Move `Presenter`, ownership, crossings and the other readers to the view. Every suite stays green throughout.
-5. Change the ABI to one `doc_open`, bump it, and give `panel` the core.
-6. Move `acf-graph` onto the view and drop `read_document` from it.
-7. Add candidates to `doc_open`.
+2. `Mount` holds `Arc<Document>`, and snapshots get process-wide generations.
+3. Reshape `Document` into `#[repr(C)]` arrays, measured with `scripts/bench`.
+4. Create the shared crate, move the read types onto `DocumentView`, and keep `Document` as its owner.
+5. Move `Presenter`, ownership, crossings and the other readers to the view. Every suite stays green throughout.
+6. Lay candidates out at publication, and resolve them in `doc_open`.
+7. Change the ABI to one `doc_open`, bump it, and give `panel` the core.
+8. List what `acf-graph` needs of the registry, supply it, move the plugin onto the view, and drop `read_document`.
 
 ## Open questions
 
-1. **Is a fixed layout worth it next to a read trait?** This design trades a stability promise on memory layout for
-   fewer calls and one code path. Does that promise cost more over time than a call-based ABI?
-2. **How much does the reshape cost the host?** Flat arenas may help or hurt edits, which rebuild a whole document today.
-3. **`find` by text from a plugin.** Frozen index per generation, a host call, or linear search for rare lookups?
-4. **Pool growth during a read.** Handles in a generation are always readable, but is reading the chunk table without a
-   lock sound when another thread appends? It needs an atomic publication rule.
-5. **Pointers across DLLs on Windows.** Allocators don't matter for reads, but check there's no hidden dependency on
-   one, for example through `Box<[T]>` layout.
-6. **Fat pointers.** `Box<[T]>` and `&str` have no stable layout. Is everything in the design really `PwSlice`?
-7. **The registry.** `acf-graph` calls `pw_plugins::load` for its own `Registry`, a second copy. Should the registry be
-   shared the same way? It's much less flat than a document.
-8. **Is `pw-document-view` depending on nothing achievable?** `ValueRef::to_json` needs `serde_json`, so that may be a
+1. **How much does the reshape cost the host?** Flat arenas may help or hurt edits, which rebuild a whole document today.
+   Measure publication, renderer traversal, candidate reads, edits with an old snapshot pinned, allocations and peak memory.
+2. **Tag sets.** A dense bit set scales with types times tags; a small sorted list may be better when membership is sparse.
+3. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model.
+4. **Is `pw-document-view` depending on nothing achievable?** `ValueRef::to_json` needs `serde_json`, so that may be a
    feature, or stay in `pw_core`.
-9. **Lean.** What should be proved about the view: bounds on every span?
-10. **Mounted documents.** A `Mount` holds a plain `Document`, and a mount's generation would need an `Arc` to be pinned.
-11. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model. How
-    much of that is `reg.get` and `matches`? A profile should come before the registry change, or at least beside it.
-12. **Tag sets.** A bit set per type needs tag indices assigned at session start. Is a small sorted list as fast, with
-    fewer limits on how many tags exist?
-13. **Type identity across files.** Two files can record a type under different local indices, so `TypeIx` is what
-    makes them comparable in one session. Does anything else need that, such as mounted documents?
+5. **Lean.** What should be proved about the view: bounds on every span?
 
 ## For reviewers: what to research
 

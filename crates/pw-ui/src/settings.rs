@@ -781,7 +781,7 @@ pub fn plugins(v: &PluginsView) -> String {
         .collect();
     format!(
         r#"<p class="hint">Plugins add block types, render profiles, views and functions. Data loads at once; native code loads only after you allow its exact bytes, recorded in this copy's consent store.</p>{waiting}
-<div class="settings-actions"><button type="button" class="btn" {reload}>Reload plugins</button></div>
+<div class="settings-actions"><button type="button" class="btn" {reload}>Rescan files</button></div>
 <h3>Installed</h3>{installed}
 <h3>Built-in</h3><ul class="plugin-list">{builtins}</ul>
 {order}{folders}{views}{diag_block}"#,
