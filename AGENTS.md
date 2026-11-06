@@ -8,6 +8,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Work | Owning contract / spec | Skill |
 |---|---|---|
 | Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/workspace.acf` | `patchwork-architecture` |
+| Weighing a review or a proposal; a fix that adds a new concept | | `simplest-fix` |
 | Mapping a concept into blocks; new block types or plugins; templates and block type tags (ADR 0031); plugin info and environment validation (ADR 0032) | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
