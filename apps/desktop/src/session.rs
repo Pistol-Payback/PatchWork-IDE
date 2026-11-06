@@ -437,6 +437,8 @@ pub struct Session {
     pub map_request: Option<MapRequest>,
     /// A script run captured and waiting for the command to start it off the UI thread.
     pub script_request: Option<crate::scripts::ScriptJob>,
+    /// The open file with its unapplied edits, while it has any (ADR 0035).
+    shown: Option<pw_core::acf::ConceptFile>,
     /// Bumped by every open, so a late mapping never lands on another document.
     pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
@@ -777,9 +779,33 @@ fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
             group: r.group.clone(),
             reference: r.role == Role::Reference,
             description: r.description.clone(),
-            exclude: r.exclude.clone(),
+            exclude: r
+                .exclude
+                .iter()
+                .cloned()
+                .chain(edits_in(ws, &r.path))
+                .collect(),
         });
     top.into_iter().chain(roots).collect()
+}
+
+/// The person's own pending edits on the ACF at `path`, in order.
+fn own_edits(ws: &Workspace, path: &Path) -> Vec<pw_store::influence::AcfChange> {
+    use pw_store::influence as inf;
+    let all = inf::proposals(ws).unwrap_or_default();
+    let file = ws.acf_identity(path);
+    let me = pw_host::influence::caller();
+    (all.iter())
+        .filter(|p| p.author == me && p.state().lifecycle == "pending")
+        .filter(|p| p.current().kind == "acf" && p.current().anchor.file == file)
+        .filter_map(|p| inf::AcfChange::from_value(&p.current().change).ok())
+        .collect()
+}
+
+/// The edits ACF's path in `root`: storage, which the IDE never lists (ADR 0035).
+fn edits_in(ws: &Workspace, root: &Path) -> Option<String> {
+    let rel = ws.edits.as_deref()?.strip_prefix(root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
 /// Where the Concepts panel finds ACFs: the primary roots, and the Work Space root's own folder.
@@ -788,10 +814,12 @@ fn acf_roots(ws: &Workspace) -> Vec<PathBuf> {
     ws.primary().map(|r| r.path.clone()).chain(top).collect()
 }
 
-/// Excluded folders of primary roots, as absolute paths (not scanned for ACF files).
-fn hidden_dirs(ws: &Workspace) -> Vec<PathBuf> {
+/// What's never scanned for ACF files, as absolute paths: primary roots' excluded folders and the
+/// edits ACF.
+fn hidden_paths(ws: &Workspace) -> Vec<PathBuf> {
     ws.primary()
         .flat_map(|r| r.exclude.iter().map(|e| r.path.join(e)))
+        .chain(ws.edits.clone())
         .collect()
 }
 
@@ -809,7 +837,7 @@ impl Session {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
         let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
-        let (files, files_truncated) = pw_ui::files::discover(&acf_roots(&ws), &hidden_dirs(&ws));
+        let (files, files_truncated) = pw_ui::files::discover(&acf_roots(&ws), &hidden_paths(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
         let explorer_open: HashSet<PathBuf> =
@@ -828,6 +856,7 @@ impl Session {
             code_pending: false,
             map_request: None,
             script_request: None,
+            shown: None,
             open_generation: 0,
             pushing: false,
             host: std::sync::Arc::new(host),
@@ -1369,7 +1398,7 @@ impl Session {
     /// a plugin session starts only at boot (ADR 0032), so a plugin change applies on restart.
     pub fn refresh(&mut self) -> Patch {
         let (files, truncated) =
-            pw_ui::files::discover(&acf_roots(&self.ws), &hidden_dirs(&self.ws));
+            pw_ui::files::discover(&acf_roots(&self.ws), &hidden_paths(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
         if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
@@ -1387,6 +1416,48 @@ impl Session {
         self.mount_cache
             .borrow_mut()
             .mounts_for(&self.ws, acf, &self.loaded.registry)
+    }
+
+    /// The open file with what's waiting to be applied (ADR 0035): a run's candidate, then the
+    /// person's own pending edits in order. `None` when nothing is.
+    fn unapplied(&self) -> Option<pw_core::acf::ConceptFile> {
+        let d = self.doc.as_ref().filter(|d| !d.acf.read_only())?;
+        let run = (self.settings.scripts.pending.iter())
+            .find(|r| r.path == d.path && r.result.changed && r.refused.is_empty());
+        let edits = own_edits(&self.ws, &d.path);
+        if run.is_none() && edits.is_empty() {
+            return None;
+        }
+        let base = run.map_or_else(|| d.acf.to_concept_file(), |r| r.result.candidate.clone());
+        Some(edits.iter().fold(base, |acf, e| e.applied_to(&acf)))
+    }
+
+    /// Put [`Self::unapplied`] on show for renderers. Whether the picture changed.
+    fn update_shown(&mut self) -> bool {
+        let draft = self.unapplied();
+        if draft == self.shown {
+            return false;
+        }
+        match draft.as_ref().zip(self.doc.as_ref()) {
+            Some((draft, d)) => match Document::of_edit(draft, &self.loaded.registry, &d.acf) {
+                Ok(rows) => pw_host::preview::show(&d.path, Arc::new(rows)),
+                Err(_) => pw_host::preview::clear(),
+            },
+            None => pw_host::preview::clear(),
+        }
+        self.shown = draft;
+        true
+    }
+
+    /// [`Self::update_shown`], telling the graph when the picture changed.
+    pub(crate) fn refresh_shown(&mut self) -> Patch {
+        let path = self.doc.as_ref().map(|d| d.path.clone());
+        match path.filter(|_| self.update_shown()) {
+            Some(path) => {
+                (self.push_view(ViewSlot::Graph, pw_render::Push::Changed { path: &path })).1
+            }
+            None => Patch::new(),
+        }
     }
 
     /// The snapshot of `path` every library reads too: one copy, whoever asks.
@@ -1545,6 +1616,7 @@ impl Session {
         self.replan();
         self.last_error = None;
         self.notice = None;
+        self.update_shown();
         let mut p = self
             .push_view(ViewSlot::Graph, pw_render::Push::Open { path })
             .1;
@@ -1922,6 +1994,7 @@ impl Session {
                 ));
             }
         }
+        self.update_shown();
         let mut p = self
             .push_view(ViewSlot::Graph, pw_render::Push::Changed { path: &path })
             .1;
@@ -4220,6 +4293,7 @@ impl Session {
         self.ready_seen = Some(seen);
         let mut p = Patch::new();
         self.ready_into(&mut p);
+        p.extend(self.refresh_shown());
         Some(p)
     }
 
@@ -5966,6 +6040,59 @@ mod tests {
             console.contains("ran") && console.contains("passed"),
             "{console}"
         );
+    }
+
+    #[test]
+    fn the_persons_pending_edits_compose_and_the_edits_file_stays_out_of_sight() {
+        let dir = std::env::temp_dir().join(format!("pw-desktop-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let created = pw_store::workspace::create(&dir.join("shop"), Some("Shop")).unwrap();
+        pw_host::influence::set_caller("user:pat");
+        let s = Session::new(created.workspace);
+        let edits = s.ws.edits.clone().unwrap();
+        assert!(!s.files.iter().any(|f| f.abs == edits), "not in Concepts");
+        assert!(s
+            .explorer_roots
+            .iter()
+            .any(|r| r.exclude.iter().any(|e| e.ends_with("workspace.edits.acf"))));
+
+        let acf = s.ws.acf.clone().unwrap();
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        let cwd = s.roots[0].clone();
+        let ctx = pw_host::Context {
+            workspace: &s.ws,
+            plugins: &s.loaded,
+            plugin_dirs: &[],
+            cwd: &cwd,
+            invocation: pw_host::Invocation::top(),
+        };
+        let call = |name: &str, args: serde_json::Value| {
+            s.host.call(name, args.as_object().unwrap(), &ctx)
+        };
+        // A person's edit is a proposal: the file is untouched, and the edit composes over it.
+        let before = std::fs::read(&acf).unwrap();
+        let group = json!({ "id": "grp.pay", "type": "core.group", "name": "Payments" });
+        let held = call(
+            "acf:set",
+            json!({ "file": acf, "blocks": group.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&acf).unwrap(), before, "only Apply writes");
+        let mine = own_edits(&s.ws, &acf);
+        let empty: pw_core::acf::ConceptFile =
+            serde_json::from_value(json!({ "schemaVersion": 1, "blocks": [] })).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].applied_to(&empty).blocks[0].id, "grp.pay");
+        // Another author's isn't the person's own.
+        pw_host::influence::set_caller("user:sam");
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        pw_host::influence::set_caller("user:pat");
+        // Rejected, it's gone.
+        let id = held["proposal"]["id"].clone();
+        call("influence:reject", json!({ "id": id })).unwrap();
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

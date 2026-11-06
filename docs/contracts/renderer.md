@@ -324,3 +324,10 @@ Both are the `acf-graph` plugin's (`native` in its repository; its knowledge-gra
 realization, wgpu drawing in `gpu`, the overlay-mode surface, ADR 0004/0015) in PatchWork; scene
 projection, layouts, the simulation and drawing in the `acf-graph` plugin. Third-party render plugins arrive later as native packages, sandboxed (WASM components),
 never as TypeScript.
+
+## What a renderer reads
+
+A push or a panel reads the file **with its unapplied edits**: the person's own pending `acf` proposals, in order, over a
+finished run's candidate if one is waiting on Apply ([ADR 0035](../decisions/0035-unapplied-edits-are-what-is-shown.md)).
+A function, even one a renderer calls, reads the real document, so an unapplied edit reaches nothing that writes. The
+renderer is told through `Push::Changed` when the picture changes.

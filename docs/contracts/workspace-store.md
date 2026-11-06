@@ -330,7 +330,7 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 ## Influence proposals (ADR 0022, built: `pw_store::influence`)
 
 A person's edit held in the Work Space's edits ACF (`edits` in the definition,
-`architecture/workspace.edits.acf`) as a proposal the AI reads and decides on before it is
+`architecture/workspace.edits.acf`, tracked by version control and never listed by the IDE) as a proposal the AI reads and decides on before it is
 applied. A proposal (`core.influence`) is written once; its revisions
 (`core.influence-revision`, named by the digest of kind, anchor, change and parent, recomputed on
 every read) and its causal events (`core.influence-event`, each about one revision, with how its

@@ -158,7 +158,8 @@ one snapshot keep its number. So equal numbers mean interchangeable input, and n
 ## Candidates
 
 `doc_open` resolves through what the host already knows: a run's candidate if there is one, else the mount, else a read.
-A candidate stands in during a run's calls, so a function sees it and a renderer, which runs outside them, doesn't.
+A candidate stands in during a run's calls, so a function sees it. A renderer reads what's on show: the file with its
+unapplied edits, a finished run's candidate among them ([ADR 0035](../decisions/0035-unapplied-edits-are-what-is-shown.md)).
 A candidate is **laid out when it's published**, so borrowing stays predictable and the cost shows up in producing the
 candidate, not during rendering. An existing view stays a snapshot after a write, and reopening gets the new candidate.
 
@@ -252,7 +253,6 @@ and bound as a mount is: a compatibly grown type in its installed layout, and it
 2. **Tag sets.** A dense bit set scales with types times tags; a small sorted list may be better when membership is sparse.
 3. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model.
 4. **Lean.** What should be proved about the view: bounds on every span?
-5. **Live preview.** Should a renderer show a run's candidate? It can't reach one today.
 
 ## For reviewers: what to research
 

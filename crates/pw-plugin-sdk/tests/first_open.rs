@@ -1,5 +1,6 @@
 //! A render plugin opens a file before any function has run: the host's session is there all the
-//! same (ADR 0033). On its own, because the first call a process makes is the point.
+//! same (ADR 0033), and it reads the file as shown (ADR 0035). On its own, because the first call a
+//! process makes is the point.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,7 +70,7 @@ fn a_renderer_reaches_the_session_with_no_function_called_first() {
     Host::decide("probe", true, &dirs).unwrap();
 
     let host = Host::with_plugins(&dirs);
-    let _loaded = host.load_plugins(&dirs);
+    let loaded = host.load_plugins(&dirs);
     let mut view = host.render_plugin("probe-graph@1").expect("the probe");
     let mut core = Core::default();
     let ask = Push::Command {
@@ -84,6 +85,51 @@ fn a_renderer_reaches_the_session_with_no_function_called_first() {
         "{:?}",
         core.status
     );
+
+    // Unapplied edits are what a renderer reads, and only a renderer.
+    let path = tmp.join("shown.acf");
+    let draft = |text: &str| -> pw_core::acf::ConceptFile { serde_json::from_str(text).unwrap() };
+    let real = draft(r#"{"schemaVersion":1,"blocks":[{"id":"a","type":"core.abstract"}]}"#);
+    let bytes =
+        pw_core::encoding::encode(&real, &loaded.registry, &Default::default(), None).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let edited = draft(
+        r#"{"schemaVersion":1,"blocks":[{"id":"a","type":"core.abstract"},
+                                        {"id":"edit","type":"core.abstract"}]}"#,
+    );
+    let held = pw_core::encoding::read_document(&std::fs::read(&path).unwrap(), &loaded.registry);
+    let rows = pw_core::document::Document::of_edit(&edited, &loaded.registry, &held.unwrap());
+    let read = |view: &dyn pw_render::RenderPlugin, core: &Core| {
+        let req = pw_render::panel::PanelRequest::Details {
+            id: path.to_string_lossy().into_owned(),
+            filters: Default::default(),
+        };
+        serde_json::to_string(&view.panel(&req, core)).unwrap()
+    };
+    assert!(!read(&*view, &core).contains("edit"));
+    pw_host::preview::show(&path, std::sync::Arc::new(rows.unwrap()));
+    assert!(
+        read(&*view, &core).contains("edit"),
+        "a renderer sees the edit"
+    );
+    let ws = pw_store::workspace::Workspace::implicit(&tmp);
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: &tmp,
+        invocation: pw_host::Invocation::top(),
+    };
+    let args = json!({ "file": path });
+    let walked = host
+        .call("probe:walk", args.as_object().unwrap(), &ctx)
+        .unwrap();
+    assert!(
+        !walked.to_string().contains("edit"),
+        "a function reads the real file"
+    );
+    pw_host::preview::clear();
+    assert!(!read(&*view, &core).contains("edit"));
     drop(view);
     let _ = std::fs::remove_dir_all(&tmp);
 }

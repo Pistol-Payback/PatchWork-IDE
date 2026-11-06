@@ -31,8 +31,8 @@ a run's candidate.
    row at publication would only move that failure earlier. Handles are checked against the snapshot's limit
    on every read, and nesting is bounded by the encoding's `NESTING`.
 6. **A core for every call.** `pw_plugin_call` and `pw_render_panel` get `PwCore`, so a function in a library
-   reads what its host holds, a run's candidate included. A renderer runs outside a run's calls, so the graph doesn't
-   show a candidate.
+   reads what its host holds, a run's candidate included. A renderer reads what's on show instead
+   ([ADR 0035](0035-unapplied-edits-are-what-is-shown.md)).
 7. **`doc_open` is bound to its call.** It takes the call's scope, refuses another thread or a finished call,
    and says why it refused. What a call opens is pinned until it ends, and a view can't outlive the `&PwCore`
    it came from.

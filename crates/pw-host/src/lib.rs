@@ -31,6 +31,7 @@ pub mod facts;
 pub mod influence;
 pub mod make;
 pub mod native;
+pub mod preview;
 pub mod scripts;
 pub mod trail;
 

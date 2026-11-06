@@ -1,5 +1,7 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
+- **Amended by [ADR 0035](0035-unapplied-edits-are-what-is-shown.md):** a renderer shows the file with the person's own
+  unapplied edits, and the IDE never lists the edits ACF.
 - **Status:** accepted for implementation (owner, 2026-11-03: "continue the implementations until
   completion"); built as described under *Implementation*. The owner's decisions are D1–D12; where
   an open question had no ruling, the reviewers' proposed answer is what is built, marked so, for

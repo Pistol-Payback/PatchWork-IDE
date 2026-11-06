@@ -175,8 +175,9 @@ pub trait RenderCore {
     fn call(&self, name: &str, _args: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err(format!("this core can't call `{name}`"))
     }
-    /// The document at `path` for the rest of this call, in the host's own memory: a run's
-    /// candidate, else the open session, else the file. `Err` says why not.
+    /// The document at `path` for the rest of this call, in the host's own memory: what's on show
+    /// (the file with its unapplied edits, ADR 0035), else the open session, else the file. `Err`
+    /// says why not.
     fn document(&self, path: &Path) -> Result<&PwDocument, String> {
         Err(format!("this core can't read {}", path.display()))
     }

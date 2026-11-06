@@ -1449,7 +1449,8 @@ impl Session {
         }
         self.settings.scripts.pending = pending;
         self.settings.scripts.failed = failed;
-        let mut p = self.patch_scripts();
+        let mut p = self.refresh_shown();
+        p.extend(self.patch_scripts());
         p.extend(self.patch_console());
         p
     }
@@ -1582,7 +1583,8 @@ impl Session {
             "script",
             &format!("Discarded the run's changes to {n} document(s)"),
         );
-        let mut p = self.patch_scripts();
+        let mut p = self.refresh_shown();
+        p.extend(self.patch_scripts());
         p.extend(self.patch_console());
         p
     }

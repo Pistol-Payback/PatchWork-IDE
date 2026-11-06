@@ -350,6 +350,8 @@ enum CoreRef<'a> {
 #[derive(Default)]
 struct Scope {
     session: u64,
+    /// A push or a panel: what it reads is what's on show (ADR 0035).
+    renderer: bool,
     pins: std::cell::RefCell<Vec<Arc<Document>>>,
 }
 
@@ -385,7 +387,11 @@ unsafe extern "C" fn doc_open(
         // SAFETY: `active` is the scope `with_table` is holding on this thread's stack.
         let scope = unsafe { &*active };
         let held = published(scope.session)?;
-        let doc = crate::acf::shared(Path::new(path), &held.1, scope.session)?;
+        let shown = scope.renderer.then(|| crate::preview::of(Path::new(path)));
+        let doc = match shown.flatten() {
+            Some(doc) => doc,
+            None => crate::acf::shared(Path::new(path), &held.1, scope.session)?,
+        };
         let header: *const PwDocument = &**doc;
         scope.pins.borrow_mut().push(doc);
         Ok(header)
@@ -488,8 +494,18 @@ pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
 
 /// [`with_table`] in session `session_id`.
 pub fn with_session<T>(session_id: u64, ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    with_scope(session_id, false, ctx, f)
+}
+
+fn with_scope<T>(
+    session_id: u64,
+    renderer: bool,
+    ctx: *mut c_void,
+    f: impl FnOnce(&PwCore) -> T,
+) -> T {
     let scope = Scope {
         session: session_id,
+        renderer,
         ..Scope::default()
     };
     let table = PwCore {
@@ -647,7 +663,8 @@ unsafe extern "C" fn host_free(buf: PwBuf) {
 impl NativeRender {
     fn with_core<T>(&self, core: CoreRef, f: impl FnOnce(&PwCore) -> T) -> T {
         let mut core = core;
-        with_table(&mut core as *mut CoreRef as *mut c_void, f)
+        let id = sessions().lock().map_or(0, |s| s.0);
+        with_scope(id, true, &mut core as *mut CoreRef as *mut c_void, f)
     }
 }
 
