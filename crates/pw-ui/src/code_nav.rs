@@ -12,11 +12,12 @@ use crate::{cmd, esc};
 /// A button that opens `file` (root-relative) at `line` and reveals it in the Explorer.
 pub fn location(root: &Path, file: &str, line: Option<u32>, label: &str) -> String {
     format!(
-        r#"<button class="link inline mono" title="Open at this line and reveal in the Explorer" {}>{}</button>"#,
+        r#"<button class="link inline mono" title="Open at this line and reveal in the Explorer" {} {}>{}</button>"#,
         cmd(
             "open_location",
             json!({ "path": root.join(file), "line": line })
         ),
+        crate::file_menu(&root.join(file)),
         esc(label)
     )
 }
@@ -184,10 +185,10 @@ fn fn_row(r: &EndpointRow, action: &str, hint: &str) -> String {
         Some(sig) => format!("{sig}\n{hint}"),
         None => hint.to_owned(),
     };
-    // Right-click: the function's context menu (the host's `context_menu` command).
-    let menu = esc(&json!({ "function": r.id, "key": r.policy_key }).to_string());
+    // Right-click: the block's own menu, plus the Stitch direction this row sits in.
+    let menu = crate::menu_attr(json!({ "block": r.id, "key": r.policy_key }));
     format!(
-        r#"<div class="fn-row{}" title="{}" data-menu="{menu}" {action}>{ret}<span class="fn-name">{}</span>{args}{note}{}</div>"#,
+        r#"<div class="fn-row{}" title="{}" {menu} {action}>{ret}<span class="fn-name">{}</span>{args}{note}{}</div>"#,
         if action.is_empty() { "" } else { " fn-link" },
         esc(&title),
         esc(&display_name(r)),

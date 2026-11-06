@@ -45,7 +45,7 @@ fn finding_row(acf: &PwDocument, f: &Finding, root: &Path, show_system: bool) ->
     if show_system {
         meta.push(format!(
             r#"<button class="link inline" {}>{}</button>"#,
-            cmd("select_block", json!({ "id": f.system })),
+            crate::block_link(&f.system),
             esc(name(acf, &f.system))
         ));
     }
@@ -53,7 +53,7 @@ fn finding_row(acf: &PwDocument, f: &Finding, root: &Path, show_system: bool) ->
         meta.push(format!(
             r#"<button class="link inline" title="{}" {}>{}</button>"#,
             esc(s),
-            cmd("select_block", json!({ "id": s })),
+            crate::block_link(s),
             esc(name(acf, s))
         ));
     }
@@ -310,7 +310,7 @@ pub fn workspace_problems(acf: &PwDocument, problems: &[&pw_core::registry::Diag
                 .map_or(p.subject.as_str(), label);
             format!(
                 r#"<div class="finding sev-warning"><div class="finding-head"><button class="link" {}><span class="link-name">{}</span></button></div><div class="finding-detail">{}</div><div class="finding-meta"><code>{}</code></div></div>"#,
-                cmd("select_block", json!({ "id": p.subject })),
+                crate::block_link(&p.subject),
                 esc(name),
                 esc(&p.message),
                 esc(p.rule)

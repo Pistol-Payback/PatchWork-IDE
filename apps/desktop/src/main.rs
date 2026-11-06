@@ -301,21 +301,12 @@ fn context_menu(app: Cmd, target: serde_json::Value, x: f32, y: f32) -> Out {
             session::Session::menu_patch(&s.script_menu(&target), x, y, "page")
         }));
     }
-    let t = match target.get("function").and_then(|v| v.as_str()) {
-        Some(id) => session::MenuTarget::Function {
-            id: id.to_owned(),
-            key: target
-                .get("key")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned),
-        },
-        None => match target.get("file").and_then(|v| v.as_str()) {
-            Some(f) => session::MenuTarget::File(PathBuf::from(f)),
-            None => return Ok(Patch::new()),
-        },
+    let Some(t) = session::MenuTarget::parse(&target) else {
+        return Ok(Patch::new());
     };
     Ok(with(&app, |s| {
-        session::Session::menu_patch(&s.context_menu(&t), x, y, "page")
+        let menu = s.context_menu(&t, session::MenuPlace::Panel);
+        session::Session::menu_patch(&menu, x, y, "page")
     }))
 }
 

@@ -162,9 +162,7 @@ fn apply(s: &mut Session, input: Input, ptr: &mut Pointer) -> Patch {
             let picked = s.pick([x, y]);
             let (taken, mut p) = forward(s, input, picked.as_deref());
             if !taken {
-                let html = picked
-                    .map(|id| s.context_menu(&crate::session::MenuTarget::Pick(id)))
-                    .unwrap_or_default();
+                let html = picked.map(|id| s.render_menu(&id)).unwrap_or_default();
                 p.extend(Session::menu_patch(&html, x, y, "render"));
             }
             p

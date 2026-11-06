@@ -101,9 +101,10 @@ pub fn render(files: &[FileEntry], truncated: bool, query: &str, open: Option<&P
             None => ("", f.rel.as_str()),
         };
         html.push_str(&format!(
-            r#"<div class="file-row{active}" title="{}" {}><span class="file-name">{}</span><span class="file-dir">{}</span></div>"#,
+            r#"<div class="file-row{active}" title="{}" {} {}><span class="file-name">{}</span><span class="file-dir">{}</span></div>"#,
             esc(&f.abs.to_string_lossy()),
             cmd("open_path", json!({ "path": f.abs })),
+            crate::file_menu(&f.abs),
             esc(name),
             esc(dir)
         ));

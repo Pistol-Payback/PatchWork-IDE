@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use pw_render::panel::{ContextRow, DetailsPanel, Entry, GroupRow, LinkGroup};
 use serde_json::{json, Value};
 
-use crate::{chips, cmd, count_pill, esc};
+use crate::{block_link, chips, cmd, count_pill, esc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -87,7 +87,7 @@ fn link_value(e: &Entry) -> String {
     format!(
         r#"<button class="link" title="{}" {}><span class="link-name">{}</span><span class="link-type">· {}</span></button>{}"#,
         esc(&e.id),
-        cmd("select_block", json!({ "id": e.id })),
+        block_link(&e.id),
         esc(&e.label),
         esc(&e.kind),
         chips(&e.chips, None)
@@ -204,7 +204,7 @@ fn context_row(r: &ContextRow) -> String {
     let text = r.text.as_deref().map_or_else(String::new, |t| {
         format!(
             r#"<button class="ctx-text" {}>{}</button>"#,
-            cmd("select_block", json!({ "id": r.id })),
+            block_link(&r.id),
             esc(t)
         )
     });
@@ -404,7 +404,7 @@ fn inline_row(r: &GroupRow, group: &str, links: &LinkState) -> String {
         format!(
             r#"<button class="inline-name" title="{}" {}>{}</button><span class="inline-type"> · {}</span>{}"#,
             esc(&e.id),
-            cmd("select_block", json!({ "id": e.id })),
+            block_link(&e.id),
             esc(links
                 .titles
                 .and_then(|t| t.get(view))

@@ -104,16 +104,30 @@ item, arrow keys and Home / End move, Enter runs; Escape, Tab, a press elsewhere
 resizing or blur close it). Rust decides what each menu offers (`Session::context_menu`); the
 page only places and dismisses it.
 
-- **A function row** (anywhere an Endpoint is listed): *Go to Endpoint*, *Open Definition*,
-  *Go to Declaration* (Rust: when the public name is a re-export, its `pub use`), *Show
-  Callers*, *Copy Symbol*, and — in a Stitch direction — *Block / Unblock calls to …* for that
-  one function.
-- **A Stitch edge** in the render window: *Select* it and *Show Calls* (one Stitch), and
-  *Block / Unblock A → B* per direction it carries.
-- **A System or group node**: *Select*, *Enter*, *Explode* (what it contains takes its place
-  at this level, until the level changes), *Collapse to …* (for a node shown in place of an
-  exploded one), and *Block / Unblock all callers of …* — every direction into it, so no other
+**A menu belongs to the object, not the panel.** The same file or block offers the same items
+wherever it appears: the Explorer, the ACF panel, document tabs, the Concept Tree, the render
+window, Block Details, Warnings. A row names its object (`pw_ui::block_link`, `block_menu`,
+`file_menu`), so a panel never decides what is offered and a block needs no node on the canvas.
+A context can only add to a menu, never take from it:
+
+- **The render window** adds what acts on the level it draws: *Enter*, *Explode* (what it
+  contains takes its place at this level, until the level changes) and *Collapse to …* (for a
+  node shown in place of an exploded one).
+- **A row in a Stitch direction** adds *Block / Unblock calls to …* for that one function.
+
+What a block offers follows from what it is, never from a type name:
+
+- **Any block**: *Select*, the actions registered functions declare on its type, and *Block /
+  Unblock all callers of …* when anything crosses into it: every direction into it, so no other
   System reaches it in their isolated builds.
+- **A block naming a symbol** (an Endpoint): *Go to Endpoint* in place of *Select*, *Open
+  Definition*, *Go to Declaration* (Rust: when the public name is a re-export, its `pub use`),
+  *Show Callers* and *Copy Symbol*.
+- **A block of a crossing type** (a Stitch): *Show Calls* and *Block / Unblock A → B* per
+  direction. Its connector is the same object, narrowed to the directions drawn. A connector
+  standing for several Stitches offers only their directions.
+
+**A file** offers *Open*, *Open with* each view that can, and *Always open `*.ext` with …*.
 
 Directions into an External System never offer blocking. The graph is drawn under the
 transparent page (ADR 0015), so menus and the Warnings panel simply draw over it; a press in the
