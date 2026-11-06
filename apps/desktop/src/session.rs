@@ -6790,7 +6790,7 @@ mod tests {
             "the Snapshot Stitch stays live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("25 inbound"),
             "{}",
             p["info"]
         );
