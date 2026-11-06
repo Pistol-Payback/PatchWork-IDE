@@ -250,11 +250,9 @@ pub struct SaveToken {
 #[derive(Debug, Default)]
 pub struct Documents {
     files: std::sync::Mutex<DocumentMap>,
-    /// Each template's base and labels, by id: a read has no registry to hand.
-    labels: std::sync::RwLock<LabelTable>,
+    /// The plugin session's: a file reads here as it does in a [`Mount`], in its installed layouts.
+    registry: std::sync::RwLock<Option<std::sync::Arc<Registry>>>,
 }
-
-type LabelTable = HashMap<String, (String, BTreeMap<String, String>)>;
 
 type DocumentMap = HashMap<
     PathBuf,
@@ -266,14 +264,10 @@ type DocumentMap = HashMap<
 >;
 
 impl Documents {
-    /// Take the plugin session's template labels. Documents already read go, so none keeps old ones.
-    pub fn set_labels(&self, reg: &Registry) {
-        let table: LabelTable = reg
-            .templates()
-            .map(|t| (t.id.clone(), (t.decl.base.clone(), t.decl.labels.clone())))
-            .collect();
-        if let Ok(mut labels) = self.labels.write() {
-            *labels = table;
+    /// Take the plugin session's registry. Documents already read go, so none keeps the old one.
+    pub fn set_registry(&self, reg: &Registry) {
+        if let Ok(mut registry) = self.registry.write() {
+            *registry = Some(std::sync::Arc::new(reg.clone()));
         }
         if let Ok(mut files) = self.files.lock() {
             files.clear();
@@ -293,16 +287,19 @@ impl Documents {
             }
         }
         let bytes = read_bounded(path)?;
-        let decoded = encoding::decode(&bytes, None)
+        let registry = self
+            .registry
+            .read()
+            .map_err(|_| "the registry is poisoned")?;
+        let registry = registry.as_deref();
+        let decoded = encoding::decode(&bytes, registry)
             .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
         let mut doc = pw_core::document::Document::of(&decoded)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let labels = self
-            .labels
-            .read()
-            .map_err(|_| "the label table is poisoned")?;
-        doc.bind_labels(&|t| labels.get(t).map(|(base, l)| (base.as_str(), l)))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(reg) = registry {
+            doc.bind(reg)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         let doc = std::sync::Arc::new(doc);
         files.insert(
             path.to_path_buf(),
@@ -1494,5 +1491,42 @@ mod tests {
         bad[n] ^= 1;
         std::fs::write(&path, bad).unwrap();
         assert!(Mount::open(&path, &reg).is_err());
+    }
+
+    /// A file read with no session open reads as a mount does: a compatibly grown type is laid out
+    /// as installed, and its table knows its type.
+    #[test]
+    fn a_plain_read_lays_a_grown_type_out_as_installed() {
+        let pack = |fields: serde_json::Value| {
+            let pack = serde_json::json!({ "namespace": "p", "types": [
+                { "id": "t", "number": 1, "title": "T", "fields": fields }] });
+            let pack = serde_json::from_value(pack).unwrap();
+            let (reg, d) = Registry::build([("p".to_owned(), pack)]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let then = pack(serde_json::json!([{ "name": "a", "number": 1, "type": "int" }]));
+        let now = pack(serde_json::json!([
+            { "name": "a", "number": 1, "type": "int" },
+            { "name": "b", "number": 2, "type": "int" }
+        ]));
+        let text = r#"{ "schemaVersion": 1, "blocks": [
+            { "id": "x", "type": "p.t", "fields": { "a": 1 } }] }"#;
+        let bytes = encoding::import_json(text.as_bytes(), &then, &Default::default()).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-plain-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grown.acf");
+        std::fs::write(&path, bytes).unwrap();
+        let documents = Documents::default();
+        documents.set_registry(&now);
+        let doc = documents.open(&path).unwrap();
+        let x = doc.find("x").unwrap();
+        assert_eq!(now.at(doc.type_ix(x).unwrap()).id, "p.t");
+        assert!(doc.slot_of(x, "p", 1, 2).is_some(), "the installed layout");
+        assert_eq!(
+            doc.get("x").unwrap().fields.get("a").unwrap().as_i64(),
+            Some(1)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

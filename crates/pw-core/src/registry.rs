@@ -432,6 +432,8 @@ pub struct Registry {
     tags: HashMap<String, TagIx>,
     /// `type_tags[ix]` is type `ix`'s tags, sorted.
     type_tags: Vec<Box<[TagIx]>>,
+    /// See [`Registry::index_check`].
+    index_check: u64,
     templates: BTreeMap<String, RegisteredTemplate>,
     namespaces: BTreeMap<String, String>,
 }
@@ -445,6 +447,7 @@ impl Registry {
             by_id: HashMap::new(),
             tags: HashMap::new(),
             type_tags: Vec::new(),
+            index_check: 0,
             templates: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         };
@@ -460,6 +463,7 @@ impl Registry {
             by_id: HashMap::new(),
             tags: HashMap::new(),
             type_tags: Vec::new(),
+            index_check: 0,
             templates: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         }
@@ -538,6 +542,17 @@ impl Registry {
                 of.into_boxed_slice()
             })
             .collect();
+        let ids = self.types.iter().map(|t| t.id.as_str());
+        let tags = names.iter().map(|n| n.as_str());
+        self.index_check = ids.chain(tags).fold(0xcbf2_9ce4_8422_2325, |h, s| {
+            (h ^ crate::strings::hash(s)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    }
+
+    /// A number for what every [`TypeIx`] and [`TagIx`] means: two registries with equal numbers
+    /// agree on all of them, so a library's copy of the host's can be trusted with its indices.
+    pub fn index_check(&self) -> u64 {
+        self.index_check
     }
 
     /// Where the block type tag `name` sits: resolve a name once, then keep the index.

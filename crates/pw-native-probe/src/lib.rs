@@ -58,7 +58,12 @@ impl Plugin for Probe {
             },
             Box::new(|ctx, a| {
                 let doc = ctx.acf(text(a, "file").unwrap_or_default())?;
-                Ok(json!({ "generation": doc.generation, "acf": &*doc }))
+                Ok(json!({
+                    "generation": doc.generation,
+                    "acf": &*doc,
+                    "session": ctx.plugins.session_id(),
+                    "plugins": ctx.plugins.plugins.len(),
+                }))
             }),
         )?;
         r.render_plugin(RenderPluginDecl::new(
@@ -144,6 +149,10 @@ impl RenderPlugin for ProbeGraph {
                 name: "walk",
                 id: Some(file),
             } => {
+                if core.session().is_err() {
+                    core.set_status("no session");
+                    return true;
+                }
                 let said = core.document(Path::new(file));
                 let said = said.map(|d| serde_json::to_string(d).unwrap_or_default());
                 core.set_status(&said.unwrap_or_else(|e| e));

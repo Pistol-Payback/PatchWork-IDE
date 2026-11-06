@@ -12,6 +12,7 @@ gpu = ["dep:wgpu", "dep:wgpu_text", "dep:bytemuck"]
 
 [dependencies]
 pw-core.workspace = true
+pw-plugins.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wgpu = { version = "30", optional = true }

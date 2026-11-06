@@ -65,7 +65,7 @@ mod section {
 
 /// Which exact pack a plugin's types came from: its version and the `(sha256, byteLength)` of
 /// its block type pack file (ADR 0018's exact-byte identity).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackIdentity {
     pub version: String,
     pub sha256: [u8; 32],

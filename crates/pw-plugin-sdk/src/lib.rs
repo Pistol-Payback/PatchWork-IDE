@@ -299,7 +299,7 @@ pub unsafe fn call(
             pw_store::workspace::Workspace::discover(&ws_path)
         };
         let dirs: Vec<PathBuf> = c.plugin_dirs.iter().map(PathBuf::from).collect();
-        let plugins = pw_plugins::load(&dirs);
+        let plugins = pw_host::native::session(core)?;
         let cwd = PathBuf::from(&c.cwd);
         let result = pw_host::native::with_call(core, || {
             local.host.call(
@@ -385,6 +385,10 @@ impl RemoteCore<'_> {
 impl RenderCore for RemoteCore<'_> {
     fn document(&self, path: &Path) -> Result<&pw_core::document::PwDocument, String> {
         pw_host::native::open_document(self.core, path)
+    }
+
+    fn session(&self) -> Result<std::sync::Arc<pw_plugins::Loaded>, String> {
+        pw_host::native::session(self.core)
     }
 
     fn select(&mut self, id: &str) {

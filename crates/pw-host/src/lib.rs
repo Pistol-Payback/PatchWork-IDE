@@ -1233,7 +1233,7 @@ impl Host {
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
         let mut loaded = ordered(dirs);
-        crate::acf::documents().set_labels(&loaded.registry);
+        crate::acf::documents().set_registry(&loaded.registry);
         save_corrected(&loaded);
         let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();

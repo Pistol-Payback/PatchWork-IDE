@@ -218,7 +218,8 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             };
             let c = serde_json::to_vec(&call_ctx).map_err(|e| e.to_string())?;
             let a = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-            let (code, out) = with_table(std::ptr::null_mut(), |core| {
+            let session = publish(ctx.plugins);
+            let (code, out) = with_session(session, std::ptr::null_mut(), |core| {
                 let mut out = PwBuf::EMPTY;
                 let (c, a) = (PwStr::from_bytes(&c), PwStr::from_bytes(&a));
                 // SAFETY: the entry point of a loaded library, with buffers and a core valid for
@@ -398,8 +399,80 @@ unsafe extern "C" fn doc_open(
     abi::ERR
 }
 
-/// The core table with `ctx`, and what the call opened released when it ends.
+/// The sessions this process published, and the latest.
+fn sessions() -> &'static Mutex<(u64, HashMap<u64, Arc<pw_plugins::Session>>)> {
+    static SESSIONS: OnceLock<Mutex<(u64, HashMap<u64, Arc<pw_plugins::Session>>)>> =
+        OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
+/// Make `loaded` the session libraries read.
+pub fn publish(loaded: &pw_plugins::Loaded) -> u64 {
+    let id = loaded.session_id();
+    if let Ok(mut s) = sessions().lock() {
+        s.0 = id;
+        (s.1.entry(id)).or_insert_with(|| Arc::new(pw_plugins::Session::of(loaded)));
+    }
+    id
+}
+
+unsafe extern "C" fn session_of(id: u64, out: *mut PwBuf) -> i32 {
+    let run = std::panic::catch_unwind(|| {
+        let s = sessions().lock().map_err(|_| "poisoned".to_owned())?;
+        let session = s.1.get(&id).ok_or("no such plugin session")?;
+        serde_json::to_vec(&**session).map_err(|e| e.to_string())
+    });
+    let (code, body) = match run {
+        Ok(Ok(bytes)) => (abi::OK, bytes),
+        Ok(Err(e)) => (abi::ERR, e.into_bytes()),
+        Err(_) => (abi::ERR, b"panic in the core".to_vec()),
+    };
+    // SAFETY: `out` is the library's slot, freed with `host_free`.
+    unsafe { *out = PwBuf::from_vec(body) };
+    code
+}
+
+/// The host's plugin session, as this library holds it: asked for once per session, and refused
+/// unless its indices are the host's.
+pub fn session(core: &PwCore) -> Result<Arc<pw_plugins::Loaded>, String> {
+    type Held = HashMap<u64, Arc<pw_plugins::Loaded>>;
+    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
+    let held = HELD.get_or_init(Default::default);
+    let mut held = held.lock().map_err(|_| "the session table is poisoned")?;
+    if let Some(s) = held.get(&core.session_id) {
+        return Ok(Arc::clone(s));
+    }
+    let mut out = PwBuf::EMPTY;
+    // SAFETY: the host's table, valid for the call this runs inside.
+    let code = unsafe { (core.session)(core.session_id, &mut out) };
+    let bytes = if out.ptr.is_null() || out.len > abi::MAX_MESSAGE_BYTES {
+        Vec::new()
+    } else {
+        // SAFETY: the host returned `len` bytes at `ptr`.
+        unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec()
+    };
+    if !out.ptr.is_null() {
+        // SAFETY: freed once, by the host that allocated it.
+        unsafe { (core.free)(out) };
+    }
+    if code != abi::OK {
+        return Err(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    let session: pw_plugins::Session =
+        serde_json::from_slice(&bytes).map_err(|e| format!("session: {e}"))?;
+    let loaded = Arc::new(session.load()?);
+    held.insert(core.session_id, Arc::clone(&loaded));
+    Ok(loaded)
+}
+
+/// The core table with `ctx`, in the latest session, and what the call opened released when it ends.
 pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    let id = sessions().lock().map_or(0, |s| s.0);
+    with_session(id, ctx, f)
+}
+
+/// [`with_table`] in session `session_id`.
+fn with_session<T>(session_id: u64, ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
     let scope = Scope::default();
     let table = PwCore {
         ctx,
@@ -407,6 +480,8 @@ pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
         free: host_free,
         scope: &scope as *const Scope as *mut c_void,
         doc_open,
+        session_id,
+        session: session_of,
     };
     let _restore = Restore(ACTIVE.with(|a| a.replace(&scope)));
     f(&table)

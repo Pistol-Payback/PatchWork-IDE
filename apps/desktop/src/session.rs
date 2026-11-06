@@ -634,6 +634,9 @@ impl pw_render::RenderCore for ViewCore<'_> {
     fn file_facts(&self, path: &Path) -> Option<pw_render::FileFacts> {
         self.s.file_facts(path)
     }
+    fn session(&self) -> Result<Arc<pw_plugins::Loaded>, String> {
+        Ok(Arc::clone(&self.s.loaded))
+    }
     fn view_context(&self) -> pw_render::ViewContext {
         pw_render::ViewContext {
             profile: self.s.doc.as_ref().map(|d| d.profile.clone()),

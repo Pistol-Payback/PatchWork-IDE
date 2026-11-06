@@ -958,6 +958,17 @@ mod tests {
         let tag = reg.tag_ix("p.base").unwrap();
         assert!(reg.has_tag(ix, tag) && reg.matches("p.sub", "p.base"));
         assert!(!reg.has_tag(reg.ix("p.base").unwrap(), tag));
+
+        // The check covers what the indices mean: the same types with other tags differ.
+        let pack = |tags: Value| {
+            let pack = json!({ "namespace": "q", "types": [
+                { "id": "t", "number": 1, "title": "T", "tags": tags }] });
+            let pack: BlockPack = serde_json::from_value(pack).unwrap();
+            Registry::build([("q".to_owned(), pack)]).0
+        };
+        let (one, two) = (pack(json!(["q.a"])), pack(json!(["q.b"])));
+        assert_ne!(one.index_check(), two.index_check());
+        assert_eq!(one.index_check(), pack(json!(["q.a"])).index_check());
     }
 
     #[test]

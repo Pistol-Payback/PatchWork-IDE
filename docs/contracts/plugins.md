@@ -228,7 +228,7 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 (`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
 `patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
 `plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
-`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 6, beside a layout
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 7, beside a layout
 fingerprint: the canvas protocol and shared documents, below); plugin authors implement
 `pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
@@ -258,7 +258,8 @@ A native plugin reads a document in the host's memory ([ADR 0033](../decisions/0
 a run's candidate included. It can't outlive the call. Nothing is copied, nothing is written through it, and the same
 read code runs on both sides. A member is resolved by its permanent identity (`slot_of`); a clear present bit with a
 spill means the value may be in the spill (`spilled`), and only that can say it's absent. `doc_open` refuses another
-thread or a finished call, and says why.
+thread or a finished call, and says why. A library reads no plugin folders: it rebuilds the host's session from
+`PwCore::session` and refuses it unless `Registry::index_check` matches.
 
 Reading a block never needs a member's name. To show one, `doc_names` gives a layout's name handles in
 slot order and `doc_text` turns a handle into text. A template's `labels` come the same way: `doc_labels`

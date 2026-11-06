@@ -1,7 +1,7 @@
 # Shared document memory
 
-**Status: accepted (owner, 2026-11-05, after Astra's reviews) and built, except
-[step 8](#plan)'s registry;** see [ADR 0033](../decisions/0033-shared-document-memory.md), which records where
+**Status: accepted (owner, 2026-11-05, after Astra's reviews) and built, except what
+[step 8](#plan) leaves in `acf-graph`;** see [ADR 0033](../decisions/0033-shared-document-memory.md), which records where
 the build simplified this text. It replaces the row-by-row read path of
 [ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7.
 
@@ -99,8 +99,8 @@ Two rules keep this safe:
 
 The definitions and code, not the data. `pw_core` no longer needs to be compiled into a plugin to read an ACF.
 
-A host index and a plugin index must never mean different types, so indices come from the host. Where a plugin gets
-its metadata is [not decided](#where-a-plugins-registry-comes-from).
+A host index and a plugin index must never mean different types, so a plugin never loads a registry of its own: it
+[rebuilds the host's](#where-a-plugins-registry-comes-from) and checks the indices.
 
 ### Writes
 
@@ -209,22 +209,24 @@ its type is in `PwTable`, so a hash is never used to find anything.
 5. **Built.** Move `Presenter`, ownership, crossings and the other readers to the view.
 6. **Built.** Lay candidates out at publication, and resolve them in `doc_open`.
 7. **Built.** Change the ABI to one `doc_open`, bump it, and give `panel` and functions the core.
-8. **Half built.** `acf-graph` reads the view and `read_document` is gone. Its registry still comes from
-   `pw_plugins::load`, which is the [decision below](#where-a-plugins-registry-comes-from).
+8. **Host side built.** `acf-graph` reads the view and `read_document` is gone. Functions in a library use the host's
+   session, and `RenderCore::session` offers it to renderers. `GraphView::load` still calls `pw_plugins::load`, and
+   `panel.rs` still reads labels from the registry: both are `acf-graph`'s to change.
 
 ## Where a plugin's registry comes from
 
-Not decided. `acf-graph` calls some twenty `Registry` methods, down to field and link declarations, directly and
-through `Presenter`, `crossings` and `related`, so its metadata is most of the registry and not a small record set.
+The host's packs (owner, 2026-11-05). `acf-graph` calls some twenty `Registry` methods, down to field and link
+declarations, so its metadata is most of the registry, and records would have moved that logic onto new structures on
+both sides.
 
-- **Records** (this page's first answer, and item 4 below): `#[repr(C)]` session metadata with its own string table
-  and per-table member maps. Nothing is held twice, but `Registry`'s read logic has to move onto the records on both
-  sides.
-- **The host's packs** (recommended): the host hands a library the packs of its plugin session once, and the library
-  builds an identical `Registry` with the same code, with the host's id order checked. A session starts only at boot, so
-  the copy can't go stale, and `pw_plugins::load` and `plugin_dirs` leave the plugin. This page first said a plugin never
-  builds a `Registry`, because a host index and a plugin index could mean different types: the check answers that. It
-  holds metadata twice, and never document data.
+`pw_plugins::Session` holds what the host built its session from. A library asks for it once per session
+(`PwCore::session`), builds the `Registry` with the same code, and refuses it unless `Registry::index_check` matches: a
+number for every type id in `TypeIx` order and every tag in `TagIx` order, so equal numbers mean the same indices.
+Function calls and renderers use the same session, and neither reads plugin folders. A session starts only at boot, so
+the copy can't go stale. It holds metadata twice, and never document data.
+
+`Documents` takes the session's registry the same way, so a file with no open session is laid out and bound as a mount
+is: a compatibly grown type in its installed layout, and its table with its `TypeIx`.
 
 ## Plugin designer's review
 
@@ -233,14 +235,14 @@ through `Presenter`, `crossings` and `related`, so its metadata is most of the r
 | 1 | `pw_plugin_call` gets the core | Built, and `Context::acf` reads through it |
 | 2 | Bind `doc_open` to its call | Built: a per-call scope, refused on another thread or after the call |
 | 3 | No Rust enums or `bool` in shared structs | Built. `FixedStringPtr` stays a `NonZeroU32`: only the host writes one |
-| 4 | Metadata header and string table | Open: [above](#where-a-plugins-registry-comes-from) |
-| 5 | Metadata members mapped per table | Open: follows item 4 |
+| 4 | Metadata header and string table | Replaced by [the host's packs](#where-a-plugins-registry-comes-from) |
+| 5 | Metadata members mapped per table | Not needed: a library reads the `Registry` |
 | 6 | `Target { key, block }` | Built |
 | 7 | `doc_open` says why it failed | Built |
 | 8 | Layout fingerprint at load | Built |
 | 9 | One audited constructor, named exception | Built: `pw_core::shared` and `native::open_document`, in rule 8 |
 | 10 | Publication checks inside rows | Simplified: reads are bounds-checked, so a walk would only move a panic earlier |
-| 11 | Hand renderers their profile | Open: follows item 4 |
+| 11 | Hand renderers their profile | `RenderCore::session` is there; `GraphView::load` has to move onto it |
 | 12 | Prove it through the probe and Miri | Built, except frozen blocks, which the probe's walk doesn't reach yet |
 
 ## Open questions

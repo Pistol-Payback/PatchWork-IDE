@@ -149,7 +149,7 @@ pub struct LoadedPlugin {
 }
 
 /// A plugin's language pack: what the host runs once the user allowed it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanguagePackComponent {
     pub id: String,
@@ -160,7 +160,7 @@ pub struct LanguagePackComponent {
 }
 
 /// A plugin's native component: what the host loads once the user allowed it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeComponent {
     pub id: String,
@@ -191,7 +191,7 @@ pub fn program_file(rel: &str) -> PathBuf {
 }
 
 /// A render profile that passed validation, under its qualified id `<plugin>:<profile>`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredProfile {
     pub id: String,
@@ -205,13 +205,107 @@ pub struct RegisteredProfile {
 pub struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
     pub registry: Registry,
+    /// What `registry` was built from, in order.
+    pub packs: Vec<(String, BlockPack)>,
     pub profiles: Vec<RegisteredProfile>,
     pub diagnostics: Vec<Diagnostic>,
     /// Whether plugin info changed the order `plugins` came in: `plugins` is the corrected one.
     pub corrected: bool,
 }
 
+/// A plugin session as data: what a library rebuilds it from, so it never reads plugin folders of
+/// its own, and can't load a different session from the host's. A session starts only at boot,
+/// so a library's copy can't go stale, and it holds metadata, never a document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub id: u64,
+    /// [`Registry::index_check`] of the host's registry.
+    pub index_check: u64,
+    plugins: Vec<SessionPlugin>,
+    packs: Vec<(String, BlockPack)>,
+    profiles: Vec<RegisteredProfile>,
+    corrected: bool,
+}
+
+/// A [`LoadedPlugin`], all of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionPlugin {
+    path: PathBuf,
+    manifest: Manifest,
+    packs: Vec<BlockPack>,
+    identities: Vec<pw_core::encoding::PackIdentity>,
+    ledgers: Vec<Option<pw_core::ledger::Ledger>>,
+    profiles: Vec<RenderProfile>,
+    natives: Vec<NativeComponent>,
+    language_packs: Vec<LanguagePackComponent>,
+}
+
+impl Session {
+    /// The session `loaded` is.
+    pub fn of(loaded: &Loaded) -> Session {
+        let plugins = (loaded.plugins.iter())
+            .map(|p| SessionPlugin {
+                path: p.path.clone(),
+                manifest: p.manifest.clone(),
+                packs: p.packs.clone(),
+                identities: p.identities.clone(),
+                ledgers: p.ledgers.clone(),
+                profiles: p.profiles.clone(),
+                natives: p.natives.clone(),
+                language_packs: p.language_packs.clone(),
+            })
+            .collect();
+        Session {
+            id: loaded.session_id(),
+            index_check: loaded.registry.index_check(),
+            plugins,
+            packs: loaded.packs.clone(),
+            profiles: loaded.profiles.clone(),
+            corrected: loaded.corrected,
+        }
+    }
+
+    /// The session again, refused unless every type and tag index means what it does in the host.
+    pub fn load(self) -> Result<Loaded, String> {
+        let (registry, _) = Registry::build(self.packs.clone());
+        if registry.index_check() != self.index_check {
+            return Err("this library's registry doesn't match the host's".to_owned());
+        }
+        let plugins = (self.plugins.into_iter())
+            .map(|p| LoadedPlugin {
+                path: p.path,
+                manifest: p.manifest,
+                packs: p.packs,
+                identities: p.identities,
+                ledgers: p.ledgers,
+                profiles: p.profiles,
+                natives: p.natives,
+                language_packs: p.language_packs,
+            })
+            .collect();
+        Ok(Loaded {
+            plugins,
+            registry,
+            packs: self.packs,
+            profiles: self.profiles,
+            diagnostics: Vec::new(),
+            corrected: self.corrected,
+        })
+    }
+}
+
 impl Loaded {
+    /// A number for this session, to ask for it and to keep it by.
+    pub fn session_id(&self) -> u64 {
+        let plugins = self.plugins.iter().map(|p| p.manifest.id.as_str());
+        let profiles = self.profiles.iter().map(|p| p.id.as_str());
+        plugins
+            .chain(profiles)
+            .fold(self.registry.index_check(), |h, s| {
+                (h ^ pw_core::strings::hash(s)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
+
     /// Every loaded pack's exact identity by plugin id, the built-in `core` pack's included: what
     /// a binary ACF's plugin table records (ADR 0019).
     pub fn pack_identities(&self) -> BTreeMap<String, pw_core::encoding::PackIdentity> {
@@ -397,7 +491,7 @@ pub fn load_queried(
             }
         }
     }
-    let (registry, pack_diags) = Registry::build(packs);
+    let (registry, pack_diags) = Registry::build(packs.clone());
     diagnostics.extend(pack_diags);
 
     let mut profiles = Vec::new();
@@ -428,6 +522,7 @@ pub fn load_queried(
     Loaded {
         plugins,
         registry,
+        packs,
         profiles,
         diagnostics,
         corrected: resolved.corrected,
@@ -890,5 +985,27 @@ mod tests {
     fn escaping_paths_are_rejected() {
         assert!(contained(Path::new("p"), "../x.json").is_none());
         assert!(contained(Path::new("p"), "blocks/x.json").is_some());
+    }
+
+    #[test]
+    fn a_session_comes_back_with_the_hosts_indices_or_not_at_all() {
+        let dirs =
+            [std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins")];
+        let host = load(&dirs);
+        let session = Session::of(&host);
+        let bytes = serde_json::to_vec(&session).unwrap();
+        let back: Session = serde_json::from_slice(&bytes).unwrap();
+        let copy = back.clone().load().unwrap();
+        assert_eq!(copy.registry.index_check(), host.registry.index_check());
+        assert_eq!(copy.session_id(), host.session_id());
+        assert_eq!(copy.profiles.len(), host.profiles.len());
+        assert_eq!(copy.pack_identities(), host.pack_identities());
+        for t in host.registry.types() {
+            let ix = host.registry.ix(&t.id).unwrap();
+            assert_eq!(copy.registry.at(ix).id, t.id);
+        }
+        let mut wrong = back;
+        wrong.index_check ^= 1;
+        assert!(wrong.load().is_err(), "a mismatch is refused");
     }
 }

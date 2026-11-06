@@ -1,6 +1,6 @@
 # ADR 0033 — Plugins read documents in the host's memory
 
-- **Status:** accepted (owner, 2026-11-05). Built, except where a plugin's registry comes from; see
+- **Status:** accepted (owner, 2026-11-05). Built in the host; `acf-graph` still has to move; see
   [the design](../design/shared-document-memory.md#plan).
 - **Date:** 2026-11-05
 - **Design:** [shared document memory](../design/shared-document-memory.md).
@@ -37,6 +37,10 @@ a run's candidate.
 8. **A wrong binary is refused at load.** Beside `ABI_VERSION`, a plugin compares `pw_core::shared::LAYOUT`,
    a fingerprint of sizes, offsets, tags and sentinels, so a forgotten bump isn't memory read wrongly.
 9. **A target is its key and its block.** Reading a key needs no row, and an unresolved target still has one.
+10. **A library rebuilds the host's registry.** It asks for the session once, builds the `Registry` from the host's packs
+    with the same code, and refuses it unless `Registry::index_check`, which covers type ids and tags in index order,
+    matches. No plugin reads plugin folders. `Documents` takes the same registry, so a plain read lays a file out as a
+    mount does.
 
 ## Consequences
 

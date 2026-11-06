@@ -181,6 +181,10 @@ pub trait RenderCore {
     fn document(&self, path: &Path) -> Result<&PwDocument, String> {
         Err(format!("this core can't read {}", path.display()))
     }
+    /// The plugin session: registry, profiles and packs, the host's and no other.
+    fn session(&self) -> Result<std::sync::Arc<pw_plugins::Loaded>, String> {
+        Err("this core has no plugin session".to_owned())
+    }
 }
 
 /// What a render plugin puts in the right rail while its view is active (it owns the slot).

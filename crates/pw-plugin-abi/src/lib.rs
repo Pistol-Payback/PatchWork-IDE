@@ -34,8 +34,8 @@ use serde::{Deserialize, Serialize};
 /// the view context; the rail panels, `pw_render_panel`); layout and simulation are the
 /// renderer's own (no `pw_render_layout`). 3: a document's blocks read by offset ([`PwCore`]'s
 /// `doc_*`, ADR 0030). 6: one `doc_open` answering a shared header, a core for functions and
-/// panels, and [`PwHost::layout`].
-pub const ABI_VERSION: u32 = 6;
+/// panels, and [`PwHost::layout`]. 7: the host's plugin session ([`PwCore::session`]).
+pub const ABI_VERSION: u32 = 7;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.
@@ -143,6 +143,11 @@ pub struct PwCore {
         out: *mut *const c_void,
         error: *mut PwBuf,
     ) -> i32,
+    /// Which plugin session this call runs in: what a library keeps its copy by.
+    pub session_id: u64,
+    /// That session as JSON (`pw_plugins::Session`), for a library that has no copy yet: `free`
+    /// frees it. [`ERR`] leaves the reason in `out`.
+    pub session: unsafe extern "C" fn(id: u64, out: *mut PwBuf) -> i32,
 }
 
 /// A plugin about itself (NVSE `PluginInfo`).
