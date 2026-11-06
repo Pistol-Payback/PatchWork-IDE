@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use schemars::JsonSchema;
 
-use crate::document::Document;
+use crate::document::PwDocument;
 use crate::view::{BlockRef, ValueRef};
 use serde::{Deserialize, Serialize};
 
@@ -775,7 +775,7 @@ impl Registry {
 
     /// The blocks that aren't built yet: those carrying a tag whose lifecycle role is `planned`,
     /// whatever the tag is called (never by name). Their code and symbols aren't expected.
-    pub fn planned(&self, acf: &Document) -> std::collections::HashSet<String> {
+    pub fn planned(&self, acf: &PwDocument) -> std::collections::HashSet<String> {
         let tags: std::collections::HashSet<&str> = acf
             .blocks()
             .filter(|b| self.role_str(*b, FieldRole::Lifecycle) == Some("planned"))
@@ -796,7 +796,7 @@ impl Registry {
 
     /// The tags carrying a lifecycle role, each with how many blocks carry it: what `check`
     /// reports, because a tag with this role silences findings on every block it marks.
-    pub fn lifecycle_tags(&self, acf: &Document) -> Vec<(String, String, usize)> {
+    pub fn lifecycle_tags(&self, acf: &PwDocument) -> Vec<(String, String, usize)> {
         acf.blocks()
             .filter_map(|t| {
                 let role = self.role_str(t, FieldRole::Lifecycle)?;

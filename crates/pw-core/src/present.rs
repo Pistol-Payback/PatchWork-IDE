@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::document::Document;
+use crate::document::PwDocument;
 use crate::registry::{
     Classification, FieldPresent, FieldRole, NoteShow, Registry, Role, NOTES, TAG, TAGS,
 };
@@ -144,7 +144,7 @@ pub struct Presenter<'a> {
 }
 
 impl<'a> Presenter<'a> {
-    pub fn new(reg: &'a Registry, acf: &'a Document) -> Presenter<'a> {
+    pub fn new(reg: &'a Registry, acf: &'a PwDocument) -> Presenter<'a> {
         let by_id: HashMap<&str, BlockRef<'a>> = acf.blocks().map(|b| (b.id, b)).collect();
         let mut forward: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();

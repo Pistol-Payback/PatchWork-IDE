@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, OnceLock};
 
 use crate::encoding::limits;
+use crate::shared::{PwStrings, StringEntry, CHUNKS};
 
 /// A string of one pool. 4 bytes, and `Option<FixedStringPtr>` is too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,13 +33,6 @@ impl FixedStringPtr {
     }
 }
 
-/// A string and its hash, computed once.
-#[derive(Debug)]
-struct FixedString {
-    text: Box<str>,
-    hash: u64,
-}
-
 /// FNV-1a, as `FixedString` hashes, without its case folding.
 pub fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -47,9 +41,8 @@ pub fn hash(s: &str) -> u64 {
 }
 
 const FIRST_CHUNK: usize = 1 << 10;
-const CHUNKS: usize = 15;
 
-type Chunk = Box<[OnceLock<FixedString>]>;
+type Chunk = Box<[StringEntry]>;
 
 /// An append-only pool. Reading a string takes no lock, so a run's readers never wait on an
 /// intern; interning takes one, so two writers can't give one string two handles.
@@ -66,7 +59,7 @@ struct Index {
 }
 
 /// Where entry `i` lives: chunk `c` holds `FIRST_CHUNK << c` entries.
-fn place(i: usize) -> (usize, usize) {
+pub(crate) fn place(i: usize) -> (usize, usize) {
     let n = i / FIRST_CHUNK + 1;
     let chunk = n.ilog2() as usize;
     (chunk, i - (((1 << chunk) - 1) * FIRST_CHUNK))
@@ -86,22 +79,20 @@ impl FixedStringPool {
         Self::default()
     }
 
-    fn entry(&self, p: FixedStringPtr) -> &FixedString {
+    fn entry(&self, p: FixedStringPtr) -> &StringEntry {
         let (chunk, at) = place(p.index());
-        self.chunks[chunk]
-            .get()
-            .and_then(|c| c[at].get())
-            .expect("a handle of this pool")
+        let chunk = self.chunks[chunk].get();
+        &chunk.expect("a handle of this pool")[at]
     }
 
     /// The text of a handle of this pool.
     pub fn get(&self, p: FixedStringPtr) -> &str {
-        &self.entry(p).text
+        self.entry(p).text()
     }
 
     /// The hash computed when it was interned.
     pub fn hash_of(&self, p: FixedStringPtr) -> u64 {
-        self.entry(p).hash
+        self.entry(p).hash()
     }
 
     pub fn len(&self) -> usize {
@@ -143,19 +134,25 @@ impl FixedStringPool {
         let (chunk, at) = place(index.len);
         let slots = self.chunks[chunk].get_or_init(|| {
             (0..FIRST_CHUNK << chunk)
-                .map(|_| OnceLock::new())
+                .map(|_| StringEntry::default())
                 .collect::<Vec<_>>()
                 .into_boxed_slice()
         });
-        let entry = FixedString {
-            text: s.into(),
-            hash: h,
-        };
-        slots[at].set(entry).expect("an entry is written once");
+        slots[at].set(s.into(), h);
         index.len += 1;
         let p = FixedStringPtr(NonZeroU32::new(index.len as u32).expect("past the first entry"));
         index.by_hash.entry(h).or_default().push(p);
         Ok(p)
+    }
+}
+
+impl FixedStringPool {
+    /// Point `out` at this pool as it stands: an immutable directory for one snapshot.
+    pub(crate) fn directory(&self, out: &mut PwStrings) {
+        for (at, chunk) in self.chunks.iter().enumerate() {
+            out.chunks[at] = chunk.get().map_or(std::ptr::null(), |c| c.as_ptr());
+        }
+        out.limit = self.len() as u32;
     }
 }
 

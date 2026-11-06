@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::{Diagnostic, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -124,7 +124,7 @@ fn crate_path(package: &str) -> Option<String> {
 
 /// For a Stitch owned by an external System: the claimed package its symbol's first segment
 /// names.
-fn external_symbol(acf: &Document, reg: &Registry, provider: &str, symbol: &str) -> SymbolStatus {
+fn external_symbol(acf: &PwDocument, reg: &Registry, provider: &str, symbol: &str) -> SymbolStatus {
     let head = symbol.split("::").next().unwrap_or(symbol);
     acf.blocks()
         .find(|b| b.id == provider)
@@ -537,7 +537,7 @@ fn specificity(pattern: &str) -> usize {
 
 /// Whether `id` is an External System: one that claims `packages` from outside the Work
 /// Space. Isolated builds never substitute those packages (E1): Stitches to it stay real.
-pub fn is_external_system(acf: &Document, reg: &Registry, id: &str) -> bool {
+pub fn is_external_system(acf: &PwDocument, reg: &Registry, id: &str) -> bool {
     acf.blocks().any(|b| {
         b.id == id
             && !reg
@@ -670,7 +670,7 @@ impl ItemSelector {
 }
 
 pub fn membership(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     files: &[SourceFile],
     truncated: bool,
@@ -1065,7 +1065,7 @@ fn endpoints_of(channels: &[Channel]) -> Vec<(&str, &str)> {
 #[allow(clippy::too_many_arguments)]
 fn items(
     m: &mut Membership,
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     f: &pw_index::Facts,
     selectors: &[(&str, String, ItemSelector)],
@@ -1725,7 +1725,7 @@ pub fn take_workspace_crates(
 /// two sides are the caller and the provider, or Systems that own them.
 pub fn repo_crossings(
     repos: &[(String, &Membership, Vec<ExternalCrossing>)],
-    workspace: &Document,
+    workspace: &PwDocument,
     reg: &Registry,
 ) -> Vec<RepoCrossing> {
     let provider_of: BTreeMap<&str, (&str, &str)> = repos
@@ -1952,7 +1952,7 @@ pub struct DerivedEndpoints {
 pub fn derived_report(
     m: &Membership,
     f: &pw_index::Facts,
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     references: &[DerivedReference],
     max: usize,
@@ -2662,7 +2662,7 @@ pub struct Touch {
 /// What `changes` (in the changed `files`) touched under membership `m`: owning Systems, the
 /// Stitches whose symbol or calls changed, and code no System owns.
 pub fn attribute(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     m: &Membership,
     changes: &pw_index::Changes,
@@ -2988,7 +2988,7 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
     }
 
-    fn patchwork() -> (Document, Registry, Vec<SourceFile>) {
+    fn patchwork() -> (pw_core::document::Document, Registry, Vec<SourceFile>) {
         use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));

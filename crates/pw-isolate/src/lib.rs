@@ -15,7 +15,7 @@ pub mod session;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use pw_core::acf::ConceptFile;
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::{Registry, Role};
 use pw_core::view::BlockRef;
 use schemars::JsonSchema;
@@ -134,7 +134,7 @@ pub struct Plan {
 /// A System placing a System it does not own does not bring it in: placement is for people. Over
 /// Systems this is exactly Lean's `Isolation.inIsland` (ownership only; an orphan enters only if
 /// selected: `orphan_not_in_island`).
-pub fn island(acf: &Document, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
+pub fn island(acf: &PwDocument, reg: &Registry, roots: &[&str]) -> BTreeSet<String> {
     let by_id: HashMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     let owners = pw_core::acf::owners(reg, acf);
     let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -186,7 +186,7 @@ pub fn sides(reg: &Registry, b: BlockRef<'_>) -> Option<[String; 2]> {
 /// Which of `sides` owns `item` (`block.crossing-via-owned`; ownership as
 /// [`pw_core::acf::owners`] reads it).
 pub fn owning_side<'a>(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     sides: &'a [String; 2],
     item: &str,
@@ -201,7 +201,7 @@ pub fn owning_side<'a>(
 /// Every direction of every crossing: per crossing block, one direction for each side that
 /// owns items it references, from the other side to it. A crossing with no items yet has no
 /// direction (nothing to call).
-pub fn crossings(acf: &Document, reg: &Registry) -> Vec<Direction> {
+pub fn crossings(acf: &PwDocument, reg: &Registry) -> Vec<Direction> {
     let mut out = Vec::new();
     let owner = pw_core::acf::owners(reg, acf);
     for b in acf.blocks() {
@@ -230,7 +230,7 @@ pub fn crossings(acf: &Document, reg: &Registry) -> Vec<Direction> {
     out
 }
 
-fn island_plan(acf: &Document, reg: &Registry, roots: &[&str], all: &[Direction]) -> IslandPlan {
+fn island_plan(acf: &PwDocument, reg: &Registry, roots: &[&str], all: &[Direction]) -> IslandPlan {
     let members = island(acf, reg, roots);
     let (mut inbound, mut outbound, mut internal, mut external) = (vec![], vec![], vec![], 0);
     for (block, provider, consumer, via) in all {
@@ -264,7 +264,7 @@ fn island_plan(acf: &Document, reg: &Registry, roots: &[&str], all: &[Direction]
 /// A **group** (ADR 0011): a block that is not itself a crossing end (it owns no code and no
 /// Stitch names it) but contains crossing ends through forward links — e.g. a container of
 /// Systems owned elsewhere. Its code, crossings and evidence are those of what it contains.
-pub fn is_group(acf: &Document, reg: &Registry, id: &str) -> bool {
+pub fn is_group(acf: &PwDocument, reg: &Registry, id: &str) -> bool {
     let Some(b) = acf.blocks().find(|b| b.id == id) else {
         return false;
     };
@@ -278,7 +278,7 @@ pub fn is_group(acf: &Document, reg: &Registry, id: &str) -> bool {
 }
 
 /// Whether `id` can root an island: a crossing end (a System) or a group of them.
-pub fn can_root(acf: &Document, reg: &Registry, id: &str) -> bool {
+pub fn can_root(acf: &PwDocument, reg: &Registry, id: &str) -> bool {
     acf.blocks()
         .any(|b| b.id == id && reg.is_crossing_side(b.ty))
         || is_group(acf, reg, id)
@@ -298,7 +298,7 @@ pub struct Cut {
 /// leaving the island the far side and the items it goes through. A far side is a stub: it's
 /// there to show a caller exists, so it claims no code and links only to what's kept. An owner
 /// past the edge stays as a stub too, so nothing kept is an orphan.
-pub fn cut(acf: &Document, reg: &Registry, systems: &[String]) -> Cut {
+pub fn cut(acf: &PwDocument, reg: &Registry, systems: &[String]) -> Cut {
     let roots: Vec<&str> = systems.iter().map(String::as_str).collect();
     let plan = island_plan(acf, reg, &roots, &crossings(acf, reg));
     let members: BTreeSet<&str> = plan.members.iter().map(String::as_str).collect();
@@ -385,7 +385,7 @@ pub fn cut(acf: &Document, reg: &Registry, systems: &[String]) -> Cut {
     }
 }
 
-pub fn plan(acf: &Document, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
+pub fn plan(acf: &PwDocument, reg: &Registry, selection: &[String], mode: Mode) -> Plan {
     let by_id: HashMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     let mut roots = Vec::new();
     let mut ignored = Vec::new();

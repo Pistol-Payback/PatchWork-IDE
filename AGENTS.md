@@ -57,8 +57,9 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.
 7. **CLI output** is one JSON envelope on stdout; logs on stderr (`patchwork mcp` speaks the
    MCP protocol on stdout instead).
-8. Safe Rust (one exception: the native plugin boundary — `pw_host::native` and
-   `pw-plugin-sdk`'s export glue, ADR 0017 — and nothing else);
+8. Safe Rust (one exception: the native plugin boundary — `pw_host::native`,
+   `pw-plugin-sdk`'s export glue, ADR 0017, and `pw_core::shared`, the document memory plugins
+   read — and nothing else);
    UTF-8 + LF; Windows and Linux are both first-class; `cargo` with `--locked` in CI.
 9. Nif Kit (`J:\NifKit\NifKit`) is the base (ADR 0002): port its Work Spaces, block graph,
    Nif Script, plugins, UI and shared text editor with their tests, minus NIF specifics.

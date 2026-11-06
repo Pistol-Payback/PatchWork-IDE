@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use pw_core::acf::Block;
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 use pw_core::view::BlockRef;
 use schemars::JsonSchema;
@@ -105,7 +105,7 @@ impl Session {
             .collect()
     }
 
-    pub fn plan(&self, acf: &Document, reg: &Registry) -> Plan {
+    pub fn plan(&self, acf: &PwDocument, reg: &Registry) -> Plan {
         plan(acf, reg, &self.selects, self.mode)
     }
 }
@@ -120,7 +120,7 @@ fn strings(v: Option<pw_core::view::ValueRef<'_>>) -> Vec<String> {
 }
 
 /// Every session in the ACF.
-pub fn sessions(acf: &Document) -> Vec<Session> {
+pub fn sessions(acf: &PwDocument) -> Vec<Session> {
     let by_id: BTreeMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
     acf.blocks()
         .filter(|b| b.links.contains_key("selects"))
@@ -171,7 +171,7 @@ pub fn sessions(acf: &Document) -> Vec<Session> {
         .collect()
 }
 
-pub fn session(acf: &Document, id: &str) -> Option<Session> {
+pub fn session(acf: &PwDocument, id: &str) -> Option<Session> {
     sessions(acf).into_iter().find(|s| s.id == id)
 }
 
@@ -186,7 +186,7 @@ fn require_types(reg: &Registry) -> Result<(), String> {
 
 /// The block of a new session (or the replacement of an existing one, keeping its policies).
 pub fn session_block(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     id: &str,
     name: Option<&str>,
@@ -234,7 +234,7 @@ pub fn session_block(
 pub const EXTERNAL_STAYS_REAL: &str = "`{key}` calls an External System: external packages stay real in isolated builds (E1), so it can only pass";
 
 /// The System called in the direction `stitch` ← `from`: the Stitch's other side.
-pub fn called(acf: &Document, reg: &Registry, stitch: &str, from: &str) -> Option<String> {
+pub fn called(acf: &PwDocument, reg: &Registry, stitch: &str, from: &str) -> Option<String> {
     let b = acf.blocks().find(|b| b.id == stitch)?;
     let sides = crate::sides(reg, b)?;
     let i = sides.iter().position(|s| s == from)?;
@@ -244,7 +244,7 @@ pub fn called(acf: &Document, reg: &Registry, stitch: &str, from: &str) -> Optio
 /// Whether the direction (or Endpoint) under policy key `key` calls an External System
 /// ([`crate::code::is_external_system`]): isolated builds keep it real whatever its policy, so
 /// only `pass` may be set on it.
-pub fn external_direction(acf: &Document, reg: &Registry, key: &str) -> bool {
+pub fn external_direction(acf: &PwDocument, reg: &Registry, key: &str) -> bool {
     parse_key(key)
         .and_then(|(stitch, from, _)| called(acf, reg, stitch, from))
         .is_some_and(|to| crate::code::is_external_system(acf, reg, &to))
@@ -254,7 +254,7 @@ pub fn external_direction(acf: &Document, reg: &Registry, key: &str) -> bool {
 /// Endpoint in it) in `session`: the policy block and the session with it linked. `pass` keeps
 /// an explicit block (a recorded decision), like any other policy.
 pub fn policy_blocks(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     session_id: &str,
     key: &str,
@@ -328,7 +328,7 @@ pub fn policy_blocks(
 mod tests {
     use super::*;
 
-    fn fixture() -> (Document, Registry) {
+    fn fixture() -> (pw_core::document::Document, Registry) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
         let bytes =

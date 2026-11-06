@@ -17,6 +17,7 @@
 //! Lean: `proofs/PatchWorkProofs/Layout.lean`.
 
 use crate::encoding::{Descriptor, MemberShape};
+use crate::shared::PwSlice;
 use crate::strings::{FixedStringPool, FixedStringPtr};
 
 /// The bytes before the first member.
@@ -29,22 +30,40 @@ pub const COMMON_TYPE: u32 = 0;
 pub const ROW_ALIGN: u32 = 8;
 
 /// How a member is stored. A value that doesn't fit its slot goes to the block's spill.
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotKind {
     /// A `FixedStringPtr` (4 bytes).
-    Str,
+    Str = 0,
     /// An `i64`.
-    Int,
+    Int = 1,
     /// Exact `f64` bits.
-    Float,
+    Float = 2,
     /// One byte, 0 or 1.
-    Bool,
+    Bool = 3,
     /// A `Span` of string handles (`u32` start, `u32` count).
-    StrList,
+    StrList = 4,
     /// An index into the document's value arena.
-    Json,
+    Json = 5,
     /// A `Span` of link targets.
-    Links,
+    Links = 6,
+}
+
+impl TryFrom<u8> for SlotKind {
+    type Error = u8;
+
+    fn try_from(raw: u8) -> Result<SlotKind, u8> {
+        Ok(match raw {
+            0 => SlotKind::Str,
+            1 => SlotKind::Int,
+            2 => SlotKind::Float,
+            3 => SlotKind::Bool,
+            4 => SlotKind::StrList,
+            5 => SlotKind::Json,
+            6 => SlotKind::Links,
+            _ => return Err(raw),
+        })
+    }
 }
 
 impl SlotKind {
@@ -80,16 +99,80 @@ impl SlotKind {
 }
 
 /// One member's place in the struct. It holds no strings: its name is in [`BlockLayout::names`].
+/// Shared memory, so `kind` is the raw [`SlotKind`]: read it with [`MemberSlot::kind`].
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSlot {
     /// The member's permanent identity: what an external resolves it by, never its name.
     pub declaring_plugin: FixedStringPtr,
     pub declaring_type: u32,
     pub number: u32,
-    pub kind: SlotKind,
+    pub raw_kind: u8,
     pub offset: u32,
     /// Which bit of the present bits says this member is set, and where it is in `slots`.
     pub present: u32,
+}
+
+impl MemberSlot {
+    /// How this member is stored. A kind this build doesn't know is a binary the load check should
+    /// have refused, so it stops here.
+    pub fn kind(&self) -> SlotKind {
+        SlotKind::try_from(self.raw_kind).expect("a slot kind this build knows")
+    }
+}
+
+/// A [`BlockLayout`] in shared memory, for as long as its owner lives.
+#[repr(C)]
+#[derive(Debug)]
+pub struct PwLayout {
+    /// The descriptor's SHA-256: what says a file's type still matches, and nothing finds by.
+    pub hash: [u8; 32],
+    slots: PwSlice<MemberSlot>,
+    names: PwSlice<FixedStringPtr>,
+    pub present_offset: u32,
+    pub stride: u32,
+}
+
+fn slot_named<'a>(
+    names: &'a [FixedStringPtr],
+    slots: &'a [MemberSlot],
+    name: FixedStringPtr,
+    accepts: impl Fn(&MemberSlot) -> bool,
+) -> Option<&'a MemberSlot> {
+    (names.iter().zip(slots))
+        .find(|(n, s)| **n == name && accepts(s))
+        .map(|(_, s)| s)
+}
+
+impl PwLayout {
+    /// In memory order, which is wire index order.
+    pub fn slots(&self) -> &[MemberSlot] {
+        &self.slots
+    }
+
+    /// `names()[i]` is the name of `slots()[i]`.
+    pub fn names(&self) -> &[FixedStringPtr] {
+        &self.names
+    }
+
+    /// The slot named `name` that `accepts`: a handle compare, so an unknown name can't cost text.
+    pub fn slot_named(
+        &self,
+        name: FixedStringPtr,
+        accepts: impl Fn(&MemberSlot) -> bool,
+    ) -> Option<&MemberSlot> {
+        slot_named(&self.names, &self.slots, name, accepts)
+    }
+
+    /// The name of `s`, one of this layout's slots.
+    pub fn name_of(&self, s: &MemberSlot) -> FixedStringPtr {
+        self.names[s.present as usize]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot(&self, pool: &FixedStringPool, name: &str) -> Option<&MemberSlot> {
+        self.slot_named(pool.find(name)?, |_| true)
+    }
 }
 
 /// A type's struct.
@@ -143,7 +226,7 @@ impl BlockLayout {
             declaring_plugin,
             declaring_type,
             number,
-            kind: kinds[at],
+            raw_kind: kinds[at] as u8,
             offset: offsets[at],
             present: at as u32,
         };
@@ -172,9 +255,7 @@ impl BlockLayout {
         name: FixedStringPtr,
         accepts: impl Fn(&MemberSlot) -> bool,
     ) -> Option<&MemberSlot> {
-        (self.names.iter().zip(&self.slots))
-            .find(|(n, s)| **n == name && accepts(s))
-            .map(|(_, s)| s)
+        slot_named(&self.names, &self.slots, name, accepts)
     }
 
     /// The slot named `name`, for a caller holding only text. `find`, never `intern`: a name the
@@ -186,6 +267,17 @@ impl BlockLayout {
     /// The name of `s`, one of this layout's slots.
     pub fn name_of(&self, s: &MemberSlot) -> FixedStringPtr {
         self.names[s.present as usize]
+    }
+
+    /// The header for this layout, which the caller keeps from outliving it.
+    pub(crate) fn view(&self) -> PwLayout {
+        PwLayout {
+            hash: self.hash,
+            slots: PwSlice::of(&self.slots),
+            names: PwSlice::of(&self.names),
+            present_offset: self.present_offset,
+            stride: self.stride,
+        }
     }
 }
 
@@ -261,9 +353,9 @@ mod tests {
         let l = BlockLayout::of(&d, [0; 32], "p", 1, &pool).unwrap();
         let mut end = HEADER_BYTES;
         for s in &l.slots {
-            assert_eq!(s.offset % s.kind.align(), 0, "{}", s.number);
+            assert_eq!(s.offset % s.kind().align(), 0, "{}", s.number);
             assert!(s.offset >= end, "{}", s.number);
-            end = s.offset + s.kind.size();
+            end = s.offset + s.kind().size();
         }
         assert!(end <= l.present_offset && l.stride.is_multiple_of(ROW_ALIGN));
         assert_eq!(l.slots.len(), COMMON.len() + d.members.len());

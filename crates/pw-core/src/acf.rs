@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, PwDocument};
 use crate::registry::{
     diag, Cardinality, DeletePolicy, Diagnostic, FieldDecl, FieldType, LinkDecl, Registry, Role,
 };
@@ -68,6 +68,12 @@ impl Qualified for Document {
     }
 }
 
+impl Qualified for PwDocument {
+    fn mounts_named(&self) -> Vec<&str> {
+        self.qualifiers()
+    }
+}
+
 impl Qualified for ConceptFile {
     fn mounts_named(&self) -> Vec<&str> {
         self.qualifiers()
@@ -109,7 +115,7 @@ impl ConceptFile {
     }
 }
 
-impl Document {
+impl PwDocument {
     /// Every rule in `block-model.md` "Document rules". An empty result means valid.
     ///
     /// Linear in blocks and links (S4a): per-type lookups are computed once per type of the
@@ -224,7 +230,7 @@ struct Types<'r> {
 }
 
 impl<'r> Types<'r> {
-    fn of(reg: &'r Registry, doc: &Document) -> Self {
+    fn of(reg: &'r Registry, doc: &PwDocument) -> Self {
         let mut info: HashMap<String, TypeInfo<'r>> = HashMap::new();
         for b in doc.blocks() {
             if info.contains_key(b.ty) {
@@ -280,11 +286,11 @@ impl<'r> Types<'r> {
 /// (`owner: true`, Nif Skope's `Ptr`), and the targets of owned forward links (`delete:
 /// owned`, e.g. a System's `endpoints`). Placement alone (a Group's `includes`) owns nothing.
 /// A valid ACF gives each block at most one owner (`block.single-owner`).
-pub fn ownerships<'a>(reg: &Registry, doc: &'a Document) -> Vec<(&'a str, &'a str)> {
+pub fn ownerships<'a>(reg: &Registry, doc: &'a PwDocument) -> Vec<(&'a str, &'a str)> {
     ownerships_with(&Types::of(reg, doc), doc)
 }
 
-fn ownerships_with<'a>(types: &Types, doc: &'a Document) -> Vec<(&'a str, &'a str)> {
+fn ownerships_with<'a>(types: &Types, doc: &'a PwDocument) -> Vec<(&'a str, &'a str)> {
     let mut out = Vec::new();
     for b in doc.blocks() {
         if let Some(slot) = types.owner_slot(b.ty) {
@@ -306,7 +312,7 @@ fn ownerships_with<'a>(types: &Types, doc: &'a Document) -> Vec<(&'a str, &'a st
 
 /// Each block's owner (the first one, should a broken ACF give it several): what scope,
 /// isolation and delete read. See [`ownerships`].
-pub fn owners<'a>(reg: &Registry, doc: &'a Document) -> HashMap<&'a str, &'a str> {
+pub fn owners<'a>(reg: &Registry, doc: &'a PwDocument) -> HashMap<&'a str, &'a str> {
     let mut out = HashMap::new();
     for (owned, owner) in ownerships(reg, doc) {
         out.entry(owned).or_insert(owner);
@@ -317,7 +323,7 @@ pub fn owners<'a>(reg: &Registry, doc: &'a Document) -> HashMap<&'a str, &'a str
 /// Crossings (ADR 0013): `block.crossing-two-sides` (a crossing joins exactly two different
 /// blocks), `block.crossing-via-owned` (each item it goes through is owned by one of its two
 /// sides) and `block.crossing-unique` (one crossing of a type per pair).
-fn check_crossings(types: &Types, doc: &Document, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
+fn check_crossings(types: &Types, doc: &PwDocument, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
     let mut owner: HashMap<&str, &str> = HashMap::with_capacity(owned.len());
     for (x, o) in owned {
         owner.entry(*x).or_insert(*o);
@@ -489,7 +495,7 @@ fn check_link_constraints(types: &Types, b: BlockRef<'_>, d: &mut Vec<Diagnostic
 /// its owner slot or an owned forward link), `block.owner-acyclic` (no block owns itself
 /// through its owners) and `block.owner-placed` (a block shows somewhere under its owner, so
 /// a reader of the tree finds it in its owner's scope).
-fn check_ownership(types: &Types, doc: &Document, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
+fn check_ownership(types: &Types, doc: &PwDocument, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut edges: HashSet<(&str, &str)> = HashSet::new();
     for b in doc.blocks() {
@@ -650,7 +656,7 @@ pub fn qualifier(target: &str) -> Option<&str> {
     target.split_once(QUALIFIER).map(|(q, _)| q)
 }
 
-impl Document {
+impl PwDocument {
     /// The mounts this file's links name, each once (in block, then link label order): the ACFs
     /// a check must load, and only those, since mounts are loaded lazily.
     pub fn qualifiers(&self) -> Vec<&str> {

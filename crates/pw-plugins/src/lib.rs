@@ -242,7 +242,7 @@ impl Loaded {
     /// admits it: the ACF is then shown as plain text.
     pub fn admissions(
         &self,
-        acf: &pw_core::document::Document,
+        acf: &pw_core::document::PwDocument,
     ) -> (Vec<render::Admission>, Option<String>) {
         let list: Vec<_> = self
             .profiles

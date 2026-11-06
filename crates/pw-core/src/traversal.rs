@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use crate::acf::qualifier;
-use crate::document::Document;
+use crate::document::PwDocument;
 
 /// How far a walk may go.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +45,7 @@ pub struct Walk {
 pub type Links<'a> = Vec<(&'a str, Vec<&'a str>)>;
 
 /// A block's links in a document, for [`walk`].
-pub fn links_in<'a>(doc: &'a Document, key: &str) -> Option<Links<'a>> {
+pub fn links_in<'a>(doc: &'a PwDocument, key: &str) -> Option<Links<'a>> {
     let b = doc.get(key)?;
     Some(
         b.links

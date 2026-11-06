@@ -14,80 +14,48 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use serde_json::{Map, Number, Value};
+use serde_json::Value;
 
 use crate::acf::{Block, ConceptFile};
 use crate::encoding::{Decoded, Descriptor, PackIdentity, PluginEntry, TemplateEntry, TypeEntry};
 use crate::layout::{BlockLayout, MemberSlot, SlotKind};
 use crate::registry::{Diagnostic, Registry, TypeIx};
+use crate::shared::{
+    BlockAt, PwEntry, PwLabels, PwSlice, PwSpill, PwSpillLink, PwTable, PwValue, NO_BLOCK, NO_TYPE,
+};
+pub use crate::shared::{BlockIx, PwDocument, Span, Tagged, Target};
 use crate::strings::{FixedStringIdMap, FixedStringPool, FixedStringPtr};
-use crate::view::{BlockRef, FieldsRef, LinksRef, Repr, TargetsRef, ValueRef};
 
-/// A block of a document: its stable index.
-pub type BlockIx = u32;
-
-/// A run of an arena, as it sits in a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    pub at: u32,
-    pub len: u32,
-}
-
-/// A link target: a block of this document, or a key it doesn't hold (a mounted block `q/key`, or
-/// a dangling key of an invalid document).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Local(BlockIx),
-    Key(FixedStringPtr),
-}
-
-/// A value outside a row (16 bytes, Plugins Plus's `AuxValue`): every wire value tag.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Tagged {
-    Null,
-    Bool(bool),
-    Int(i64),
-    UInt(u64),
-    /// Exact bits.
-    Float(u64),
-    Str(FixedStringPtr),
-    Array(Span),
-    Object(Span),
-}
-
-/// What a block's row couldn't hold.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Spill {
-    fields: Vec<(FixedStringPtr, Tagged)>,
-    links: Vec<(FixedStringPtr, Span)>,
-}
-
-/// A layout's rows.
-#[derive(Debug, Clone, PartialEq)]
+/// A layout's rows, and what the view says of them.
+#[derive(Debug, Clone)]
 struct Table {
     /// The installed type, or `None` for a frozen block's recorded one or a type no registry holds.
     type_ix: Option<TypeIx>,
+    name: FixedStringPtr,
+    plugin: FixedStringPtr,
+    number: u32,
     layout: Arc<BlockLayout>,
     rows: Vec<u8>,
 }
 
-impl Table {
-    fn row(&self, row: u32) -> &[u8] {
-        let (stride, at) = (self.layout.stride as usize, row as usize);
-        &self.rows[at * stride..(at + 1) * stride]
-    }
+/// What a snapshot's key and text lookups need. Boxed, so a moved document keeps its address.
+#[derive(Debug, Clone)]
+pub(crate) struct Lookup {
+    pub(crate) keys: FixedStringIdMap<BlockIx>,
+    pub(crate) strings: Arc<FixedStringPool>,
 }
 
 /// A template's base and member labels, if it has any.
 pub type Labels<'a> = Option<(&'a str, &'a std::collections::BTreeMap<String, String>)>;
 
 /// An ACF in memory.
-#[derive(Debug, Clone)]
+///
+/// It owns the arrays, and derefs to the [`PwDocument`] header that points at them, which is what
+/// reads it. Building happens through `&mut self`, and `link` makes the header right at the end.
+#[derive(Debug)]
 pub struct Document {
-    /// This snapshot's number, process-wide and never reused, so equal numbers mean the same input.
-    pub generation: u64,
+    view: PwDocument,
     pub strings: Arc<FixedStringPool>,
-    pub schema_version: u32,
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
     pub templates: Vec<TemplateEntry>,
@@ -95,33 +63,68 @@ pub struct Document {
     pub frozen: Vec<String>,
     pub notes: Vec<Diagnostic>,
     tables: Vec<Table>,
+    table_heads: Vec<PwTable>,
     /// Which type-table entry's table, and which row.
-    blocks: Vec<(u32, u32)>,
+    blocks: Vec<BlockAt>,
     /// Template label lists: `(template entry, table, list)`, each list lined up with the table's
     /// layout names, 0 meaning the real name. Only templates that label anything.
     labels: Vec<(u32, u32, Box<[u32]>)>,
-    keys: FixedStringIdMap<BlockIx>,
+    label_heads: Vec<PwLabels>,
+    template_names: Vec<FixedStringPtr>,
+    lookup: Box<Lookup>,
     roots: Vec<Target>,
     targets: Vec<Target>,
     lists: Vec<FixedStringPtr>,
-    values: Vec<Tagged>,
-    entries: Vec<(FixedStringPtr, Tagged)>,
-    spills: Vec<Spill>,
+    values: Vec<PwValue>,
+    entries: Vec<PwEntry>,
+    spills: Vec<PwSpill>,
+    spill_fields: Vec<PwEntry>,
+    spill_links: Vec<PwSpillLink>,
+}
+
+impl std::ops::Deref for Document {
+    type Target = PwDocument;
+
+    fn deref(&self) -> &PwDocument {
+        &self.view
+    }
+}
+
+impl Clone for Document {
+    /// The same snapshot in arrays of its own, so its number stays.
+    fn clone(&self) -> Document {
+        let mut doc = Document {
+            view: PwDocument::empty(self.generation, self.schema_version),
+            strings: Arc::clone(&self.strings),
+            plugins: self.plugins.clone(),
+            types: self.types.clone(),
+            templates: self.templates.clone(),
+            frozen: self.frozen.clone(),
+            notes: self.notes.clone(),
+            tables: self.tables.clone(),
+            table_heads: Vec::new(),
+            blocks: self.blocks.clone(),
+            labels: self.labels.clone(),
+            label_heads: Vec::new(),
+            template_names: self.template_names.clone(),
+            lookup: self.lookup.clone(),
+            roots: self.roots.clone(),
+            targets: self.targets.clone(),
+            lists: self.lists.clone(),
+            values: self.values.clone(),
+            entries: self.entries.clone(),
+            spills: self.spills.clone(),
+            spill_fields: self.spill_fields.clone(),
+            spill_links: self.spill_links.clone(),
+        };
+        doc.link();
+        doc
+    }
 }
 
 fn write(row: &mut [u8], at: u32, bytes: &[u8]) {
     let at = at as usize;
     row[at..at + bytes.len()].copy_from_slice(bytes);
-}
-
-fn u32_at(row: &[u8], at: u32) -> u32 {
-    let at = at as usize;
-    u32::from_ne_bytes(row[at..at + 4].try_into().expect("four bytes"))
-}
-
-fn u64_at(row: &[u8], at: u32) -> u64 {
-    let at = at as usize;
-    u64::from_ne_bytes(row[at..at + 8].try_into().expect("eight bytes"))
 }
 
 /// The next snapshot's number: one counter for the process.
@@ -130,35 +133,106 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-const KEY_AT: u32 = 0;
-const NAME_AT: u32 = 4;
-const TEMPLATE_AT: u32 = 8;
-/// Where a row holds its spill index: 0 is none.
-pub const SPILL_AT: u32 = 12;
+pub use crate::view::{KEY_AT, NAME_AT, SPILL_AT, TEMPLATE_AT};
 
 impl Document {
     /// A document with nothing in it.
     pub fn empty(schema_version: u32, strings: Arc<FixedStringPool>) -> Document {
-        Document {
-            generation: next_generation(),
+        let lookup = Box::new(Lookup {
+            keys: FixedStringIdMap::new(),
+            strings: Arc::clone(&strings),
+        });
+        let mut doc = Document {
+            view: PwDocument::empty(next_generation(), schema_version),
             strings,
-            schema_version,
             plugins: Vec::new(),
             types: Vec::new(),
             templates: Vec::new(),
             frozen: Vec::new(),
             labels: Vec::new(),
+            label_heads: Vec::new(),
+            template_names: Vec::new(),
             notes: Vec::new(),
             tables: Vec::new(),
+            table_heads: Vec::new(),
             blocks: Vec::new(),
-            keys: FixedStringIdMap::new(),
+            lookup,
             roots: Vec::new(),
             targets: Vec::new(),
             lists: Vec::new(),
             values: Vec::new(),
             entries: Vec::new(),
             spills: Vec::new(),
-        }
+            spill_fields: Vec::new(),
+            spill_links: Vec::new(),
+        };
+        doc.link();
+        doc
+    }
+
+    /// Make the header right: every array as it now stands, and a new directory of the pool. Rows
+    /// and arenas don't change after this, so nothing the header points at moves.
+    fn link(&mut self) {
+        self.table_heads = (self.tables.iter())
+            .map(|t| PwTable {
+                layout: t.layout.view(),
+                rows: PwSlice::of(&t.rows),
+                type_ix: t.type_ix.unwrap_or(NO_TYPE),
+                name: t.name,
+                plugin: t.plugin,
+                number: t.number,
+            })
+            .collect();
+        self.label_heads = (self.labels.iter())
+            .map(|(template, table, list)| PwLabels {
+                template: *template,
+                table: *table,
+                list: PwSlice::of(list),
+            })
+            .collect();
+        let view = &mut self.view;
+        view.tables = PwSlice::of(&self.table_heads);
+        view.blocks = PwSlice::of(&self.blocks);
+        view.roots = PwSlice::of(&self.roots);
+        view.targets = PwSlice::of(&self.targets);
+        view.lists = PwSlice::of(&self.lists);
+        view.values = PwSlice::of(&self.values);
+        view.entries = PwSlice::of(&self.entries);
+        view.spills = PwSlice::of(&self.spills);
+        view.spill_fields = PwSlice::of(&self.spill_fields);
+        view.spill_links = PwSlice::of(&self.spill_links);
+        view.templates = PwSlice::of(&self.template_names);
+        view.labels = PwSlice::of(&self.label_heads);
+        self.strings.directory(&mut view.strings);
+        view.strings.owner = &*self.lookup as *const Lookup as *const std::ffi::c_void;
+    }
+
+    /// Finish a document: its templates' names as handles, then the header.
+    fn finish(&mut self) -> Result<(), String> {
+        self.template_names = (self.templates.iter())
+            .map(|t| self.strings.intern(&t.qualified_name))
+            .collect::<Result<_, _>>()?;
+        self.link();
+        Ok(())
+    }
+
+    /// A table for the type `name`, of `plugin` and `number`.
+    fn new_table(
+        &self,
+        name: &str,
+        plugin: &str,
+        number: u32,
+        layout: Arc<BlockLayout>,
+        type_ix: Option<TypeIx>,
+    ) -> Result<Table, String> {
+        Ok(Table {
+            type_ix,
+            name: self.strings.intern(name)?,
+            plugin: self.strings.intern(plugin)?,
+            number,
+            layout,
+            rows: Vec::new(),
+        })
     }
 
     /// A draft in rows, validated here. Layouts come from the registry; a type it doesn't hold, or
@@ -204,7 +278,7 @@ impl Document {
         // The type entry a frozen block keeps: a new block of that type takes the installed one.
         let kept = |b: &Block| {
             let p = previous.filter(|_| frozen.contains(b.id.as_str()))?;
-            let (t, _) = p.blocks[p.find(&b.id)? as usize];
+            let t = p.blocks[p.find(&b.id)? as usize].table;
             (p.types[t as usize].qualified_name == b.ty).then_some(t)
         };
         let mut table_at: std::collections::HashMap<(&str, Option<u32>), u32> = Default::default();
@@ -213,11 +287,17 @@ impl Document {
             if table_at.contains_key(&(b.ty.as_str(), k)) {
                 continue;
             }
-            let (layout, entry) = match k.zip(previous) {
-                Some((t, p)) => (
-                    Arc::clone(&p.tables[t as usize].layout),
-                    p.types[t as usize].clone(),
-                ),
+            let (table, entry) = match k.zip(previous) {
+                Some((t, p)) => {
+                    let was = &p.tables[t as usize];
+                    let kept = Table {
+                        type_ix: None,
+                        layout: Arc::clone(&was.layout),
+                        rows: Vec::new(),
+                        ..*was
+                    };
+                    (kept, p.types[t as usize].clone())
+                }
                 None => {
                     let d = crate::encoding::descriptor(reg, &b.ty)
                         .unwrap_or_else(|_| Descriptor::empty());
@@ -236,15 +316,13 @@ impl Document {
                     let plugin = rt.map_or("", |t| t.plugin.as_str());
                     let number = rt.and_then(|t| t.decl.number).unwrap_or_default();
                     let layout = BlockLayout::of(&d, hash, plugin, number, &doc.strings)?;
-                    (Arc::new(layout), entry)
+                    let ix = reg.ix(&b.ty);
+                    let table = doc.new_table(&b.ty, plugin, number, Arc::new(layout), ix)?;
+                    (table, entry)
                 }
             };
             table_at.insert((&b.ty, k), doc.tables.len() as u32);
-            doc.tables.push(Table {
-                type_ix: if k.is_some() { None } else { reg.ix(&b.ty) },
-                layout,
-                rows: Vec::new(),
-            });
+            doc.tables.push(table);
             doc.types.push(entry);
         }
         let mut templates: Vec<TemplateEntry> = Vec::new();
@@ -261,8 +339,8 @@ impl Document {
         }
         for (ix, b) in draft.blocks.iter().enumerate() {
             let key = doc.strings.intern(&b.id)?;
-            if doc.keys.get(key).is_none() {
-                doc.keys.insert(key, ix as BlockIx);
+            if doc.lookup.keys.get(key).is_none() {
+                doc.lookup.keys.insert(key, ix as BlockIx);
             }
         }
         for b in &draft.blocks {
@@ -270,6 +348,7 @@ impl Document {
         }
         doc.templates = templates;
         doc.roots = doc.targets_of(&draft.roots)?;
+        doc.finish()?;
         doc.bind(reg)?;
         Ok(doc)
     }
@@ -286,156 +365,6 @@ impl Document {
             .iter()
             .map(|p| (p.id.clone(), p.pack.clone()))
             .collect()
-    }
-
-    /// Every block, in stored order.
-    pub fn blocks(&self) -> impl ExactSizeIterator<Item = BlockRef<'_>> + Clone + '_ {
-        (0..self.len() as BlockIx).map(|b| self.at(b))
-    }
-
-    /// The block at `b`.
-    pub fn at(&self, b: BlockIx) -> BlockRef<'_> {
-        BlockRef {
-            doc: self,
-            ix: b,
-            id: self.key(b),
-            ty: self.type_name(b),
-            template: self.template_of(b),
-            name: self.name(b),
-            fields: FieldsRef { doc: self, ix: b },
-            links: LinksRef { doc: self, ix: b },
-        }
-    }
-
-    /// The block with this key.
-    pub fn get(&self, key: &str) -> Option<BlockRef<'_>> {
-        self.find(key).map(|b| self.at(b))
-    }
-
-    /// The blocks shown at the top of the tree.
-    pub fn roots(&self) -> Vec<&str> {
-        self.roots.iter().map(|t| self.target_key(*t)).collect()
-    }
-
-    fn template_of(&self, b: BlockIx) -> Option<&str> {
-        let at = u32_at(self.row(b), TEMPLATE_AT);
-        (at != 0).then(|| self.templates[at as usize - 1].qualified_name.as_str())
-    }
-
-    pub(crate) fn lists_in(&self, s: Span) -> &[FixedStringPtr] {
-        &self.lists[s.at as usize..(s.at + s.len) as usize]
-    }
-
-    pub(crate) fn values_in(&self, s: Span) -> &[Tagged] {
-        &self.values[s.at as usize..(s.at + s.len) as usize]
-    }
-
-    pub(crate) fn entries_in(&self, s: Span) -> &[(FixedStringPtr, Tagged)] {
-        &self.entries[s.at as usize..(s.at + s.len) as usize]
-    }
-
-    pub(crate) fn value_of(&self, t: Tagged) -> Value {
-        self.value(t)
-    }
-
-    /// A member's value in its slot, read by offset. `None` isn't absence: see
-    /// [`Document::spilled`].
-    pub fn slot_ref(&self, b: BlockIx, s: &MemberSlot) -> Option<ValueRef<'_>> {
-        if !self.present(b, s) {
-            return None;
-        }
-        let row = self.row(b);
-        let value = match s.kind {
-            SlotKind::Links => return None,
-            SlotKind::Str => Tagged::Str(FixedStringPtr::from_raw(u32_at(row, s.offset))?),
-            SlotKind::Int => Tagged::Int(u64_at(row, s.offset) as i64),
-            SlotKind::Float => Tagged::Float(u64_at(row, s.offset)),
-            SlotKind::Bool => Tagged::Bool(row[s.offset as usize] != 0),
-            SlotKind::Json => self.values[u32_at(row, s.offset) as usize - 1],
-            SlotKind::StrList => {
-                return Some(ValueRef {
-                    doc: self,
-                    value: Repr::List(self.span_at(b, s)),
-                })
-            }
-        };
-        Some(ValueRef {
-            doc: self,
-            value: Repr::Tagged(value),
-        })
-    }
-
-    /// The field `name` of a block, in its row or its spill.
-    pub(crate) fn field(&self, b: BlockIx, name: &str) -> Option<ValueRef<'_>> {
-        let name = self.strings.find(name)?;
-        let slot = self
-            .layout(b)
-            .slot_named(name, |s| s.kind != SlotKind::Links);
-        if let Some(v) = slot.and_then(|s| self.slot_ref(b, s)) {
-            return Some(v);
-        }
-        let spill = self.spill(b)?;
-        let (_, t) = spill.fields.iter().find(|(k, _)| *k == name)?;
-        Some(ValueRef {
-            doc: self,
-            value: Repr::Tagged(*t),
-        })
-    }
-
-    pub(crate) fn fields_of(&self, b: BlockIx) -> Vec<(&str, ValueRef<'_>)> {
-        let mut out: Vec<(&str, ValueRef<'_>)> = Vec::new();
-        let layout = self.layout(b);
-        for (s, n) in layout.slots.iter().zip(&layout.names) {
-            if let Some(v) = self.slot_ref(b, s) {
-                out.push((self.strings.get(*n), v));
-            }
-        }
-        if let Some(spill) = self.spill(b) {
-            for (k, t) in &spill.fields {
-                let v = ValueRef {
-                    doc: self,
-                    value: Repr::Tagged(*t),
-                };
-                out.push((self.strings.get(*k), v));
-            }
-        }
-        out.sort_by_key(|(k, _)| *k);
-        out
-    }
-
-    /// The link `label` of a block, in its row or its spill.
-    pub(crate) fn link(&self, b: BlockIx, label: &str) -> Option<TargetsRef<'_>> {
-        let label = self.strings.find(label)?;
-        let slot = self
-            .layout(b)
-            .slot_named(label, |s| s.kind == SlotKind::Links);
-        if let Some(targets) = slot.and_then(|s| self.links_at(b, s)) {
-            return Some(TargetsRef { doc: self, targets });
-        }
-        let spill = self.spill(b)?;
-        let (_, s) = spill.links.iter().find(|(k, _)| *k == label)?;
-        Some(TargetsRef {
-            doc: self,
-            targets: &self.targets[s.at as usize..(s.at + s.len) as usize],
-        })
-    }
-
-    pub(crate) fn links_of(&self, b: BlockIx) -> Vec<(&str, TargetsRef<'_>)> {
-        let mut out: Vec<(&str, TargetsRef<'_>)> = Vec::new();
-        let layout = self.layout(b);
-        for (s, n) in layout.slots.iter().zip(&layout.names) {
-            if let Some(targets) = self.links_at(b, s) {
-                out.push((self.strings.get(*n), TargetsRef { doc: self, targets }));
-            }
-        }
-        if let Some(spill) = self.spill(b) {
-            for (k, s) in &spill.links {
-                let targets = &self.targets[s.at as usize..(s.at + s.len) as usize];
-                out.push((self.strings.get(*k), TargetsRef { doc: self, targets }));
-            }
-        }
-        out.sort_by_key(|(k, _)| *k);
-        out
     }
 
     /// Lay a decoded file out in rows. `layout` comes from the file's own descriptors, so a block
@@ -459,25 +388,18 @@ impl Document {
             let descriptor = Descriptor::from_bytes(&t.descriptor).map_err(|e| e.message)?;
             let plugin = d.plugins.get((t.local_type >> 32) as usize);
             let plugin = plugin.map_or("", |p| p.id.as_str());
-            let layout = BlockLayout::of(
-                &descriptor,
-                t.descriptor_sha256,
-                plugin,
-                t.local_type as u32,
-                &doc.strings,
-            )?;
-            doc.tables.push(Table {
-                type_ix: None,
-                layout: Arc::new(layout),
-                rows: Vec::new(),
-            });
+            let number = t.local_type as u32;
+            let layout =
+                BlockLayout::of(&descriptor, t.descriptor_sha256, plugin, number, &doc.strings)?;
+            let table = doc.new_table(&t.qualified_name, plugin, number, Arc::new(layout), None)?;
+            doc.tables.push(table);
         }
         let table_of = |ty: &str| d.types.iter().position(|t| t.qualified_name == ty);
         // Keys first: a link names a block by its index whichever comes first.
         for (ix, b) in d.acf.blocks.iter().enumerate() {
             let key = doc.strings.intern(&b.id)?;
-            if doc.keys.get(key).is_none() {
-                doc.keys.insert(key, ix as BlockIx);
+            if doc.lookup.keys.get(key).is_none() {
+                doc.lookup.keys.insert(key, ix as BlockIx);
             }
         }
         for b in &d.acf.blocks {
@@ -486,6 +408,7 @@ impl Document {
         }
         let roots = d.acf.roots.clone();
         doc.roots = doc.targets_of(&roots)?;
+        doc.finish()?;
         Ok(doc)
     }
 
@@ -511,30 +434,47 @@ impl Document {
             let at = at.ok_or_else(|| format!("no template entry for `{t}`"))?;
             write(&mut row, TEMPLATE_AT, &(at as u32 + 1).to_ne_bytes());
         }
-        let mut spill = Spill::default();
+        let (field_at, link_at) = (self.spill_fields.len(), self.spill_links.len());
+        let mut fields = Vec::new();
+        let mut links = Vec::new();
         for (name, value) in &b.fields {
             let slot = (self.strings.find(name))
-                .and_then(|n| layout.slot_named(n, |s| s.kind != SlotKind::Links));
+                .and_then(|n| layout.slot_named(n, |s| s.kind() != SlotKind::Links));
             if !slot.is_some_and(|s| self.put_field(&mut row, &layout, s, value).is_ok_and(|b| b)) {
-                let k = self.strings.intern(name)?;
-                let v = self.tagged(value)?;
-                spill.fields.push((k, v));
+                let key = self.strings.intern(name)?;
+                let value = PwValue::of(self.tagged(value)?);
+                fields.push(PwEntry { key, value });
             }
         }
         for (label, targets) in &b.links {
             let ts = self.targets_of(targets)?;
             let span = self.push_targets(ts);
             let slot = (self.strings.find(label))
-                .and_then(|n| layout.slot_named(n, |s| s.kind == SlotKind::Links));
+                .and_then(|n| layout.slot_named(n, |s| s.kind() == SlotKind::Links));
             match slot {
                 Some(s) => {
                     write(&mut row, s.offset, &span_bytes(span));
                     mark(&mut row, &layout, s);
                 }
-                None => spill.links.push((self.strings.intern(label)?, span)),
+                None => links.push(PwSpillLink {
+                    label: self.strings.intern(label)?,
+                    targets: span,
+                }),
             }
         }
-        if spill != Spill::default() {
+        if !fields.is_empty() || !links.is_empty() {
+            let spill = PwSpill {
+                fields: Span {
+                    at: field_at as u32,
+                    len: fields.len() as u32,
+                },
+                links: Span {
+                    at: link_at as u32,
+                    len: links.len() as u32,
+                },
+            };
+            self.spill_fields.extend(fields);
+            self.spill_links.extend(links);
             self.spills.push(spill);
             write(
                 &mut row,
@@ -545,7 +485,7 @@ impl Document {
         let t = &mut self.tables[table as usize];
         let at = (t.rows.len() / layout.stride as usize) as u32;
         t.rows.extend_from_slice(&row);
-        self.blocks.push((table, at));
+        self.blocks.push(BlockAt { table, row: at });
         Ok(())
     }
 
@@ -557,7 +497,7 @@ impl Document {
         s: &MemberSlot,
         value: &Value,
     ) -> Result<bool, String> {
-        match (s.kind, value) {
+        match (s.kind(), value) {
             (SlotKind::Str, Value::String(x)) => {
                 write(row, s.offset, &self.strings.intern(x)?.raw().to_ne_bytes());
             }
@@ -583,7 +523,7 @@ impl Document {
             }
             (SlotKind::Json, v) => {
                 let tagged = self.tagged(v)?;
-                self.values.push(tagged);
+                self.values.push(PwValue::of(tagged));
                 write(row, s.offset, &(self.values.len() as u32).to_ne_bytes());
             }
             _ => return Ok(false),
@@ -608,7 +548,7 @@ impl Document {
                     .map(|x| self.tagged(x))
                     .collect::<Result<Vec<_>, _>>()?;
                 let at = self.values.len() as u32;
-                self.values.extend(items);
+                self.values.extend(items.into_iter().map(PwValue::of));
                 Tagged::Array(Span {
                     at,
                     len: a.len() as u32,
@@ -617,7 +557,8 @@ impl Document {
             Value::Object(o) => {
                 let mut items = Vec::with_capacity(o.len());
                 for (k, x) in o {
-                    items.push((self.strings.intern(k)?, self.tagged(x)?));
+                    let (key, value) = (self.strings.intern(k)?, PwValue::of(self.tagged(x)?));
+                    items.push(PwEntry { key, value });
                 }
                 let at = self.entries.len() as u32;
                 self.entries.extend(items);
@@ -634,10 +575,8 @@ impl Document {
             .iter()
             .map(|t| {
                 let key = self.strings.intern(t)?;
-                Ok(match self.keys.get(key) {
-                    Some(ix) => Target::Local(ix),
-                    None => Target::Key(key),
-                })
+                let block = self.lookup.keys.get(key).unwrap_or(NO_BLOCK);
+                Ok(Target { key, block })
             })
             .collect()
     }
@@ -651,69 +590,12 @@ impl Document {
         span
     }
 
-    pub fn len(&self) -> usize {
-        self.blocks.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-
-    fn table(&self, b: BlockIx) -> (&Table, u32) {
-        let (t, row) = self.blocks[b as usize];
-        (&self.tables[t as usize], row)
-    }
-
-    /// The block's struct, for reading by offset.
-    pub fn row(&self, b: BlockIx) -> &[u8] {
-        let (t, row) = self.table(b);
-        t.row(row)
-    }
-
-    pub fn layout(&self, b: BlockIx) -> &Arc<BlockLayout> {
-        &self.table(b).0.layout
-    }
-
-    /// A member's slot in the layout whose block type hash is `hash`, by its permanent identity.
-    pub fn slot_by_ref(
-        &self,
-        hash: &[u8; 32],
-        plugin: &str,
-        declaring_type: u32,
-        number: u32,
-    ) -> Option<&MemberSlot> {
-        let plugin = self.strings.find(plugin)?;
-        // Two types with the same members share a hash, and a slot names its own type.
-        let same = self.tables.iter().filter(|t| t.layout.hash == *hash);
-        same.flat_map(|t| &t.layout.slots).find(|s| {
-            s.declaring_plugin == plugin && s.declaring_type == declaring_type && s.number == number
-        })
-    }
-
-    /// The name handles of the layout `hash` names, in slot order.
-    pub fn names(&self, hash: &[u8; 32]) -> Option<&[FixedStringPtr]> {
-        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
-        Some(&t.layout.names)
-    }
-
-    /// `template`'s labels for the layout `hash` names: a list lined up with its names, 0 meaning
-    /// the real name. `None` when it labels nothing there.
-    pub fn labels(&self, hash: &[u8; 32], template: &str) -> Option<&[u32]> {
-        self.labels
-            .iter()
-            .find(|(t, table, _)| {
-                self.templates[*t as usize].qualified_name == template
-                    && self.tables[*table as usize].layout.hash == *hash
-            })
-            .map(|(_, _, list)| &**list)
-    }
-
     /// Join this document to the plugin session: its tables to their installed types, unless their
     /// blocks are frozen, and its templates to their labels.
     pub fn bind(&mut self, reg: &Registry) -> Result<(), String> {
         let frozen: HashSet<u32> = (self.frozen.iter())
-            .filter_map(|k| self.find(k))
-            .map(|b| self.blocks[b as usize].0)
+            .filter_map(|k| self.lookup.keys.get(self.strings.find(k)?))
+            .map(|b| self.blocks[b as usize].table)
             .collect();
         for (at, table) in self.tables.iter_mut().enumerate() {
             if !frozen.contains(&(at as u32)) {
@@ -721,11 +603,6 @@ impl Document {
             }
         }
         self.bind_labels(&|t| reg.labels_of(t))
-    }
-
-    /// The installed type of block `b`, if it has one.
-    pub fn type_ix(&self, b: BlockIx) -> Option<TypeIx> {
-        self.table(b).0.type_ix
     }
 
     /// Lay out the label lists of this document's templates, each `find` answering a template's
@@ -753,238 +630,20 @@ impl Document {
             }
         }
         self.labels = out;
+        self.link();
         Ok(())
-    }
-
-    /// Where the layout `hash` names keeps its present bits.
-    pub fn present_offset(&self, hash: &[u8; 32]) -> Option<u32> {
-        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
-        Some(t.layout.present_offset)
-    }
-
-    /// The block with this key: one handle lookup.
-    pub fn find(&self, key: &str) -> Option<BlockIx> {
-        self.keys.get(self.strings.find(key)?)
-    }
-
-    pub fn key(&self, b: BlockIx) -> &str {
-        let raw = u32_at(self.row(b), KEY_AT);
-        self.strings
-            .get(FixedStringPtr::from_raw(raw).expect("every block has a key"))
-    }
-
-    pub fn name(&self, b: BlockIx) -> Option<&str> {
-        let raw = u32_at(self.row(b), NAME_AT);
-        FixedStringPtr::from_raw(raw).map(|p| self.strings.get(p))
-    }
-
-    /// The qualified name of the block's type.
-    pub fn type_name(&self, b: BlockIx) -> &str {
-        &self.types[self.blocks[b as usize].0 as usize].qualified_name
-    }
-
-    /// Whether the value is in the slot. A clear bit isn't absence: [`Document::spilled`] may hold
-    /// it, so this and the `*_at` reads below are the row alone, for what also reads the spill.
-    fn present(&self, b: BlockIx, s: &MemberSlot) -> bool {
-        let (t, row) = self.table(b);
-        let at = t.layout.present_offset as usize + (s.present / 8) as usize;
-        t.row(row)[at] & (1 << (s.present % 8)) != 0
-    }
-
-    fn str_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&str> {
-        let set = self.present(b, s) && s.kind == SlotKind::Str;
-        set.then(|| u32_at(self.row(b), s.offset))
-            .and_then(FixedStringPtr::from_raw)
-            .map(|p| self.strings.get(p))
-    }
-
-    fn int_at(&self, b: BlockIx, s: &MemberSlot) -> Option<i64> {
-        (self.present(b, s) && s.kind == SlotKind::Int)
-            .then(|| u64_at(self.row(b), s.offset) as i64)
-    }
-
-    fn float_at(&self, b: BlockIx, s: &MemberSlot) -> Option<f64> {
-        (self.present(b, s) && s.kind == SlotKind::Float)
-            .then(|| f64::from_bits(u64_at(self.row(b), s.offset)))
-    }
-
-    fn bool_at(&self, b: BlockIx, s: &MemberSlot) -> Option<bool> {
-        (self.present(b, s) && s.kind == SlotKind::Bool)
-            .then(|| self.row(b)[s.offset as usize] != 0)
-    }
-
-    fn span_at(&self, b: BlockIx, s: &MemberSlot) -> Span {
-        let row = self.row(b);
-        Span {
-            at: u32_at(row, s.offset),
-            len: u32_at(row, s.offset + 4),
-        }
-    }
-
-    fn list_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&[FixedStringPtr]> {
-        (self.present(b, s) && s.kind == SlotKind::StrList).then(|| {
-            let span = self.span_at(b, s);
-            &self.lists[span.at as usize..(span.at + span.len) as usize]
-        })
-    }
-
-    fn links_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&[Target]> {
-        (self.present(b, s) && s.kind == SlotKind::Links).then(|| {
-            let span = self.span_at(b, s);
-            &self.targets[span.at as usize..(span.at + span.len) as usize]
-        })
-    }
-
-    /// A target as its key.
-    pub fn target_key(&self, t: Target) -> &str {
-        match t {
-            Target::Local(b) => self.key(b),
-            Target::Key(k) => self.strings.get(k),
-        }
-    }
-
-    /// A member of block `b`'s own layout, by its permanent identity.
-    pub fn slot_of(&self, b: BlockIx, plugin: &str, ty: u32, number: u32) -> Option<&MemberSlot> {
-        let plugin = self.strings.find(plugin)?;
-        let layout = self.layout(b);
-        (layout.slots.iter())
-            .find(|s| s.declaring_plugin == plugin && s.declaring_type == ty && s.number == number)
-    }
-
-    /// A member's value in the block's spill: what its slot couldn't hold.
-    pub fn spilled(&self, b: BlockIx, s: &MemberSlot) -> Option<Tagged> {
-        let name = self.layout(b).name_of(s);
-        let spill = self.spill(b)?;
-        spill.fields.iter().find(|(k, _)| *k == name).map(|f| f.1)
-    }
-
-    fn spill(&self, b: BlockIx) -> Option<&Spill> {
-        let at = u32_at(self.row(b), SPILL_AT);
-        (at != 0).then(|| &self.spills[at as usize - 1])
-    }
-
-    fn value(&self, t: Tagged) -> Value {
-        match t {
-            Tagged::Null => Value::Null,
-            Tagged::Bool(b) => Value::Bool(b),
-            Tagged::Int(i) => Value::Number(i.into()),
-            Tagged::UInt(u) => Value::Number(u.into()),
-            Tagged::Float(bits) => Number::from_f64(f64::from_bits(bits))
-                .map(Value::Number)
-                .unwrap_or(Value::Null),
-            Tagged::Str(p) => Value::String(self.strings.get(p).to_owned()),
-            Tagged::Array(s) => Value::Array(
-                self.values[s.at as usize..(s.at + s.len) as usize]
-                    .iter()
-                    .map(|x| self.value(*x))
-                    .collect(),
-            ),
-            Tagged::Object(s) => {
-                let mut o = Map::new();
-                for (k, x) in &self.entries[s.at as usize..(s.at + s.len) as usize] {
-                    o.insert(self.strings.get(*k).to_owned(), self.value(*x));
-                }
-                Value::Object(o)
-            }
-        }
-    }
-
-    fn slot_value(&self, b: BlockIx, s: &MemberSlot) -> Option<Value> {
-        if !self.present(b, s) {
-            return None;
-        }
-        Some(match s.kind {
-            SlotKind::Str => Value::String(self.str_at(b, s)?.to_owned()),
-            SlotKind::Int => Value::Number(self.int_at(b, s)?.into()),
-            SlotKind::Float => Value::Number(Number::from_f64(self.float_at(b, s)?)?),
-            SlotKind::Bool => Value::Bool(self.bool_at(b, s)?),
-            SlotKind::StrList => Value::Array(
-                self.list_at(b, s)?
-                    .iter()
-                    .map(|p| Value::String(self.strings.get(*p).to_owned()))
-                    .collect(),
-            ),
-            SlotKind::Json => {
-                let at = u32_at(self.row(b), s.offset);
-                self.value(self.values[at as usize - 1])
-            }
-            SlotKind::Links => return None,
-        })
-    }
-
-    /// The block as the model's owned form.
-    pub fn block(&self, b: BlockIx) -> Block {
-        let mut fields = Map::new();
-        let mut links = std::collections::BTreeMap::new();
-        let layout = self.layout(b);
-        for (s, n) in layout.slots.iter().zip(&layout.names) {
-            let name = self.strings.get(*n).to_owned();
-            if s.kind == SlotKind::Links {
-                if let Some(ts) = self.links_at(b, s) {
-                    let keys = ts.iter().map(|t| self.target_key(*t).to_owned());
-                    links.insert(name, keys.collect());
-                }
-            } else if let Some(v) = self.slot_value(b, s) {
-                fields.insert(name, v);
-            }
-        }
-        if let Some(spill) = self.spill(b) {
-            for (k, v) in &spill.fields {
-                fields.insert(self.strings.get(*k).to_owned(), self.value(*v));
-            }
-            for (k, span) in &spill.links {
-                let ts = &self.targets[span.at as usize..(span.at + span.len) as usize];
-                let keys = ts.iter().map(|t| self.target_key(*t).to_owned());
-                links.insert(self.strings.get(*k).to_owned(), keys.collect());
-            }
-        }
-        let template = u32_at(self.row(b), TEMPLATE_AT);
-        Block {
-            id: self.key(b).to_owned(),
-            ty: self.type_name(b).to_owned(),
-            template: (template != 0)
-                .then(|| self.templates[template as usize - 1].qualified_name.clone()),
-            name: self.name(b).map(str::to_owned),
-            fields,
-            links,
-        }
-    }
-
-    /// The whole document in the model's owned form.
-    pub fn to_concept_file(&self) -> ConceptFile {
-        ConceptFile {
-            schema_version: self.schema_version,
-            roots: self
-                .roots
-                .iter()
-                .map(|t| self.target_key(*t).to_owned())
-                .collect(),
-            blocks: (0..self.len() as BlockIx).map(|b| self.block(b)).collect(),
-        }
-    }
-
-    /// Slots a dense 16-byte array per block would hold: what rows are measured against.
-    pub fn slot_count(&self) -> usize {
-        (0..self.len() as BlockIx)
-            .map(|b| self.layout(b).slots.len())
-            .sum()
-    }
-
-    /// Bytes of rows, arenas excluded: what the blocks' structs cost.
-    pub fn row_bytes(&self) -> usize {
-        self.tables.iter().map(|t| t.rows.len()).sum()
     }
 }
 
 impl serde::Serialize for Document {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.to_concept_file().serialize(s)
+        self.view.serialize(s)
     }
 }
 
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
-        self.to_concept_file() == other.to_concept_file()
+        self.view == other.view
     }
 }
 
@@ -1059,7 +718,7 @@ mod tests {
         ]));
         let (d, _) = doc(&cf, &reg);
         let a = d.find("a").unwrap();
-        let l = Arc::clone(d.layout(a));
+        let l = d.layout(a);
         let slot = |n: &str| l.slot(&d.strings, n).unwrap();
         assert_eq!(d.str_at(a, slot("label")), Some("hi"));
         assert_eq!(d.int_at(a, slot("weight")), Some(-3));
@@ -1073,7 +732,7 @@ mod tests {
             .collect();
         assert_eq!(tags, ["x", "y"]);
         let to = d.links_at(a, slot("to")).unwrap();
-        assert_eq!(to[0], Target::Local(d.find("b").unwrap()));
+        assert_eq!(to[0].block, d.find("b").unwrap());
         assert_eq!(d.target_key(to[1]), "gone");
         assert_eq!(d.block(a), cf.blocks[0]);
         // A string is held once, whichever fields use it.
@@ -1291,6 +950,19 @@ mod tests {
         let tag = reg.tag_ix("p.base").unwrap();
         assert!(reg.has_tag(ix, tag) && reg.matches("p.sub", "p.base"));
         assert!(!reg.has_tag(reg.ix("p.base").unwrap(), tag));
+    }
+
+    #[test]
+    fn a_clone_reads_its_own_arrays_and_keeps_its_number() {
+        let reg = registry();
+        let cf = acf(json!([{ "id": "a", "type": "p.sub", "fields": { "label": "hi" } }]));
+        let one = cf.document(&reg).unwrap();
+        let two = one.clone();
+        let number = one.generation;
+        drop(one);
+        assert_eq!(two.generation, number);
+        assert_eq!(two.blocks().next().unwrap().fields.get("label").unwrap(), json!("hi"));
+        assert_eq!(two.get("a").unwrap().id, "a");
     }
 
     #[test]

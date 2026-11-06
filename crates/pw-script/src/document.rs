@@ -718,13 +718,13 @@ impl Document {
         }
         let b = i as pw_core::document::BlockIx;
         let layout = rows.layout(b);
-        let s = layout.slots.get(slot)?;
-        if rows.strings.get(layout.names[slot]) != field {
+        let s = layout.slots().get(slot)?;
+        if rows.strings.get(layout.names()[slot]) != field {
             return None;
         }
         use pw_core::layout::SlotKind as K;
         let value = rows.slot_ref(b, s)?;
-        match s.kind {
+        match s.kind() {
             K::Str => value.as_str().map(|v| RuntimeValue::Str(v.to_owned())),
             K::Int => value.as_i64().map(RuntimeValue::Int),
             K::Float => value.as_f64().map(RuntimeValue::Float),

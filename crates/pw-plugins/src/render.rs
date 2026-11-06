@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use pw_core::document::Document;
+use pw_core::document::PwDocument;
 use pw_core::registry::{Cardinality, Diagnostic, FieldRole, LinkDecl, Registry, Role, ANY};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -339,7 +339,7 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
 }
 
 /// Nif Kit `admits(header, coverage)`: `full` when the ACF holds a block of an admitted type.
-pub fn admits(qualified: &str, p: &RenderProfile, acf: &Document, reg: &Registry) -> Admission {
+pub fn admits(qualified: &str, p: &RenderProfile, acf: &PwDocument, reg: &Registry) -> Admission {
     let hit = p.admits.is_empty()
         || acf.blocks().any(|b| {
             p.admits
@@ -366,7 +366,7 @@ pub struct Related {
 
 /// The related blocks of `id` if its type matches a node rule that declares any.
 pub fn related(
-    acf: &Document,
+    acf: &PwDocument,
     reg: &Registry,
     profile: &RenderProfile,
     id: &str,
