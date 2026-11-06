@@ -28,6 +28,8 @@ Creation is refused where a definition already is, and an ACF already at that pa
 never overwritten. Creators of one folder are serialized by the definition's save lock, so a
 failed creation only ever removes the ACF it made itself.
 
+`languagePack` names the plugin whose language pack the Work Space uses (ADR 0036): a process has one pack.
+
 `patchwork.workspace.json` at the Work Space folder: a plain, versioned config file, as Nif
 Kit's Work Space profiles are (ADR 0007, ADR 0016; ADR 0018 amendment 1,
 [design §3](../design/clone-merge-build.md#3-the-work-space-definition-amended-2026-11-01-a-config-file-viewed-as-an-acf)).

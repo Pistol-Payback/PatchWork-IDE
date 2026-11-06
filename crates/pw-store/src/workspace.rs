@@ -172,6 +172,9 @@ pub struct Definition {
     /// proposals. Never a claims file: no root's `architecture` lists it, and it is not `acf`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<String>,
+    /// The plugin whose language pack this Work Space uses (ADR 0036): a process has one pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_pack: Option<String>,
     /// The roots, by group, in the order the Explorer shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupDecl>,
@@ -214,6 +217,7 @@ impl Definition {
             })
             .collect();
         Definition {
+            language_pack: None,
             workspace_version: self.workspace_version,
             id: self.id.clone(),
             name: self.name.clone(),
@@ -309,6 +313,9 @@ pub struct Workspace {
     /// The Work Space ACF (`acf`), resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acf: Option<PathBuf>,
+    /// The plugin whose language pack it uses, if it names one (ADR 0036).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_pack: Option<String>,
     /// The edits ACF (`edits`), resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edits: Option<PathBuf>,
@@ -373,6 +380,7 @@ impl Workspace {
             .file_name()
             .map_or_else(|| "Work Space".into(), |n| n.to_string_lossy().into_owned());
         Workspace {
+            language_pack: None,
             name: name.clone(),
             description: String::new(),
             groups: vec![Group {
@@ -726,6 +734,7 @@ impl Workspace {
             exists: true,
         };
         Ok(Workspace {
+            language_pack: def.language_pack.clone(),
             name: def.name,
             description: def.description,
             groups: groups
@@ -1064,6 +1073,7 @@ impl Workspace {
                 .ok()
         });
         let empty = Definition {
+            language_pack: None,
             id: None,
             workspace_version: WORKSPACE_VERSION,
             name: self.name.clone(),
@@ -1306,6 +1316,7 @@ pub fn create(dir: &Path, name: Option<&str>) -> Result<Created, String> {
         }
     }
     let def = Definition {
+        language_pack: None,
         id: None,
         workspace_version: WORKSPACE_VERSION,
         name: name.clone(),
@@ -1584,6 +1595,7 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
     }
     Ok((
         Definition {
+            language_pack: None,
             id: None,
             workspace_version: WORKSPACE_VERSION,
             name: ws["name"].as_str().unwrap_or("Work Space").to_owned(),
@@ -1687,7 +1699,7 @@ mod tests {
         assert_eq!(primary[..2], ["patchwork", "acf-graph"]);
         assert_eq!(
             primary.len(),
-            4,
+            9,
             "PatchWork and one root per plugin (ADR 0029)"
         );
         let me = ws.root("patchwork").unwrap();

@@ -110,6 +110,9 @@ pub enum Component {
         program: String,
         /// The languages it answers for.
         languages: Vec<String>,
+        /// Whether it runs only in a Work Space that names it (`languagePack`, ADR 0036).
+        #[serde(default, rename = "onRequest")]
+        on_request: bool,
     },
     /// PatchScript functions and actions (run once `pw-script` exists).
     #[serde(rename_all = "camelCase")]
@@ -157,6 +160,9 @@ pub struct LanguagePackComponent {
     /// The program for this platform (it may not be built yet).
     pub program: PathBuf,
     pub languages: Vec<String>,
+    /// Whether it runs only in a Work Space that names it (ADR 0036).
+    #[serde(default)]
+    pub on_request: bool,
 }
 
 /// A plugin's native component: what the host loads once the user allowed it.
@@ -626,6 +632,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
                 title,
                 program,
                 languages,
+                on_request,
             } => {
                 contained(folder, program).ok_or_else(|| {
                     diag(
@@ -639,6 +646,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
                     title: title.clone(),
                     program: folder.join(program_file(program)),
                     languages: languages.clone(),
+                    on_request: *on_request,
                 });
                 continue;
             }
@@ -962,6 +970,25 @@ mod tests {
             loaded.admissions(&acf("core.abstract").document(&loaded.registry).unwrap());
         assert_eq!(default.as_deref(), Some("fixture-graph:any"));
         assert_eq!(list[0].admits, "none");
+    }
+
+    #[test]
+    fn a_rule_naming_a_template_tag_reaches_the_template_base() {
+        let mut packs = built_in_packs();
+        let pack = serde_json::json!({ "namespace": "stack", "templates": [
+            { "id": "server", "number": 1, "base": "architecture.system", "label": "Server",
+              "tags": ["stack.tier"] }] });
+        packs.push(("stack".into(), serde_json::from_value(pack).unwrap()));
+        let (reg, diags) = Registry::build(packs);
+        assert!(diags.is_empty(), "{diags:?}");
+        let profile = serde_json::json!({
+            "id": "p", "label": "P", "plugin": "p@1", "admits": ["stack.tier"],
+            "nodes": [{ "type": "stack.tier", "shape": "box", "enter": "subsystems",
+                        "related": ["stitches"], "relatedIncoming": ["systems"] }],
+        });
+        let profile: render::RenderProfile = serde_json::from_value(profile).unwrap();
+        let found = render::validate("p", &profile, &reg);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

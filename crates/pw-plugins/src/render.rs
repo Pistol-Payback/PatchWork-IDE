@@ -185,7 +185,8 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
         });
     }
     // A rule's `type` is a type, a block type tag or `*`, so what it reaches is every type matching
-    // it: a tag can span unrelated layouts, and each type answers for itself.
+    // it: a tag can span unrelated layouts, and each type answers for itself. A block's tags are
+    // its type's plus its template's, so a template's tag reaches the template's base.
     let known = |t: &str| t == ANY || reg.get(t).is_some() || reg.tag_exists(t);
     let unknown: HashSet<&str> = types.into_iter().filter(|t| !known(t)).collect();
     for t in &unknown {
@@ -196,7 +197,13 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
     }
     let matching = |ty: &str| -> Vec<&str> {
         reg.types()
-            .filter(|t| reg.matches(&t.id, ty))
+            .filter(|t| {
+                reg.matches(&t.id, ty)
+                    || reg
+                        .templates()
+                        .filter(|x| x.decl.base == t.id)
+                        .any(|x| reg.matches_block(&t.id, Some(&x.id), ty))
+            })
             .map(|t| t.id.as_str())
             .collect()
     };
