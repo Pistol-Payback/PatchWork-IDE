@@ -1,4 +1,4 @@
-//! All desktop state, owned by Rust (ADR 0004): Work Space, open ACF, selection, focus, tree
+﻿//! All desktop state, owned by Rust (ADR 0004): Work Space, open ACF, selection, focus, tree
 //! expansion, view. Every user action is a method here that returns the [`Patch`] of HTML
 //! fragments to swap; the render thread reads the same state to draw.
 
@@ -92,7 +92,7 @@ pub enum MenuTarget {
 }
 
 /// What inline rows of a block's Connections show, by target id: bodies (a Stitch's
-/// functions), hover actions, and titles (`CLI → Isolation`).
+/// functions), hover actions, and titles (`CLI â†’ Isolation`).
 type InlineViews = (
     BTreeMap<String, String>,
     BTreeMap<String, String>,
@@ -449,7 +449,7 @@ pub struct Session {
     /// The master registry (ADR 0017): render plugins and functions, by the plugins that own them.
     pub host: std::sync::Arc<pw_host::Host>,
     /// The render plugin drawing the open ACF, and the text viewer for code tabs: the views
-    /// the render plugin core talks to (ADR 0017 §3). The active one owns the right rail.
+    /// the render plugin core talks to (ADR 0017 Â§3). The active one owns the right rail.
     pub graph_view: Option<Box<dyn pw_render::RenderPlugin>>,
     pub text_view: Option<Box<dyn pw_render::RenderPlugin>>,
     /// Problems render plugins reported (`RenderCore::report`), newest last, bounded.
@@ -519,7 +519,7 @@ pub struct Session {
     /// Per island of `island_plan`: its files, crates and undeclared crossings.
     pub island_code: Vec<pw_isolate::code::IslandCode>,
     /// Sessions (ADR 0010): the session loaded in the Isolation panel and the policy drafted
-    /// for each boundary Stitch (stitch → pass / stub / block / fault), saved with the session.
+    /// for each boundary Stitch (stitch â†’ pass / stub / block / fault), saved with the session.
     pub active_session: Option<String>,
     pub draft_policies: BTreeMap<String, String>,
     /// Live activity: code changes the watcher attributed this session, oldest first (the
@@ -592,7 +592,7 @@ const MAX_VIEW_PROBLEMS: usize = 100;
 /// Canvas updates applied per pull; a renderer sending more waits for the next frame.
 const MAX_CANVAS_UPDATES: usize = 64;
 
-/// The render plugin core's side of a render plugin's calls (ADR 0017 §3): reads answer from
+/// The render plugin core's side of a render plugin's calls (ADR 0017 Â§3): reads answer from
 /// the session; actions are buffered and applied after the plugin returns.
 struct ViewCore<'a> {
     s: &'a Session,
@@ -1013,7 +1013,7 @@ impl Session {
                             }
                         })
                         .collect();
-                    (format!("{} → {}", name(c), name(p)), fns)
+                    (format!("{} â†’ {}", name(c), name(p)), fns)
                 })
                 .collect();
             return Some(pw_ui::code_nav::stitch_calls(&root, &directions));
@@ -1119,8 +1119,8 @@ impl Session {
         };
     }
 
-    /// Policy keys blocked for isolated testing — Stitch directions (`<stitch>@<caller>`) and
-    /// single Endpoints in them (`…#<endpoint>`). Their edges are red; session runs compile a
+    /// Policy keys blocked for isolated testing â€” Stitch directions (`<stitch>@<caller>`) and
+    /// single Endpoints in them (`â€¦#<endpoint>`). Their edges are red; session runs compile a
     /// failing stand-in in their place and set aside the tests that reach it.
     pub fn blocked_keys(&self) -> HashSet<String> {
         let ext = |s: &str| {
@@ -1135,8 +1135,8 @@ impl Session {
             .collect()
     }
 
-    /// Block Details for a selected Stitch: per direction (`A → B`), whether it is blocked for
-    /// isolated testing, and the control that toggles it — the session's `block` policy on that
+    /// Block Details for a selected Stitch: per direction (`A â†’ B`), whether it is blocked for
+    /// isolated testing, and the control that toggles it â€” the session's `block` policy on that
     /// direction.
     fn testing_html(&self, acf: &Document, id: &str) -> String {
         let reg = &self.loaded.registry;
@@ -1165,7 +1165,7 @@ impl Session {
         }
         let mut body = String::new();
         for (key, from, to) in rows {
-            let dir = format!("{} → {}", name(&from), name(&to));
+            let dir = format!("{} â†’ {}", name(&from), name(&to));
             if pw_isolate::session::external_direction(acf, reg, &key) {
                 body.push_str(&format!(
                     r#"<div class="test-row"><span class="test-dir">{}</span><span class="test-state">External: stays real</span></div>"#,
@@ -1685,7 +1685,7 @@ impl Session {
                 },
             )
             .ok()?;
-        // Byte offsets → UTF-16 code units (CodeMirror's positions).
+        // Byte offsets â†’ UTF-16 code units (CodeMirror's positions).
         let mut utf16 = vec![0u32; text.len() + 1];
         let mut at = 0u32;
         for (i, c) in text.char_indices() {
@@ -2069,17 +2069,17 @@ impl Session {
             .collect();
         let mut msg = format!("Changed: {}", names.join(", "));
         if !self.blast_names.is_empty() {
-            msg.push_str(&format!(" · could affect {}", self.blast_names.join(", ")));
+            msg.push_str(&format!(" Â· could affect {}", self.blast_names.join(", ")));
             self.blast_names.clear();
         }
         if stitches > 0 {
             msg.push_str(&format!(
-                " · {stitches} Stitch{}",
+                " Â· {stitches} Stitch{}",
                 if stitches == 1 { "" } else { "es" }
             ));
         }
         if unowned > 0 {
-            msg.push_str(&format!(" · {unowned} change(s) no System owns"));
+            msg.push_str(&format!(" Â· {unowned} change(s) no System owns"));
         }
         self.notice = Some(msg);
         self.activity.extend(
@@ -2460,7 +2460,7 @@ impl Session {
     }
 
     /// Show what node `id` contains (its sub-Systems, a group's Systems) in its place, one level
-    /// down — an outside neighbour or a node of this level — until the level changes.
+    /// down â€” an outside neighbour or a node of this level â€” until the level changes.
     pub fn explode(&mut self, id: &str) -> Patch {
         if !self.shown(id).is_some_and(|n| n.container) {
             return Patch::new();
@@ -2554,7 +2554,7 @@ impl Session {
         }
     }
 
-    /// Back: return to the place before the last jump — its level and its selection, as
+    /// Back: return to the place before the last jump â€” its level and its selection, as
     /// browsers go back. Blocks removed since are dropped from it. The current place is
     /// skipped when it equals the remembered one (nothing would change).
     pub fn back(&mut self) -> Patch {
@@ -2629,7 +2629,7 @@ impl Session {
         }
     }
 
-    /// Push to a view (ADR 0017 §3). Returns whether it took the push (the core then does not
+    /// Push to a view (ADR 0017 Â§3). Returns whether it took the push (the core then does not
     /// handle it itself) and the patch from applying what it asked the core to do.
     pub fn push_view(&mut self, slot: ViewSlot, push: pw_render::Push) -> (bool, Patch) {
         if self.pushing {
@@ -2855,7 +2855,7 @@ impl Session {
         for v in &views {
             items.push(MenuItem::new(
                 format!(
-                    "Open with {} · {}{}",
+                    "Open with {} Â· {}{}",
                     v.label,
                     v.plugin,
                     if chosen.as_deref() == Some(&v.id) {
@@ -3154,7 +3154,7 @@ impl Session {
                             e,
                             toggle(
                                 &pw_isolate::item_key(t, c, e.id),
-                                &format!("{} → {}", name(c), pw_ui::label(e)),
+                                &format!("{} â†’ {}", name(c), pw_ui::label(e)),
                             ),
                             Some(pw_isolate::item_key(t, c, e.id)),
                         )
@@ -3172,7 +3172,7 @@ impl Session {
                 );
                 actions.insert(
                     key.clone(),
-                    toggle(&key, &format!("{} → {}", name(c), name(p))),
+                    toggle(&key, &format!("{} â†’ {}", name(c), name(p))),
                 );
                 titles.insert(key, title);
             }
@@ -3307,7 +3307,7 @@ impl Session {
                     .map(|(s, p, c, _)| {
                         (
                             pw_isolate::direction_key(s, c),
-                            format!("{} → {}", name(c), name(p)),
+                            format!("{} â†’ {}", name(c), name(p)),
                         )
                     })
                     .collect();
@@ -3894,7 +3894,7 @@ impl Session {
     /// code tab (Nif Kit's shared text editor).
     pub fn open_path(&mut self, path: &Path) -> Patch {
         // The Work Space definition opens as its view (ADR 0018 amendment 1) unless a default
-        // view is set for it (Open with → Text edits the file itself).
+        // view is set for it (Open with â†’ Text edits the file itself).
         if pw_store::workspace::is_definition(path)
             && pw_store::prefs::load().default_view(path).is_none()
         {
@@ -3909,7 +3909,7 @@ impl Session {
             };
         }
         // The best view registered for the file's type: one drawing through render profiles
-        // (ACFs) opens in the render window — as plain text when no profile admits it — and
+        // (ACFs) opens in the render window â€” as plain text when no profile admits it â€” and
         // anything else in the text viewer (ADR 0017).
         let view = self
             .view_for(path)
@@ -4060,8 +4060,8 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         self.notice = Some(match to {
-            Some(_) => format!("Moving {name} to the other window…"),
-            None => format!("Opening {name} in a new window…"),
+            Some(_) => format!("Moving {name} to the other windowâ€¦"),
+            None => format!("Opening {name} in a new windowâ€¦"),
         });
         self.outgoing
             .push((file.clone(), ticket, std::time::Instant::now()));
@@ -5202,7 +5202,7 @@ impl Session {
             let sum =
                 |f: fn(&pw_isolate::IslandPlan) -> usize| p.islands.iter().map(f).sum::<usize>();
             html.push_str(&format!(
-                r#" · <span class="iso-sum">{} island{} · <span class="iso-in-t">{} inbound</span> · <span class="iso-out-t">{} outbound</span></span>"#,
+                r#" Â· <span class="iso-sum">{} island{} Â· <span class="iso-in-t">{} inbound</span> Â· <span class="iso-out-t">{} outbound</span></span>"#,
                 p.islands.len(),
                 if p.islands.len() == 1 { "" } else { "s" },
                 sum(|i| i.inbound.len()),
@@ -5233,7 +5233,7 @@ impl Session {
             return format!(
                 r#"<span class="run-live">{} {}</span>"#,
                 icon(Icon::Play, 12),
-                esc(self.run_log.last().map_or("Running…", String::as_str))
+                esc(self.run_log.last().map_or("Runningâ€¦", String::as_str))
             );
         }
         if let Some(e) = &self.last_error {
@@ -5287,11 +5287,11 @@ impl Session {
                 .iter()
                 .cloned()
                 .partition(|p| p.rule.starts_with("acf.") || p.rule.starts_with("block."));
-            out.push(("acf", format!("Active ACF · {file}"), acf));
-            out.push(("code", format!("Code mapping · {file}"), code));
+            out.push(("acf", format!("Active ACF Â· {file}"), acf));
+            out.push(("code", format!("Code mapping Â· {file}"), code));
             out.push((
                 "baseline",
-                format!("Endpoint baseline · {file}"),
+                format!("Endpoint baseline Â· {file}"),
                 self.baseline_notes.clone(),
             ));
         }
@@ -6234,7 +6234,7 @@ mod tests {
         );
         s.enter("sys.patchwork");
         let p = s.select("ep.isolate.plan");
-        assert!(p["details"].contains("Mapping code…"), "{}", p["details"]);
+        assert!(p["details"].contains("Mapping codeâ€¦"), "{}", p["details"]);
         // The watcher's half: mapped off the lock, adopted while the same document is open.
         let mapped = map_code(
             &s.ws,
@@ -6246,7 +6246,7 @@ mod tests {
         assert!(s.adopt_mapping(request.generation, mapped).is_some());
         assert!(!s.code_pending && s.membership.is_some() && !s.work.contains_key("code"));
         let p = s.select("ep.isolate.plan");
-        assert!(!p["details"].contains("Mapping code…"));
+        assert!(!p["details"].contains("Mapping codeâ€¦"));
         // A mapping that finishes after another document was opened is dropped.
         s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
             .unwrap();
@@ -6269,7 +6269,7 @@ mod tests {
         // row (its name opens the definition), its call sites under it.
         let p = s.select("stitch.cli.isolate");
         let details = &p["details"];
-        assert!(details.contains(">CLI → Isolation<"), "{details}");
+        assert!(details.contains(">CLI â†’ Isolation<"), "{details}");
         assert!(
             details.contains(r#"data-cmd="select_block" data-args="{&quot;id&quot;:&quot;ep.isolate.plan&quot;}""#)
                 && details.contains("apps/cli/src/main.rs:")
@@ -6335,11 +6335,11 @@ mod tests {
         let d = &p["details"];
         assert!(d.contains(r#"details-tab active" data-cmd="details_tab" data-args="{&quot;tab&quot;:&quot;calls&quot;}"#), "{d}");
         assert!(
-            d.contains(">CLI → Workspace Store<")
+            d.contains(">CLI â†’ Workspace Store<")
                 && d.contains(r#"<span class="fn-name">discover</span>"#),
             "{d}"
         );
-        assert!(!d.contains("Workspace Store → CLI"));
+        assert!(!d.contains("Workspace Store â†’ CLI"));
         // A System has no Calls tab; the panel falls back to Details.
         let p = s.select("sys.cli");
         assert!(!p["details"].contains(">Calls<"));
@@ -6371,7 +6371,7 @@ mod tests {
         let p = s.select("stitch.cli.workspace");
         let d = &p["details"];
         assert!(
-            d.contains(">Workspace Store → CLI<") && d.contains("Callback"),
+            d.contains(">Workspace Store â†’ CLI<") && d.contains("Callback"),
             "{d}"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -6459,7 +6459,7 @@ mod tests {
         );
         let p = s.set_details_tab(Tab::Errors);
         assert!(
-            p["details"].contains("Errors · 1") && p["details"].contains("Hang in fuzz target"),
+            p["details"].contains("Errors Â· 1") && p["details"].contains("Hang in fuzz target"),
             "{}",
             p["details"]
         );
@@ -6467,7 +6467,7 @@ mod tests {
         assert!(p["details"].contains("crates/pw-isolate/src/code.rs:129"));
         s.select("sys.patchwork");
         assert!(
-            s.details_html().contains("Errors · 1"),
+            s.details_html().contains("Errors Â· 1"),
             "parents show their subtree: {:#?}",
             s.doc.as_ref().map(|d| &d.problems)
         );
@@ -6527,15 +6527,15 @@ mod tests {
 
         let p = s.set_left(LeftPanel::Isolation);
         assert!(
-            p["left"].contains("Inbound · entry points") && p["left"].contains("Workspace Store")
+            p["left"].contains("Inbound Â· entry points") && p["left"].contains("Workspace Store")
         );
         // Each island shows its code: files and crates, no undeclared crossings in PatchWork.
         assert!(
-            p["left"].contains("Code · undeclared crossings") && p["left"].contains("pw-store")
+            p["left"].contains("Code Â· undeclared crossings") && p["left"].contains("pw-store")
         );
         assert!(!p["left"].contains("Undeclared:"));
         assert!(s.island_code.iter().all(|c| c.undeclared.is_empty()));
-        assert!(p["left"].contains("External: Workspace Store → <b>External</b>"));
+        assert!(p["left"].contains("External: Workspace Store â†’ <b>External</b>"));
 
         // Ctrl-click again removes; a plain click on empty space clears everything.
         s.select_with("sys.index", true);
@@ -6736,7 +6736,7 @@ mod tests {
         // Block Details lists the change under the System in its Changes tab, with its code
         // location.
         let p = s.select("sys.isolate");
-        assert!(p["details"].contains(">Changes · "));
+        assert!(p["details"].contains(">Changes Â· "));
         let p = s.set_details_tab(Tab::Changes);
         assert!(p["details"].contains("pw_isolate::plan"));
         assert!(p["details"].contains("crates/pw-isolate/src/lib.rs:1"));
@@ -6872,14 +6872,14 @@ mod tests {
             "{d}"
         );
         assert!(
-            !d.contains(">CLI → Isolation<"),
+            !d.contains(">CLI â†’ Isolation<"),
             "the group says the direction"
         );
         assert!(!d.contains("inline-leading"), "no icon next to the Stitch");
         assert!(!d.contains("fn-dir"), "one direction: no owner headings");
         assert!(
             d.contains(r#"<span class="fn-ret">Plan</span>"#)
-                && d.contains(r#"<span class="fn-args">(acf: &amp;Document"#)
+                && d.contains(r#"<span class="fn-args">(acf: &amp;PwDocument"#)
         );
         // The function's name is the link to its definition; its symbol is only the tooltip.
         assert!(
@@ -6892,17 +6892,17 @@ mod tests {
             "no nested Connections"
         );
         // Hover actions block a direction or one function (Nif Kit's hover row actions).
-        assert!(d.contains(r#"title="Block CLI → Isolation""#), "{d}");
-        assert!(d.contains(r#"title="Block CLI → plan""#));
+        assert!(d.contains(r#"title="Block CLI â†’ Isolation""#), "{d}");
+        assert!(d.contains(r#"title="Block CLI â†’ plan""#));
         let key = pw_isolate::direction_key("stitch.cli.isolate", "sys.cli");
         let p = s.set_policy(&key, "block").unwrap();
-        assert!(p["details"].contains(r#"row-action on" title="Unblock CLI → Isolation""#));
+        assert!(p["details"].contains(r#"row-action on" title="Unblock CLI â†’ Isolation""#));
         s.set_policy(&key, "pass").unwrap();
         // External functions are packages: no definition to open.
         let p = s.toggle_link("out:stitches:calling#stitch.cli.external");
         assert!(p["details"].contains("clap") && p["details"].contains("External package"));
         assert!(
-            !p["details"].contains("Block CLI → External"),
+            !p["details"].contains("Block CLI â†’ External"),
             "external stays real"
         );
         // Under Callers, the same kind of row lists the System's own functions others use.
@@ -7034,14 +7034,14 @@ mod tests {
         let p = s.set_details_tab(Tab::Details);
         assert!(
             p["details"].contains("Isolated testing")
-                && p["details"].contains(r#"title="Block Isolation → Code Graph Indexer""#),
+                && p["details"].contains(r#"title="Block Isolation â†’ Code Graph Indexer""#),
             "{}",
             p["details"]
         );
         let key = pw_isolate::direction_key("stitch.index.isolate", "sys.isolate");
         let p = s.set_policy(&key, "block").unwrap();
         assert!(
-            p["details"].contains(r#"title="Unblock Isolation → Code Graph Indexer""#)
+            p["details"].contains(r#"title="Unblock Isolation â†’ Code Graph Indexer""#)
                 && p["details"].contains("stand-in")
         );
         assert!(s.blocked_keys().contains(&key));
@@ -7538,7 +7538,7 @@ e
         s.set_details_tab(Tab::Errors);
         let html = s.details_html();
         assert!(
-            html.contains("In this Work Space · 1")
+            html.contains("In this Work Space Â· 1")
                 && html.contains("its code is not in the Work Space")
         );
     }
@@ -7565,7 +7565,7 @@ e
         assert_eq!(p["@rail"], "file");
         let rail = &p["rail-file"];
         assert!(
-            rail.contains("crates/pw-host/src/lib.rs") && rail.contains("Patchwork · PatchWork")
+            rail.contains("crates/pw-host/src/lib.rs") && rail.contains("Patchwork Â· PatchWork")
         );
         assert!(
             rail.contains(">Plugin Host<"),
@@ -7780,8 +7780,8 @@ e
         assert!(s.info_html().contains("acf-graph:knowledge-graph"));
         s.set_focus(Some("grp.surfaces".into()));
 
-        // (What Connections lists — related links first, Referenced By tags, a Stitch's Systems
-        // and Endpoints — is the `acf` plugin's panel content: its tests.)
+        // (What Connections lists â€” related links first, Referenced By tags, a Stitch's Systems
+        // and Endpoints â€” is the `acf` plugin's panel content: its tests.)
 
         // Selecting a Stitch shows it in Details (the Simple tree concealing it, the Full tree
         // listing it under both Systems: the `acf` plugin's tree, its tests).
