@@ -188,6 +188,20 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     wait(700);
     step("03d-tree-menu", &mut steps);
     let _ = window.eval("closeMenu();");
+    // Enter from a row, then Back.
+    right_click(".tree-row[data-id=\"grp.model\"]");
+    wait(700);
+    step("03d2-tree-enter-menu", &mut steps);
+    let _ = window.eval(
+        "[...document.querySelectorAll('.menu-item')].find((m) => m.textContent.trim() === 'Enter').click()",
+    );
+    wait(900);
+    step("03d3-tree-entered", &mut steps);
+    {
+        let p = session.lock().unwrap().back();
+        let _ = app.emit("patch", p);
+    }
+    wait(700);
     {
         let p = session
             .lock()

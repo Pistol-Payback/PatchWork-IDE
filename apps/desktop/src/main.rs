@@ -385,6 +385,12 @@ fn set_focus(app: Cmd, id: Option<String>) -> Out {
     Ok(with(&app, |s| s.set_focus(id)))
 }
 
+/// Enter a block, as double-clicking its node does (a file reference opens its file).
+#[tauri::command]
+fn enter_block(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.enter(&id)))
+}
+
 /// Back: the place (level and selection) before the last jump.
 #[tauri::command]
 fn go_back(app: Cmd) -> Out {
@@ -1073,6 +1079,7 @@ fn main() {
             details_toggle,
             details_filter,
             context_menu,
+            enter_block,
             dismiss_warnings,
             ready_note,
             ready_send,

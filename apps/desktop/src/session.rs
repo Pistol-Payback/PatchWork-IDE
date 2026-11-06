@@ -2544,11 +2544,43 @@ impl Session {
                 }
             };
         }
-        let enterable = self.shown(id).is_some_and(|n| n.container);
-        if !enterable {
+        if !self.enterable(id) {
             return Patch::new();
         }
         self.set_focus(Some(id.to_owned()))
+    }
+
+    /// Whether entering `id` shows anything: what the view says of what it draws, else what the
+    /// profile's node rule says of the block, wherever it sits. The renderer asks the same of
+    /// a node: an `enter` link with targets, a field naming a file, or code it claims.
+    fn enterable(&self, id: &str) -> bool {
+        if self.shown(id).is_some_and(|n| n.container) {
+            return true;
+        }
+        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+            return false;
+        };
+        let reg = &self.loaded.registry;
+        let Some(b) = d.acf.blocks().find(|b| b.id == id) else {
+            return false;
+        };
+        let rule = profile
+            .profile
+            .nodes
+            .iter()
+            .find(|r| reg.matches_block(b.ty, b.template, &r.ty));
+        rule.is_some_and(|r| {
+            r.enter
+                .as_ref()
+                .is_some_and(|l| b.links.get(l).is_some_and(|t| !t.is_empty()))
+                || r.open
+                    .as_ref()
+                    .is_some_and(|f| b.fields.get(f).and_then(|v| v.as_str()).is_some())
+                || (r.code
+                    && !reg
+                        .role_strings(b, pw_core::registry::FieldRole::Code)
+                        .is_empty())
+        })
     }
 
     pub fn set_focus(&mut self, id: Option<String>) -> Patch {
@@ -3408,15 +3440,19 @@ impl Session {
                 cmd("show_block", json!({ "id": id, "tab": "calls" })),
             ));
         }
+        let enter = match block {
+            Some(_) => self.enterable(id),
+            None => node.is_some_and(|n| n.container && !n.context),
+        };
+        if enter {
+            items.push(MenuItem::new(
+                "Enter",
+                Icon::Graph,
+                cmd("enter_block", json!({ "id": id })),
+            ));
+        }
         // The canvas's own: these act on what this level draws.
         if let (MenuPlace::Render, Some(n)) = (place, node) {
-            if n.container && !n.context {
-                items.push(MenuItem::new(
-                    "Enter",
-                    Icon::Graph,
-                    cmd("set_focus", json!({ "id": n.id })),
-                ));
-            }
             if n.container {
                 items.push(MenuItem::new(
                     "Explode",
@@ -7276,6 +7312,24 @@ mod tests {
         let panel = s.context_menu(&block("grp.evidence"), MenuPlace::Panel);
         let render = s.render_menu("grp.evidence");
         assert!(render.contains(">Explode<") && !panel.contains(">Explode<"));
+        // Enter is the block's own: a list reaches a level the canvas isn't on, and only what
+        // has something inside offers it.
+        let top = s.context_menu(&block("sys.patchwork"), MenuPlace::Panel);
+        assert!(
+            top.contains(">Enter<") && top.contains("enter_block"),
+            "{top}"
+        );
+        assert!(!s
+            .context_menu(&block("ep.isolate.plan"), MenuPlace::Panel)
+            .contains(">Enter<"));
+        s.set_focus(None);
+        assert!(!shown_ids(&s).contains(&"grp.evidence".to_owned()));
+        s.enter("grp.evidence");
+        assert_eq!(
+            s.doc.as_ref().unwrap().focus.as_deref(),
+            Some("grp.evidence")
+        );
+        s.set_focus(Some("sys.patchwork".into()));
         let render = labels(&render);
         assert!(
             labels(&panel).iter().all(|l| render.contains(l)),

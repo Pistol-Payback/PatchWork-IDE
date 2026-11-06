@@ -110,9 +110,9 @@ window, Block Details, Warnings. A row names its object (`pw_ui::block_link`, `b
 `file_menu`), so a panel never decides what is offered and a block needs no node on the canvas.
 A context can only add to a menu, never take from it:
 
-- **The render window** adds what acts on the level it draws: *Enter*, *Explode* (what it
-  contains takes its place at this level, until the level changes) and *Collapse to …* (for a
-  node shown in place of an exploded one).
+- **The render window** adds what acts on the level it draws: *Explode* (what it contains takes
+  its place at this level, until the level changes) and *Collapse to …* (for a node shown in
+  place of an exploded one).
 - **A row in a Stitch direction** adds *Block / Unblock calls to …* for that one function.
 
 What a block offers follows from what it is, never from a type name:
@@ -120,6 +120,9 @@ What a block offers follows from what it is, never from a type name:
 - **Any block**: *Select*, the actions registered functions declare on its type, and *Block /
   Unblock all callers of …* when anything crosses into it: every direction into it, so no other
   System reaches it in their isolated builds.
+- **A block that can be entered** (its render profile's node rule gives it something inside): *Enter*,
+  which does what double-clicking its node does, from any list and at any level. A file reference
+  opens its file.
 - **A block naming a symbol** (an Endpoint): *Go to Endpoint* in place of *Select*, *Open
   Definition*, *Go to Declaration* (Rust: when the public name is a re-export, its `pub use`),
   *Show Callers* and *Copy Symbol*.
