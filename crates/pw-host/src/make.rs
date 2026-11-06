@@ -672,7 +672,10 @@ mod tests {
         let mut count = 0;
         copy_output(&dir.join("one.md"), &build.join("ONE.md"), &mut count).unwrap();
         copy_output(&dir.join("docs"), &build.join("docs"), &mut count).unwrap();
-        assert_eq!(std::fs::read_to_string(build.join("ONE.md")).unwrap(), "one");
+        assert_eq!(
+            std::fs::read_to_string(build.join("ONE.md")).unwrap(),
+            "one"
+        );
         assert_eq!(
             std::fs::read_to_string(build.join("docs/agents/setup.md")).unwrap(),
             "setup"
