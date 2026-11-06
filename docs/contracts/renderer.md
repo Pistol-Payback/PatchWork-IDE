@@ -312,6 +312,18 @@ System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
 A read blocks the view, so entering a System costs about a catalogue open per read; a resident
 process keeps decoded segments. Moving it off the view's thread is open.
 
+## The drawer and toolbar tools
+
+ADR 0040. The IDE gives render plugins a drawer: an overlay on the left panel, clear of the tab rail, with a title, a search box,
+rows and an X. A plugin fills it from `PanelRequest::Drawer { search }`, answering `Panel::Drawer`. `ViewInfo.tools` adds buttons to
+the render toolbar: a click sends `Command { name: "tool", id }`, and a tool with `drawer` toggles the drawer. A row sends
+`Command { name: "drawer-row", id }`. `Update.drawer` opens or closes it, and closing sends `Command { name: "drawer-closed" }`.
+Switching rail tabs closes it.
+
+The ACF render plugin's **Tables** tool lists the tables its scope holds. Clicking one isolates it: that table alone at the centre,
+with what acts on it to its left (functions, tables keyed into it, and outside Systems as one node each) and what it acts on to its
+right (tables it keys into, functions its triggers run). **Show all** returns to the level.
+
 ## Rules (`patchwork plugins`, `patchwork render-profiles`)
 
 | Rule | Statement |

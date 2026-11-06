@@ -41,6 +41,11 @@ pub enum PanelRequest {
         #[serde(default)]
         filters: BTreeMap<String, String>,
     },
+    /// What the drawer shows, narrowed by its search box (ADR 0040).
+    Drawer {
+        #[serde(default)]
+        search: String,
+    },
 }
 
 /// What a renderer answers.
@@ -53,6 +58,31 @@ pub enum Panel {
         keys: Vec<String>,
     },
     Details(Box<DetailsPanel>),
+    Drawer(DrawerPanel),
+}
+
+/// What a render plugin puts in the IDE's drawer (ADR 0040).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerPanel {
+    pub title: String,
+    pub rows: Vec<DrawerRow>,
+    /// Said under the rows, or instead of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A row of the drawer. A click sends `Command { name: "drawer-row", id }`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerRow {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the view is showing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 /// What a chip is, which is how it reads. The renderer says; the IDE only draws it.
