@@ -486,7 +486,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
     r.function(
         decl(
             "acf:info",
-            "An ACF at a glance: its size, blocks by type, roots, and (binary) the plugins it was written with and its frozen blocks.",
+            "An ACF at a glance: its size, blocks by type, roots, and (binary) the plugins it was written with and its locked types.",
             vec![file_param()],
             "{ bytes, base, blocks, roots, types, plugins, locked, notes }",
             Effects::Read,

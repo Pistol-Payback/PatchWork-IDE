@@ -351,8 +351,8 @@ impl Mount {
         let mut acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
         acf.bind(reg)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        // The encoder reads only the previous decode's plugin and type tables: the document itself
-        // is rows now, and isn't kept twice.
+        // The encoder reads only the previous decode's plugin and template tables: the document
+        // itself is rows now, and isn't kept twice.
         d.acf.blocks = vec![];
         d.acf.roots = vec![];
         let notes = d.notes.clone();

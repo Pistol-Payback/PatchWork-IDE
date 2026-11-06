@@ -382,7 +382,7 @@ mod tests {
         }))
         .unwrap();
         assert!(render(
-            Some(&pw_core::document::Document::of_candidate(&acf).unwrap()),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             None,
             Mode::Together,
@@ -411,7 +411,7 @@ mod tests {
             }],
         };
         let html = render(
-            Some(&pw_core::document::Document::of_candidate(&acf).unwrap()),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,
@@ -484,7 +484,7 @@ mod tests {
             }],
         };
         let html = render(
-            Some(&pw_core::document::Document::of_candidate(&acf).unwrap()),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,
@@ -527,7 +527,7 @@ mod tests {
             running: true,
         };
         let html = render(
-            Some(&pw_core::document::Document::of_candidate(&acf).unwrap()),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,

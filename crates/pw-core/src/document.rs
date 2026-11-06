@@ -324,12 +324,6 @@ impl Document {
         Ok(doc)
     }
 
-    /// A draft in rows with no registry to hand: every member is spill, read the same way. For a
-    /// run's candidate, which a read only looks at.
-    pub fn of_candidate(draft: &ConceptFile) -> Result<Document, String> {
-        Document::of_draft(draft, &Registry::empty(), Arc::new(FixedStringPool::new()))
-    }
-
     /// The pack identities this document's file recorded.
     pub fn recorded_packs(&self) -> std::collections::BTreeMap<String, PackIdentity> {
         self.plugins

@@ -173,7 +173,8 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
   incompatibly, decodes through its embedded descriptor. Its type is **locked**, and the file is
   read-only: its values are shown with the missing definition named, and nothing in it is edited or
   saved until the plugin is back ([ADR 0034](../decisions/0034-read-only-files.md)). A type is never
-  resolved by qualified name alone when its descriptor is incompatible.
+  resolved by qualified name alone when its descriptor is incompatible: a reader sees it as
+  `p.t (locked)`, which no registry holds.
 - **Same descriptor, different pack bytes:** decoded normally; the provenance difference is
   reported.
 - **Fidelity is semantic** (`encoding.fidelity`, owner). An editable mount requires that the decoded

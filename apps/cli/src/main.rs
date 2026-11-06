@@ -632,8 +632,7 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
-    let reg = pw_plugins::load(plugin_dirs).registry;
-    let view = pw_store::mount::View::open(file, &reg)?;
+    let view = pw_store::mount::View::open(file, &registry_of(plugin_dirs))?;
     if let Some(missing) = ids.iter().find(|id| view.get(id).is_none()) {
         return Err(format!("no block `{missing}`"));
     }
@@ -907,6 +906,13 @@ fn emit(status: &str, data: Value) {
 fn load_draft(path: &Path) -> Result<pw_core::acf::ConceptFile, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The registry of the plugins in `dirs`.
+fn registry_of(dirs: &[PathBuf]) -> Registry {
+    pw_host::Host::with_plugins(dirs)
+        .load_plugins(dirs)
+        .registry
 }
 
 /// An ACF file.
@@ -1561,9 +1567,7 @@ fn run(
             Ok((loaded.diagnostics.is_empty(), data))
         }
         Command::Blocks { r#type } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let Some(id) = r#type else {
                 let types: Vec<_> = reg
                     .types()
@@ -1680,9 +1684,7 @@ fn run(
             ))
         }
         Command::Children { block, file } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let Some(id) = block else {
                 let roots: Vec<_> = acf.roots().iter().map(|r| summary(&acf, r)).collect();
@@ -1902,9 +1904,7 @@ fn run(
             max,
             file,
         } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let (m, facts, root, _) = code_facts(&acf, &file, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
@@ -1943,9 +1943,7 @@ fn run(
         Command::Session {
             action: SessionCommand::List { file },
         } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             Ok((
                 true,
@@ -1963,9 +1961,7 @@ fn run(
                     file,
                 },
         } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let mode =
                 pw_isolate::Mode::parse(&mode).ok_or_else(|| format!("unknown mode `{mode}`"))?;
@@ -1999,9 +1995,7 @@ fn run(
                     file,
                 },
         } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let blocks = pw_isolate::session::policy_blocks(
                 &acf,
@@ -2043,9 +2037,7 @@ fn run(
             let mode = pw_isolate::Mode::parse(&mode).ok_or_else(|| {
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let plan = pw_isolate::plan(&acf, &reg, &select, mode);
             if plan.islands.is_empty() {
@@ -2067,9 +2059,7 @@ fn run(
             Ok((true, data))
         }
         Command::Links { block, file } => {
-            let reg = pw_host::Host::with_plugins(plugin_dirs)
-                .load_plugins(plugin_dirs)
-                .registry;
+            let reg = registry_of(plugin_dirs);
             let acf: Document = load_acf(&file, &reg)?;
             let b = find(&acf, &block)?;
             let mut outgoing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();

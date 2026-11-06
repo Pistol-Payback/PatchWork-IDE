@@ -348,21 +348,11 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         assert_eq!(doc.layout(twin).hash, doc.layout(a.ix).hash);
         assert_eq!(doc.type_name(twin), "p.same");
         assert!(doc.slot_of(twin, "p", 9, 2).is_none());
-        // A template's labels line up with the layout's names.
-        let hash = doc.layout(a.ix).hash;
-        let labels = doc.labels(&hash, "p.tag").unwrap();
-        let names = doc.names(&hash).unwrap();
-        assert_eq!(labels.len(), names.len());
-        let weight = names
-            .iter()
-            .position(|n| doc.strings.get(*n) == "weight")
-            .unwrap();
-        let mass = pw_core::strings::FixedStringPtr::from_raw(labels[weight]).unwrap();
-        assert_eq!(doc.strings.get(mass), "Mass");
-        assert!(doc.labels(&hash, "p.none").is_none());
+        // A template names its members, and only its own.
         let tagged = doc.blocks().find(|b| b.template == Some("p.tag")).unwrap();
         assert_eq!(doc.member_label(tagged.ix, "weight"), Some("Mass"));
         assert_eq!(doc.member_label(tagged.ix, "nope"), None);
+        assert_eq!(doc.member_label(a.ix, "weight"), None);
         assert!(doc.get("nope").is_none());
     });
     // A call can't open anything once it's over, or from another thread.

@@ -530,7 +530,7 @@ mod tests {
         let (r, a) = (run(), acf());
         let ids: BTreeSet<String> = ["p".into(), "c".into()].into();
         let (n, html) = errors_tab(
-            &pw_core::document::Document::of_candidate(&a).unwrap(),
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
             &r,
             "p",
             &ids,
@@ -546,7 +546,7 @@ mod tests {
         // A System with no evidence has no Errors tab.
         let none: BTreeSet<String> = ["s".into()].into();
         assert!(errors_tab(
-            &pw_core::document::Document::of_candidate(&a).unwrap(),
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
             &r,
             "zzz",
             &none,
@@ -555,7 +555,7 @@ mod tests {
         .is_none());
         // A Stitch shows the findings attributed to it.
         assert!(errors_tab(
-            &pw_core::document::Document::of_candidate(&a).unwrap(),
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
             &r,
             "s",
             &none,
@@ -577,7 +577,7 @@ mod tests {
             zap_minutes: 3,
         };
         let html = panel(
-            Some(&pw_core::document::Document::of_candidate(&a).unwrap()),
+            Some(&a.document(&pw_core::registry::Registry::empty()).unwrap()),
             Some(&r),
             &state,
             Path::new("/w"),
@@ -622,7 +622,7 @@ mod tests {
             systems: vec!["p".into()],
         }];
         let html = panel(
-            Some(&pw_core::document::Document::of_candidate(&a).unwrap()),
+            Some(&a.document(&pw_core::registry::Registry::empty()).unwrap()),
             Some(&s),
             &state,
             Path::new("/w"),

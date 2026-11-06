@@ -297,7 +297,9 @@ mod tests {
 
     fn acf(json: serde_json::Value) -> Document {
         let draft: pw_core::acf::ConceptFile = serde_json::from_value(json).unwrap();
-        Document::of_candidate(&draft).unwrap()
+        draft
+            .document(&pw_core::registry::Registry::empty())
+            .unwrap()
     }
 
     #[test]

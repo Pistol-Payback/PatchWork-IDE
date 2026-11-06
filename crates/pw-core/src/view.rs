@@ -623,40 +623,6 @@ impl PwDocument {
         &self.table(b).0.layout
     }
 
-    /// A member's slot in the layout whose block type hash is `hash`, by its permanent identity.
-    pub fn slot_by_ref(
-        &self,
-        hash: &[u8; 32],
-        plugin: &str,
-        declaring_type: u32,
-        number: u32,
-    ) -> Option<&MemberSlot> {
-        let plugin = self.strings.find(plugin)?;
-        // Two types with the same members share a hash, and a slot names its own type.
-        let same = self.tables.iter().filter(|t| t.layout.hash == *hash);
-        same.flat_map(|t| t.layout.slots()).find(|s| {
-            s.declaring_plugin == plugin && s.declaring_type == declaring_type && s.number == number
-        })
-    }
-
-    /// The name handles of the layout `hash` names, in slot order.
-    pub fn names(&self, hash: &[u8; 32]) -> Option<&[FixedStringPtr]> {
-        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
-        Some(t.layout.names())
-    }
-
-    /// `template`'s labels for the layout `hash` names: a list lined up with its names, 0 meaning
-    /// the real name. `None` when it labels nothing there.
-    pub fn labels(&self, hash: &[u8; 32], template: &str) -> Option<&[u32]> {
-        self.labels
-            .iter()
-            .find(|l| {
-                self.strings.get(self.templates[l.template as usize]) == template
-                    && self.tables[l.table as usize].layout.hash == *hash
-            })
-            .map(|l| &*l.list)
-    }
-
     /// What block `b`'s template calls `member`, if it labels it.
     pub fn member_label(&self, b: BlockIx, member: &str) -> Option<&str> {
         let template = u32_at(self.row(b), TEMPLATE_AT).checked_sub(1)?;
@@ -692,12 +658,6 @@ impl PwDocument {
     pub fn type_ix(&self, b: BlockIx) -> Option<TypeIx> {
         let ix = self.table(b).0.type_ix;
         (ix != NO_TYPE).then_some(ix)
-    }
-
-    /// Where the layout `hash` names keeps its present bits.
-    pub fn present_offset(&self, hash: &[u8; 32]) -> Option<u32> {
-        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
-        Some(t.layout.present_offset)
     }
 
     pub fn key(&self, b: BlockIx) -> &str {

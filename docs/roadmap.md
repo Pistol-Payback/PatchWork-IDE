@@ -259,6 +259,8 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- **Composing a read-only file (ADR 0034).** A file that mounts one reads its true type names, so the installed type's tags still decide link checks into it. Findings stay on the mounting file's own blocks.
+- **Reads before a session.** `Documents` has no registry until a session starts, so a file read that early isn't marked read-only.
 - **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Bytes values.** Wire tag 7 can't be told from numeric arrays.
 - **Compiled offsets (ADR 0030 amendment).** A run captures rows, and a field on a known type reads its row by slot, checking the slot's name so a stale binding falls back to the named path. A write, a registered function or a validation still builds a whole draft, so overlays cover reads only. `script-cache/` isn't built: scripts compile from source at load and at run, and a compiled script holds no bytecode to store. PatchScript has no Lean model of nullability or narrowing.
