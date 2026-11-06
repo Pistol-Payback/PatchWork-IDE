@@ -405,3 +405,76 @@ fn a_run_on_rows_reads_the_same_and_builds_no_draft_unless_it_writes() {
     );
     assert!(doc.get("f1").unwrap().fields.get("label").is_none());
 }
+
+#[test]
+fn reassigning_a_block_drops_what_was_known_about_it() {
+    let head = "Scope File\nblock b = this.Block(\"f1\")\n";
+    // Narrowed, a field has its type.
+    assert_eq!(
+        code(&format!(
+            "{head}if b.Type == \"code.function\" {{\nint? n = b.threshold\n}}\nend"
+        )),
+        ""
+    );
+    // Reassigned, it's a plain block again, in that branch and after it.
+    assert_eq!(
+        code(&format!(
+            "{head}if b.Type == \"code.function\" {{\nb = this.Block(\"m0\")\nint? n = b.threshold\n}}\nend"
+        )),
+        "script.type"
+    );
+    let nested = "Scope Block where this.Type == \"code.function\"\nblock b = this\nif b.Type == \"code.function\" {\nif b.Id == \"x\" {\nb = this\n}\nint? n = b.threshold\n}\nend";
+    assert_eq!(code(nested), "script.type");
+    // A loop's later statements run before its earlier ones on the next pass.
+    let looped = "Scope File\nblock b = this.Block(\"f1\")\nif b.Type == \"code.function\" {\nFor (block e : walk(b, \"tree\"))\nint? n = b.threshold\nb = e\nloop\n}\nend";
+    assert_eq!(code(looped), "script.type");
+}
+
+#[test]
+fn a_nested_write_keeps_a_presence_check_invalidated() {
+    let f = "Scope Block where this.Type == \"code.function\"\n";
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"label\") {{\nif this.Id == \"x\" {{\nthis.label = null\n}}\nstring s = this.label\n}}\nend"
+        )),
+        "script.type"
+    );
+    // Either path counts, so the else side does too.
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"label\") {{\nif this.Id == \"x\" {{\npass()\n}} else {{\nthis.label = null\n}}\nstring s = this.label\n}}\nend"
+        )),
+        "script.type"
+    );
+    // A branch that writes nothing leaves it standing.
+    assert_eq!(
+        code(&format!(
+            "{f}if this.Has(\"label\") {{\nif this.Id == \"x\" {{\nstring t = \"a\"\n}}\nstring s = this.label\n}}\nend"
+        )),
+        ""
+    );
+}
+
+#[test]
+fn no_index_replaces_a_whole_list() {
+    let f = "Scope Block where this.Type == \"code.function\"\n";
+    assert_eq!(code(&format!("{f}this.labels = [\"a\", \"b\"]\nend")), "");
+    assert_eq!(
+        code(&format!("{f}this.Set(\"labels\", [\"a\", \"b\"])\nend")),
+        ""
+    );
+    assert_eq!(
+        code(&format!("{f}this.labels = \"a\"\nend")),
+        "script.field-type"
+    );
+    assert_eq!(code(&format!("{f}this.Set(\"labels\", \"a\", 0)\nend")), "");
+    let body = concat!(
+        "block f = this.Block(\"f1\")\n",
+        "f.Set(\"labels\", [\"a\", \"b\"])\n",
+        "report(f.Size(\"labels\"))\n",
+        "f.Set(\"labels\", [\"c\"])\n",
+        "report(f.Size(\"labels\"))\n",
+        "report(f.GetString(\"labels\", 0))",
+    );
+    assert_eq!(reports(body), ["2", "1", "c"]);
+}

@@ -997,10 +997,26 @@ impl Document {
                 let value = args[1].to_json()?;
                 let ty = self.block(this)?.ty.clone();
                 let declared = declared_field(registry, &ty, &field)?;
-                check_value(declared, &value, &field)?;
+                // No index replaces the whole field, a list included.
+                let whole = args.len() < 3 && declared == Some(FieldType::StringList);
+                if whole {
+                    let strings = value
+                        .as_array()
+                        .is_some_and(|a| a.iter().all(|v| v.is_string()));
+                    if !strings {
+                        return Err(error(
+                            "script.field-type",
+                            format!("{field} takes a whole list without an index"),
+                        ));
+                    }
+                } else {
+                    check_value(declared, &value, &field)?;
+                }
                 self.charge(field.len() + value.to_string().len())?;
                 let block = self.block_mut(this)?;
-                if declared == Some(FieldType::StringList) {
+                if whole {
+                    block.fields.insert(field, value);
+                } else if declared == Some(FieldType::StringList) {
                     let list = list_of(block, &field);
                     match i.cmp(&list.len()) {
                         std::cmp::Ordering::Less => list[i] = value,

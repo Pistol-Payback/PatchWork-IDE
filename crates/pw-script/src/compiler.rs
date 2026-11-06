@@ -2,7 +2,7 @@
 //! `Scope Function` scripts. Handle members are typed against [`document::MEMBERS`] and
 //! registered function calls against the host's signatures, so a script that validates only
 //! fails at run time on values, never on names or types.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -463,6 +463,10 @@ struct Compiler<'n, 'a> {
     /// What's known to be present here: `B.Has("f")` and `x != null` narrow `T?` to `T` until
     /// anything could change it.
     present: RefCell<HashSet<Present>>,
+    /// Bumped by everything that drops `present`, so a branch can tell one of its paths did.
+    forgotten: Cell<u64>,
+    /// Slots assigned so far, so a branch can tell what its paths reassigned.
+    reassigned: Vec<usize>,
 }
 
 /// Something a presence check established.
@@ -504,6 +508,34 @@ fn literal_type(v: &parser::Literal) -> Result<Type, Diagnostic> {
         Literal::Null | Literal::Array(_) => Type::Untyped,
     })
 }
+/// Whether statements could change a field or call anything, with the variables they assign.
+fn changes(statements: &[Statement], names: &mut Vec<String>) -> bool {
+    let mut any = false;
+    for s in statements {
+        any |= match s {
+            Statement::Assign { target, .. } => {
+                if let Expr::Variable(name) = target {
+                    names.push(name.clone());
+                }
+                true
+            }
+            Statement::For { variable, body, .. } => {
+                names.push(variable.clone());
+                changes(body, names)
+            }
+            Statement::If {
+                then_body,
+                else_body,
+                ..
+            } => changes(then_body, names) | changes(else_body, names),
+            Statement::Method { .. } | Statement::Expression(_) => true,
+            Statement::Declare { value, .. } => matches!(value, Some(Expr::Call(..))),
+            _ => false,
+        };
+    }
+    any
+}
+
 fn compatible(actual: &Type, expected: &Type) -> bool {
     actual == expected
         || matches!(
@@ -897,7 +929,8 @@ impl Compiler<'_, '_> {
             let given = &args[1].ty;
             let fields = self.namespace.registry.fields(&ty);
             let required = fields.iter().any(|f| f.name == *field && f.required);
-            if required && matches!(given, Type::Untyped | Type::Nullable(_)) {
+            let null = matches!(args[1].node, ExpressionNode::Literal(RuntimeValue::Null));
+            if required && (null || matches!(given, Type::Nullable(_))) {
                 return Err(error(
                     "script.field-type",
                     format!("{field} is required, so it can't be null"),
@@ -907,7 +940,12 @@ impl Compiler<'_, '_> {
                 Type::Nullable(inner) => inner.as_ref(),
                 other => other,
             };
+            // No index replaces the whole field, a list included.
+            let whole = member.op == Op::Set && args.len() == 2;
             let item = match declared {
+                F::StringList if whole => {
+                    matches!(given, Type::Array(item) if **item == Type::String)
+                }
                 F::String | F::StringList => given == &Type::String,
                 F::Int => given == &Type::Int,
                 F::Float => matches!(given, Type::Int | Type::Float),
@@ -940,6 +978,33 @@ impl Compiler<'_, '_> {
         };
         self.narrowed.get(&slot).cloned()
     }
+    /// A write or a call could have changed anything a presence check established.
+    fn forget(&self) {
+        self.present.borrow_mut().clear();
+        self.forgotten.set(self.forgotten.get() + 1);
+    }
+
+    /// `slot` holds another value now, so nothing known about the old one stands.
+    fn reassign(&mut self, slot: usize) {
+        self.narrowed.remove(&slot);
+        self.reassigned.push(slot);
+        self.forget();
+    }
+
+    /// A loop's body runs again after its last statement, so what it changes must be forgotten
+    /// before its first: a read at the top sees the writes at the bottom.
+    fn before_loop(&mut self, body: &[Statement]) {
+        let mut names = Vec::new();
+        if changes(body, &mut names) {
+            self.forget();
+        }
+        for name in names {
+            if let Ok(slot) = self.binding(&name).map(|b| b.slot) {
+                self.reassign(slot);
+            }
+        }
+    }
+
     /// The right operand of a binary operator, typed against its left.
     fn binary_right(
         &self,
@@ -1347,6 +1412,7 @@ impl Compiler<'_, '_> {
         args: Vec<Expr>,
         out: &mut Vec<Instruction>,
     ) -> Result<String, Diagnostic> {
+        self.forget();
         if registered(&function) {
             let (args, facts) = self.registered(&function, args)?;
             let result = self.temporary(Type::Json)?;
@@ -1380,7 +1446,7 @@ impl Compiler<'_, '_> {
                 statement,
                 Statement::Assign { .. } | Statement::Method { .. } | Statement::Expression(_)
             ) {
-                self.present.borrow_mut().clear();
+                self.forget();
             }
             out.push(match statement {
                 Statement::Line(line) => Instruction::Line(line),
@@ -1436,6 +1502,7 @@ impl Compiler<'_, '_> {
                         }
                         let slot = b.slot;
                         let value = self.expr(value, Some(&b.ty))?;
+                        self.reassign(slot);
                         self.bindings
                             .iter_mut()
                             .find(|b| b.slot == slot)
@@ -1462,7 +1529,7 @@ impl Compiler<'_, '_> {
                         if receiver.ty == Type::Block && !document::is_member(&name) {
                             let field = Expr::Literal(parser::Literal::Str(name));
                             let call = self.member_call(receiver, "Set", vec![field, value])?;
-                            self.present.borrow_mut().clear();
+                            self.forget();
                             out.push(Instruction::Member {
                                 receiver: call.receiver,
                                 op: call.op,
@@ -1648,6 +1715,7 @@ impl Compiler<'_, '_> {
                     let Type::Array(element) = &source.ty else {
                         return Err(failure("For requires an array collection"));
                     };
+                    self.before_loop(&body);
                     if let Some(ty) = &ty {
                         self.known(ty)?;
                     }
@@ -1674,6 +1742,7 @@ impl Compiler<'_, '_> {
                             return Err(failure("Input bindings are immutable"));
                         }
                         let slot = b.slot;
+                        self.reassign(slot);
                         self.bindings
                             .iter_mut()
                             .find(|b| b.slot == slot)
@@ -1696,6 +1765,8 @@ impl Compiler<'_, '_> {
                     let condition = self.expr(condition, Some(&Type::Bool))?;
                     let before: Vec<_> = self.bindings.iter().map(|b| b.initialized).collect();
                     let known_before = self.present.borrow().clone();
+                    let forgotten = self.forgotten.get();
+                    let assigned = self.reassigned.len();
                     self.present.borrow_mut().extend(self.presence(&condition));
                     // `if b.Type == "t"` narrows `b` inside the branch, unless the branch reassigns.
                     let narrowing = self.narrowing(&condition);
@@ -1715,6 +1786,13 @@ impl Compiler<'_, '_> {
                     let else_body = self.body(else_body)?;
                     for (b, v) in self.bindings.iter_mut().zip(after_then) {
                         b.initialized &= v;
+                    }
+                    // Either path may have run, so what either changed is changed.
+                    if self.forgotten.get() != forgotten {
+                        self.present.borrow_mut().clear();
+                    }
+                    for slot in &self.reassigned[assigned..] {
+                        self.narrowed.remove(slot);
                     }
                     Instruction::If {
                         condition,
@@ -1772,6 +1850,8 @@ fn compiler<'n, 'a>(
         scope: None,
         narrowed: HashMap::new(),
         present: RefCell::default(),
+        forgotten: Cell::new(0),
+        reassigned: Vec::new(),
     };
     if let Some(ty) = this {
         c.bindings.push(Binding {
