@@ -1,6 +1,6 @@
 # ADR 0040 — The render drawer and toolbar tools
 
-- **Status:** accepted (owner, 2026-11-06). Being built.
+- **Status:** accepted (owner, 2026-11-06). Built, and seen on Modfolio.
 - **Date:** 2026-11-06
 - **Builds on:** [ADR 0039](0039-floating-tables.md) (floating tables).
 - **Changes:** ADR 0039 decisions 1 and 2 stay as the level's picture. Reading one table now goes through the drawer.
