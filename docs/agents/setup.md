@@ -12,17 +12,16 @@ $pw = 'C:\PatchWork\patchwork.exe'
 $env:Path = "C:\PatchWork;$env:Path"
 ```
 
-## 1. Load the plugins
+## 1. Check the plugins
 
-A new copy doesn't load the `plugins` folder beside it until you name it. Name it again if you move the folder.
+PatchWork loads the `plugins` folder beside it, wherever you put the folder.
 
 ```powershell
-& $pw call patchwork:preferences --arg pluginDirs=C:\PatchWork\plugins
 & $pw plugins
 ```
 
 `plugins` should list `acf-graph`, `patchwork-rust`, `patchwork-web` and the others. Until step 2 is done it reports
-`renderer.plugin-known` violations and exits 1. That's expected.
+`plugin.native-unconfirmed` and `renderer.plugin-known` violations and exits 1. That's expected.
 
 ## 2. Allow native code (a person does this)
 
@@ -158,7 +157,7 @@ your agent:
 
 | You see | Do this |
 |---|---|
-| `plugins` lists nothing | Step 1 |
+| `plugins` lists nothing | The `plugins` folder must stay beside the `patchwork` binary |
 | `no language pack is available` | Step 2 for your language |
 | `renderer.plugin-known`, or an ACF opens as plain text | `plugins allow acf-graph` |
 | `this Work Space's language pack is another plugin's` | Harmless: this Work Space uses a different pack |

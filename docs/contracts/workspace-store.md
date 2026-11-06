@@ -112,8 +112,8 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   `%LOCALAPPDATA%\PatchWork` / `$XDG_DATA_HOME/patchwork` stand in). It holds the plugin
   consent store and `preferences.json` (version 2, replaced whole, at most 256 KiB):
   `workspace` — the Work Space opened when none is named, like an IDE's solution — `recent`
-  (at most 10, no repeats) and `pluginDirs` (at most 32, no repeats; non-empty replaces
-  discovery; `PW_PLUGIN_DIRS` overrides it), `pluginOrder` (the load order, at most 512
+  (at most 10, no repeats) and `pluginDirs` (at most 32, no repeats; replaces discovery
+  while one of them exists, so a moved copy discovers again; `PW_PLUGIN_DIRS` overrides it), `pluginOrder` (the load order, at most 512
   distinct ids without spaces, [plugins](plugins.md#load-order)), `defaultViews` (at most 128:
   a lowercase pattern `*.ext` → the render plugin it opens in), and the General settings:
   `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary),
@@ -192,7 +192,10 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   in for that root.
   A primary root that is a plugin (a plugin's own repository, ADR 0027) or directly holds plugin
   folders is a plugin folder; otherwise folders named `plugins` within two levels are. Tools and tests find
-  plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path.
+  plugins only this way (`pw_store::workspace::plugin_dirs_near`), never by a fixed path. After those
+  comes the `plugins` folder beside the program, so a portable copy loads its own and a project with
+  plugins of its own keeps the bundled ones. A plugin both hold is the Work Space's, reported as
+  `plugin.unique-id`.
   `reference` — read-only material; shown and searched, never discovered, built or written.
 - `referenceManifest` adds one reference root per manifest entry (clones folder overridable with
   `PW_REFERENCES_DIR`; a `local` path in the manifest is used as is; an entry's `exclude` works

@@ -23,7 +23,7 @@ than replacing it.
 
 | You do | The person does |
 |---|---|
-| Set `pluginDirs`, run `workspace --init`, write the MCP, hook and skill files | `patchwork plugins allow <plugin>`: never run it, even though nothing stops you. Give them the exact commands and wait |
+| Run `workspace --init`, write the MCP, hook and skill files | `patchwork plugins allow <plugin>`: never run it, even though nothing stops you. Give them the exact commands and wait |
 | Propose capabilities: `navigation,intent,edit` to build an ACF | Decide whether to grant `execute` |
 | Report what's degraded | Choose whether to run `influence:init`, restore a quarantined binary or add an antivirus exclusion |
 

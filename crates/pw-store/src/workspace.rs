@@ -355,6 +355,12 @@ fn holds_plugins(dir: &Path) -> bool {
     })
 }
 
+/// The `plugins` folder in the program's own folder `dir`, when it holds any.
+fn beside(dir: &Path) -> Option<PathBuf> {
+    let plugins = dir.join("plugins");
+    holds_plugins(&plugins).then_some(plugins)
+}
+
 /// The plugin folders of the Work Space at or above `dir` (the nearest folder holding a
 /// Work Space definition; without one, `dir` as one primary root). How tests and tools
 /// find PatchWork's plugins: through the Work Space, never a fixed path.
@@ -896,9 +902,10 @@ impl Workspace {
 
     /// Plugin folders: a **primary** root that is a plugin (a plugin's own repository) or directly
     /// holds plugin folders, else every directory named `plugins` within two levels of it
-    /// (excluded paths skipped). Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
+    /// (excluded paths skipped), then the `plugins` folder beside the program, so a portable copy
+    /// loads its own. Reference roots never contribute plugins. `PW_PLUGIN_DIRS` (a path list)
     /// replaces all of it; so do the plugin folders the preferences name (a test copy's own,
-    /// `pw_store::prefs`).
+    /// `pw_store::prefs`) while one of them exists: a moved copy's are all gone.
     pub fn plugin_dirs(&self) -> Vec<PathBuf> {
         // A test copy launched by Rebuild (ADR 0018) loads only its own plugins, never the
         // repositories' freshly built ones: `PW_PLUGIN_DIRS` replaces discovery.
@@ -906,7 +913,7 @@ impl Workspace {
             return std::env::split_paths(&dirs).collect();
         }
         let named = crate::prefs::load().plugin_dirs;
-        if !named.is_empty() {
+        if named.iter().any(|d| d.is_dir()) {
             return named;
         }
         let mut out = Vec::new();
@@ -946,6 +953,8 @@ impl Workspace {
                 level = next;
             }
         }
+        let program = std::env::current_exe().ok();
+        out.extend(program.and_then(|p| beside(p.parent()?)));
         out
     }
 }
@@ -1614,6 +1623,22 @@ fn definition_from_acf(text: &str) -> Result<(Definition, Vec<String>), String> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_portable_copy_finds_the_plugins_beside_it() {
+        let dir = std::env::temp_dir().join(format!("pw-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plugins/empty")).unwrap();
+        assert_eq!(
+            super::beside(&dir),
+            None,
+            "a `plugins` folder with no plugin"
+        );
+        assert_eq!(super::beside(&dir.join("missing")), None);
+        std::fs::write(dir.join("plugins/empty/plugin.json"), "{}").unwrap();
+        assert_eq!(super::beside(&dir), Some(dir.join("plugins")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_new_work_space_has_its_one_dedicated_acf() {
