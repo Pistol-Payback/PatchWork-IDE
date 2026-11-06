@@ -827,6 +827,7 @@ impl Session {
     /// A session on `ws`: the built-in plugin and every native plugin of the Work Space the user
     /// allowed (ADR 0017).
     pub fn new(ws: Workspace) -> Self {
+        pw_index::pack::request(ws.language_pack.clone());
         let host = pw_host::Host::with_plugins(&ws.plugin_dirs());
         Session::with_host(ws, host)
     }

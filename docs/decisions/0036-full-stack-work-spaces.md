@@ -1,6 +1,6 @@
 # ADR 0036 — Full-stack Work Spaces
 
-- **Status:** accepted (owner, 2026-11-05). Stage 0 is built; the plugins below `patchwork-web` aren't.
+- **Status:** accepted (owner, 2026-11-05). Built at the syntax tier.
 - **Date:** 2026-11-05
 - **Builds on:** [ADR 0006](0006-language-packs.md) (language packs), [ADR 0014](0014-placement-vs-ownership.md) (placement
   and ownership), [ADR 0024](0024-code-structure-is-derived.md) (derived structure, authored intent) and
@@ -31,8 +31,8 @@ where, parsers for the languages, and something that can see both sides of a cro
    |---|---|---|
    | `patchwork-typescript` | `ts.*` templates, modules, imports, `package.json` units | |
    | `patchwork-svelte` | Components, props, stores, SvelteKit routes | `patchwork-typescript`: a `<script>` is TypeScript |
-   | `patchwork-sql` | Tables, columns, foreign keys, views, functions, as templates over `code.*` | |
-   | `patchwork-postgres` | `pg.*` templates (policies, triggers, enums) and the schema snapshot function. Not a language pack | `patchwork-sql` |
+   | `patchwork-sql` | Tables, columns, foreign keys, views, functions, as templates over `code.*`, and the model a dialect's parser fills | |
+   | `patchwork-postgres` | Postgres's own parser, through `pg_query`, `pg.*` templates (policies, triggers, enums) and the schema snapshot script. Not a language pack | `patchwork-sql` |
    | `patchwork-web` | The stack's templates, its render profile, the combined pack and the links between layers | The four above, once they exist |
 
    `patchwork-web` exists because none of the others can see both sides of a link: `fetch('/api/users')` to a route, or a
@@ -41,7 +41,8 @@ where, parsers for the languages, and something that can see both sides of a cro
    process, and routing by file reaches generations, pack identity and the fact catalogue. So the language plugins start
    as library crates plus templates, and `patchwork-web` ships the one program, linking them and answering one `cut`.
    Each plugin gets its own program when routing lands. Routing then needs a link step, since one `cut` is what gives the
-   links both sides today.
+   links both sides today. A pack marked `onRequest` runs only in a Work Space that names it with `languagePack`, so
+   PatchWork's own Work Space keeps the Rust pack. Packs share `pw-pack-model`, the protocol's types.
 6. **A stack's Work Space lives beside its repositories, not in them.** The definition and the ACF stay in a folder of
    their own, and the repositories are roots. Derived data goes to the home root's `.patchwork`, so each repository
    excludes it in `.git/info/exclude`: nothing tracked changes in a repository that isn't ours.
@@ -49,6 +50,12 @@ where, parsers for the languages, and something that can see both sides of a cro
    Auth, Storage and edge functions are its sub-Systems. A browser can reach tables through it, so a stack has a Client to
    Database Stitch as well as the API's. `supabase.from('users')` and `.rpc('name')` name their target, so that link is
    read from the call and isn't a pattern over SQL text.
+
+8. **A link's target names no root.** `route::/api/users/*` and `sql::public::users` hold no file or repository, and one
+   `cut` reads one root, so a call in one repository resolves to a route or table in another when the facts are joined.
+9. **Facts become an ACF through a config.** `stack.config.json` says which globs are which server, and `pw-web-map` writes
+   the Systems, Stitches and Endpoints as the ACF's JSON projection. It reads the same crates as the pack, so it needs no
+   host. Running it again replaces the ACF.
 
 ## Stopgaps
 
@@ -61,8 +68,6 @@ These hold until the work they name is done, and each is marked where it appears
 
 ## Consequences
 
-- `patchwork-web` runs with only its data until the combined pack exists: the server graph can be read, and entering a
-  System shows sub-Systems but no code.
 - A reference out of a System isn't drawn at the code levels ([renderer](../contracts/renderer.md#the-code-levels)), so what
   crosses between servers shows as Stitches and Endpoints.
 - Islands, closure, the semantic tier and flow stay out for these languages.

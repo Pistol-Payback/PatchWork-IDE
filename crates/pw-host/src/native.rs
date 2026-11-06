@@ -809,6 +809,11 @@ pub(crate) fn admit_pack(
         sha256: None,
         message: None,
     };
+    if !pw_index::pack::wanted(plugin, component.on_request) {
+        status.state = "passed over";
+        status.message = Some("this Work Space's language pack is another plugin's".into());
+        return status;
+    }
     if !component.program.is_file() {
         status.state = "missing";
         status.message = Some("the program is not built".into());

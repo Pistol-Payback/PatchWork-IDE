@@ -2,7 +2,8 @@
 //! the user allowed its exact bytes (`pw_host`), or a handler a test hands in. `sys.index` links
 //! no pack and knows no language; it only speaks the protocol to this one.
 //!
-//! Routing by file to one pack per language isn't built: a process has one pack.
+//! Routing by file to one pack per language isn't built: a process has one pack. A Work Space can
+//! name it (ADR 0036): a pack marked `onRequest` runs only there.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -79,6 +80,21 @@ pub fn in_process(handler: fn(&Value) -> Value) {
     }
 }
 static NAMED: OnceLock<Option<Arc<Pack>>> = OnceLock::new();
+static REQUESTED: RwLock<Option<String>> = RwLock::new(None);
+
+/// The plugin whose pack this process's Work Space names, before any pack is admitted.
+pub fn request(plugin: Option<String>) {
+    *REQUESTED.write().unwrap_or_else(|e| e.into_inner()) = plugin;
+}
+
+/// Whether `plugin`'s pack is the one to run: the one the Work Space names, or with none named,
+/// any pack not kept for a Work Space that asks.
+pub fn wanted(plugin: &str, on_request: bool) -> bool {
+    match &*REQUESTED.read().unwrap_or_else(|e| e.into_inner()) {
+        Some(named) => named == plugin,
+        None => !on_request,
+    }
+}
 
 /// Make `pack` this process's pack. The same program again keeps what's installed, and what it
 /// already answered.
@@ -113,4 +129,20 @@ pub fn active() -> Result<Arc<Pack>, String> {
         .ok_or_else(|| {
             "no language pack is available: build a language plugin's program and allow it with `patchwork plugins allow <plugin>`".to_owned()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_named_pack_is_the_only_one_and_on_request_waits_to_be_named() {
+        request(None);
+        assert!(wanted("rust", false));
+        assert!(!wanted("web", true));
+        request(Some("web".to_owned()));
+        assert!(wanted("web", true));
+        assert!(!wanted("rust", false));
+        request(None);
+    }
 }

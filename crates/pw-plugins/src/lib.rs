@@ -110,6 +110,9 @@ pub enum Component {
         program: String,
         /// The languages it answers for.
         languages: Vec<String>,
+        /// Whether it runs only in a Work Space that names it (`languagePack`, ADR 0036).
+        #[serde(default, rename = "onRequest")]
+        on_request: bool,
     },
     /// PatchScript functions and actions (run once `pw-script` exists).
     #[serde(rename_all = "camelCase")]
@@ -157,6 +160,9 @@ pub struct LanguagePackComponent {
     /// The program for this platform (it may not be built yet).
     pub program: PathBuf,
     pub languages: Vec<String>,
+    /// Whether it runs only in a Work Space that names it (ADR 0036).
+    #[serde(default)]
+    pub on_request: bool,
 }
 
 /// A plugin's native component: what the host loads once the user allowed it.
@@ -626,6 +632,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
                 title,
                 program,
                 languages,
+                on_request,
             } => {
                 contained(folder, program).ok_or_else(|| {
                     diag(
@@ -639,6 +646,7 @@ fn load_plugin(folder: &Path) -> Result<LoadedPlugin, Diagnostic> {
                     title: title.clone(),
                     program: folder.join(program_file(program)),
                     languages: languages.clone(),
+                    on_request: *on_request,
                 });
                 continue;
             }

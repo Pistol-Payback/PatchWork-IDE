@@ -1,0 +1,12 @@
+[package]
+name = "pw-pack-model"
+description = "What a language pack answers `cut` with (ADR 0006, ADR 0036): the protocol's facts as plain types, and a plugin's templates read from its block type pack, for packs written in Rust. It depends on no other PatchWork crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

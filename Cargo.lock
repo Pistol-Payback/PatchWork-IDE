@@ -3327,6 +3327,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-pack-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pw-pack-stub"
 version = "0.1.0"
 dependencies = [

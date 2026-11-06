@@ -809,11 +809,13 @@ fn main() -> ExitCode {
     }
     // Plugins come from the Work Space (ADR 0007), then any extra `--plugins` folders.
     let plugin_dirs = match workspace(&cli.workspace) {
-        Ok(ws) => ws
-            .plugin_dirs()
-            .into_iter()
-            .chain(cli.plugin_dirs)
-            .collect(),
+        Ok(ws) => {
+            pw_index::pack::request(ws.language_pack.clone());
+            ws.plugin_dirs()
+                .into_iter()
+                .chain(cli.plugin_dirs)
+                .collect()
+        }
         Err(_) => cli.plugin_dirs,
     };
     // A pack is a program the user allowed; every command that reads code reaches it.
