@@ -48,6 +48,10 @@ pub struct CodeRules {
     /// The reference kinds drawn as edges (`call`, `type`, …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    /// Items with this tag read as what they are, and those no Endpoint names fold into what
+    /// calls them (ADR 0038).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subroutine: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
