@@ -399,10 +399,11 @@ unsafe extern "C" fn doc_open(
     abi::ERR
 }
 
-/// The sessions this process published, and the latest.
-fn sessions() -> &'static Mutex<(u64, HashMap<u64, Arc<pw_plugins::Session>>)> {
-    static SESSIONS: OnceLock<Mutex<(u64, HashMap<u64, Arc<pw_plugins::Session>>)>> =
-        OnceLock::new();
+/// The latest session this process published, and each of them.
+type Published = (u64, HashMap<u64, Arc<pw_plugins::Session>>);
+
+fn sessions() -> &'static Mutex<Published> {
+    static SESSIONS: OnceLock<Mutex<Published>> = OnceLock::new();
     SESSIONS.get_or_init(Default::default)
 }
 
