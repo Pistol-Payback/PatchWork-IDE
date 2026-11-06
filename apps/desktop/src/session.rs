@@ -3094,13 +3094,19 @@ impl Session {
     /// A click on a tool the view added: it hears, and the IDE toggles the drawer for one that
     /// opens it (ADR 0040).
     pub fn view_tool(&mut self, id: &str) -> Patch {
-        let opens = self
+        let tool = self
             .doc
             .as_ref()
             .and_then(|d| d.canvas.info.as_ref())
-            .is_some_and(|i| i.tools.iter().any(|t| t.id == id && t.drawer));
-        if opens {
+            .and_then(|i| i.tools.iter().find(|t| t.id == id))
+            .cloned();
+        if tool.as_ref().is_some_and(|t| t.drawer) {
             self.drawer = !self.drawer;
+        }
+        if let Some(place) = tool.and_then(|t| t.place) {
+            let mut p = self.set_focus(Some(place).filter(|f| !f.is_empty()));
+            p.extend(self.patch_drawer());
+            return p;
         }
         let name = "tool";
         let id = Some(id);
@@ -3111,8 +3117,21 @@ impl Session {
         p
     }
 
+    /// Jump To (ADR 0041): `id` alone, as a level of its own, so Back retraces the way here.
+    pub fn jump_to(&mut self, id: &str) -> Patch {
+        let mut p = self.set_focus(Some(format!("jump:{id}")));
+        p.extend(self.patch_drawer());
+        p
+    }
+
     /// A click on a drawer row: the view that filled it says what it means.
     pub fn drawer_row(&mut self, id: &str) -> Patch {
+        let jump = self
+            .drawer_panel()
+            .is_some_and(|d| d.rows.iter().any(|r| r.id == id && r.jump));
+        if jump {
+            return self.jump_to(id);
+        }
         let name = "drawer-row";
         let id = Some(id);
         let mut p = self
@@ -3543,6 +3562,14 @@ impl Session {
             Icon::Link,
             cmd("select_block", json!({ "id": id })),
         )];
+        let jumps = d.canvas.info.as_ref().and_then(|i| i.jumps.as_deref());
+        if jumps.is_some_and(|p| id.starts_with(p)) {
+            items.push(MenuItem::new(
+                "Jump To",
+                Icon::Link,
+                cmd("jump_to", json!({ "id": id })),
+            ));
+        }
         if let Some(e) = function {
             items.extend(self.function_items(e));
         }
@@ -5856,6 +5883,7 @@ mod tests {
                     links: vec![],
                     cut: 0,
                     tools: vec![],
+                    jumps: None,
                 }),
                 ..Default::default()
             });

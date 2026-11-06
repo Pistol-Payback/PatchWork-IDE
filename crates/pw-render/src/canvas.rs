@@ -594,6 +594,9 @@ pub struct ViewInfo {
     /// The view's own buttons in the render toolbar (ADR 0040).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ViewTool>,
+    /// Ids starting with this offer Jump To, which goes to the level `jump:<id>` (ADR 0041).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumps: Option<String>,
 }
 
 /// A button a render plugin adds to the render toolbar: a click sends
@@ -609,6 +612,9 @@ pub struct ViewTool {
     /// The IDE toggles its drawer too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawer: bool,
+    /// The IDE goes to this level too, or the top for an empty one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1391,6 +1397,14 @@ impl Canvas {
                 let back = 9.0 / cam.scale / l;
                 let base = [q[0] - dx * back, q[1] - dy * back];
                 prims.push(Prim::arrow(base, q, 4.5, alpha(*color)));
+                prims.extend(flow(
+                    cam.to_screen(p),
+                    cam.to_screen(q),
+                    (0.0, 0.0),
+                    time,
+                    alpha(*color),
+                    cam,
+                ));
             }
             Shape::Flow { from, to, color } => {
                 let rims = (self.radius(*from, cam.scale), self.radius(*to, cam.scale));

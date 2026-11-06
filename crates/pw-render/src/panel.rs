@@ -83,6 +83,9 @@ pub struct DrawerRow {
     /// What the view is showing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active: bool,
+    /// A click jumps to `id` (ADR 0041) instead of sending a command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jump: bool,
 }
 
 /// What a chip is, which is how it reads. The renderer says; the IDE only draws it.
