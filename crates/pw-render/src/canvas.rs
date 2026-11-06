@@ -591,6 +591,24 @@ pub struct ViewInfo {
     /// Items left out by the view's own bound (shown as context, say).
     #[serde(default)]
     pub cut: usize,
+    /// The view's own buttons in the render toolbar (ADR 0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ViewTool>,
+}
+
+/// A button a render plugin adds to the render toolbar: a click sends
+/// `Command { name: "tool", id }`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewTool {
+    pub id: String,
+    pub label: String,
+    /// Pressed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    /// The IDE toggles its drawer too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -647,6 +665,9 @@ pub struct Update {
     /// What the view now shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewInfo>,
+    /// Open or close the IDE's drawer (ADR 0040).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer: Option<bool>,
 }
 
 /// A whole list's description.

@@ -398,6 +398,26 @@ fn go_back(app: Cmd) -> Out {
 }
 
 #[tauri::command]
+fn view_tool(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.view_tool(&id)))
+}
+
+#[tauri::command]
+fn drawer_row(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.drawer_row(&id)))
+}
+
+#[tauri::command]
+fn drawer_search(app: Cmd, query: String) -> Out {
+    Ok(with(&app, |s| s.drawer_search(&query)))
+}
+
+#[tauri::command]
+fn drawer_close(app: Cmd) -> Out {
+    Ok(with(&app, |s| s.drawer_close()))
+}
+
+#[tauri::command]
 fn fit_view(app: Cmd) -> Out {
     with(&app, |s| s.fit());
     Ok(Patch::new())
@@ -1074,6 +1094,10 @@ fn main() {
             run_session,
             toggle_row,
             tree_search,
+            view_tool,
+            drawer_row,
+            drawer_search,
+            drawer_close,
             tag_filter,
             open_ref,
             details_toggle,

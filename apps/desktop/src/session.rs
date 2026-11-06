@@ -573,6 +573,9 @@ pub struct Session {
     /// Suites the next run includes, and a run in progress with its log.
     pub run_suites: Vec<pw_run::Suite>,
     pub running: bool,
+    /// The drawer over the left panel (ADR 0040) is open, and what its search says.
+    pub drawer: bool,
+    pub drawer_query: String,
     pub run_log: Vec<String>,
     /// A run started elsewhere (the CLI, an agent) that this window is following: its id and
     /// the last progress line shown.
@@ -933,6 +936,8 @@ impl Session {
             status_view: Default::default(),
             run_suites: pw_run::Suite::ALL.to_vec(),
             running: false,
+            drawer: false,
+            drawer_query: String::new(),
             run_log: vec![],
             cli_run: None,
             jobs: vec![],
@@ -1720,6 +1725,7 @@ impl Session {
                     break;
                 }
             };
+            self.drawer = u.drawer.unwrap_or(self.drawer);
             if let Err(e) = d.canvas.apply(u) {
                 refused.push(("canvas.bounded", e));
             }
@@ -3083,6 +3089,112 @@ impl Session {
         let mut p = Patch::new();
         p.insert("tree", self.tree_html());
         p
+    }
+
+    /// A click on a tool the view added: it hears, and the IDE toggles the drawer for one that
+    /// opens it (ADR 0040).
+    pub fn view_tool(&mut self, id: &str) -> Patch {
+        let opens = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.canvas.info.as_ref())
+            .is_some_and(|i| i.tools.iter().any(|t| t.id == id && t.drawer));
+        if opens {
+            self.drawer = !self.drawer;
+        }
+        let name = "tool";
+        let id = Some(id);
+        let mut p = self
+            .push_view(ViewSlot::Graph, pw_render::Push::Command { name, id })
+            .1;
+        p.extend(self.patch_drawer());
+        p
+    }
+
+    /// A click on a drawer row: the view that filled it says what it means.
+    pub fn drawer_row(&mut self, id: &str) -> Patch {
+        let name = "drawer-row";
+        let id = Some(id);
+        let mut p = self
+            .push_view(ViewSlot::Graph, pw_render::Push::Command { name, id })
+            .1;
+        p.extend(self.patch_selection());
+        p.extend(self.patch_drawer());
+        p
+    }
+
+    /// The drawer's search box: only its rows change, so the input keeps focus.
+    pub fn drawer_search(&mut self, query: &str) -> Patch {
+        self.drawer_query = query.to_owned();
+        let mut p = Patch::new();
+        p.insert("drawer-rows", self.drawer_rows_html());
+        p
+    }
+
+    /// Close the drawer: the X, or a change of rail tab.
+    pub fn drawer_close(&mut self) -> Patch {
+        if !self.drawer {
+            return Patch::new();
+        }
+        self.drawer = false;
+        let name = "drawer-closed";
+        let mut p = self
+            .push_view(ViewSlot::Graph, pw_render::Push::Command { name, id: None })
+            .1;
+        p.extend(self.patch_drawer());
+        p
+    }
+
+    fn patch_drawer(&self) -> Patch {
+        let mut p = Patch::new();
+        p.insert("toolbar", self.toolbar_html());
+        p.insert("drawer", self.drawer_html());
+        p
+    }
+
+    fn drawer_panel(&self) -> Option<pw_render::panel::DrawerPanel> {
+        let req = pw_render::panel::PanelRequest::Drawer {
+            search: self.drawer_query.clone(),
+        };
+        match self.panel(&req) {
+            Some(pw_render::panel::Panel::Drawer(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    fn drawer_html(&self) -> String {
+        if !self.drawer {
+            return String::new();
+        }
+        let title = self.drawer_panel().map(|d| d.title).unwrap_or_default();
+        format!(
+            r#"<div class="drawer"><div class="drawer-head"><span class="lane-title">{}</span><button class="tool" title="Close" {}>{}</button></div><input class="search" placeholder="Search" value="{}" data-input-cmd="drawer_search"><div class="drawer-rows" id="drawer-rows">{}</div></div>"#,
+            esc(&title),
+            cmd("drawer_close", json!({})),
+            "&times;",
+            esc(&self.drawer_query),
+            self.drawer_rows_html(),
+        )
+    }
+
+    fn drawer_rows_html(&self) -> String {
+        let Some(d) = self.drawer_panel() else {
+            return String::new();
+        };
+        let mut html = String::new();
+        for r in &d.rows {
+            html.push_str(&format!(
+                r#"<button class="drawer-row{}" {}><span>{}</span><small>{}</small></button>"#,
+                if r.active { " active" } else { "" },
+                cmd("drawer_row", json!({ "id": r.id })),
+                esc(&r.label),
+                esc(r.detail.as_deref().unwrap_or_default()),
+            ));
+        }
+        if let Some(n) = &d.note {
+            html.push_str(&format!(r#"<p class="drawer-note">{}</p>"#, esc(n)));
+        }
+        html
     }
 
     /// Filter the tree and the graph by a tag; the same tag again clears it.
@@ -4900,7 +5012,7 @@ impl Session {
 
     pub fn set_left(&mut self, panel: LeftPanel) -> Patch {
         self.left = panel;
-        let mut p = Patch::new();
+        let mut p = self.drawer_close();
         p.insert("rail", self.rail_html());
         p.insert("left-head", self.left_head());
         p.insert("left", self.left_body());
@@ -5035,6 +5147,9 @@ impl Session {
         p.insert("details", self.details_html());
         p.insert("info", self.info_html());
         p.insert("toolbar", self.toolbar_html());
+        if self.drawer {
+            p.insert("drawer-rows", self.drawer_rows_html());
+        }
         p.insert("status", self.status_html());
         p.insert("problems", self.problems_html());
         p.insert("problem-count", self.problem_count());
@@ -5403,8 +5518,33 @@ impl Session {
 
     fn toolbar_html(&self) -> String {
         let back = self.doc.as_ref().is_some_and(|d| !d.back.is_empty());
+        let tools: String = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.canvas.info.as_ref())
+            .map(|i| i.tools.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|t| {
+                format!(
+                    r#"<button class="tool tool-text{}" {}>{}</button>"#,
+                    if t.active || (t.drawer && self.drawer) {
+                        " active"
+                    } else {
+                        ""
+                    },
+                    cmd("view_tool", json!({ "id": t.id })),
+                    esc(&t.label),
+                )
+            })
+            .collect();
+        let tools = if tools.is_empty() {
+            tools
+        } else {
+            format!(r#"<span class="tool-sep"></span>{tools}"#)
+        };
         format!(
-            r#"<button class="tool" title="Back (Backspace)" {}{}>{}</button><button class="tool" title="Fit view (Home)" {}>{}</button><span class="tool-sep"></span><span class="tool-label">{}</span>"#,
+            r#"<button class="tool" title="Back (Backspace)" {}{}>{}</button><button class="tool" title="Fit view (Home)" {}>{}</button><span class="tool-sep"></span><span class="tool-label">{}</span>{tools}"#,
             cmd("go_back", json!({})),
             if back { "" } else { " disabled" },
             icon(Icon::Back, 16),

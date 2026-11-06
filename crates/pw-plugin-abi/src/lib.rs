@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 /// panels, and [`PwHost::layout`]. 7: the host's plugin session ([`PwCore::session`]). 8: a table
 /// says when its type is locked (ADR 0034). 9: a table's `shown` name, a view context with no
 /// plugin folders, and [`PwHost::next_generation`].
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.
