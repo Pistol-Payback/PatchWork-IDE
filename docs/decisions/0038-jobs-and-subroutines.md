@@ -51,7 +51,12 @@ route, so today a job reads as part of the API.
 
    The chip replaces `Function`, which says nothing on a level of functions. API wins when a function is both. This holds
    wherever a function is drawn, so a folded subroutine reads as one when its caller is entered.
-8. **Ownership doesn't change.** Folding is drawing. `check`, claims, Stitches and fact reads see every function, and search
+8. **Selecting a function shows its direction.** Functions have callers like any System: what they lack is a line to read it
+   from. Selected, its calls light one colour and its callers another, and the rest of the level quiets. Details says **Calls**
+   and **Called by**, and an entry point lists the Systems it's **Reached from**, since those calls start off this level.
+9. **Hover shows what's hidden, with no effect on layout.** A function lists what's folded inside it beside itself, and a
+   foreign key column, marked in its table at all times, says where it comes from.
+10. **Ownership doesn't change.** Folding is drawing. `check`, claims, Stitches and fact reads see every function, and search
    and the tree still find a folded one.
 
 ## Order
