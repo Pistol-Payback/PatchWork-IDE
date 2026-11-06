@@ -4,7 +4,7 @@
 //!
 //! Contract: `docs/contracts/block-model.md`. Diagnostic `rule` ids below are quoted there.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use schemars::JsonSchema;
 
@@ -416,9 +416,22 @@ const COMMON_LINKS: &str = r#"[
     { "label": "tags", "number": 4, "kind": "reference", "targets": ["core.tag"], "role": "back", "delete": "back", "edit": "direct", "incoming": "Tagged" }
 ]"#;
 
+/// A registered type's place in the registry: found by reading an array, never by hashing. Good for
+/// the process, since a plugin session starts only at boot, and never stored: files and script
+/// headers name a type by its id.
+pub type TypeIx = u32;
+
+/// A block type tag's place in the registry, as good and as unstored as a [`TypeIx`].
+pub type TagIx = u32;
+
 #[derive(Debug, Clone)]
 pub struct Registry {
-    types: BTreeMap<String, RegisteredType>,
+    /// Sorted by id.
+    types: Vec<RegisteredType>,
+    by_id: HashMap<String, TypeIx>,
+    tags: HashMap<String, TagIx>,
+    /// `type_tags[ix]` is type `ix`'s tags, sorted.
+    type_tags: Vec<Box<[TagIx]>>,
     templates: BTreeMap<String, RegisteredTemplate>,
     namespaces: BTreeMap<String, String>,
 }
@@ -428,7 +441,10 @@ impl Registry {
     pub fn with_core() -> Self {
         let pack: BlockPack = serde_json::from_str(CORE_PACK).expect("core-blocks.json is valid");
         let mut reg = Registry {
-            types: BTreeMap::new(),
+            types: Vec::new(),
+            by_id: HashMap::new(),
+            tags: HashMap::new(),
+            type_tags: Vec::new(),
             templates: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         };
@@ -440,7 +456,10 @@ impl Registry {
     /// A registry that holds nothing.
     pub fn empty() -> Self {
         Registry {
-            types: BTreeMap::new(),
+            types: Vec::new(),
+            by_id: HashMap::new(),
+            tags: HashMap::new(),
+            type_tags: Vec::new(),
             templates: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         }
@@ -484,11 +503,51 @@ impl Registry {
     }
 
     pub fn get(&self, id: &str) -> Option<&RegisteredType> {
-        self.types.get(id)
+        self.by_id.get(id).map(|i| &self.types[*i as usize])
     }
 
     pub fn types(&self) -> impl Iterator<Item = &RegisteredType> {
-        self.types.values()
+        self.types.iter()
+    }
+
+    /// Where the type `id` sits: resolve a name once, then keep the index.
+    pub fn ix(&self, id: &str) -> Option<TypeIx> {
+        self.by_id.get(id).copied()
+    }
+
+    /// The type at `ix`.
+    pub fn at(&self, ix: TypeIx) -> &RegisteredType {
+        &self.types[ix as usize]
+    }
+
+    /// Keep `types` sorted and `by_id` right after a change.
+    fn reindex(&mut self) {
+        self.types.sort_by(|a, b| a.id.cmp(&b.id));
+        self.by_id = (self.types.iter().enumerate())
+            .map(|(i, t)| (t.id.clone(), i as TypeIx))
+            .collect();
+        let names = self.types.iter().flat_map(|t| &t.decl.tags);
+        let names: BTreeSet<&String> = names.collect();
+        self.tags = (names.iter().enumerate())
+            .map(|(i, n)| ((*n).clone(), i as TagIx))
+            .collect();
+        self.type_tags = (self.types.iter())
+            .map(|t| {
+                let mut of: Vec<TagIx> = t.decl.tags.iter().map(|n| self.tags[n]).collect();
+                of.sort_unstable();
+                of.into_boxed_slice()
+            })
+            .collect();
+    }
+
+    /// Where the block type tag `name` sits: resolve a name once, then keep the index.
+    pub fn tag_ix(&self, name: &str) -> Option<TagIx> {
+        self.tags.get(name).copied()
+    }
+
+    /// Whether the type at `ix` carries the tag at `tag`.
+    pub fn has_tag(&self, ix: TypeIx, tag: TagIx) -> bool {
+        self.type_tags[ix as usize].binary_search(&tag).is_ok()
     }
 
     pub fn template(&self, id: &str) -> Option<&RegisteredTemplate> {
@@ -534,8 +593,10 @@ impl Registry {
     /// type tags. A type no registry holds matches nothing. Classification only: a tag promises no
     /// fields (ADR 0031).
     pub fn matches(&self, id: &str, name: &str) -> bool {
-        self.get(id)
-            .is_some_and(|t| name == ANY || t.id == name || t.decl.tags.iter().any(|x| x == name))
+        let Some(ix) = self.ix(id) else {
+            return false;
+        };
+        name == ANY || id == name || self.tag_ix(name).is_some_and(|t| self.has_tag(ix, t))
     }
 
     /// Whether a block matches `name`: its type's tags plus its template's. A missing template
@@ -550,7 +611,7 @@ impl Registry {
     /// Whether any type or template carries `name` as a block type tag.
     pub fn tag_exists(&self, name: &str) -> bool {
         self.types
-            .values()
+            .iter()
             .any(|t| t.decl.tags.iter().any(|x| x == name))
             || self
                 .templates
@@ -685,7 +746,7 @@ impl Registry {
     pub fn has_role(&self, role: FieldRole) -> bool {
         self.types
             .iter()
-            .any(|(_, t)| t.decl.fields.iter().any(|f| f.role == Some(role)))
+            .any(|t| t.decl.fields.iter().any(|f| f.role == Some(role)))
     }
 
     /// Block `b`'s value for the field its type gives `role`.
@@ -793,7 +854,7 @@ impl Registry {
             .filter(|r| *r != ANY && !own_tags.contains(r) && !self.tag_exists(r));
         targets
             .chain(pack.templates.iter().map(|t| &t.base))
-            .filter(|r| !own.contains(*r) && !self.types.contains_key(*r))
+            .filter(|r| !own.contains(*r) && !self.by_id.contains_key(*r))
             .cloned()
             .collect()
     }
@@ -867,15 +928,13 @@ impl Registry {
             .map(|t| format!("{ns}.{}", t.id))
             .collect();
         for (t, id) in pack.types.iter().zip(&ids) {
-            self.types.insert(
-                id.clone(),
-                RegisteredType {
-                    id: id.clone(),
-                    plugin: plugin.to_owned(),
-                    decl: t.clone(),
-                },
-            );
+            self.types.push(RegisteredType {
+                id: id.clone(),
+                plugin: plugin.to_owned(),
+                decl: t.clone(),
+            });
         }
+        self.reindex();
         for id in &ids {
             d.extend(self.check_type(plugin, id));
         }
@@ -919,9 +978,8 @@ impl Registry {
                 );
             }
         } else {
-            for id in &ids {
-                self.types.remove(id);
-            }
+            self.types.retain(|t| !ids.contains(&t.id));
+            self.reindex();
         }
         d
     }

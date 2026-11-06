@@ -11,6 +11,7 @@
 //! Rows are read by offset. Nothing here names a member by string except [`BlockLayout::slot`],
 //! for callers that hold only a name.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{Map, Number, Value};
@@ -18,7 +19,7 @@ use serde_json::{Map, Number, Value};
 use crate::acf::{Block, ConceptFile};
 use crate::encoding::{Decoded, Descriptor, PackIdentity, PluginEntry, TemplateEntry, TypeEntry};
 use crate::layout::{BlockLayout, MemberSlot, SlotKind};
-use crate::registry::{Diagnostic, Registry};
+use crate::registry::{Diagnostic, Registry, TypeIx};
 use crate::strings::{FixedStringIdMap, FixedStringPool, FixedStringPtr};
 use crate::view::{BlockRef, FieldsRef, LinksRef, Repr, TargetsRef, ValueRef};
 
@@ -64,6 +65,8 @@ struct Spill {
 /// A layout's rows.
 #[derive(Debug, Clone, PartialEq)]
 struct Table {
+    /// The installed type, or `None` for a frozen block's recorded one or a type no registry holds.
+    type_ix: Option<TypeIx>,
     layout: Arc<BlockLayout>,
     rows: Vec<u8>,
 }
@@ -81,6 +84,8 @@ pub type Labels<'a> = Option<(&'a str, &'a std::collections::BTreeMap<String, St
 /// An ACF in memory.
 #[derive(Debug, Clone)]
 pub struct Document {
+    /// This snapshot's number, process-wide and never reused, so equal numbers mean the same input.
+    pub generation: u64,
     pub strings: Arc<FixedStringPool>,
     pub schema_version: u32,
     pub plugins: Vec<PluginEntry>,
@@ -119,6 +124,12 @@ fn u64_at(row: &[u8], at: u32) -> u64 {
     u64::from_ne_bytes(row[at..at + 8].try_into().expect("eight bytes"))
 }
 
+/// The next snapshot's number: one counter for the process.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 const KEY_AT: u32 = 0;
 const NAME_AT: u32 = 4;
 const TEMPLATE_AT: u32 = 8;
@@ -129,6 +140,7 @@ impl Document {
     /// A document with nothing in it.
     pub fn empty(schema_version: u32, strings: Arc<FixedStringPool>) -> Document {
         Document {
+            generation: next_generation(),
             strings,
             schema_version,
             plugins: Vec::new(),
@@ -229,6 +241,7 @@ impl Document {
             };
             table_at.insert((&b.ty, k), doc.tables.len() as u32);
             doc.tables.push(Table {
+                type_ix: if k.is_some() { None } else { reg.ix(&b.ty) },
                 layout,
                 rows: Vec::new(),
             });
@@ -257,7 +270,7 @@ impl Document {
         }
         doc.templates = templates;
         doc.roots = doc.targets_of(&draft.roots)?;
-        doc.bind_labels(&|t| reg.labels_of(t))?;
+        doc.bind(reg)?;
         Ok(doc)
     }
 
@@ -454,6 +467,7 @@ impl Document {
                 &doc.strings,
             )?;
             doc.tables.push(Table {
+                type_ix: None,
                 layout: Arc::new(layout),
                 rows: Vec::new(),
             });
@@ -692,6 +706,26 @@ impl Document {
                     && self.tables[*table as usize].layout.hash == *hash
             })
             .map(|(_, _, list)| &**list)
+    }
+
+    /// Join this document to the plugin session: its tables to their installed types, unless their
+    /// blocks are frozen, and its templates to their labels.
+    pub fn bind(&mut self, reg: &Registry) -> Result<(), String> {
+        let frozen: HashSet<u32> = (self.frozen.iter())
+            .filter_map(|k| self.find(k))
+            .map(|b| self.blocks[b as usize].0)
+            .collect();
+        for (at, table) in self.tables.iter_mut().enumerate() {
+            if !frozen.contains(&(at as u32)) {
+                table.type_ix = reg.ix(&self.types[at].qualified_name);
+            }
+        }
+        self.bind_labels(&|t| reg.labels_of(t))
+    }
+
+    /// The installed type of block `b`, if it has one.
+    pub fn type_ix(&self, b: BlockIx) -> Option<TypeIx> {
+        self.table(b).0.type_ix
     }
 
     /// Lay out the label lists of this document's templates, each `find` answering a template's
@@ -1244,6 +1278,19 @@ mod tests {
             d.str_at(a, d.layout(a).slot(&d.strings, "label").unwrap()),
             Some("")
         );
+    }
+
+    #[test]
+    fn a_block_reaches_its_type_by_index_and_a_snapshot_has_its_own_number() {
+        let reg = registry();
+        let cf = acf(json!([{ "id": "a", "type": "p.sub" }]));
+        let (one, two) = (cf.document(&reg).unwrap(), cf.document(&reg).unwrap());
+        let ix = one.type_ix(0).unwrap();
+        assert_eq!(reg.at(ix).id, "p.sub");
+        assert_ne!(one.generation, two.generation);
+        let tag = reg.tag_ix("p.base").unwrap();
+        assert!(reg.has_tag(ix, tag) && reg.matches("p.sub", "p.base"));
+        assert!(!reg.has_tag(reg.ix("p.base").unwrap(), tag));
     }
 
     #[test]

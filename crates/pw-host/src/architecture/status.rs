@@ -50,7 +50,7 @@ fn file_param() -> Param {
     )
 }
 
-fn load(ctx: &Context, a: &Args) -> Result<Document, String> {
+fn load(ctx: &Context, a: &Args) -> Result<std::sync::Arc<Document>, String> {
     match text(a, "file") {
         Some(f) => ctx.acf(f),
         None => {

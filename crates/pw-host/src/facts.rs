@@ -79,7 +79,7 @@ fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::Document) -> Di
 /// found, and the claims files the ACF binds (it and every file its mounts read, decision 5).
 struct Scope {
     store: Result<Store, String>,
-    file: pw_core::document::Document,
+    file: std::sync::Arc<pw_core::document::Document>,
     found: Discovery,
     claims: Vec<ClaimFile>,
 }
@@ -94,7 +94,7 @@ fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
         .root
         .clone();
     let claims = std::iter::once(acf.to_path_buf())
-        .chain(pw_store::mount::mounted_files(ctx.workspace, &file))
+        .chain(pw_store::mount::mounted_files(ctx.workspace, &*file))
         .map(|p| ClaimFile {
             path: ctx.workspace.acf_identity(&p),
             file: p,

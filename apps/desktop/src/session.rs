@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pw_core::document::Document;
 use pw_core::registry::Diagnostic;
@@ -41,7 +42,7 @@ pub enum MainTab {
 
 pub struct Doc {
     pub path: PathBuf,
-    pub acf: Document,
+    pub acf: Arc<Document>,
     pub problems: Vec<Diagnostic>,
     pub profile: String,
     pub focus: Option<String>,
@@ -422,7 +423,7 @@ pub enum Bottom {
 #[derive(Debug, Clone)]
 pub struct MapRequest {
     pub path: PathBuf,
-    pub acf: Document,
+    pub acf: Arc<Document>,
     pub generation: u64,
 }
 
@@ -1256,7 +1257,7 @@ impl Session {
             .unwrap_or_default();
         notice
             + &pw_ui::runs::panel(
-                self.doc.as_ref().map(|d| &d.acf),
+                self.doc.as_ref().map(|d| &*d.acf),
                 self.run.as_ref(),
                 &state,
                 &root,
@@ -1437,7 +1438,8 @@ impl Session {
         };
         let path = path.as_path();
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf: Document = pw_core::encoding::read_document(&bytes)
+        let acf = pw_core::encoding::read_document(&bytes)
+            .map(Arc::new)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
@@ -1898,7 +1900,7 @@ impl Session {
         let path = d.path.clone();
         match pw_core::encoding::read_document(&bytes) {
             Ok(acf) => {
-                self.adopt(acf);
+                self.adopt(Arc::new(acf));
                 self.last_error = None;
                 self.notice = Some(format!("Reloaded {name}"));
             }
@@ -1918,7 +1920,7 @@ impl Session {
     /// Replace the open ACF in place: problems and code mapping are recomputed; selection, focus
     /// and expansion keep every block that still exists; nodes that stay on screen keep their
     /// place and the layout settles from there.
-    fn adopt(&mut self, acf: Document) {
+    fn adopt(&mut self, acf: Arc<Document>) {
         let membership = self.code_membership_with(&acf, true);
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let mut notes = Vec::new();
@@ -4994,7 +4996,7 @@ impl Session {
                     .map(|d| pw_isolate::session::sessions(&d.acf))
                     .unwrap_or_default();
                 pw_ui::isolation::render(
-                    self.doc.as_ref().map(|d| &d.acf),
+                    self.doc.as_ref().map(|d| &*d.acf),
                     &self.loaded.registry,
                     self.island_plan.as_ref(),
                     self.iso_mode,
@@ -5186,7 +5188,7 @@ impl Session {
     fn info_html(&self) -> String {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
-            d.map(|d| &d.acf),
+            d.map(|d| &*d.acf),
             &self.loaded.registry,
             d.and_then(|d| d.canvas.info.as_ref()),
             d.map_or("", |d| d.profile.as_str()),

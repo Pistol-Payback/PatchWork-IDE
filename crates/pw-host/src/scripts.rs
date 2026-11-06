@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
 use pw_core::acf::ConceptFile;
 use pw_core::registry::Diagnostic;
@@ -520,7 +519,7 @@ pub fn run_documents(
                 RunOn::Blocks { path, selected } => {
                     let m = snapshot(path)?;
                     let t = pw_script::Target::Rows {
-                        doc: Arc::new(m.acf.clone()),
+                        doc: m.acf.clone(),
                         path: rel(path),
                         selected: selected.to_vec(),
                         file: false,
@@ -539,7 +538,7 @@ pub fn run_documents(
                     let m = snapshot(path)?;
                     let t = pw_script::Target::Rows {
                         selected: m.acf.blocks().map(|b| b.id.to_owned()).collect(),
-                        doc: Arc::new(m.acf.clone()),
+                        doc: m.acf.clone(),
                         path: rel(path),
                         file: false,
                     };
@@ -555,7 +554,7 @@ pub fn run_documents(
                 RunOn::File { path, selected } => {
                     let m = snapshot(path)?;
                     let t = pw_script::Target::Rows {
-                        doc: Arc::new(m.acf.clone()),
+                        doc: m.acf.clone(),
                         path: rel(path),
                         selected: selected.to_vec(),
                         file: true,
@@ -1234,7 +1233,7 @@ pub fn apply(
     let reg = &loaded.registry;
     // Mounted ACFs are read once for this Apply.
     let mut cache = pw_store::mount::MountCache::new();
-    let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &m.acf));
+    let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &*m.acf));
     let before = pw_script::vm::problem_identities(&base_problems, &run.result.renames);
     let mounts = cache.mounts_for(ws, &run.result.candidate);
     let check = |acf: &pw_core::document::Document| -> Vec<Diagnostic> {

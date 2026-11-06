@@ -93,7 +93,11 @@ pub fn current(path: &Path) -> Result<View, String> {
     }
     let v = sessions().read(path)?;
     match crate::candidate::of(path) {
-        Some(acf) => Ok(View::of(path, Document::of_candidate(&acf)?, v.bytes)),
+        Some(acf) => Ok(View::of(
+            path,
+            std::sync::Arc::new(Document::of_candidate(&acf)?),
+            v.bytes,
+        )),
         None => Ok(v),
     }
 }
@@ -674,7 +678,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let base = base_of(&path)?;
             let v = view(ctx, a)?;
             let Some(key) = text(a, "key") else {
-                return Ok(json!({ "base": base, "acf": v.acf, "truncated": false }));
+                return Ok(json!({ "base": base, "acf": &*v.acf, "truncated": false }));
             };
             let root = v.get(key).ok_or_else(|| format!("no block `{key}`"))?;
             if a.get("subtree").and_then(|v| v.as_bool()) != Some(true) {

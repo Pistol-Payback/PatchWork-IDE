@@ -501,10 +501,10 @@ impl Context<'_> {
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
     /// function, the run's own document reads as the run's candidate (S0), never the saved
     /// file.
-    pub fn acf(&self, rel: &str) -> Result<Document, String> {
+    pub fn acf(&self, rel: &str) -> Result<std::sync::Arc<Document>, String> {
         let path = self.path(rel);
         if let Some(acf) = candidate::of(&path) {
-            return Document::of_candidate(&acf);
+            return Document::of_candidate(&acf).map(std::sync::Arc::new);
         }
         // An edit through this process's session is what it reads next (H1).
         if acf::sessions().revision(&path).is_some() {
@@ -520,7 +520,9 @@ impl Context<'_> {
             ));
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        pw_core::encoding::read_document(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        pw_core::encoding::read_document(&bytes)
+            .map(std::sync::Arc::new)
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 

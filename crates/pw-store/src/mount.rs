@@ -170,7 +170,7 @@ impl MountCache {
 #[derive(Debug, Clone)]
 pub struct View {
     pub path: PathBuf,
-    pub acf: Document,
+    pub acf: std::sync::Arc<Document>,
     pub bytes: usize,
     /// Per key: `(source key, link label)` of every link that targets it.
     incoming: HashMap<String, Vec<(String, String)>>,
@@ -181,11 +181,11 @@ impl View {
         let bytes = read_bounded(path)?;
         let acf =
             encoding::read_document(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(View::of(path, acf, bytes.len()))
+        Ok(View::of(path, std::sync::Arc::new(acf), bytes.len()))
     }
 
     /// A view of a document already in memory (a session's revision, a run's candidate).
-    pub fn of(path: &Path, acf: Document, bytes: usize) -> View {
+    pub fn of(path: &Path, acf: std::sync::Arc<Document>, bytes: usize) -> View {
         let mut incoming: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for b in acf.blocks() {
             for (label, targets) in b.links {
@@ -316,7 +316,8 @@ impl Documents {
 #[derive(Debug, Clone)]
 pub struct Mount {
     pub path: PathBuf,
-    pub acf: Document,
+    /// The current snapshot. An edit publishes a new one, and leaves this alive for whoever holds it.
+    pub acf: std::sync::Arc<Document>,
     /// Keys of blocks the installed plugins cannot interpret: never edited, written back as read.
     pub frozen: std::collections::BTreeSet<String>,
     /// Decoding notes (`encoding.type-missing`, …).
@@ -350,7 +351,7 @@ impl Mount {
         encoding::check_fidelity(&bytes, &d, reg, &recorded)
             .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
         let mut acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
-        acf.bind_labels(&|t| reg.labels_of(t))
+        acf.bind(reg)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         // The encoder reads only the previous decode's plugin and type tables: the document itself
         // is rows now, and isn't kept twice.
@@ -363,7 +364,7 @@ impl Mount {
             .unwrap_or_default();
         let mut m = Mount {
             path: path.to_path_buf(),
-            acf,
+            acf: std::sync::Arc::new(acf),
             frozen,
             notes,
             revision: 0,
@@ -455,7 +456,7 @@ impl Mount {
             .filter(|b| self.acf.find(b.id).is_none())
             .map(|b| b.id.to_owned())
             .collect();
-        self.acf = rows;
+        self.acf = std::sync::Arc::new(rows);
         for k in removed {
             if let Some(s) = self.by_key.remove(&k) {
                 let slot = &mut self.slots[s as usize];
@@ -595,7 +596,7 @@ impl Mount {
         if !problems.is_empty() {
             return Err(problems);
         }
-        self.acf = rows;
+        self.acf = std::sync::Arc::new(rows);
         match edit {
             Edit::Upsert { blocks, .. } => {
                 for b in blocks {
@@ -894,7 +895,7 @@ impl Sessions {
                 m.revision = old.revision + 1;
                 m.saved_revision = m.revision;
             }
-            note_outside(path, open.get(&key).map(|o| &o.acf), &m);
+            note_outside(path, open.get(&key).map(|o| &*o.acf), &m);
             if open.len() >= MAX_SESSIONS && !open.contains_key(&key) {
                 if let Some(k) = open
                     .iter()
