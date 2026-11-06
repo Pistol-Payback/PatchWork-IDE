@@ -112,7 +112,7 @@ to read them as the base**, even if another type has the same fields.
 | | Template | Block type |
 |---|---|---|
 | Read by what knows only the base | Yes, at one layout | No: a tag promises no members |
-| Its plugin is missing | Fields read and edit through the base's layout; classified `Unresolved` | Its blocks freeze |
+| Its plugin is missing | Fields read and edit through the base's layout; classified `Unresolved` | The type locks, and the file is read-only |
 | Changing a block's kind | The template number changes | The block moves to another layout |
 | Field names in scripts | The base's: `labels` are display only | Its own |
 | When another plugin changes its base | Changes with it | Unaffected |
@@ -129,7 +129,7 @@ are its type's plus its template's. A tag is a string, not a `core.tag`.
 
 A block **matches** a name when its type tags include it, and `*` matches every block. That one rule is what link `targets`, `Is(t)`, a
 render profile's `type` and a plugin's `accepts` mean, so `architecture.todo` with `tags: ["core.note"]` fits
-a `notes` link that targets `core.note`. Tags never affect layout: adding one moves no offset and freezes
+a `notes` link that targets `core.note`. Tags never affect layout: adding one moves no offset and locks
 nothing. It changes the hash, so scripts recompile.
 
 **Block tags** are different: `core.tag` blocks a repository declares and puts on a block at runtime. Nothing
@@ -207,8 +207,8 @@ their permanent numbers): a plugin's `blocks` component, or the **built-in block
   `concealSupporting`): no row, their forward-link children in their place.
 - `edit: "direct" | "influence"` (ADR 0022 D12) on a type or a link: how a person's edit of it lands
   with influence editing on. `direct` (notes, tags: context with no structural implication) is
-  written at once; `influence`, the default, is held as a proposal the AI reads. A
-  frozen type is an influence; behaviour, not interpretation (not in the effective descriptor).
+  written at once; `influence`, the default, is held as a proposal the AI reads. An
+  unregistered type is an influence; behaviour, not interpretation (not in the effective descriptor).
 - `predicate: true` (ADR 0021): the type's blocks are **facts**, derived by an analysis and
   published by the fact catalogue, never claims. A claims file holding one is invalid
   (`block.predicate-authored`), so no edit (`acf:set`, `acf:push`, a script, the desktop) authors
@@ -316,6 +316,7 @@ identity, SCIP moniker), unlike Nif Kit's positional `b17` ids.
 | Rule | Statement |
 |---|---|
 | `acf.schema-version`, `acf.roots-exist` | Supported version; roots are blocks. |
+| `acf.read-only` | A locked type's file reports this once per type and no other rule ([ADR 0034](../decisions/0034-read-only-files.md)). |
 | `block.unique-id` | Block ids are unique. |
 | `block.type-registered` | The block's type is registered. |
 | `block.template-base` | A registered template names the block's type as its base. An unregistered one isn't a violation: `check` lists it. |

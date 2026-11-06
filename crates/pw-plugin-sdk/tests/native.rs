@@ -270,7 +270,10 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         roots: vec![],
         blocks: vec![],
     };
-    let during = pw_host::candidate::with(walked.clone(), 1, &candidate, || walk(&ctx).unwrap());
+    let during =
+        pw_host::candidate::with(walked.clone(), 1, &candidate, &ctx.plugins.registry, || {
+            walk(&ctx).unwrap()
+        });
     pw_host::candidate::clear();
     assert_eq!(during["acf"]["blocks"], json!([]));
     assert_eq!(walk(&ctx).unwrap()["generation"], hosted.generation);

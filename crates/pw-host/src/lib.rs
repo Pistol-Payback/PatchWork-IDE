@@ -168,8 +168,8 @@ pub fn health(
             "the Work Space's dedicated ACF is missing: no Systems to answer from".to_owned(),
         );
     }
-    // A block type no pack defines: its blocks are frozen, and what reads them can't.
-    if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a)) {
+    // A block type no pack defines: it's locked, and what reads the file can't use it.
+    if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a, &loaded.registry)) {
         let unknown: std::collections::BTreeSet<&str> = view
             .acf
             .blocks()
@@ -528,8 +528,8 @@ impl Context<'_> {
             return doc.map(Snapshot::Owned);
         }
         // An edit through this process's session is what it reads next (H1).
-        if acf::sessions().revision(&path).is_some() {
-            return acf::sessions().read(&path).map(|v| Snapshot::Owned(v.acf));
+        if let Some(v) = acf::sessions().open_view(&path) {
+            return Ok(Snapshot::Owned(v.acf));
         }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?
@@ -541,7 +541,7 @@ impl Context<'_> {
             ));
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        pw_core::encoding::read_document(&bytes)
+        pw_core::encoding::read_document(&bytes, &self.plugins.registry)
             .map(|d| Snapshot::Owned(std::sync::Arc::new(d)))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -1316,7 +1316,13 @@ pub mod candidate {
 
     /// `f` with `acf` (at `generation`) standing in for the file at `path`. The copy is reused
     /// within one run while the generation does not change.
-    pub fn with<R>(path: PathBuf, generation: u64, acf: &ConceptFile, f: impl FnOnce() -> R) -> R {
+    pub fn with<R>(
+        path: PathBuf,
+        generation: u64,
+        acf: &ConceptFile,
+        reg: &pw_core::registry::Registry,
+        f: impl FnOnce() -> R,
+    ) -> R {
         CURRENT.with(|c| {
             let mut c = c.borrow_mut();
             let fresh = !matches!(&*c, Some(x) if x.generation == generation && x.path == path);
@@ -1324,7 +1330,7 @@ pub mod candidate {
                 *c = Some(Current {
                     path,
                     generation,
-                    doc: Document::of_candidate(acf).map(Arc::new),
+                    doc: acf.document(reg).map(Arc::new),
                     active: true,
                 });
             } else if let Some(x) = c.as_mut() {

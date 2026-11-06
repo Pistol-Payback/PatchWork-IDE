@@ -1,7 +1,7 @@
 //! Block layouts: a block in memory is a real struct, and every member has a byte offset.
 //!
 //! A type's [`BlockLayout`] is computed by the host from its effective descriptor, so it exists
-//! for a plugin's type at run time and for a frozen block whose plugin is gone. Plugins never pass
+//! for a plugin's type at run time and for a locked type whose plugin is gone. Plugins never pass
 //! a layout: packs are data.
 //!
 //! Types are flat (ADR 0031): every struct starts with the common members, at one offset on every

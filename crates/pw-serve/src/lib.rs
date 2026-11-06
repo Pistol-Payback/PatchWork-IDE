@@ -101,11 +101,12 @@ pub struct State {
 impl State {
     pub fn load(ws: Workspace, plugin_dirs: &[PathBuf], acf_path: &Path) -> Result<State, String> {
         let bytes = std::fs::read(acf_path).map_err(|e| format!("{}: {e}", acf_path.display()))?;
-        let acf = pw_core::encoding::read_document(&bytes)
+        let loaded = pw_plugins::load(plugin_dirs);
+        let acf = pw_core::encoding::read_document(&bytes, &loaded.registry)
             .map_err(|e| format!("{}: {e}", acf_path.display()))?;
         Ok(State {
             ws,
-            loaded: pw_plugins::load(plugin_dirs),
+            loaded,
             acf_path: acf_path.to_path_buf(),
             acf,
         })

@@ -11,7 +11,6 @@
 //! Rows are read by offset. Nothing here names a member by string except [`BlockLayout::slot`],
 //! for callers that hold only a name.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -29,11 +28,13 @@ use crate::strings::{FixedStringIdMap, FixedStringPool, FixedStringPtr};
 /// A layout's rows, and what the view says of them.
 #[derive(Debug, Clone)]
 struct Table {
-    /// The installed type, or `None` for a frozen block's recorded one or a type no registry holds.
+    /// The installed type, or `None` for a locked type or one no registry holds.
     type_ix: Option<TypeIx>,
     name: FixedStringPtr,
     plugin: FixedStringPtr,
     number: u32,
+    /// The installed type can't read this table (ADR 0034).
+    locked: bool,
     layout: Arc<BlockLayout>,
     rows: Vec<u8>,
 }
@@ -60,8 +61,6 @@ pub struct Document {
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
     pub templates: Vec<TemplateEntry>,
-    /// Keys of frozen blocks.
-    pub frozen: Vec<String>,
     pub notes: Vec<Diagnostic>,
     tables: Vec<Table>,
     table_heads: Vec<PwTable>,
@@ -100,7 +99,6 @@ impl Clone for Document {
             plugins: self.plugins.clone(),
             types: self.types.clone(),
             templates: self.templates.clone(),
-            frozen: self.frozen.clone(),
             notes: self.notes.clone(),
             tables: self.tables.clone(),
             table_heads: Vec::new(),
@@ -149,7 +147,6 @@ impl Document {
             plugins: Vec::new(),
             types: Vec::new(),
             templates: Vec::new(),
-            frozen: Vec::new(),
             labels: Vec::new(),
             label_heads: Vec::new(),
             template_names: Vec::new(),
@@ -182,6 +179,7 @@ impl Document {
                 name: t.name,
                 plugin: t.plugin,
                 number: t.number,
+                locked: t.locked as u32,
             })
             .collect();
         self.label_heads = (self.labels.iter())
@@ -231,6 +229,7 @@ impl Document {
             name: self.strings.intern(name)?,
             plugin: self.strings.intern(plugin)?,
             number,
+            locked: false,
             layout,
             rows: Vec::new(),
         })
@@ -248,8 +247,7 @@ impl Document {
     }
 
     /// An edit's candidate in rows, over `previous`'s pool: its strings have the handles every
-    /// other candidate of the session gets. A frozen block keeps the layout its file recorded,
-    /// which the installed type may not share, and what the file recorded stays with the document.
+    /// other candidate of the session gets. What the file recorded stays with the document.
     pub fn of_edit(
         draft: &ConceptFile,
         reg: &Registry,
@@ -268,61 +266,31 @@ impl Document {
         let mut doc = Document::empty(draft.schema_version, pool);
         if let Some(p) = previous {
             doc.plugins = p.plugins.clone();
-            doc.frozen = p.frozen.clone();
             doc.notes = p.notes.clone();
         }
-        let frozen: std::collections::HashSet<&str> = previous
-            .iter()
-            .flat_map(|p| &p.frozen)
-            .map(String::as_str)
-            .collect();
-        // The type entry a frozen block keeps: a new block of that type takes the installed one.
-        let kept = |b: &Block| {
-            let p = previous.filter(|_| frozen.contains(b.id.as_str()))?;
-            let t = p.blocks[p.find(&b.id)? as usize].table;
-            (p.types[t as usize].qualified_name == b.ty).then_some(t)
-        };
-        let mut table_at: std::collections::HashMap<(&str, Option<u32>), u32> = Default::default();
+        let mut table_at: std::collections::HashMap<&str, u32> = Default::default();
         for b in &draft.blocks {
-            let k = kept(b);
-            if table_at.contains_key(&(b.ty.as_str(), k)) {
+            if table_at.contains_key(b.ty.as_str()) {
                 continue;
             }
-            let (table, entry) = match k.zip(previous) {
-                Some((t, p)) => {
-                    let was = &p.tables[t as usize];
-                    let kept = Table {
-                        type_ix: None,
-                        layout: Arc::clone(&was.layout),
-                        rows: Vec::new(),
-                        ..*was
-                    };
-                    (kept, p.types[t as usize].clone())
-                }
-                None => {
-                    let d = crate::encoding::descriptor(reg, &b.ty)
-                        .unwrap_or_else(|_| Descriptor::empty());
-                    let bytes = d.to_bytes();
-                    let hash: [u8; 32] = sha2::Digest::finalize(
-                        <sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes),
-                    )
+            let d = crate::encoding::descriptor(reg, &b.ty).unwrap_or_else(|_| Descriptor::empty());
+            let bytes = d.to_bytes();
+            let hash: [u8; 32] =
+                sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes))
                     .into();
-                    let entry = TypeEntry {
-                        local_type: 0,
-                        qualified_name: b.ty.clone(),
-                        descriptor: bytes,
-                        descriptor_sha256: hash,
-                    };
-                    let rt = reg.get(&b.ty);
-                    let plugin = rt.map_or("", |t| t.plugin.as_str());
-                    let number = rt.and_then(|t| t.decl.number).unwrap_or_default();
-                    let layout = BlockLayout::of(&d, hash, plugin, number, &doc.strings)?;
-                    let ix = reg.ix(&b.ty);
-                    let table = doc.new_table(&b.ty, plugin, number, Arc::new(layout), ix)?;
-                    (table, entry)
-                }
+            let entry = TypeEntry {
+                local_type: 0,
+                qualified_name: b.ty.clone(),
+                descriptor: bytes,
+                descriptor_sha256: hash,
             };
-            table_at.insert((&b.ty, k), doc.tables.len() as u32);
+            let rt = reg.get(&b.ty);
+            let plugin = rt.map_or("", |t| t.plugin.as_str());
+            let number = rt.and_then(|t| t.decl.number).unwrap_or_default();
+            let layout = BlockLayout::of(&d, hash, plugin, number, &doc.strings)?;
+            let ix = reg.ix(&b.ty);
+            let table = doc.new_table(&b.ty, plugin, number, Arc::new(layout), ix)?;
+            table_at.insert(&b.ty, doc.tables.len() as u32);
             doc.tables.push(table);
             doc.types.push(entry);
         }
@@ -346,7 +314,7 @@ impl Document {
             }
         }
         for b in &draft.blocks {
-            doc.add_block(table_at[&(b.ty.as_str(), kept(b))], b, &templates)?;
+            doc.add_block(table_at[b.ty.as_str()], b, &templates)?;
         }
         doc.templates = templates;
         doc.roots = doc.targets_of(&draft.roots)?;
@@ -378,7 +346,6 @@ impl Document {
             .map(|(t, now)| now.as_ref().unwrap_or(t).clone())
             .collect();
         doc.templates = d.templates.clone();
-        doc.frozen = d.frozen.clone();
         doc.notes = d.notes.clone();
         for (at, recorded) in d.types.iter().enumerate() {
             // A compatible change mounts in the installed layout, so no row changes stride later.
@@ -398,7 +365,9 @@ impl Document {
                 number,
                 &doc.strings,
             )?;
-            let table = doc.new_table(&t.qualified_name, plugin, number, Arc::new(layout), None)?;
+            let mut table =
+                doc.new_table(&t.qualified_name, plugin, number, Arc::new(layout), None)?;
+            table.locked = d.locked.contains(&t.qualified_name);
             doc.tables.push(table);
         }
         let table_of = |ty: &str| d.types.iter().position(|t| t.qualified_name == ty);
@@ -598,15 +567,11 @@ impl Document {
         span
     }
 
-    /// Join this document to the plugin session: its tables to their installed types, unless their
-    /// blocks are frozen, and its templates to their labels.
+    /// Join this document to the plugin session: its tables to their installed types, unless
+    /// they're locked, and its templates to their labels.
     pub fn bind(&mut self, reg: &Registry) -> Result<(), String> {
-        let frozen: HashSet<u32> = (self.frozen.iter())
-            .filter_map(|k| self.lookup.keys.get(self.strings.find(k)?))
-            .map(|b| self.blocks[b as usize].table)
-            .collect();
         for (at, table) in self.tables.iter_mut().enumerate() {
-            if !frozen.contains(&(at as u32)) {
+            if !table.locked {
                 table.type_ix = reg.ix(&self.types[at].qualified_name);
             }
         }
@@ -625,7 +590,7 @@ impl Document {
                 continue;
             }
             for (at, table) in self.tables.iter().enumerate() {
-                if self.types[at].qualified_name != base {
+                if self.types[at].qualified_name != base || table.locked {
                     continue;
                 }
                 let list = (table.layout.names.iter())
@@ -786,44 +751,15 @@ mod tests {
         let cf = acf(json!([{ "id": "a", "type": "p.sub", "fields": { "weight": 4 } }]));
         let bytes = encode(&cf, &reg, &BTreeMap::new(), None).unwrap();
         let gone = decode(&bytes, Some(&Registry::with_core())).unwrap();
-        assert_eq!(gone.frozen, ["a"]);
+        assert_eq!(gone.locked, ["p.sub"]);
         let d = Document::of(&gone).unwrap();
         let a = d.find("a").unwrap();
+        assert!(d.is_locked(a) && d.read_only());
         assert_eq!(
             d.int_at(a, d.layout(a).slot(&d.strings, "weight").unwrap()),
             Some(4)
         );
         assert_eq!(d.to_concept_file(), cf);
-    }
-
-    #[test]
-    fn an_edit_keeps_what_the_file_recorded_for_a_frozen_block() {
-        let reg = registry();
-        let a = json!({ "id": "a", "type": "p.sub", "fields": { "weight": 4 } });
-        let bytes = encode(&acf(json!([a])), &reg, &BTreeMap::new(), None).unwrap();
-        let core = Registry::with_core();
-        let before = Document::of(&decode(&bytes, Some(&core)).unwrap()).unwrap();
-        let draft = acf(json!([a, { "id": "b", "type": "core.abstract" },
-                               { "id": "c", "type": "p.sub", "fields": { "weight": 5 } }]));
-        let after = Document::of_edit(&draft, &core, &before).unwrap();
-        let ix = after.find("a").unwrap();
-        assert_eq!(after.layout(ix).hash, before.layout(0).hash);
-        assert_eq!(
-            after.int_at(ix, after.layout(ix).slot(&after.strings, "weight").unwrap()),
-            Some(4)
-        );
-        assert_eq!(
-            (&after.frozen, &after.plugins),
-            (&before.frozen, &before.plugins)
-        );
-        assert_eq!(after.to_concept_file(), draft);
-        // A new block isn't frozen: it has the installed type, here none, so it's all spill.
-        let c = after.find("c").unwrap();
-        assert_ne!(after.layout(c).hash, after.layout(ix).hash);
-        assert_eq!(
-            after.at(c).fields.get("weight").and_then(|v| v.as_i64()),
-            Some(5)
-        );
     }
 
     fn packed(fields: serde_json::Value, extra: serde_json::Value) -> Registry {
@@ -862,7 +798,7 @@ mod tests {
             json!({}),
         );
         let d = decode(&bytes, Some(&new)).unwrap();
-        assert!(d.frozen.is_empty(), "{:?}", d.notes);
+        assert!(d.locked.is_empty(), "{:?}", d.notes);
         assert_eq!(
             rules(&d),
             [
@@ -892,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn only_what_changes_how_a_block_reads_freezes_it() {
+    fn only_what_changes_how_a_block_reads_locks_its_type() {
         let a = json!({ "name": "a", "number": 1, "type": "int" });
         let link = |targets: serde_json::Value| {
             json!({ "links": [{ "label": "to", "number": 2, "kind": "use", "targets": targets,
@@ -901,12 +837,12 @@ mod tests {
         let old = packed(json!([a]), link(json!(["p.o"])));
         let cf = acf(json!([{ "id": "x", "type": "p.t", "fields": { "a": 1 } }]));
         let bytes = encode(&cf, &old, &BTreeMap::new(), None).unwrap();
-        // A wider target and a block type tag move the hash and freeze nothing.
+        // A wider target and a block type tag move the hash and lock nothing.
         let mut revised = link(json!(["p.o", "p.t"]));
         revised["tags"] = json!(["some.tag"]);
         let reg = packed(json!([a]), revised);
         let d = decode(&bytes, Some(&reg)).unwrap();
-        assert!(d.frozen.is_empty());
+        assert!(d.locked.is_empty());
         assert_eq!(rules(&d), ["encoding.type-revised"]);
         // A new required member, a retype and a removal all do.
         for fields in [
@@ -915,7 +851,7 @@ mod tests {
             json!([]),
         ] {
             let d = decode(&bytes, Some(&packed(fields, link(json!(["p.o"]))))).unwrap();
-            assert_eq!(d.frozen, ["x"]);
+            assert_eq!(d.locked, ["p.t"]);
             assert_eq!(rules(&d), ["encoding.type-changed"]);
         }
     }

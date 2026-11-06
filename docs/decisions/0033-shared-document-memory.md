@@ -43,8 +43,8 @@ a run's candidate.
 
 ## Consequences
 
-- Publication costs more: at 5k blocks, mount goes from 16.9 to 19.2 ms and a one-field edit from 15.2 to
-  17.6 ms.
+- Publication costs almost nothing: over six paired runs at 5k blocks, mount goes from 16.77 to 16.88 ms and a
+  one-field edit from 15.82 to 15.86 ms. An earlier 13% didn't reproduce.
 - A library is built against the definitions it loads with. There is no evolution across versions.
 - `doc_row`, `doc_slot`, `doc_spill`, `doc_names`, `doc_labels`, `doc_text`, `RowReader` and `RemoteRows` are gone.
 - The view's memory model is checked: the document, string and layout tests run under Miri, which found a real

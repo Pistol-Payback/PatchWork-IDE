@@ -39,7 +39,7 @@ fn parent<'a>(ctx: &Context, acf: &'a PwDocument, id: &str) -> Option<&'a str> {
     }
     acf.blocks()
         .find(|b| {
-            reg.links(b.ty).iter().any(|l| {
+            reg.links_of(*b).iter().any(|l| {
                 l.kind == "child"
                     && b.links
                         .get(&l.label)
@@ -107,7 +107,7 @@ fn trail(ctx: &Context, a: &Args) -> Result<Value, String> {
         .workspace
         .acf
         .as_ref()
-        .and_then(|p| pw_store::mount::View::open(p).ok())
+        .and_then(|p| pw_store::mount::View::open(p, &ctx.plugins.registry).ok())
         .ok_or_else(|| {
             Failure::new("workspace.no-acf", "this Work Space names no ACF")
                 .recovery("there's nothing to walk: use patchwork:grep and read the code")

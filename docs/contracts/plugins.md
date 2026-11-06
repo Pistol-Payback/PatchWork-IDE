@@ -162,7 +162,7 @@ nothing changes under a running session. A **file session** is a different thing
    checks what crosses plugins: a template's base, a link target or a block type tag that no installed plugin
    provides, and conflicting ids or numbers.
 2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
-   That finds its missing, changed and grown types, so a frozen type is known before the file opens.
+   That finds its missing, changed and grown types, so a locked type is known before the file opens.
 3. **Scripts:** every script's header. One that differs recompiles, which also finds a function or
    field that's gone ([patchscript](patchscript.md#compiled-field-bindings)).
 
@@ -172,8 +172,8 @@ step 2 and that open-data check run, for that file.
 
 The result is one report: the header's Warnings, and `patchwork:environment` for agents and the CLI, which
 validates only what a call needs. **A finding disables only what it names.** A plugin that fails stays out. A script that doesn't compile
-can't run. A script whose header names a type frozen in a file doesn't run on that file, and a run
-that tries gets `script.frozen-type`. A frozen block stays locked. Everything else keeps working: nothing
+can't run. A script whose header names a type locked in a file doesn't run on that file, and a run
+that tries gets `script.locked-type`. That file is read-only. Everything else keeps working: nothing
 here stops the IDE from opening.
 
 ## Native packages (explicit enable, later)

@@ -333,7 +333,7 @@ mod tests {
         let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
         let bytes =
             std::fs::read(pw_store::workspace::Workspace::discover(&root).acf.unwrap()).unwrap();
-        (pw_core::encoding::read_document(&bytes).unwrap(), reg)
+        (pw_core::encoding::read_document(&bytes, &reg).unwrap(), reg)
     }
 
     #[test]

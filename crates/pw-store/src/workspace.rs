@@ -1956,14 +1956,15 @@ mod tests {
         let (file, _) = ws.write_view().unwrap();
         assert!(file.ends_with(VIEW_FILE));
         // An ACF of core.* blocks, read by the ACF tools like any ACF; root paths absolute.
-        let view = crate::mount::View::open(&file).unwrap();
+        let reg = pw_core::registry::Registry::with_core();
+        let view = crate::mount::View::open(&file, &reg).unwrap();
         let repo = view.acf.get("a").unwrap();
         assert_eq!(repo.ty, REPO);
         let path = repo.fields.get("path").unwrap();
         let path = path.as_str().unwrap();
         assert!(Path::new(path).is_absolute(), "{path}");
         // The definition itself is not an ACF to the ACF tools.
-        assert!(crate::mount::View::open(&dir.join(FILE_NAME)).is_err());
+        assert!(crate::mount::View::open(&dir.join(FILE_NAME), &reg).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

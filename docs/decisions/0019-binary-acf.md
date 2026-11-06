@@ -1,6 +1,8 @@
 # ADR 0019 — Binary ACF: NIF-style encoding, permanent type numbers, keys, mounted sessions
 
 - **Status:** accepted; built in phases — [design](../design/acf-binary-encoding.md) (reviewed by
+- **Amended by [ADR 0034](0034-read-only-files.md):** frozen blocks are gone. A file with a type the installed plugins
+  can't read is read-only.
   Astra, 2026-11-01), [encoding contract](../contracts/acf-encoding.md).
 - **Date:** 2026-11-01
 - **Amends:** ADR 0003 (ACF is JSON), AGENTS.md rule 4 (one block per line) and ADR 0016 (an ACF

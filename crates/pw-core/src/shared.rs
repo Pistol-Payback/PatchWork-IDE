@@ -331,14 +331,17 @@ pub struct PwLabels {
 pub struct PwTable {
     pub layout: crate::layout::PwLayout,
     pub rows: PwSlice<u8>,
-    /// The installed type's index, or [`NO_TYPE`] for a frozen block's recorded one or a type no
-    /// registry holds. Good for this process, and never stored.
+    /// The installed type's index, or [`NO_TYPE`] for a locked type or one no registry holds. Good
+    /// for this process, and never stored.
     pub type_ix: u32,
     /// The type's qualified name.
     pub name: FixedStringPtr,
     /// The type's plugin, empty for an unregistered type, and its permanent number.
     pub plugin: FixedStringPtr,
     pub number: u32,
+    /// Non-zero when the installed type can't read this table, which makes the file read-only
+    /// (ADR 0034).
+    pub locked: u32,
 }
 
 impl PwTable {
@@ -421,7 +424,7 @@ pub const LAYOUT: u64 = {
     use crate::layout::{MemberSlot, PwLayout, SlotKind};
     use crate::view::{KEY_AT, NAME_AT, SPILL_AT, TEMPLATE_AT};
 
-    let parts: [usize; 56] = [
+    let parts: [usize; 57] = [
         size::<PwSlice<u8>>(),
         size::<Span>(),
         size::<Target>(),
@@ -447,6 +450,7 @@ pub const LAYOUT: u64 = {
         at!(PwTable, rows),
         at!(PwTable, type_ix),
         at!(PwTable, number),
+        at!(PwTable, locked),
         size::<PwStrings>(),
         at!(PwStrings, limit),
         at!(PwStrings, find),
@@ -510,5 +514,5 @@ const _: () = {
     assert!(size_of::<MemberSlot>() == 24);
     assert!(size_of::<PwLabels>() == 24);
     assert!(size_of::<PwLayout>() == 72);
-    assert!(size_of::<PwTable>() == 104);
+    assert!(size_of::<PwTable>() == 112);
 };

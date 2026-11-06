@@ -1441,7 +1441,7 @@ impl Session {
         };
         let path = path.as_path();
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf = pw_core::encoding::read_document(&bytes)
+        let acf = pw_core::encoding::read_document(&bytes, &self.loaded.registry)
             .map(Arc::new)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -1905,7 +1905,7 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_core::encoding::read_document(&bytes) {
+        match pw_core::encoding::read_document(&bytes, &self.loaded.registry) {
             Ok(acf) => {
                 self.adopt(Arc::new(acf));
                 self.last_error = None;
@@ -5548,7 +5548,8 @@ mod tests {
                     let Ok(acf) = std::fs::read(path)
                         .map_err(|e| e.to_string())
                         .and_then(|b| {
-                            pw_core::encoding::read_document(&b).map_err(|e| e.to_string())
+                            pw_core::encoding::read_document(&b, &loaded.registry)
+                                .map_err(|e| e.to_string())
                         })
                     else {
                         return false;
@@ -6572,9 +6573,9 @@ mod tests {
         let after = std::fs::read(&path).unwrap();
         // The ACF stays binary: the old blocks stay, the session and its policy are new blocks.
         assert!(after.starts_with(&pw_core::encoding::MAGIC));
-        let old = pw_core::encoding::read_document(&before).unwrap();
+        let old = pw_core::encoding::read_document(&before, &s.loaded.registry).unwrap();
         let ids: HashSet<&str> = old.blocks().map(|b| b.id).collect();
-        let saved = pw_core::encoding::read_document(&after).unwrap();
+        let saved = pw_core::encoding::read_document(&after, &s.loaded.registry).unwrap();
         let added: Vec<_> = saved.blocks().filter(|b| !ids.contains(b.id)).collect();
         assert_eq!(added.len(), 2, "session, policy: {added:#?}");
         assert!(added

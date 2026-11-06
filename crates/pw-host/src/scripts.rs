@@ -90,7 +90,7 @@ impl pw_script::Functions for HostFunctions<'_> {
             return self.host.call(name, &args, ctx);
         }
         let path = doc_path(ctx.workspace, doc.path);
-        crate::candidate::with(path, doc.generation, doc.acf, || {
+        crate::candidate::with(path, doc.generation, doc.acf, &ctx.plugins.registry, || {
             self.host.call(name, &args, ctx)
         })
     }
@@ -421,11 +421,10 @@ pub struct BatchRun {
     pub schedule: pw_script::Schedule,
 }
 
-/// A type `header` binds that's frozen in `m`.
-fn frozen_type(header: &pw_script::ScriptHeader, m: &Mount) -> Option<String> {
-    let frozen = |key: &String| m.acf.get(key).map(|b| b.ty);
+/// A type `header` binds that's locked in `m`.
+fn locked_type(header: &pw_script::ScriptHeader, m: &Mount) -> Option<String> {
     (header.types.keys())
-        .find(|t| m.frozen.iter().any(|k| frozen(k) == Some(t.as_str())))
+        .find(|t| m.acf.locked_types().any(|l| l == t.as_str()))
         .cloned()
 }
 
@@ -483,14 +482,14 @@ pub fn run_documents(
                 |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
             )
     };
-    // A frozen block keeps offsets the installed type doesn't share, so a script that binds that
-    // type doesn't run on the file. Everything else about it was settled when the session started.
+    // A locked type's offsets aren't the installed type's, so a script that binds it doesn't run
+    // on the file. Everything else about it was settled when the session started.
     let header = pw_script::header(source, env).ok();
     let snapshot = |path: &Path| -> Result<Mount, String> {
         let m = crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()))?;
-        match header.as_ref().and_then(|h| frozen_type(h, &m)) {
+        match header.as_ref().and_then(|h| locked_type(h, &m)) {
             Some(t) => Err(format!(
-                "script.frozen-type: `{t}` is frozen in {}, so this script doesn't run on it",
+                "script.locked-type: `{t}` is locked in {}, so this script doesn't run on it",
                 path.display()
             )),
             None => Ok(m),
@@ -1363,7 +1362,7 @@ pub fn source_of(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_script_binding_a_type_frozen_in_a_file_is_refused_there() {
+    fn a_script_binding_a_type_locked_in_a_file_is_refused_there() {
         let pack = |ty: &str| {
             let text = format!(
                 r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
@@ -1382,7 +1381,7 @@ mod tests {
         .unwrap();
         let bytes =
             pw_core::encoding::encode(&cf, &pack("int"), &Default::default(), None).unwrap();
-        let dir = std::env::temp_dir().join(format!("pw-frozen-type-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pw-locked-type-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f.acf");
         std::fs::write(&path, bytes).unwrap();
@@ -1390,13 +1389,13 @@ mod tests {
             types: [("p.t".to_owned(), String::new())].into(),
             ..Default::default()
         };
-        // Retyped, the block is frozen, and a script binding the type is refused.
+        // Retyped, the type is locked, and a script binding it is refused.
         let m = Mount::open(&path, &pack("string")).unwrap();
-        assert_eq!(frozen_type(&bound, &m).as_deref(), Some("p.t"));
-        assert_eq!(frozen_type(&Default::default(), &m), None);
+        assert_eq!(locked_type(&bound, &m).as_deref(), Some("p.t"));
+        assert_eq!(locked_type(&Default::default(), &m), None);
         // The same file under its own type isn't.
         let m = Mount::open(&path, &pack("int")).unwrap();
-        assert_eq!(frozen_type(&bound, &m), None);
+        assert_eq!(locked_type(&bound, &m), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

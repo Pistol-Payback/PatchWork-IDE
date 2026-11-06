@@ -922,7 +922,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let r = p.current();
             let target = inf::resolve(ctx.workspace, &r.anchor.file)?;
             if r.kind == "acf" {
-                let (current, candidate) = acf_candidate(&target, &r.change)?;
+                let (current, candidate) = acf_candidate(&target, &r.change, &ctx.plugins.registry)?;
                 let problems = candidate.validate(&ctx.plugins.registry);
                 let mapping = mapping_report(ctx, &target, &current, &candidate);
                 return Ok(json!({ "revision": r.digest, "valid": problems.is_empty(), "problems": problems, "mapping": mapping }));
@@ -1245,9 +1245,20 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
     Ok(json!({ "id": id, "revision": rev }))
 }
 
-/// The ACF at `target` now, and with an `acf` change made.
-fn acf_candidate(target: &Path, change: &Value) -> Result<(ConceptFile, ConceptFile), String> {
-    let current = View::open(target)?.acf.to_concept_file();
+/// The ACF at `target` now, and with an `acf` change made. A read-only file takes no change.
+fn acf_candidate(
+    target: &Path,
+    change: &Value,
+    reg: &Registry,
+) -> Result<(ConceptFile, ConceptFile), String> {
+    let view = View::open(target, reg)?;
+    if let Some(t) = view.acf.locked_types().next() {
+        return Err(format!(
+            "session.read-only: {} is read-only: the installed plugins can't read `{t}`",
+            target.display()
+        ));
+    }
+    let current = view.acf.to_concept_file();
     let candidate = AcfChange::from_value(change)?.applied_to(&current);
     Ok((current, candidate))
 }
@@ -1392,7 +1403,7 @@ fn apply_acf(
     let all = inf::proposals(ws)?;
     let r = inf::applicable(&all, id, revision)?.current().clone();
     let target = inf::resolve(ws, &r.anchor.file)?;
-    let (current, candidate) = acf_candidate(&target, &r.change)?;
+    let (current, candidate) = acf_candidate(&target, &r.change, &ctx.plugins.registry)?;
     if inf::digest(&std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?)
         != r.anchor.base
     {

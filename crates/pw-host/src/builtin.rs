@@ -57,7 +57,7 @@ pub fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
         .workspace
         .acf
         .as_ref()
-        .and_then(|a| pw_store::mount::View::open(a).ok())
+        .and_then(|a| pw_store::mount::View::open(a, reg).ok())
     else {
         return Vec::new();
     };
@@ -156,7 +156,7 @@ fn stitched(ctx: &Context, acf: &pw_core::document::PwDocument, id: &str) -> Vec
     let reg = &ctx.plugins.registry;
     let mut out = Vec::new();
     for b in acf.blocks() {
-        for l in reg.links(b.ty) {
+        for l in reg.links_of(b) {
             if l.crossing != Some(CrossingRole::Sides) {
                 continue;
             }
@@ -200,7 +200,7 @@ impl Scope {
             .workspace
             .acf
             .as_ref()
-            .and_then(|a| pw_store::mount::View::open(a).ok())
+            .and_then(|a| pw_store::mount::View::open(a, &ctx.plugins.registry).ok())
             .ok_or_else(unknown)?
             .acf;
         if !acf.blocks().any(|b| b.id == id) {
@@ -309,7 +309,7 @@ impl Plugin for Patchwork {
                 "patchwork:environment",
                 "Whether this environment holds together (ADR 0032): plugins, the Work Space's ACF types and scripts. With `file`, only that file's types.",
                 vec![Param::optional("file", ParamType::Path, "One ACF, relative to the caller's folder.")],
-                "{ findings: List<{ rule, subject, message }>, frozen: { file: List<type> } }",
+                "{ findings: List<{ rule, subject, message }>, locked: { file: List<type> } }",
             ),
             Box::new(|ctx: &Context, a: &Args| {
                 let report = match text(a, "file") {

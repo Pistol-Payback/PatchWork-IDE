@@ -706,7 +706,7 @@ impl Document {
     /// A compiled field, by offset: from the block's row, when it has one nothing has changed and
     /// the slot holds a value this path can read as it is. Anything else, a spilled value or an
     /// absent one included, takes the path that reads by name and diagnoses. The name check keeps
-    /// a binding from reading another layout, a frozen block's or a reassigned variable's.
+    /// a binding from reading another layout, a locked type's or a reassigned variable's.
     fn bound(&self, this: &str, field: &str, slot: usize) -> Option<RuntimeValue> {
         let Store::Shared { base, changed } = &self.store else {
             return None;

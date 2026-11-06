@@ -668,6 +668,23 @@ impl PwDocument {
         FixedStringPtr::from_raw(labels.list[at]).map(|l| self.strings.get(l))
     }
 
+    /// Whether block `b`'s type is locked: no installed definition applies to it (ADR 0034).
+    pub fn is_locked(&self, b: BlockIx) -> bool {
+        self.table(b).0.locked != 0
+    }
+
+    /// The types that make this file read-only, each once.
+    pub fn locked_types(&self) -> impl Iterator<Item = &str> + '_ {
+        (self.tables.iter())
+            .filter(|t| t.locked != 0)
+            .map(|t| self.strings.get(t.name))
+    }
+
+    /// Whether a locked type makes this file read-only.
+    pub fn read_only(&self) -> bool {
+        self.locked_types().next().is_some()
+    }
+
     /// The installed type of block `b`, if it has one.
     pub fn type_ix(&self, b: BlockIx) -> Option<TypeIx> {
         let ix = self.table(b).0.type_ix;

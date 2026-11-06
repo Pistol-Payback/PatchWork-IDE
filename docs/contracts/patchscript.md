@@ -290,17 +290,16 @@ runs. A script that doesn't compile can't run: it is listed with why, or hidden 
 plugin releases does not skip this, and a plugin-wide boolean is not the invalidation mechanism. The CLI
 and MCP load one script per call, so a process validates only the script it runs.
 
-**Frozen blocks are the one per-file result.** A frozen block keeps offsets the installed type doesn't
-share, so a script whose header names a type frozen in a file doesn't run on that file:
-`script.frozen-type` names the type, before any block is read. A file with no frozen blocks needs
-nothing: every layout in it is an installed one.
+**A locked type is the one per-file result.** A locked type's offsets aren't the installed type's, so a
+script whose header names one doesn't run on that file: `script.locked-type` names the type, before any
+block is read. A file with no locked type needs nothing: every layout in it is an installed one.
 
 **No read checks a hash.** A validated script stays good for the session, so a statically bound access is an
 offset and nothing else. A polymorphic or computed-name access uses the hash as a key to find its
 binding, not as a check: such accesses resolve
 against the concrete layout and cache by its type id, block type hash and name/member, never by name or type
 name alone. Offsets, presence locations, stride and arenas all come from that concrete layout;
-only the common members sit at one offset on every type. Dynamic access to a frozen record resolves through
+only the common members sit at one offset on every type. Dynamic access to a locked type resolves through
 its recorded descriptor; installed layouts cannot be assumed to describe it.
 
 The host continues to compute layouts. Because a binding keeps the hash it was compiled against, two
@@ -470,7 +469,7 @@ mean every block say so). The candidate's whole delta is checked before it is of
   `structural` and `AllBlocks`.
 
 A changed document is **admitted** in **one step** through its `pw_store::mount::Mount`
-(`Mount::admit`: the revision it was read at must be current, frozen blocks unchanged, the
+(`Mount::admit`: the file must not be read-only, the revision it was read at must be current, the
 graph rules checked on the final candidate, then published as one revision) and saved with the
 two-phase save (the file on disk must still be the one read), all or nothing per document; a
 refused run (`refused` on the result) is never admitted. A commit returns a **receipt**: the exact

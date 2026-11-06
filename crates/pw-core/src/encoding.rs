@@ -9,8 +9,8 @@
 //! a key (ADR 0018).
 //!
 //! Decoding reads member names from the embedded descriptors, so a file decodes without its
-//! plugins; the registry only decides compatibility: a block whose type is not installed, or whose
-//! installed descriptor differs, is **frozen** (shown, written back as it was, never edited).
+//! plugins; the registry only decides compatibility: a type that is not installed, or whose
+//! installed descriptor differs incompatibly, is **locked**, and the file is read-only (ADR 0034).
 //! Encoding is deterministic, so decoding and re-encoding a file reproduces its bytes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -120,9 +120,9 @@ pub struct Decoded {
     pub installed: Vec<Option<TypeEntry>>,
     /// The encoder revision in the file's header.
     pub encoder_revision: u16,
-    /// Keys of frozen blocks: their type is not installed, or differs incompatibly.
-    /// In block order, each once (the decoder checks membership with a set, S4a).
-    pub frozen: Vec<String>,
+    /// Locked types: a block uses each, and it's not installed or differs incompatibly. Any one
+    /// makes the file read-only (ADR 0034).
+    pub locked: Vec<String>,
     /// Provenance and compatibility notes (`encoding.pack-differs`, `encoding.type-missing`, …).
     pub notes: Vec<Diagnostic>,
 }
@@ -143,15 +143,18 @@ pub fn read_acf(bytes: &[u8]) -> Result<ConceptFile, String> {
     })
 }
 
-/// An ACF file's bytes in rows.
-pub fn read_document(bytes: &[u8]) -> Result<crate::document::Document, String> {
-    let d = decode(bytes, None).map_err(|d| {
+/// An ACF file's bytes in rows, read as a mount reads them: in the installed layouts, bound to
+/// `reg`, and read-only if a type is locked.
+pub fn read_document(bytes: &[u8], reg: &Registry) -> Result<crate::document::Document, String> {
+    let d = decode(bytes, Some(reg)).map_err(|d| {
         d.iter()
             .map(|x| format!("{}: {}", x.rule, x.message))
             .collect::<Vec<_>>()
             .join("; ")
     })?;
-    crate::document::Document::of(&d)
+    let mut doc = crate::document::Document::of(&d)?;
+    doc.bind(reg)?;
+    Ok(doc)
 }
 
 /// A JSON projection (`acf:pull`, `acf:convert`) as an ACF: import, never a stored form.
@@ -750,8 +753,8 @@ fn tagged(w: &mut Writer, s: &mut Strings, v: &Value, depth: usize) -> Result<()
 
 /// Encode an ACF. `packs` gives each plugin's exact pack identity (plugins without one are
 /// recorded with an empty version and a zero hash); `previous`, the file this one was decoded
-/// from, supplies the recorded types and plugins of its frozen blocks so they are written back as
-/// they were. Refused: duplicate ids, types neither installed nor recorded, unnumbered types.
+/// from, supplies the recorded plugins and templates. Refused: duplicate ids, types not installed,
+/// unnumbered types.
 pub fn encode(
     acf: &ConceptFile,
     reg: &Registry,
@@ -772,9 +775,6 @@ pub fn encode(
             ));
         }
     }
-    let frozen_keys: HashSet<&str> = previous
-        .map(|p| p.frozen.iter().map(String::as_str).collect())
-        .unwrap_or_default();
     let mut strings = Strings::new();
     // Plugins: `core` first, then by first use.
     let mut plugins: Vec<PluginEntry> = Vec::new();
@@ -797,37 +797,19 @@ pub fn encode(
     let mut types: Vec<TypeEntry> = Vec::new();
     let mut resolved: HashMap<String, Resolved> = HashMap::new();
     for b in &acf.blocks {
-        let freeze = frozen_keys.contains(b.id.as_str());
-        let cache_key = format!("{}{}", if freeze { "!" } else { "" }, b.ty);
-        if resolved.contains_key(&cache_key) {
+        if resolved.contains_key(&b.ty) {
             continue;
         }
-        let recorded = previous.and_then(|p| p.types.iter().find(|t| t.qualified_name == b.ty));
-        let installed = if freeze { None } else { reg.get(&b.ty) };
-        let (plugin, number, descriptor) = match (installed, recorded) {
-            (Some(rt), _) => {
-                let d = descriptor(reg, &b.ty)
-                    .map_err(|m| fail("encoding.type-unnumbered", &b.id, m))?;
-                let n = rt.decl.number.unwrap_or_default();
-                (rt.plugin.clone(), n, d)
-            }
-            (None, Some(t)) => {
-                let plugin_index = (t.local_type >> 32) as usize;
-                let p = previous
-                    .and_then(|p| p.plugins.get(plugin_index))
-                    .map(|e| e.id.clone())
-                    .unwrap_or_default();
-                let d = Descriptor::from_bytes(&t.descriptor).map_err(|e| vec![e])?;
-                (p, t.local_type as u32, d)
-            }
-            (None, None) => {
-                return Err(fail(
-                    "encoding.type-unknown",
-                    &b.id,
-                    format!("type `{}` is neither installed nor recorded", b.ty),
-                ))
-            }
+        let Some(rt) = reg.get(&b.ty) else {
+            return Err(fail(
+                "encoding.type-unknown",
+                &b.id,
+                format!("type `{}` is not installed", b.ty),
+            ));
         };
+        let descriptor =
+            descriptor(reg, &b.ty).map_err(|m| fail("encoding.type-unnumbered", &b.id, m))?;
+        let (plugin, number) = (rt.plugin.clone(), rt.decl.number.unwrap_or_default());
         let plugin_index = match plugins.iter().position(|p| p.id == plugin) {
             Some(i) => i,
             None => {
@@ -843,7 +825,7 @@ pub fn encode(
             descriptor: bytes,
         });
         resolved.insert(
-            cache_key,
+            b.ty.clone(),
             Resolved {
                 entry_index: types.len() - 1,
                 descriptor,
@@ -935,12 +917,10 @@ pub fn encode(
     let mut directory = Writer::default();
     let mut records = Writer::default();
     for b in &acf.blocks {
-        let freeze = frozen_keys.contains(b.id.as_str());
-        let cache_key = format!("{}{}", if freeze { "!" } else { "" }, b.ty);
-        let r = &resolved[&cache_key];
+        let r = &resolved[&b.ty];
         let d = &r.descriptor;
         let mut w = Writer::default();
-        // The block's template: 0 for none, else 1 + its entry. Frozen is the reader's judgment,
+        // The block's template: 0 for none, else 1 + its entry. Locked is the reader's judgment,
         // never stored.
         w.varuint(
             b.template
@@ -1294,8 +1274,8 @@ pub fn check_fidelity(
 }
 
 /// Decode a binary ACF. Member names come from the embedded descriptors, so no plugin is needed
-/// to read it; with `reg`, each type is checked against the installed one and blocks of missing
-/// or changed types are reported frozen.
+/// to read it; with `reg`, each type is checked against the installed one, and missing or
+/// changed types are reported locked.
 pub fn decode(bytes: &[u8], reg: Option<&Registry>) -> Result<Decoded, Vec<Diagnostic>> {
     decode_inner(bytes, reg).map_err(|d| vec![d])
 }
@@ -1350,7 +1330,7 @@ fn compare_types(reg: &Registry, types: &[TypeEntry], descriptors: &[Descriptor]
                 "encoding.type-changed",
                 &t.qualified_name,
                 format!(
-                    "the installed `{}` interprets blocks differently from the file's; its blocks are frozen",
+                    "the installed `{}` interprets blocks differently from the file's",
                     t.qualified_name
                 ),
             ));
@@ -1365,7 +1345,7 @@ fn compare_types(reg: &Registry, types: &[TypeEntry], descriptors: &[Descriptor]
             },
             &t.qualified_name,
             format!(
-                "the installed `{}` differs compatibly; nothing is frozen, and the next save records it",
+                "the installed `{}` differs compatibly; nothing is locked, and the next save records it",
                 t.qualified_name
             ),
         ));
@@ -1381,18 +1361,18 @@ fn compare_types(reg: &Registry, types: &[TypeEntry], descriptors: &[Descriptor]
 }
 
 /// How a file's types compare with the installed ones, reading its tables and no block: what
-/// environment validation needs of every ACF in a Work Space. The names are the frozen types.
+/// environment validation needs of every ACF in a Work Space. The names are the locked types.
 pub fn check_types(
     bytes: &[u8],
     reg: &Registry,
 ) -> Result<(Vec<Diagnostic>, Vec<String>), Vec<Diagnostic>> {
     let t = read_tables(bytes).map_err(|d| vec![d])?;
     let c = compare_types(reg, &t.types, &t.descriptors);
-    let frozen = (t.types.iter().enumerate())
+    let locked = (t.types.iter().enumerate())
         .filter(|(i, _)| c.incompatible.contains(i))
         .map(|(_, e)| e.qualified_name.clone())
         .collect();
-    Ok((c.notes, frozen))
+    Ok((c.notes, locked))
 }
 
 fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
@@ -1503,8 +1483,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
     // Blocks.
     let (data, _) = get(section::BLOCKS)?;
     let mut blocks = Vec::with_capacity(n_blocks.min(data.len()));
-    let mut frozen = Vec::new();
-    let mut frozen_set: HashSet<String> = HashSet::new();
+    let mut locked = Vec::new();
     for (i, (t, offset, len)) in directory.iter().enumerate() {
         let start = usize::try_from(*offset).ok().filter(|s| *s <= data.len());
         let end = start
@@ -1592,12 +1571,11 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
                 &mut notes,
             );
         }
-        for (i, (t, _, _)) in directory.iter().enumerate() {
-            let k = key_of(i);
-            if c.incompatible.contains(t) && frozen_set.insert(k.clone()) {
-                frozen.push(k);
-            }
-        }
+        let used: HashSet<usize> = directory.iter().map(|(t, _, _)| *t).collect();
+        locked = (0..types.len())
+            .filter(|t| c.incompatible.contains(t) && used.contains(t))
+            .map(|t| types[t].qualified_name.clone())
+            .collect();
     }
     Ok(Decoded {
         acf: ConceptFile {
@@ -1610,7 +1588,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         templates,
         installed,
         encoder_revision,
-        frozen,
+        locked,
         notes,
     })
 }
@@ -1844,7 +1822,7 @@ mod tests {
         assert!(is_binary(&bytes));
         let d = decode(&bytes, Some(&reg)).unwrap();
         assert_eq!(d.acf, doc());
-        assert!(d.frozen.is_empty() && d.notes.is_empty(), "{:?}", d.notes);
+        assert!(d.locked.is_empty() && d.notes.is_empty(), "{:?}", d.notes);
         // Fidelity: what was decoded encodes to the same bytes.
         assert_eq!(
             encode(&d.acf, &reg, &BTreeMap::new(), Some(&d)).unwrap(),
@@ -1865,28 +1843,25 @@ mod tests {
     }
 
     #[test]
-    fn a_file_decodes_without_its_plugin_and_its_blocks_come_back_frozen_and_unchanged() {
+    fn a_file_decodes_without_its_plugin_and_its_types_are_locked() {
         let bytes = encode(&doc(), &registry(None), &BTreeMap::new(), None).unwrap();
-        // Only the built-in types are installed: the plugin's blocks still read, frozen.
+        // Only the built-in types are installed: the plugin's blocks still read.
         let core = Registry::with_core();
         let d = decode(&bytes, Some(&core)).unwrap();
         assert_eq!(d.acf, doc());
-        assert_eq!(d.frozen.len(), 5);
-        assert!(!d.frozen.iter().any(|k| k == "w"));
+        assert!(!d.locked.is_empty());
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-missing"));
-        // Written back as they were, even with nothing installed to interpret them.
-        assert_eq!(
-            encode(&d.acf, &core, &BTreeMap::new(), Some(&d)).unwrap(),
-            bytes
-        );
-        // A changed installed type (a member retyped) freezes its blocks too.
+        // Nothing is written through a type that isn't installed.
+        let refused = encode(&d.acf, &core, &BTreeMap::new(), Some(&d)).unwrap_err();
+        assert_eq!(refused[0].rule, "encoding.type-unknown");
+        // A changed installed type (a member retyped) locks it too.
         let changed = registry(Some(&PACK.replace(
             r#""name":"kind","number":1,"type":"string""#,
             r#""name":"kind","number":1,"type":"int""#,
         )));
         let d = decode(&bytes, Some(&changed)).unwrap();
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-changed"));
-        assert!(d.frozen.iter().any(|k| k == "top") && !d.frozen.iter().any(|k| k == "e1"));
+        assert!(!d.locked.is_empty());
     }
 
     #[test]

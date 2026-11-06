@@ -68,8 +68,8 @@ change log records the save.
   load-bearing for D12 as well as D10.
 - **Mixed saves:** one action changing a direct note and a System's structure writes the direct
   part first; the proposal's base is the digest after it; the report names both.
-- **Frozen blocks** (a type whose plugin is missing or changed) have no installed type to read the
-  attribute from: they default to influence. The attribute is behaviour, not interpretation, so it
+- **An unregistered type** has no installed type to read the attribute from: it defaults to influence. A file with a
+  locked type takes no change at all ([ADR 0034](0034-read-only-files.md)). The attribute is behaviour, not interpretation, so it
   is not in the effective descriptor (ADR 0019), as `concealInSimple` is not.
 
 **D7. A global preference turns influence editing off (owner).** `influenceEdits` (default on) in

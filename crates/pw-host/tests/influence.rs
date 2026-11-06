@@ -138,7 +138,7 @@ fn a_persons_edit_is_held_decided_on_and_applied() {
     }
     let applied = call(&host, &ctx, "influence:apply", args.clone()).unwrap();
     assert!(applied["event"].is_string(), "{applied}");
-    let view = pw_store::mount::View::open(&ws_dir.join(acf)).unwrap();
+    let view = pw_store::mount::View::open(&ws_dir.join(acf), &ctx.plugins.registry).unwrap();
     assert!(view.get("grp.pay").is_some());
     assert!(
         view.acf.roots().contains(&"grp.pay"),

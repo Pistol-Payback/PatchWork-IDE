@@ -17,8 +17,8 @@ use crate::Host;
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Report {
     pub findings: Vec<Diagnostic>,
-    /// The types frozen in each file: a script naming one doesn't run on that file.
-    pub frozen: BTreeMap<PathBuf, Vec<String>>,
+    /// The types locked in each file: a script naming one doesn't run on that file.
+    pub locked: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl Report {
@@ -40,10 +40,10 @@ impl Report {
             })
             .and_then(|bytes| pw_core::encoding::check_types(&bytes, reg));
         match checked {
-            Ok((notes, frozen)) => {
+            Ok((notes, locked)) => {
                 self.findings.extend(notes.into_iter().map(said));
-                if !frozen.is_empty() {
-                    self.frozen.insert(path.to_path_buf(), frozen);
+                if !locked.is_empty() {
+                    self.locked.insert(path.to_path_buf(), locked);
                 }
             }
             Err(problems) => self.findings.extend(problems.into_iter().map(said)),
@@ -78,7 +78,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_is_checked_from_its_tables_and_a_frozen_type_is_named() {
+    fn a_file_is_checked_from_its_tables_and_a_locked_type_is_named() {
         let dir = std::env::temp_dir().join(format!("pw-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pack = |fields: &str| {
@@ -107,7 +107,7 @@ mod tests {
         let mut r = Report::default();
         r.check_file(&path, &retyped);
         assert_eq!(r.findings[0].rule, "encoding.type-changed");
-        assert_eq!(r.frozen[&path], ["p.t"]);
+        assert_eq!(r.locked[&path], ["p.t"]);
 
         let mut gone = Report::default();
         gone.check_file(&dir.join("nope.acf"), &reg);

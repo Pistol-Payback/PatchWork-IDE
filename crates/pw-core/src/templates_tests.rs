@@ -205,7 +205,7 @@ fn the_binary_encoding_keeps_a_template_as_a_number_and_a_save_keeps_a_missing_o
 
     // Read without its plugin, saved, and read with it again: nothing is lost.
     let d = decode(&bytes, Some(&without)).unwrap();
-    assert!(d.frozen.is_empty(), "the base type still reads the block");
+    assert!(d.locked.is_empty(), "the base type still reads the block");
     assert_eq!(d.acf.blocks[0].template.as_deref(), Some("lang.struct"));
     let saved = encode(&d.acf, &without, &BTreeMap::new(), Some(&d)).unwrap();
     let back = decode(&saved, Some(&with)).unwrap();

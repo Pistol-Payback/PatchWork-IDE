@@ -494,7 +494,13 @@ fn a_problem_traded_for_another_of_the_same_rule_is_new() {
 fn a_candidate_view_lives_only_for_its_call() {
     let path = std::env::temp_dir().join("pw-host-s0-view.acf");
     let acf: pw_core::acf::ConceptFile = serde_json::from_str(S0_DOC).unwrap();
-    let during = candidate::with(path.clone(), 3, &acf, || candidate::of(&path).is_some());
+    let during = candidate::with(
+        path.clone(),
+        3,
+        &acf,
+        &pw_core::registry::Registry::with_core(),
+        || candidate::of(&path).is_some(),
+    );
     assert!(during);
     // After the call, and after the run clears it, an expired view is never reused.
     assert!(candidate::of(&path).is_none());

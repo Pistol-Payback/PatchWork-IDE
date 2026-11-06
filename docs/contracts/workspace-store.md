@@ -214,15 +214,15 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
   basis of a save.
 - **Mount:** an editable **file session** holding rows (ADR 0030). An edit works on a draft, laid out in rows
   before it is validated. A file is promoted only if it round-trips to the same document under its
-  recorded pack identities, with frozen blocks byte-exact (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
+  recorded pack identities (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
   revision it is based on, is validated as a whole candidate (the block model with the
   repositories its links reach, `mounts_for`), and is admitted atomically or not at all. A mount runs its part of
-  [environment validation](plugins.md#environment-validation). Blocks the
-  installed plugins cannot interpret are frozen: never upserted, and nothing is removed while any
-  exist (they pin the block order). Session handles (slot, generation) survive saves and other
+  [environment validation](plugins.md#environment-validation). A file
+  with a type the installed plugins can't read is read-only: it opens, and every edit and save is refused,
+  naming the type and why ([ADR 0034](../decisions/0034-read-only-files.md)). Session handles (slot, generation) survive saves and other
   blocks' removal and go stale when their own block is removed.
 - **Save:** two-phase. `prepare_save` encodes the current revision, with the installed types and
-  packs and frozen blocks' recorded ones, into a token bound
+  packs, into a token bound
   to that revision and the disk baseline; `complete_save` writes only if the file on disk is still
   that baseline, through a temporary file and a rename, never in a reference root, then makes the
   bytes the new baseline. Edits made after the prepare stay unsaved.
@@ -230,7 +230,7 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
 | Rule | Statement |
 |---|---|
 | `session.stale-revision` | An edit based on an older revision is refused. |
-| `session.frozen` | A frozen block is never edited, and nothing is removed while frozen blocks exist. |
+| `session.read-only` | A file with a locked type is never edited or saved. |
 | `session.unknown-key` | A removal names existing blocks. |
 | `workspace.optimistic-concurrency` (applies) | A save is refused when the file changed on disk since it was mounted. |
 

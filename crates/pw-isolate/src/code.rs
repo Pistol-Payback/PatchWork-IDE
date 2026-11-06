@@ -3011,7 +3011,7 @@ mod tests {
             })
             .collect();
         (
-            pw_core::encoding::read_document(&bytes).unwrap(),
+            pw_core::encoding::read_document(&bytes, &loaded.registry).unwrap(),
             loaded.registry,
             files,
         )

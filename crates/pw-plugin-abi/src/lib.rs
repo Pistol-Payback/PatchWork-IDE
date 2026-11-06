@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 /// renderer's own (no `pw_render_layout`). 3: a document's blocks read by offset ([`PwCore`]'s
 /// `doc_*`, ADR 0030). 6: one `doc_open` answering a shared header, a core for functions and
 /// panels, and [`PwHost::layout`]. 7: the host's plugin session ([`PwCore::session`]).
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
 /// The largest message either side accepts.

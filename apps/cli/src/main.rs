@@ -632,7 +632,8 @@ fn remove_acf(
     ws_arg: &Option<PathBuf>,
     ids: &[String],
 ) -> Result<Value, String> {
-    let view = pw_store::mount::View::open(file)?;
+    let reg = pw_plugins::load(plugin_dirs).registry;
+    let view = pw_store::mount::View::open(file, &reg)?;
     if let Some(missing) = ids.iter().find(|id| view.get(id).is_none()) {
         return Err(format!("no block `{missing}`"));
     }
@@ -909,9 +910,9 @@ fn load_draft(path: &Path) -> Result<pw_core::acf::ConceptFile, String> {
 }
 
 /// An ACF file.
-fn load_acf(path: &Path) -> Result<Document, String> {
+fn load_acf(path: &Path, reg: &Registry) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    pw_core::encoding::read_document(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    pw_core::encoding::read_document(&bytes, reg).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `patchwork acf convert`: export or import a JSON projection (ADR 0019), or a round-trip check
@@ -970,18 +971,18 @@ fn convert_acf(
                 Err(e) => json!({ "file": f, "ok": false, "error": e }),
                 Ok(bin) => {
                     let back = encoding::decode(&bin, Some(&loaded.registry));
-                    let (exact, fidelity, frozen) = match &back {
+                    let (exact, fidelity, locked) = match &back {
                         Ok(d) => (
                             d.acf == acf,
                             encode(&d.acf, Some(d)).as_ref() == Ok(&bin),
-                            d.frozen.len(),
+                            d.locked.len(),
                         ),
                         Err(_) => (false, false, 0),
                     };
                     let json_bytes = pw_core::edit::canonical(&acf).len();
                     json!({
                         "file": f, "ok": exact && fidelity, "exact": exact, "fidelity": fidelity,
-                        "frozen": frozen, "blocks": acf.blocks.len(),
+                        "locked": locked, "blocks": acf.blocks.len(),
                         "jsonBytes": json_bytes, "binaryBytes": bin.len(),
                         "ratio": (bin.len() as f64 / json_bytes.max(1) as f64 * 1000.0).round() / 1000.0,
                         "input": if prev.is_some() { "binary" } else { "json" }, "inputBytes": bytes.len(),
@@ -1012,7 +1013,7 @@ fn convert_acf(
     Ok((
         true,
         json!({ "file": file, "out": out, "to": to, "bytes": bytes.len(),
-                "frozen": prev.map(|d| d.frozen).unwrap_or_default() }),
+                "locked": prev.map(|d| d.locked).unwrap_or_default() }),
     ))
 }
 
@@ -1303,8 +1304,8 @@ fn run(
             allow_new,
             require_pack,
         } => {
-            let file: Document = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+            let file: Document = load_acf(&path, &loaded.registry)?;
             // Whether a profile's render plugin is loaded depends on what the user allowed (ADR
             // 0017), not on the document: it is reported by `plugins` and the Warnings dropdown.
             let mut violations: Vec<_> = loaded
@@ -1584,8 +1585,8 @@ fn run(
             ))
         }
         Command::Validate { path } => {
-            let doc: Document = load_acf(&path)?;
             let loaded = pw_host::Host::with_plugins(plugin_dirs).load_plugins(plugin_dirs);
+            let doc: Document = load_acf(&path, &loaded.registry)?;
             let violations = doc.validate(&loaded.registry);
             let data = json!({ "blocks": doc.len(), "pluginDiagnostics": loaded.diagnostics,
                                "violations": violations });
@@ -1596,7 +1597,7 @@ fn run(
             let Some(path) = acf else {
                 return Ok((true, json!({ "profiles": loaded.profiles })));
             };
-            let file: Document = load_acf(&path)?;
+            let file: Document = load_acf(&path, &loaded.registry)?;
             let (admissions, default) = loaded.admissions(&file);
             Ok((
                 true,
@@ -1611,7 +1612,7 @@ fn run(
             let host = pw_host::Host::with_plugins(plugin_dirs);
             let loaded = host.load_plugins(plugin_dirs);
             let ws = workspace(ws_arg)?;
-            let file: Document = load_acf(&acf)?;
+            let file: Document = load_acf(&acf, &loaded.registry)?;
             let id = match profile {
                 Some(id) => id,
                 None => loaded.admissions(&file).1.ok_or(
@@ -1679,10 +1680,10 @@ fn run(
             ))
         }
         Command::Children { block, file } => {
-            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let Some(id) = block else {
                 let roots: Vec<_> = acf.roots().iter().map(|r| summary(&acf, r)).collect();
                 return Ok((true, json!({ "block": null, "children": roots })));
@@ -1901,10 +1902,10 @@ fn run(
             max,
             file,
         } => {
-            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let (m, facts, root, _) = code_facts(&acf, &file, &reg, ws_arg, false)?;
             let facts = facts.ok_or("impact needs the Rust language pack's facts")?;
             let (label, start) = impact_start(&facts, &root, target.as_deref(), diff.as_deref())?;
@@ -1942,7 +1943,10 @@ fn run(
         Command::Session {
             action: SessionCommand::List { file },
         } => {
-            let acf: Document = load_acf(&file)?;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             Ok((
                 true,
                 json!({ "sessions": pw_isolate::session::sessions(&acf) }),
@@ -1959,10 +1963,10 @@ fn run(
                     file,
                 },
         } => {
-            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let mode =
                 pw_isolate::Mode::parse(&mode).ok_or_else(|| format!("unknown mode `{mode}`"))?;
             let block = pw_isolate::session::session_block(
@@ -1995,10 +1999,10 @@ fn run(
                     file,
                 },
         } => {
-            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let blocks = pw_isolate::session::policy_blocks(
                 &acf,
                 &reg,
@@ -2039,10 +2043,10 @@ fn run(
             let mode = pw_isolate::Mode::parse(&mode).ok_or_else(|| {
                 format!("unknown mode `{mode}` (expected `together` or `separately`)")
             })?;
-            let acf: Document = load_acf(&file)?;
             let reg = pw_host::Host::with_plugins(plugin_dirs)
                 .load_plugins(plugin_dirs)
                 .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let plan = pw_isolate::plan(&acf, &reg, &select, mode);
             if plan.islands.is_empty() {
                 return Err(format!(
@@ -2063,7 +2067,10 @@ fn run(
             Ok((true, data))
         }
         Command::Links { block, file } => {
-            let acf: Document = load_acf(&file)?;
+            let reg = pw_host::Host::with_plugins(plugin_dirs)
+                .load_plugins(plugin_dirs)
+                .registry;
+            let acf: Document = load_acf(&file, &reg)?;
             let b = find(&acf, &block)?;
             let mut outgoing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
             for (label, targets) in &b.links {

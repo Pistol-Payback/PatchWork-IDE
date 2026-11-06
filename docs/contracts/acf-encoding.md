@@ -88,7 +88,7 @@ unless a feature flag requires them.
 - **Templates** (ADR 0024): per template by first use, `u64 localTemplate`, `str qualifiedName`.
   `localTemplate` is `(pluginIndex << 32) | number`, 0 when the writer knew only the name. The name is what
   survives the plugin being gone, so a save keeps a template no registry holds.
-- **Blocks:** per block a record: `varuint template` (0 for none, else 1 + its entry in Templates; frozen is
+- **Blocks:** per block a record: `varuint template` (0 for none, else 1 + its entry in Templates; locked is
   the reader's judgment, never stored), `opt str displayName`, `varuint memberCount` (every member the block sets, common members
   included), then per member, by ascending index, `varuint memberIndex` (a [common member](#common-members)'s
   index, or 4 + its position in the type's descriptor) and its value: a field's is a **tagged value** (so a value that does not match
@@ -150,7 +150,7 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
   mounts, keys in wire order, then record contents, roots and descriptor strings), types and
   plugins in first-use order, keys sorted. One encoder revision encodes one document to one set of bytes, and each revision keeps a
   byte-exact golden test.
-- **Only what changes how a block reads freezes it.** A hash that differs from the file's says only that
+- **Only what changes how a block reads locks its type.** A hash that differs from the file's says only that
   the type changed, so the descriptors are compared. **Incompatible:** a recorded member removed or
   renumbered, its name or field kind or link/field class changed, a new required member, or a change to
   `predicate` or `key`. **Compatible, everything else:** tags, link targets and other link properties,
@@ -163,27 +163,24 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
   reports a block that breaks a new rule, such as a narrowed link target. A [View](workspace-store.md)
   uses the recorded layouts, and claims nothing.
 - **Open data a new member claims:** a block may already hold an open field or open link under the
-  name a later version declares. It is never dropped. There are three outcomes, and the block is never frozen.
+  name a later version declares. It is never dropped. There are three outcomes, and the type is never locked.
   **The slot can hold it:** it moves in and reports `encoding.open-field-claimed`. **Valid but the slot
   can't hold it** (an integer in a `float` member, an `int` above `i64::MAX`): it stays in the spill,
   reports `encoding.open-field-claimed` and reads as those values do. **Invalid:** it stays in the spill,
   reports `encoding.open-field-conflict` and reads as any wrong-kind spilled value does. A member's name decides this, not its number, and an explicit assignment replaces
   the value because that is a deliberate write.
-- **Self-describing:** a block whose type's plugin is missing, or whose installed descriptor hash
-  differs incompatibly, decodes through its embedded descriptor and is **frozen**: shown with its
-  values and the missing definition named, written back byte-for-byte, and pinned with every
-  string and block index it uses (no renumbering, compaction, deletion or structural edit whose
-  effect on it is unproven). A type is never resolved by qualified name alone when its descriptor
-  is incompatible.
+- **Self-describing:** a block whose type's plugin is missing, or whose installed descriptor differs
+  incompatibly, decodes through its embedded descriptor. Its type is **locked**, and the file is
+  read-only: its values are shown with the missing definition named, and nothing in it is edited or
+  saved until the plugin is back ([ADR 0034](../decisions/0034-read-only-files.md)). A type is never
+  resolved by qualified name alone when its descriptor is incompatible.
 - **Same descriptor, different pack bytes:** decoded normally; the provenance difference is
   reported.
 - **Fidelity is semantic** (`encoding.fidelity`, owner). An editable mount requires that the decoded
   document, re-encoded under the pack identities the file recorded and decoded again, is the same
   document. **Same** is defined down to unsigned integers, float bits, bytes versus numeric arrays,
-  absent versus empty, ordered links, qualified targets and representable invalid data. A frozen block
-  must keep its exact bytes **and the meaning of every table index in them**, so a compaction that
-  can't preserve that doesn't compact those tables. So neither a pack update nor a new encoder revision
-  ever locks a file. The original bytes stay the disk and version control baseline: a save with nothing
+  absent versus empty, ordered links, qualified targets and representable invalid data. So neither a
+  compatible pack update nor a new encoder revision ever locks a file. The original bytes stay the disk and version control baseline: a save with nothing
   to write leaves the file untouched, and the next real save records the installed packs.
 
 ## In memory (ADR 0030)
@@ -206,11 +203,11 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
   computed from the descriptor, so the same hash means the same layout, and a binding is good exactly
   while its hash matches. Types have no version number. A change a binding doesn't read, such as a
   link's allowed targets, also moves the hash, and the script compiles again. A difference
-  against the file's recorded hash means compare the descriptors: only that says grown or frozen.
+  against the file's recorded hash means compare the descriptors: only that says grown or locked.
   How members are placed belongs to the format, so a stored binding also records the format version.
 - **Member names:** a `BlockLayout` keeps its slots free of strings and holds one pointer to a list
   of name handles, where `names[i]` is the name of `slots[i]`. The list belongs to the layout, not
-  the registry: handles belong to a file session's pool, and a frozen block's names are the ones its
+  the registry: handles belong to a file session's pool, and a locked type's names are the ones its
   recorded descriptor gives. A lookup by name calls `find`, never `intern`, so an unknown name can't
   grow the pool, then compares handles. A name `find` doesn't know is on no block. Only a write that
   stores a new string interns.
@@ -228,15 +225,15 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
 | `encoding.varint-invalid` | Varints are canonical and do not overflow. |
 | `encoding.utf8` | Strings are valid UTF-8. |
 | `encoding.key-unique` | Keys are unique and sorted. |
-| `encoding.fidelity` | An editable mount round-trips to the same document under its recorded pack identities, and frozen blocks keep their exact bytes. |
+| `encoding.fidelity` | An editable mount round-trips to the same document under its recorded pack identities. |
 | `encoding.descriptor`, `encoding.value` | Descriptors and tagged values are well formed (known kinds and tags, finite floats, unique object keys). |
 | `encoding.type-unknown`, `encoding.type-unnumbered` | Encoding refuses a type neither installed nor recorded by the file it was decoded from, and an installed type or member without its permanent number. |
 
 Notes (decoding succeeds; reported by `decode` and `patchwork acf convert`):
-`encoding.type-missing` (a type's plugin is not installed: its blocks are frozen),
-`encoding.type-changed` (the installed descriptor differs incompatibly: its blocks are frozen),
-`encoding.type-grown` (it differs compatibly and adds members: nothing is frozen),
-`encoding.type-revised` (it differs compatibly and adds none: nothing is frozen),
+`encoding.type-missing` (a type's plugin is not installed: it's locked),
+`encoding.type-changed` (the installed descriptor differs incompatibly: it's locked),
+`encoding.type-grown` (it differs compatibly and adds members: nothing is locked),
+`encoding.type-revised` (it differs compatibly and adds none: nothing is locked),
 `encoding.open-field-claimed` (a new member took an open value of its kind),
 `encoding.open-field-conflict` (an open value doesn't fit a new member of its name: it stays in the spill),
 `encoding.pack-differs` (the recorded pack bytes differ from the installed ones).

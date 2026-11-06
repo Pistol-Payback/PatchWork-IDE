@@ -1,5 +1,7 @@
 # Design (agreed direction): binary ACF, mounted sessions, PatchScript traversal, code as blocks
 
+- **Amended by [ADR 0034](../decisions/0034-read-only-files.md):** frozen blocks and records below are gone: a file with
+  a type the installed plugins can't read is read-only.
 - **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0);
   [ADR 0019](../decisions/0019-binary-acf.md). **E0 built:** ADR 0019, the
   [encoding contract](../contracts/acf-encoding.md), permanent numbers on every pack and the
@@ -132,13 +134,8 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
 | Same effective descriptor, different pack bytes | Report the provenance difference; typed edits proceed after registry validation. |
 | Added optional field or link | Not frozen (ADR 0030). The mount lays every block of the type out in the installed layout, so the member reads as absent and its first assignment writes its slot; the next save writes the installed descriptor. An open value under that name is claimed or kept in the spill, never dropped ([acf-encoding](../contracts/acf-encoding.md)). Absent, present-with-default and null stay distinct. |
 | Changed tags, link targets or other link properties, or an existing member's `required` | Not frozen: blocks mount in the installed layout, normal validation reports any that break the new rule, and the next save writes the installed descriptor. |
-| Removed or renumbered member, retyped or renamed field, new required field, changed `predicate` or `key` | Retire the old member numbers. The blocks freeze until they're imported again: there are no migration paths (AGENTS rule 10). |
-| Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition on that block, freeze its record. Never resolve an incompatible type by name alone. |
-
-**Frozen records:** a frozen block, and the string and block slots it uses, are pinned: no
-renumbering, compaction, deletion or structural edit whose effect on them cannot be proven.
-Unrelated scalar edits are allowed when validation shows their dependencies intact. A fully
-opaque future extension pins the whole index space it could use (Nif Kit's rule).
+| Removed or renumbered member, retyped or renamed field, new required field, changed `predicate` or `key` | Retire the old member numbers. The file is read-only until it's imported again: there are no migration paths (AGENTS rule 10). |
+| Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition, and make the file read-only. Never resolve an incompatible type by name alone. |
 
 ## 3. Sessions and views
 

@@ -7,6 +7,8 @@
   are folded in and listed in §12. Owner decisions are recorded in §10 and §12; what stays open (§10
   questions 1–4) is naming and syntax that can wait for implementation.
 - **Date:** 2026-11-02
+- **Amended by [ADR 0034](../decisions/0034-read-only-files.md) (owner, 2026-11-05):** frozen blocks and records below are
+  gone: a file with a type the installed plugins can't read is read-only.
 - **Amended by ADR 0031 (owner, 2026-11-05):** block types are flat. There is no `extends`, and
   "subtype" and "inherited" below are superseded. A block type tag classifies and proves no fields, and
   matching reads block type tags.
@@ -289,7 +291,7 @@ The hash-bound offset design below is accepted and built (owner, 2026-11-05).
   plugin change) the IDE validates every script and recompiles those that differ, so two branches that
   changed a type differently can't share offsets. One that doesn't compile can't run, and is listed
   with why or hidden. Plugin release versions and plugin-wide flags do not substitute for this. A
-  frozen type is the per-file exception (`script.frozen-type`). A validated script stays good for
+  locked type is the per-file exception (`script.locked-type`). A validated script stays good for
   the session, so
   statically bound reads do not repeat the check.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type

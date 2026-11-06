@@ -84,14 +84,14 @@ pub fn sessions() -> &'static Sessions {
 
 /// The document at `path` as a read sees it: a running script's candidate (S0), else the open
 /// session's revision, else the file.
-pub fn current(path: &Path) -> Result<View, String> {
+pub fn current(path: &Path, reg: &Registry) -> Result<View, String> {
     if plan_path(path).exists() {
         return Err(format!(
             "{}: a move of this file is unfinished; any acf:* edit, or acf:move again, finishes it",
             path.display()
         ));
     }
-    let v = sessions().read(path)?;
+    let v = sessions().read(path, reg)?;
     match crate::candidate::of(path) {
         Some(doc) => Ok(View::of(path, doc?, v.bytes)),
         None => Ok(v),
@@ -110,8 +110,8 @@ pub fn shared(path: &Path) -> Result<std::sync::Arc<Document>, String> {
             path.display()
         ));
     }
-    if sessions().revision(path).is_some() {
-        return sessions().read(path).map(|v| v.acf);
+    if let Some(v) = sessions().open_view(path) {
+        return Ok(v.acf);
     }
     documents().open(path)
 }
@@ -154,7 +154,10 @@ fn int(a: &Args, name: &str, default: u64, max: u64) -> u64 {
 }
 
 fn view(ctx: &Context, a: &Args) -> Result<View, String> {
-    current(&ctx.path(text(a, "file").unwrap_or_default()))
+    current(
+        &ctx.path(text(a, "file").unwrap_or_default()),
+        &ctx.plugins.registry,
+    )
 }
 
 fn block_json(b: BlockRef<'_>) -> Value {
@@ -485,7 +488,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             "acf:info",
             "An ACF at a glance: its size, blocks by type, roots, and (binary) the plugins it was written with and its frozen blocks.",
             vec![file_param()],
-            "{ bytes, base, blocks, roots, types, plugins, frozen, notes }",
+            "{ bytes, base, blocks, roots, types, plugins, locked, notes }",
             Effects::Read,
         ),
         Box::new(|ctx: &Context, a: &Args| {
@@ -507,12 +510,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
                             .iter()
                             .map(|p| json!({ "id": p.id, "version": p.pack.version, "byteLength": p.pack.byte_length }))
                             .collect::<Vec<_>>();
-            let frozen = d.frozen;
+            let locked = d.locked;
             Ok(json!({
                 "file": path, "bytes": bytes.len(),
                 "base": format!("{:016x}", pw_store::files::fingerprint(&bytes)),
                 "blocks": v.acf.len(), "roots": v.acf.roots(), "types": types,
-                "plugins": plugins, "frozen": frozen, "notes": notes,
+                "plugins": plugins, "locked": locked, "notes": notes,
             }))
         }),
     )?;
@@ -807,12 +810,12 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
         })),
         Box::new(|ctx: &Context, a: &Args| {
             let v = match text(a, "file") {
-                Some(f) => current(&ctx.path(f))?,
+                Some(f) => current(&ctx.path(f), &ctx.plugins.registry)?,
                 None => current(ctx.workspace.acf.as_deref().ok_or_else(|| {
                     crate::Failure::new("workspace.no-acf", "this Work Space names no ACF")
                         .recovery("pass `file`")
                         .text()
-                })?)?,
+                })?, &ctx.plugins.registry)?,
             };
             let reg = &ctx.plugins.registry;
             let field = |b: BlockRef<'_>, k: &str| b.fields.get(k).map_or(Value::Null, |v| v.to_json());

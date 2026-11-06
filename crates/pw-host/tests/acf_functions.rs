@@ -208,7 +208,7 @@ fn a_converted_binary_file_is_read_and_edited_and_stays_binary() {
     let info = f
         .call("acf:info", json!({ "file": "arch.bin.acf" }))
         .unwrap();
-    assert!(info["frozen"].as_array().unwrap().is_empty(), "{info}");
+    assert!(info["locked"].as_array().unwrap().is_empty(), "{info}");
     let added = json!({ "id": "sys.extra", "type": "architecture.system", "name": "Extra",
                         "fields": { "kind": "abstract" } });
     f.call(

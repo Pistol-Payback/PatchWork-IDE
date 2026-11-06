@@ -143,6 +143,9 @@ impl PwDocument {
     }
 
     pub fn validate(&self, reg: &Registry) -> Vec<Diagnostic> {
+        if self.read_only() {
+            return self.locked_findings();
+        }
         let mut d = Vec::new();
         if self.schema_version != ACF_SCHEMA_VERSION {
             d.push(diag(
@@ -687,7 +690,24 @@ impl PwDocument {
         reg: &Registry,
         mounts: &BTreeMap<String, ConceptFile>,
     ) -> Vec<Diagnostic> {
+        if self.read_only() {
+            return self.locked_findings();
+        }
         self.to_concept_file().validate_mounted(reg, mounts)
+    }
+
+    /// What a read-only file reports instead of validating: rules judged through a type that
+    /// doesn't apply would only bury the cause (ADR 0034).
+    fn locked_findings(&self) -> Vec<Diagnostic> {
+        (self.locked_types())
+            .map(|t| {
+                diag(
+                    "acf.read-only",
+                    t,
+                    format!("the installed plugins can't read `{t}`, so this file is read-only"),
+                )
+            })
+            .collect()
     }
 }
 

@@ -275,9 +275,9 @@ impl Context {
     pub fn load(opts: &Options, ws: &pw_store::workspace::Workspace) -> Result<Context, String> {
         let bytes = std::fs::read(&opts.acf_path)
             .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-        let acf = pw_core::encoding::read_document(&bytes)
-            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
+        let acf = pw_core::encoding::read_document(&bytes, &registry)
+            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         // The code the ACF describes: its home root and every root its claims name; every
         // primary root for the Work Space ACF (ADR 0018 amendment 2).
         let (files, truncated, parts) = pw_store::search::code_files_for(
@@ -638,7 +638,8 @@ pub fn run_session(
 ) -> Result<Run, String> {
     let bytes =
         std::fs::read(&opts.acf_path).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-    let acf = pw_core::encoding::read_document(&bytes)
+    let registry = pw_plugins::load(&opts.plugin_dirs).registry;
+    let acf = pw_core::encoding::read_document(&bytes, &registry)
         .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
     let s = pw_isolate::session::session(&acf, id).ok_or_else(|| format!("no session `{id}`"))?;
     let mut o = opts.clone();

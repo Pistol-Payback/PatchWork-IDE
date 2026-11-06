@@ -152,7 +152,7 @@ impl<'a> Presenter<'a> {
         let mut uses: HashMap<&str, usize> = HashMap::new();
         for b in acf.blocks() {
             let labels = forward.entry(b.ty).or_insert_with(|| {
-                reg.links(b.ty)
+                reg.links_of(b)
                     .into_iter()
                     .filter(|l| l.role == Role::Forward)
                     .map(|l| l.label.as_str())
@@ -363,7 +363,7 @@ impl<'a> Presenter<'a> {
             lines: vec![],
             slots: vec![],
         };
-        let declared = self.reg.fields(n.ty);
+        let declared = self.reg.fields_of(n);
         for f in &declared {
             let Some(v) = n.fields.get(&f.name) else {
                 continue;
@@ -398,7 +398,7 @@ impl<'a> Presenter<'a> {
                 .filter(|(k, _)| !names.contains_key(k))
                 .map(|(k, v)| (k.to_owned(), v.to_json())),
         );
-        for l in self.reg.links(n.ty) {
+        for l in self.reg.links_of(n) {
             if l.cardinality == crate::registry::Cardinality::One {
                 for t in n.links.get(&l.label).into_iter().flatten() {
                     view.slots.push(NoteSlot {

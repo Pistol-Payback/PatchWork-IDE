@@ -76,7 +76,7 @@ fn main() {
         });
         let path = dir.join(format!("{name}.acf"));
         std::fs::write(&path, &bytes).unwrap();
-        let (view_open, _) = best(runs, || View::open(&path).unwrap());
+        let (view_open, _) = best(runs, || View::open(&path, &reg).unwrap());
         let (mount_open, mut mount) = best(runs, || Mount::open(&path, &reg).unwrap());
         // One field of one block, admitted with a full validation, as an editor's edit is.
         let mut b = doc.blocks[n / 2].clone();

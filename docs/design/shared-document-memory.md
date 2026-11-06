@@ -89,8 +89,8 @@ Two rules keep this safe:
 
 - **`TypeIx` is never stored.** It changes when the load order does, so no file, script header or cache holds one.
   Files keep plugin plus permanent type number, which is what those numbers are for, and a header keeps the type id.
-- **A frozen block has no `TypeIx`.** Its type may be gone or changed, so its table says none, and it keeps its
-  recorded descriptor and name.
+- **A locked type has no `TypeIx`.** It may be gone or changed, so its table says none, and keeps its recorded
+  descriptor and name ([ADR 0034](../decisions/0034-read-only-files.md)).
 - **Indices are stable for the process.** A plugin session starts only at boot, so nothing changes them while it runs,
   consent included. The header refresh button rescans files and leaves plugins alone.
 
@@ -203,7 +203,7 @@ its type is in `PwTable`, so a hash is never used to find anything.
 
 1. **Built.** Move the registry to a `Vec` with `TypeIx`, tags as indices, and tables holding their index.
 2. **Built.** `Mount` holds `Arc<Document>`, and snapshots get process-wide generations.
-3. **Built.** Reshape `Document` into `#[repr(C)]` arrays. Publication costs about 13% more at 5k blocks.
+3. **Built.** Reshape `Document` into `#[repr(C)]` arrays. Publication costs under 1% more at 5k blocks.
 4. **Built.** Move the read types onto `PwDocument`, in `pw_core`, and keep `Document` as its owner.
 5. **Built.** Move `Presenter`, ownership, crossings and the other readers to the view.
 6. **Built.** Lay candidates out at publication, and resolve them in `doc_open`.
@@ -241,7 +241,7 @@ is: a compatibly grown type in its installed layout, and its table with its `Typ
 | 9 | One audited constructor, named exception | Built: `pw_core::shared` and `native::open_document`, in rule 8 |
 | 10 | Publication checks inside rows | Simplified: reads are bounds-checked, so a walk would only move a panic earlier |
 | 11 | Hand renderers their profile | Built: `GraphView::load` takes `RenderCore::session` |
-| 12 | Prove it through the probe and Miri | Built, except frozen blocks, which the probe's walk doesn't reach yet |
+| 12 | Prove it through the probe and Miri | Built, with a locked type read through a library's core |
 
 ## Open questions
 

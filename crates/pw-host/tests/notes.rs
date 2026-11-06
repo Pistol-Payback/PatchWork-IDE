@@ -28,7 +28,7 @@ fn notes_and_tags_land_at_once_and_structure_is_held() {
     };
     let acf = "architecture/workspace.acf";
     let read = |key: &str| {
-        pw_store::mount::View::open(&ws_dir.join(acf))
+        pw_store::mount::View::open(&ws_dir.join(acf), &ctx.plugins.registry)
             .unwrap()
             .get(key)
             .map(|b| b.to_block())

@@ -354,8 +354,7 @@ impl Codec {
     }
 
     /// One fact segment's facts and scope. Decoded from its embedded descriptors, then checked:
-    /// a block whose installed type differs is frozen, and a segment with frozen blocks is an
-    /// error (its facts would be read by another schema), never partly read.
+    /// a locked type is an error (its facts would be read by another schema), never partly read.
     pub fn decode(&self, bytes: &[u8]) -> Result<(Facts, Scope), String> {
         let d = pw_core::encoding::decode(bytes, Some(&self.registry)).map_err(|d| {
             d.iter()
@@ -363,10 +362,10 @@ impl Codec {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        if !d.frozen.is_empty() {
+        if !d.locked.is_empty() {
             return Err(format!(
-                "{} fact block(s) were written by another version of their types: re-cut",
-                d.frozen.len()
+                "{} fact type(s) were written by another version: re-cut",
+                d.locked.len()
             ));
         }
         self.from_blocks(&d.acf)
