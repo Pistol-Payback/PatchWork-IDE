@@ -24,9 +24,9 @@ route, so today a job reads as part of the API.
    template over `architecture.system`, tagged `web.tier` as a Client or Server is. A Stitch from a job to a domain is the
    whole interaction as one edge, and the functions it calls are that Stitch's Endpoints.
 2. **Jobs come from the stack.** `pw-web-map` reads `crons` from a root's `vercel.json`, and a `jobs` list in
-   `stack.config.json` adds what it can't see, such as a worker service or a `pg_cron` entry. A job claims its route's handler
-   by `item:`, so the file stays with its server and the existing crossings give its Stitches. Each job is a sub-System of the
-   server it runs on. Its schedule is its block's description.
+   `stack.config.json` adds what it can't see, such as a worker service or a `pg_cron` entry. A job claims its route's file by
+   its exact path, the most specific glob, so the existing crossings give its Stitches. Each job is a sub-System of what held
+   the file. Its schedule is part of its name, since a System has no field for one.
 3. **A function is a job only if it runs by itself.** A `pg_cron` entry's function can be one. Every other function stays an
    item of its domain.
 4. **An entry point is an Endpoint.** A level's entry points are the functions its System's Endpoints name, so the ACF says
@@ -37,8 +37,8 @@ route, so today a job reads as part of the API.
      one item with one id, and revealing it goes to its first caller.
    - A folded item nothing here calls gathers under one **Other functions** node, so nothing disappears in silence.
    - Edges follow the rule for lifted edges: a helper's table use shows on the entry point that holds it.
-6. **`patchwork-web` folds `sql.function`.** A domain draws its tables, its foreign keys and its entry points. A trigger's row
-   opens the function it runs. Other languages draw as they do today.
+6. **`patchwork-web` folds `sql.function`.** A domain draws its tables, its foreign keys and its entry points. A table holds the
+   functions its triggers run, so entering it shows them. Other languages draw as they do today.
 7. **What a function is reads at a glance.** Postgres draws no line between an API call and a subroutine, so the level does,
    from the Endpoints and Stitches:
 
@@ -59,7 +59,7 @@ route, so today a job reads as part of the API.
 1. Chips and marks for what a function is (decision 7), which helps before anything folds.
 2. `web.job`, `jobs` and `crons` in `pw-web-map`.
 3. `subroutine` in the profile schema and the code levels.
-4. Trigger rows open their function.
+4. A table holds what its triggers run.
 5. Modfolio remapped and verified, below.
 
 ## Verification
@@ -81,7 +81,8 @@ On Modfolio:
 
 ## Consequences
 
-- A job's route leaves the API's level for the job's. The API still owns the file.
+- A job's route leaves the API's level for the job's. Its file is still part of the API's code, as a sub-System's is.
+- A job's Stitches are what its own file uses. What it reaches through a shared worker module stays on that module's Stitch.
 - A cycle of subroutines has no entry: it sits in Other functions.
 - A reader of a level no longer sees every function at once. Block Details lists what a table's functions are, so that
   question keeps an answer.

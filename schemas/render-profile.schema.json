@@ -47,6 +47,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "subroutine": {
+          "description": "Items with this tag read as what they are, and those no Endpoint names fold into what calls them (ADR 0038).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

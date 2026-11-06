@@ -273,6 +273,11 @@ System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
   selects the item. The rows are its parts' level, so nothing is left to enter unless it holds something else, and
   revealing a row goes to the level its table is drawn at. A table is sized by its rows, for layout, for what the
   camera fits and for where an arrow stops. A level with tables opens with them already apart, box by box. Zoomed far out the rows are bars, with no text.
+- **A function** (a code rule's `subroutine` tag, ADR 0038) reads as what it is: **API** when an Endpoint names it on a Stitch
+  from outside its server, ringed and filled; **Domain** on a Stitch from a System of its server, ringed; **Subroutine**,
+  plain; **Unknown** when nothing is seen calling it. One no Endpoint names folds into what calls it, shown at each caller's
+  level, and its calls lift onto the entry point holding it. A table holds what its triggers run. What nothing here reaches
+  sits under one Other functions node, which draws no edges.
 - **A System's level** is its sub-Systems, as ever, and beside them the code it owns itself: never a
   child's. A lone root (the crate of a one-crate System) gives way to what it holds, and is no
   breadcrumb step. Ownership is the item's, not its file's (ADR 0037), so sub-Systems
