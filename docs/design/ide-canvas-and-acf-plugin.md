@@ -91,7 +91,8 @@ delta 45–105 µs (0.6–0.75 ms at 202 nodes). Pan and zoom never reach the pl
   IDE from runs and problems, then lifted by the plugin.
 - A renderer that exceeds a frame budget is not reported yet; only refused updates are. Hover
   restyles rebuild every group and diff them (fine at hundreds of nodes, O(n) per hover).
-- Context menus are still the IDE's (it builds them from the picked id and `ViewInfo`).
+- Context menus are still the IDE's: the picked id names the same block a panel row does, and
+  `ViewInfo` adds only what the render window can do with it.
 - The desktop tests drive the session through a minimal stand-in renderer; the graph's own
   behaviour (scenes, layout, drag and pins, reload, overlays lifting) is tested in the plugin.
 

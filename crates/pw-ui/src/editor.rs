@@ -36,22 +36,30 @@ pub struct TabView {
 
 /// The center lane's tab strip: the render window (labelled with the open ACF, if any) then
 /// one tab per open file. `active`: the active code tab, `None` = the render window.
-pub fn tabs(render_label: Option<&str>, tabs: &[TabView], active: Option<&Path>) -> String {
+/// `render_file`: the file the render window shows.
+pub fn tabs(
+    render_label: Option<&str>,
+    render_file: Option<&Path>,
+    tabs: &[TabView],
+    active: Option<&Path>,
+) -> String {
     let mut html = format!(
-        r#"<button class="doc-tab render{}" title="Render window — drag out for its own window" data-tab-path="" {}><span class="doc-ic">{}</span><span class="doc-name">{}</span></button>"#,
+        r#"<button class="doc-tab render{}" title="Render window — drag out for its own window" data-tab-path="" {} {}><span class="doc-ic">{}</span><span class="doc-name">{}</span></button>"#,
         if active.is_none() { " active" } else { "" },
         cmd("activate_tab", json!({ "path": null })),
+        render_file.map(crate::file_menu).unwrap_or_default(),
         crate::icons::icon(crate::icons::Icon::Graph, 14),
         esc(render_label.unwrap_or("Render")),
     );
     for t in tabs {
         let on = active == Some(t.path.as_path());
         html.push_str(&format!(
-            r#"<div class="doc-tab{}{}" title="{}" data-tab-path="{}"><button class="doc-open" {}><span class="doc-name">{}</span>{}{}</button><button class="doc-close" title="Close" {}>×</button></div>"#,
+            r#"<div class="doc-tab{}{}" title="{}" data-tab-path="{}" {}><button class="doc-open" {}><span class="doc-name">{}</span>{}{}</button><button class="doc-close" title="Close" {}>×</button></div>"#,
             if on { " active" } else { "" },
             if t.dirty { " dirty" } else { "" },
             esc(&t.title),
             esc(&t.path.to_string_lossy()),
+            crate::file_menu(&t.path),
             cmd("activate_tab", json!({ "path": t.path })),
             esc(&t.name),
             if t.read_only { r#"<span class="ex-ro" title="Read-only reference">REF</span>"# } else { "" },
@@ -106,10 +114,15 @@ mod tests {
 
     #[test]
     fn strip_marks_the_active_tab_dirty_files_and_references() {
-        let html = tabs(Some("patchwork.acf"), &[tab(true, false)], None);
+        let html = tabs(Some("patchwork.acf"), None, &[tab(true, false)], None);
         assert!(html.contains(r#"doc-tab render active"#) && html.contains("patchwork.acf"));
         assert!(html.contains("doc-tab dirty") && html.contains("doc-dirty"));
-        let html = tabs(None, &[tab(false, true)], Some(Path::new("/w/src/main.rs")));
+        let html = tabs(
+            None,
+            None,
+            &[tab(false, true)],
+            Some(Path::new("/w/src/main.rs")),
+        );
         assert!(html.contains(r#"doc-tab render""#) && html.contains("doc-tab active"));
         assert!(html.contains(r#"class="ex-ro""#) && html.contains(">Render<"));
         assert!(bar(&tab(false, true)).contains("Read-only reference"));

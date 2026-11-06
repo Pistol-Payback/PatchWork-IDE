@@ -81,7 +81,7 @@ fn row_html(
         esc(&r.kind_id),
         esc(&via),
         esc(&glance),
-        cmd("select_block", json!({ "id": r.id })),
+        crate::block_link(&r.id),
         esc(kind),
         esc(&r.label),
     )
@@ -162,6 +162,10 @@ mod tests {
         assert!(html.contains("&lt;D&gt;"));
         assert!(html.contains(r#"class="tree-row selected""#));
         assert_eq!(html.matches("tree-row").count(), 2);
+        assert!(
+            html.contains(&crate::block_menu("d")),
+            "a row has its block's menu"
+        );
         assert!(html.contains("4 blocks") && html.contains("Abstract block"));
         assert!(html.contains("toggle_row"));
         assert!(!html.contains("tree-id"), "Simple mode hides ids");

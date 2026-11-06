@@ -124,8 +124,9 @@ pub fn info(
     )];
     for id in &scene.breadcrumb {
         crumbs.push(format!(
-            r#"<button class="crumb" {}>{}</button>"#,
+            r#"<button class="crumb" {} {}>{}</button>"#,
             cmd("set_focus", json!({ "id": id })),
+            crate::block_menu(id),
             esc(&name(id))
         ));
     }
@@ -258,7 +259,7 @@ pub fn warnings(groups: &[WarningGroup], reports: &[Report]) -> String {
                 format!(
                     r#"<li class="nt-item nt-link" data-sev="warning" title="Select {}" {}><span class="nt-sev">Warning</span><span class="nt-text"><b>{}</b>: {}<span class="nt-meta">{}</span></span></li>"#,
                     esc(&d.subject),
-                    cmd("select_block", json!({ "id": d.subject })),
+                    crate::block_link(&d.subject),
                     esc(&d.subject),
                     esc(&d.message),
                     esc(d.rule)
@@ -357,7 +358,7 @@ pub fn file_rail(f: &pw_render::FileFacts) -> String {
         match &f.owner {
             Some((id, name)) => format!(
                 r#"<button class="link" {}><span class="link-name">{}</span><span class="link-type"> · System</span></button>"#,
-                cmd("select_block", json!({ "id": id })),
+                crate::block_link(id),
                 esc(name)
             ),
             None => r#"<span class="dim">No System owns it</span>"#.to_owned(),

@@ -78,17 +78,41 @@ pub struct Place {
 /// Places Back remembers per document.
 const MAX_BACK: usize = 100;
 
-/// What a context menu was opened on.
+/// What a context menu was opened on: the object, never the panel listing it, so the same file
+/// or block offers the same things everywhere ([`MenuPlace`] says what a place adds).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuTarget {
-    /// A function row (an Endpoint), with its isolation policy key when it sits in a Stitch
-    /// direction.
-    Function { id: String, key: Option<String> },
-    /// What the canvas picked: a node id, or a connector's pick (`edge:<k>`, resolved through
-    /// what the view shows).
-    Pick(String),
-    /// A file (an Explorer row): the views that can open it.
+    /// A block, by id, with its isolation policy key when the row sits in a Stitch direction.
+    Block { id: String, key: Option<String> },
+    /// A connector of the render window: its pick (`edge:<k>`, resolved through what the view
+    /// shows).
+    Connector(String),
+    /// A file.
     File(PathBuf),
+}
+
+impl MenuTarget {
+    /// The target a row names in its `data-menu` (`pw_ui::block_menu`, `pw_ui::file_menu`).
+    pub fn parse(target: &serde_json::Value) -> Option<MenuTarget> {
+        if let Some(id) = target.get("block").and_then(|v| v.as_str()) {
+            let key = target.get("key").and_then(|v| v.as_str());
+            return Some(MenuTarget::Block {
+                id: id.to_owned(),
+                key: key.map(str::to_owned),
+            });
+        }
+        let file = target.get("file").and_then(|v| v.as_str())?;
+        Some(MenuTarget::File(PathBuf::from(file)))
+    }
+}
+
+/// Where a context menu opened, for what only that place can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuPlace {
+    /// Any list of the page.
+    Panel,
+    /// The render window: adds what acts on the level drawn (Enter, Explode, Collapse).
+    Render,
 }
 
 /// What inline rows of a block's Connections show, by target id: bodies (a Stitch's
@@ -2521,11 +2545,43 @@ impl Session {
                 }
             };
         }
-        let enterable = self.shown(id).is_some_and(|n| n.container);
-        if !enterable {
+        if !self.enterable(id) {
             return Patch::new();
         }
         self.set_focus(Some(id.to_owned()))
+    }
+
+    /// Whether entering `id` shows anything: what the view says of what it draws, else what the
+    /// profile's node rule says of the block, wherever it sits. The renderer asks the same of
+    /// a node: an `enter` link with targets, a field naming a file, or code it claims.
+    fn enterable(&self, id: &str) -> bool {
+        if self.shown(id).is_some_and(|n| n.container) {
+            return true;
+        }
+        let (Some(d), Some(profile)) = (self.doc.as_ref(), self.profile()) else {
+            return false;
+        };
+        let reg = &self.loaded.registry;
+        let Some(b) = d.acf.blocks().find(|b| b.id == id) else {
+            return false;
+        };
+        let rule = profile
+            .profile
+            .nodes
+            .iter()
+            .find(|r| reg.matches_block(b.ty, b.template, &r.ty));
+        rule.is_some_and(|r| {
+            r.enter
+                .as_ref()
+                .is_some_and(|l| b.links.get(l).is_some_and(|t| !t.is_empty()))
+                || r.open
+                    .as_ref()
+                    .is_some_and(|f| b.fields.get(f).and_then(|v| v.as_str()).is_some())
+                || (r.code
+                    && !reg
+                        .role_strings(b, pw_core::registry::FieldRole::Code)
+                        .is_empty())
+        })
     }
 
     pub fn set_focus(&mut self, id: Option<String>) -> Patch {
@@ -3266,25 +3322,242 @@ impl Session {
     }
 
     /// The context menu for what was right-clicked (Nif Kit's context menu; Rust decides what
-    /// it offers): a function row, or a node or edge of the render window. Empty when there is
-    /// nothing to offer.
-    pub fn context_menu(&self, target: &MenuTarget) -> String {
-        use pw_ui::icons::Icon;
-        use pw_ui::MenuItem;
-        if let MenuTarget::File(path) = target {
-            return self.file_menu(path);
-        }
+    /// it offers). An object's menu is its own wherever it is listed: `place` only adds to it.
+    /// Empty when there is nothing to offer.
+    pub fn context_menu(&self, target: &MenuTarget, place: MenuPlace) -> String {
+        let items = match target {
+            MenuTarget::File(path) => return self.file_menu(path),
+            MenuTarget::Block { id, key } => self.block_items(id, key.as_deref(), None, place),
+            MenuTarget::Connector(pick) => match self.link(pick) {
+                // A connector of one Stitch is that Stitch, narrowed to the directions drawn.
+                Some(edge) => match edge.ids.as_slice() {
+                    [stitch] => self.block_items(stitch, None, Some(&edge.keys), place),
+                    _ => self.direction_items(|_, key| edge.keys.iter().any(|k| k == key)),
+                },
+                None => Vec::new(),
+            },
+        };
+        pw_ui::context_menu("Actions", &items)
+    }
+
+    /// The menu of what the canvas picked at a point of the render window.
+    pub fn render_menu(&self, pick: &str) -> String {
+        let target = if self.link(pick).is_some() {
+            MenuTarget::Connector(pick.to_owned())
+        } else {
+            MenuTarget::Block {
+                id: pick.to_owned(),
+                key: None,
+            }
+        };
+        self.context_menu(&target, MenuPlace::Render)
+    }
+
+    /// Block or unblock isolation policy `key`.
+    fn block_item(&self, key: &str, what: &str) -> pw_ui::MenuItem {
+        let on = self.draft_policies.get(key).is_some_and(|p| p == "block");
+        pw_ui::MenuItem::new(
+            format!("{} {what}", if on { "Unblock" } else { "Block" }),
+            pw_ui::icons::Icon::Isolate,
+            cmd(
+                "iso_policy",
+                json!({ "stitch": key, "policy": if on { "pass" } else { "block" } }),
+            ),
+        )
+        .danger()
+    }
+
+    /// Blocking the directions `wanted` keeps (by Stitch and direction key), never into an
+    /// External System.
+    fn direction_items(&self, wanted: impl Fn(&str, &str) -> bool) -> Vec<pw_ui::MenuItem> {
         let Some(d) = self.doc.as_ref() else {
-            return String::new();
+            return Vec::new();
         };
         let acf = &d.acf;
         let reg = &self.loaded.registry;
-        let name = |i: &str| {
+        let name = |id: &str| {
             acf.blocks()
-                .find(|b| b.id == i)
-                .map_or(i, pw_ui::label)
+                .find(|b| b.id == id)
+                .map_or(id, pw_ui::label)
                 .to_owned()
         };
+        pw_isolate::crossings(acf, reg)
+            .iter()
+            .map(|(s, p, c, _)| (s, p, c, pw_isolate::direction_key(s, c)))
+            .filter(|(s, _, _, key)| wanted(s, key))
+            .filter(|(_, _, _, key)| !pw_isolate::session::external_direction(acf, reg, key))
+            .map(|(_, p, c, key)| self.block_item(&key, &format!("{} → {}", name(c), name(p))))
+            .collect()
+    }
+
+    /// What block `id` offers. What it is decides: naming a symbol it is a function, of a
+    /// crossing type a Stitch, and registered functions add their actions. `key`: the Stitch
+    /// direction of the row it was opened on. `directions`: only these of a Stitch's directions.
+    /// A node the canvas draws that is no block (code items are facts) offers what its details
+    /// can show.
+    fn block_items(
+        &self,
+        id: &str,
+        key: Option<&str>,
+        directions: Option<&[String]>,
+        place: MenuPlace,
+    ) -> Vec<pw_ui::MenuItem> {
+        use pw_ui::icons::Icon;
+        use pw_ui::MenuItem;
+        let Some(d) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        let acf = &d.acf;
+        let reg = &self.loaded.registry;
+        let block = acf.blocks().find(|b| b.id == id);
+        let node = self.shown(id);
+        if block.is_none() && node.is_none() && !self.selectable(id) {
+            return Vec::new();
+        }
+        let label = node
+            .map(|n| n.label.as_str())
+            .or(block.map(pw_ui::label))
+            .unwrap_or(id);
+        let function = block.filter(|b| {
+            reg.role_value(*b, pw_core::registry::FieldRole::Symbol)
+                .is_some()
+        });
+        let mut items = vec![MenuItem::new(
+            if function.is_some() {
+                "Go to Endpoint".to_owned()
+            } else {
+                format!("Select {label}")
+            },
+            Icon::Link,
+            cmd("select_block", json!({ "id": id })),
+        )];
+        if let Some(e) = function {
+            items.extend(self.function_items(e));
+        }
+        if block.is_some_and(|b| reg.crossing(b.ty).is_some()) {
+            items.push(MenuItem::new(
+                "Show Calls",
+                Icon::Call,
+                cmd("show_block", json!({ "id": id, "tab": "calls" })),
+            ));
+        }
+        let enter = match block {
+            Some(_) => self.enterable(id),
+            None => node.is_some_and(|n| n.container && !n.context),
+        };
+        if enter {
+            items.push(MenuItem::new(
+                "Enter",
+                Icon::Graph,
+                cmd("enter_block", json!({ "id": id })),
+            ));
+        }
+        // The canvas's own: these act on what this level draws.
+        if let (MenuPlace::Render, Some(n)) = (place, node) {
+            if n.container {
+                items.push(MenuItem::new(
+                    "Explode",
+                    Icon::Explode,
+                    cmd("scene_explode", json!({ "id": n.id })),
+                ));
+            }
+            if let Some(o) = n.parent.as_ref().filter(|o| d.exploded.contains(o)) {
+                let name = acf
+                    .blocks()
+                    .find(|b| b.id == o)
+                    .map_or(o.as_str(), pw_ui::label);
+                items.push(MenuItem::new(
+                    format!("Collapse to {name}"),
+                    Icon::Collapse,
+                    cmd("scene_collapse", json!({ "id": o })),
+                ));
+            }
+        }
+        // Actions registered functions offer on this block's type (Rebuild on a repository, ADR
+        // 0018). The selection parameter gets the selected blocks the action applies to when
+        // this block is among them, else just this one.
+        if let Some(b) = block {
+            let actions = self.host.actions_for(b.ty, reg);
+            if !actions.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            for (function, a) in actions {
+                let mut args = a.args.clone();
+                if let Some(param) = &a.selection {
+                    let applies = |id: &String| {
+                        acf.blocks().any(|x| {
+                            x.id == id && a.applies_to.iter().any(|t| reg.matches(x.ty, t))
+                        })
+                    };
+                    let keys: Vec<&str> = if d.selection.iter().any(|s| s == id) {
+                        d.selection
+                            .iter()
+                            .filter(|id| applies(id))
+                            .map(String::as_str)
+                            .collect()
+                    } else {
+                        vec![id]
+                    };
+                    args.insert(param.clone(), json!(keys));
+                }
+                let busy = self.jobs.iter().any(|j| j.label == function);
+                items.push(MenuItem::new(
+                    if busy {
+                        format!("{} (running)", a.label)
+                    } else {
+                        a.label.clone()
+                    },
+                    Icon::Play,
+                    cmd("run_action", json!({ "function": function, "args": args })),
+                ));
+            }
+        }
+        let mut blocking = Vec::new();
+        if let Some(key) = key.filter(|k| !pw_isolate::session::external_direction(acf, reg, k)) {
+            blocking.push(self.block_item(key, &format!("calls to {label}")));
+        }
+        // A Stitch's own directions.
+        blocking.extend(self.direction_items(|stitch, key| {
+            stitch == id && directions.is_none_or(|ds| ds.iter().any(|k| k == key))
+        }));
+        // Block every caller of this System (the directions into it), for isolated testing of
+        // everything that depends on it.
+        let callers: Vec<String> = pw_isolate::crossings(acf, reg)
+            .iter()
+            .filter(|(_, p, _, _)| p == id)
+            .map(|(s, _, c, _)| pw_isolate::direction_key(s, c))
+            .filter(|k| !pw_isolate::session::external_direction(acf, reg, k))
+            .collect();
+        if !callers.is_empty() {
+            let all = callers
+                .iter()
+                .all(|k| self.draft_policies.get(k).is_some_and(|p| p == "block"));
+            blocking.push(
+                MenuItem::new(
+                    format!(
+                        "{} all callers of {label} ({})",
+                        if all { "Unblock" } else { "Block" },
+                        callers.len()
+                    ),
+                    Icon::Isolate,
+                    cmd("block_callers", json!({ "id": id, "block": !all })),
+                )
+                .danger(),
+            );
+        }
+        if !blocking.is_empty() {
+            items.push(MenuItem::separator());
+            items.append(&mut blocking);
+        }
+        items
+    }
+
+    /// What a function offers (a block naming a `symbol`): its definition, its declaration, its
+    /// callers, its symbol.
+    fn function_items(&self, e: pw_core::view::BlockRef<'_>) -> Vec<pw_ui::MenuItem> {
+        use pw_ui::icons::Icon;
+        use pw_ui::MenuItem;
+        let row = self.endpoint_row(e, String::new(), None);
         let root = self.roots.first().map(|r| pw_run::plain(r));
         let open = |file: &str, line: u32| match &root {
             Some(r) => cmd(
@@ -3293,213 +3566,41 @@ impl Session {
             ),
             None => String::new(),
         };
-        let blocked = |key: &str| self.draft_policies.get(key).is_some_and(|p| p == "block");
-        let block_item = |key: &str, what: &str| {
-            let on = blocked(key);
-            MenuItem::new(
-                format!("{} {what}", if on { "Unblock" } else { "Block" }),
-                Icon::Isolate,
-                cmd(
-                    "iso_policy",
-                    json!({ "stitch": key, "policy": if on { "pass" } else { "block" } }),
-                ),
-            )
-            .danger()
-        };
-        let mut items: Vec<MenuItem> = Vec::new();
-        match target {
-            MenuTarget::Function { id, key } => {
-                let Some(e) = acf.blocks().find(|b| b.id == id) else {
-                    return String::new();
-                };
-                let row = self.endpoint_row(e, String::new(), None);
-                items.push(MenuItem::new(
-                    "Go to Endpoint",
-                    Icon::Link,
-                    cmd("select_block", json!({ "id": id })),
-                ));
-                if let Some((file, line)) = &row.definition {
-                    items.push(MenuItem::new(
-                        "Open Definition",
-                        Icon::Code,
-                        open(file, *line),
-                    ));
-                }
-                // Rust: a public name re-exported elsewhere is declared at its `pub use`.
-                let declaration = self.facts.borrow().as_ref().and_then(|f| {
-                    f.entities
-                        .iter()
-                        .find(|x| x.path == row.symbol && x.is(pw_index::class::REEXPORT))
-                        .map(|x| (x.file.clone(), x.span.start_line))
-                });
-                if let Some((file, line)) = declaration {
-                    items.push(MenuItem::new(
-                        "Go to Declaration",
-                        Icon::Code,
-                        open(&file, line),
-                    ));
-                }
-                items.push(MenuItem::new(
-                    "Show Callers",
-                    Icon::Inbound,
-                    cmd("show_block", json!({ "id": id, "tab": "calls" })),
-                ));
-                if !row.symbol.is_empty() {
-                    items.push(MenuItem::new(
-                        "Copy Symbol",
-                        Icon::Copy,
-                        format!(r#"data-copy="{}""#, pw_ui::esc(&row.symbol)),
-                    ));
-                }
-                if let Some(key) = key
-                    .as_deref()
-                    .filter(|k| !pw_isolate::session::external_direction(acf, reg, k))
-                {
-                    items.push(MenuItem::separator());
-                    items.push(block_item(key, &format!("calls to {}", pw_ui::label(e))));
-                }
-            }
-            MenuTarget::Pick(pick) if self.link(pick).is_some() => {
-                let Some(edge) = self.link(pick) else {
-                    return String::new();
-                };
-                if let [stitch] = edge.ids.as_slice() {
-                    items.push(MenuItem::new(
-                        format!("Select {}", name(stitch)),
-                        Icon::Link,
-                        cmd("select_block", json!({ "id": stitch })),
-                    ));
-                    items.push(MenuItem::new(
-                        "Show Calls",
-                        Icon::Call,
-                        cmd("show_block", json!({ "id": stitch, "tab": "calls" })),
-                    ));
-                }
-                let dirs = pw_isolate::crossings(acf, reg);
-                let keys: Vec<(String, String)> = dirs
-                    .iter()
-                    .filter(|(s, _, c, _)| edge.keys.contains(&pw_isolate::direction_key(s, c)))
-                    .filter(|(s, _, c, _)| {
-                        !pw_isolate::session::external_direction(
-                            acf,
-                            reg,
-                            &pw_isolate::direction_key(s, c),
-                        )
-                    })
-                    .map(|(s, p, c, _)| {
-                        (
-                            pw_isolate::direction_key(s, c),
-                            format!("{} → {}", name(c), name(p)),
-                        )
-                    })
-                    .collect();
-                if !keys.is_empty() {
-                    items.push(MenuItem::separator());
-                }
-                for (key, what) in keys {
-                    items.push(block_item(&key, &what));
-                }
-            }
-            // Handled above, before an ACF is needed.
-            MenuTarget::File(_) => {}
-            MenuTarget::Pick(pick) => {
-                let Some(n) = self.shown(pick) else {
-                    return String::new();
-                };
-                items.push(MenuItem::new(
-                    format!("Select {}", n.label),
-                    Icon::Link,
-                    cmd("select_block", json!({ "id": n.id })),
-                ));
-                if n.container && !n.context {
-                    items.push(MenuItem::new(
-                        "Enter",
-                        Icon::Graph,
-                        cmd("set_focus", json!({ "id": n.id })),
-                    ));
-                }
-                if n.container {
-                    items.push(MenuItem::new(
-                        "Explode",
-                        Icon::Explode,
-                        cmd("scene_explode", json!({ "id": n.id })),
-                    ));
-                }
-                let parent = n.parent.clone().filter(|o| d.exploded.contains(o));
-                if let Some(o) = parent {
-                    items.push(MenuItem::new(
-                        format!("Collapse to {}", name(&o)),
-                        Icon::Collapse,
-                        cmd("scene_collapse", json!({ "id": o })),
-                    ));
-                }
-                // Actions registered functions offer on this block's type (Rebuild on a
-                // repository, ADR 0018). The selection parameter gets the selected blocks the
-                // action applies to when this node is among them, else just this one.
-                if let Some(b) = acf.blocks().find(|b| b.id == n.id) {
-                    let actions = self.host.actions_for(b.ty, reg);
-                    if !actions.is_empty() {
-                        items.push(MenuItem::separator());
-                    }
-                    for (function, a) in actions {
-                        let mut args = a.args.clone();
-                        if let Some(param) = &a.selection {
-                            let applies = |id: &String| {
-                                acf.blocks().any(|x| {
-                                    x.id == id && a.applies_to.iter().any(|t| reg.matches(x.ty, t))
-                                })
-                            };
-                            let keys: Vec<&str> = if d.selection.contains(&n.id) {
-                                d.selection
-                                    .iter()
-                                    .filter(|id| applies(id))
-                                    .map(String::as_str)
-                                    .collect()
-                            } else {
-                                vec![&n.id]
-                            };
-                            args.insert(param.clone(), json!(keys));
-                        }
-                        let busy = self.jobs.iter().any(|j| j.label == function);
-                        items.push(MenuItem::new(
-                            if busy {
-                                format!("{} (running)", a.label)
-                            } else {
-                                a.label.clone()
-                            },
-                            Icon::Play,
-                            cmd("run_action", json!({ "function": function, "args": args })),
-                        ));
-                    }
-                }
-                // Block every caller of this System (the directions into it), for isolated
-                // testing of everything that depends on it.
-                let callers: Vec<String> = pw_isolate::crossings(acf, reg)
-                    .iter()
-                    .filter(|(_, p, _, _)| p == &n.id)
-                    .map(|(s, _, c, _)| pw_isolate::direction_key(s, c))
-                    .filter(|k| !pw_isolate::session::external_direction(acf, reg, k))
-                    .collect();
-                if !callers.is_empty() {
-                    let all = callers.iter().all(|k| blocked(k));
-                    items.push(MenuItem::separator());
-                    items.push(
-                        MenuItem::new(
-                            format!(
-                                "{} all callers of {} ({})",
-                                if all { "Unblock" } else { "Block" },
-                                n.label,
-                                callers.len()
-                            ),
-                            Icon::Isolate,
-                            cmd("block_callers", json!({ "id": n.id, "block": !all })),
-                        )
-                        .danger(),
-                    );
-                }
-            }
+        let mut items = Vec::new();
+        if let Some((file, line)) = &row.definition {
+            items.push(MenuItem::new(
+                "Open Definition",
+                Icon::Code,
+                open(file, *line),
+            ));
         }
-        pw_ui::context_menu("Actions", &items)
+        // Rust: a public name re-exported elsewhere is declared at its `pub use`.
+        let declaration = self.facts.borrow().as_ref().and_then(|f| {
+            f.entities
+                .iter()
+                .find(|x| x.path == row.symbol && x.is(pw_index::class::REEXPORT))
+                .map(|x| (x.file.clone(), x.span.start_line))
+        });
+        if let Some((file, line)) = declaration {
+            items.push(MenuItem::new(
+                "Go to Declaration",
+                Icon::Code,
+                open(&file, line),
+            ));
+        }
+        items.push(MenuItem::new(
+            "Show Callers",
+            Icon::Inbound,
+            cmd("show_block", json!({ "id": e.id, "tab": "calls" })),
+        ));
+        if !row.symbol.is_empty() {
+            items.push(MenuItem::new(
+                "Copy Symbol",
+                Icon::Copy,
+                format!(r#"data-copy="{}""#, pw_ui::esc(&row.symbol)),
+            ));
+        }
+        items
     }
 
     /// Run registered function `function` with `args` in the background through the CLI
@@ -4771,7 +4872,12 @@ impl Session {
             .map(|n| n.to_string_lossy().into_owned());
         p.insert(
             "doc-tabs",
-            pw_ui::editor::tabs(render.as_deref(), &views, self.active_code.as_deref()),
+            pw_ui::editor::tabs(
+                render.as_deref(),
+                self.doc.as_ref().map(|d| d.path.as_path()),
+                &views,
+                self.active_code.as_deref(),
+            ),
         );
         let active = views
             .iter()
@@ -6277,13 +6383,13 @@ mod tests {
         assert!(shown_ids(&s).contains(&"acf-graph".to_owned()));
         // Right-click on a repository offers the actions registered functions declare for
         // `core.repo`: Rebuild gets the selected repositories, else the clicked one.
-        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
+        let m = s.render_menu("acf-graph");
         for label in ["Rebuild", "Rebuild and Launch", "Launch"] {
             assert!(m.contains(&format!(">{label}<")), "{label}: {m}");
         }
         assert!(m.contains(&esc(r#""repos":["acf-graph"]"#)), "{m}");
         s.doc.as_mut().unwrap().selection = vec!["patchwork".into(), "acf-graph".into()];
-        let m = s.context_menu(&MenuTarget::Pick("acf-graph".into()));
+        let m = s.render_menu("acf-graph");
         assert!(
             m.contains(&esc(r#""repos":["patchwork","acf-graph"]"#)),
             "{m}"
@@ -6349,7 +6455,7 @@ mod tests {
         // Right-click a file: every view that can open it, and making one the default. An ACF
         // opens through render profiles, anything else in the text viewer.
         let stitches = pw_store::workspace::Workspace::discover(&root).acf.unwrap();
-        let m = s.context_menu(&MenuTarget::File(stitches.clone()));
+        let m = s.context_menu(&MenuTarget::File(stitches.clone()), MenuPlace::Panel);
         for want in ["Open with", "text@1", "Always open *.acf with"] {
             assert!(m.contains(want), "{want}: {m}");
         }
@@ -6684,7 +6790,7 @@ mod tests {
             "the Snapshot Stitch stays live inside the island"
         );
         assert!(
-            p["info"].contains("1 island") && p["info"].contains("20 inbound"),
+            p["info"].contains("1 island") && p["info"].contains("25 inbound"),
             "{}",
             p["info"]
         );
@@ -7107,10 +7213,13 @@ mod tests {
         .unwrap();
         // A function row: go to it, open its definition, its callers, copy, block this call.
         let key = pw_isolate::item_key("stitch.cli.isolate", "sys.cli", "ep.isolate.plan");
-        let m = s.context_menu(&MenuTarget::Function {
-            id: "ep.isolate.plan".into(),
-            key: Some(key.clone()),
-        });
+        let m = s.context_menu(
+            &MenuTarget::Block {
+                id: "ep.isolate.plan".into(),
+                key: Some(key.clone()),
+            },
+            MenuPlace::Panel,
+        );
         for item in [
             "Go to Endpoint",
             "Open Definition",
@@ -7123,8 +7232,7 @@ mod tests {
         // The render window: a System at its level offers Explode and blocking all its callers.
         s.set_focus(Some("sys.patchwork".into()));
         assert!(shown_ids(&s).contains(&"sys.isolate".to_owned()));
-        let isolate = MenuTarget::Pick("sys.isolate".into());
-        let m = s.context_menu(&isolate);
+        let m = s.render_menu("sys.isolate");
         assert!(
             m.contains("Select Isolation") && m.contains("Block all callers of Isolation"),
             "{m}"
@@ -7135,7 +7243,7 @@ mod tests {
             !into.is_empty() && into.iter().all(|k| k.contains("isolate")),
             "{into:?}"
         );
-        let m = s.context_menu(&isolate);
+        let m = s.render_menu("sys.isolate");
         assert!(m.contains("Unblock all callers of Isolation"));
         s.block_callers("sys.isolate", false);
         assert!(s.blocked_keys().is_empty());
@@ -7152,7 +7260,7 @@ mod tests {
                 keys: vec![key],
             }],
         );
-        let m = s.context_menu(&MenuTarget::Pick("edge:0".into()));
+        let m = s.render_menu("edge:0");
         assert!(m.contains(">Block ") && m.contains("Show Calls"), "{m}");
         // Clicking it selects its Stitch.
         s.click(Some("edge:0"));
@@ -7166,11 +7274,113 @@ mod tests {
         s.explode(group);
         assert_eq!(s.doc.as_ref().unwrap().exploded, [group]);
         shows(&mut s, &[("sys.run", false, false, Some(group))], vec![]);
-        assert!(s
-            .context_menu(&MenuTarget::Pick("sys.run".into()))
-            .contains("Collapse to Testing"));
+        assert!(s.render_menu("sys.run").contains("Collapse to Testing"));
         s.collapse(group);
         assert!(s.doc.as_ref().unwrap().exploded.is_empty());
+    }
+
+    #[test]
+    fn an_object_offers_the_same_menu_wherever_it_is_listed() {
+        let mut s = session();
+        s.open(
+            &pw_store::workspace::Workspace::discover(&s.roots[0])
+                .acf
+                .unwrap(),
+        )
+        .unwrap();
+        let block = |id: &str| MenuTarget::Block {
+            id: id.into(),
+            key: None,
+        };
+        let labels = |m: &str| -> Vec<String> {
+            m.split(r#"<span class="menu-label">"#)
+                .skip(1)
+                .map(|x| x.split('<').next().unwrap_or_default().to_owned())
+                .collect()
+        };
+        // A block has its menu in the Concept Tree without being drawn at this level.
+        assert!(!shown_ids(&s).contains(&"sys.isolate".to_owned()));
+        let m = s.context_menu(&block("sys.isolate"), MenuPlace::Panel);
+        assert!(
+            m.contains("Select Isolation") && m.contains("Block all callers of Isolation"),
+            "{m}"
+        );
+        assert!(s
+            .context_menu(&block("no.such.block"), MenuPlace::Panel)
+            .is_empty());
+        // The render window offers all of it, and adds what acts on the level it draws.
+        s.set_focus(Some("sys.patchwork".into()));
+        let panel = s.context_menu(&block("grp.evidence"), MenuPlace::Panel);
+        let render = s.render_menu("grp.evidence");
+        assert!(render.contains(">Explode<") && !panel.contains(">Explode<"));
+        // Enter is the block's own: a list reaches a level the canvas isn't on, and only what
+        // has something inside offers it.
+        let top = s.context_menu(&block("sys.patchwork"), MenuPlace::Panel);
+        assert!(
+            top.contains(">Enter<") && top.contains("enter_block"),
+            "{top}"
+        );
+        assert!(!s
+            .context_menu(&block("ep.isolate.plan"), MenuPlace::Panel)
+            .contains(">Enter<"));
+        s.set_focus(None);
+        assert!(!shown_ids(&s).contains(&"grp.evidence".to_owned()));
+        s.enter("grp.evidence");
+        assert_eq!(
+            s.doc.as_ref().unwrap().focus.as_deref(),
+            Some("grp.evidence")
+        );
+        s.set_focus(Some("sys.patchwork".into()));
+        let render = labels(&render);
+        assert!(
+            labels(&panel).iter().all(|l| render.contains(l)),
+            "{panel}: {render:?}"
+        );
+        // A Stitch in a list offers what its connector does.
+        let stitch = "stitch.cli.isolate";
+        let keys: Vec<String> =
+            pw_isolate::crossings(&s.doc.as_ref().unwrap().acf, &s.loaded.registry)
+                .iter()
+                .filter(|(b, _, _, _)| b == stitch)
+                .map(|(b, _, c, _)| pw_isolate::direction_key(b, c))
+                .collect();
+        assert!(!keys.is_empty());
+        shows(
+            &mut s,
+            &[],
+            vec![canvas::ViewLink {
+                pick: "edge:9".into(),
+                from: "sys.cli".into(),
+                to: "sys.isolate".into(),
+                ids: vec![stitch.into()],
+                keys,
+            }],
+        );
+        let m = s.context_menu(&block(stitch), MenuPlace::Panel);
+        assert!(m.contains("Show Calls") && m.contains(">Block "), "{m}");
+        assert_eq!(labels(&s.render_menu("edge:9")), labels(&m));
+        // An Endpoint in a list is a function, as it is in a Stitch's rows; only the row's
+        // direction adds to it.
+        let m = s.context_menu(&block("ep.isolate.plan"), MenuPlace::Panel);
+        for item in ["Go to Endpoint", "Show Callers", "Copy Symbol"] {
+            assert!(m.contains(item), "{item}: {m}");
+        }
+        assert!(!m.contains("Block calls"), "{m}");
+        // Nothing lists a block without its menu.
+        s.select_with("sys.isolate", false);
+        let patch = s.patch_all();
+        assert!(patch.values().any(|h| h.contains("select_block")));
+        for html in patch.values() {
+            for (at, _) in html.match_indices(r#"data-cmd="select_block""#) {
+                let start = html[..at].rfind('<').unwrap_or(0);
+                let end = at + html[at..].find('>').unwrap_or(0);
+                assert!(
+                    html[start..end].contains("data-menu="),
+                    "{}",
+                    &html[start..end]
+                );
+            }
+        }
     }
 
     #[test]

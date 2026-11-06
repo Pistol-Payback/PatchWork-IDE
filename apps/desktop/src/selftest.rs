@@ -177,6 +177,43 @@ pub fn run(app: AppHandle, session: Arc<Mutex<Session>>, out: PathBuf) {
     wait(700);
     step("03c-overlays", &mut steps);
     let _ = window.eval("closeMenu(); closeWarnings();");
+    // 3d. The same objects from the lists: a block in the Concept Tree, then a file in the ACF
+    //     panel, right-clicked through the page like any row.
+    let right_click = |selector: &str| {
+        let _ = window.eval(format!(
+            "(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect();              document.querySelector('{selector}').dispatchEvent(new MouseEvent('contextmenu',              {{ bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 8 }})); }})()"
+        ));
+    };
+    right_click(".tree-row");
+    wait(700);
+    step("03d-tree-menu", &mut steps);
+    let _ = window.eval("closeMenu();");
+    // Enter from a row, then Back.
+    right_click(".tree-row[data-id=\"grp.model\"]");
+    wait(700);
+    step("03d2-tree-enter-menu", &mut steps);
+    let _ = window.eval(
+        "[...document.querySelectorAll('.menu-item')].find((m) => m.textContent.trim() === 'Enter').click()",
+    );
+    wait(900);
+    step("03d3-tree-entered", &mut steps);
+    {
+        let p = session.lock().unwrap().back();
+        let _ = app.emit("patch", p);
+    }
+    wait(700);
+    {
+        let p = session
+            .lock()
+            .unwrap()
+            .set_left(crate::session::LeftPanel::Concepts);
+        let _ = app.emit("patch", p);
+    }
+    wait(500);
+    right_click(".file-row");
+    wait(700);
+    step("03e-acf-panel-menu", &mut steps);
+    let _ = window.eval("closeMenu();");
     {
         let p = session
             .lock()
