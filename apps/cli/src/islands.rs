@@ -30,7 +30,7 @@ const CONTEXT: [&str; 5] = [
     "CLAUDE.md",
     "architecture/contracts/**",
     "docs/contracts/**",
-    ".claude/skills/**",
+    ".codex/skills/**",
 ];
 
 const NOT_GUARDED: &str = "no grant yet (ADR 0026's order, step 3) and no sandbox: this is a tree and a history, and nothing stops a write in it";

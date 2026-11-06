@@ -109,3 +109,17 @@ not weaken a check to make it pass.
 
 - Read-heavy surveys (many files, external repos) → subagent; keep the conclusion.
 - Do not hand an agent your hypothesis to confirm; give it the code and the question.
+
+## Agent setup
+
+Skills are for every agent, not one harness, so nothing in a skill may depend on a particular model or tool. They live in
+`.codex/skills/<name>/`: `SKILL.md` is the skill, and `agents/openai.yaml` holds its display metadata. A skill's links are
+relative to the repository.
+
+Claude reads the same directory through an untracked `.claude/skills` junction, listed in `.git/info/exclude`. A fresh clone
+must recreate it, or read `.codex/skills/` directly:
+
+```powershell
+New-Item -ItemType Junction -Path .claude\skills -Target .codex\skills
+Add-Content .git\info\exclude ".claude/skills"
+```

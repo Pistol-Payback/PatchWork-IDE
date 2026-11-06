@@ -202,7 +202,7 @@ Getting an agent onto this workflow is a document and a command, so it's the sam
   plain documents, so they work for a harness that has no skill system.
 - **`patchwork setup` can install them** where a harness looks, such as `.claude/skills`, marked as generated so they aren't
   edited by hand.
-- **`PatchWork/.claude/skills` becomes the source for PatchWork's own skills.** `acf` and `patchwork-cli` get rewritten around
+- **`PatchWork/.codex/skills` becomes the source for PatchWork's own skills.** `acf` and `patchwork-cli` get rewritten around
   this workflow, and `mcp::INSTRUCTIONS` says the same thing in short.
 
 ## Order

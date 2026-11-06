@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reference Library"
+  short_description: "Find the right reference repository and file"
+  default_prompt: "Use $reference-library to find the reference for this."

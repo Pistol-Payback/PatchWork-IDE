@@ -1,0 +1,4 @@
+interface:
+  display_name: "ACF"
+  short_description: "Read, edit and check ACFs through PatchWork"
+  default_prompt: "Use $acf to read, edit or check an ACF through PatchWork."

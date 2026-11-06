@@ -372,7 +372,7 @@ and report truncation.
   influence state is unavailable, and refuses direct edits of ACF files, pointing at `acf:set`.
   Claude Code and Codex both run it (`.claude/settings.json`, `.codex/hooks.json`); Codex's edits
   arrive as `apply_patch`. It covers file-writing tools, not shell commands.
-- **The ACF skill** (`.claude/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
+- **The ACF skill** (`.codex/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
   influence workflow for the AI.
 - **Lean** (`Influence.lean`): intent noninterference, guarded application writing only its file
   and never twice, sound and idempotent recovery, conflicts kept by merge, host-mediated

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lean Proofs"
+  short_description: "State and prove invariants in Lean"
+  default_prompt: "Use $lean-proofs to state and prove this invariant in Lean."

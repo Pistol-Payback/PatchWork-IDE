@@ -30,7 +30,7 @@ Start with [`docs/vision.md`](docs/vision.md) and [`docs/architecture.md`](docs/
 | `analysis/bend/` | Bend kernels for statistical analysis |
 | `schemas/` | JSON Schemas for the architecture doc, contracts, CLI envelope, impact reports |
 | `docs/` | Vision, architecture, contracts (normative), ADRs, roadmap |
-| `.claude/skills/` | Agent skills |
+| `.codex/skills/` | Skills, shared by every agent |
 
 ## Toolchains
 

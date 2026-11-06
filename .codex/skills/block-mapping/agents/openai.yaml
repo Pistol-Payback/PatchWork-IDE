@@ -1,0 +1,4 @@
+interface:
+  display_name: "Block Mapping"
+  short_description: "Map a concept into PatchWork blocks and types"
+  default_prompt: "Use $block-mapping to map this concept into PatchWork blocks."

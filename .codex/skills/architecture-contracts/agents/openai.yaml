@@ -1,0 +1,4 @@
+interface:
+  display_name: "Architecture Contracts"
+  short_description: "Declare and keep architecture contracts between Systems"
+  default_prompt: "Use $architecture-contracts to check or change an architecture contract between Systems."

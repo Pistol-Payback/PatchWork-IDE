@@ -11,7 +11,7 @@ import re
 import sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent
-index_dir = repo / ".claude" / "skills" / "reference-library" / "index"
+index_dir = repo / ".codex" / "skills" / "reference-library" / "index"
 # The reference list is beside the Work Space definition, at the Work Space root (ADR 0028).
 definition = repo.parent / "patchwork.workspace.json"
 library = next(g["referenceManifest"] for g in __import__("json").loads(definition.read_text(encoding="utf-8"))["groups"] if "referenceManifest" in g)
