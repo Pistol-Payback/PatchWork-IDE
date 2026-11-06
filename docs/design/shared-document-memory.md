@@ -58,8 +58,9 @@ pub struct PwDocument {
 }
 ```
 
-`PwTable` carries the type's identity (plugin handle, type number, qualified name handle), its block type hash,
-stride and present offset, and its `PwLayout`: slots with kind, offset, identity, and `names[i]` beside them.
+`PwTable` carries its `TypeIx` ([below](#types-are-found-by-index)), the type's identity (plugin handle, type number,
+qualified name handle), its block type hash, stride and present offset, and its `PwLayout`: slots with kind, offset,
+identity, and `names[i]` beside them.
 
 ### One view, both sides
 
@@ -69,6 +70,28 @@ A new small crate, `pw-document-view`, holds these definitions and `DocumentView
 The host's `Document` builds its arrays in these layouts and hands out a view of them. `Presenter`, ownership,
 crossings and the rest take `DocumentView`, so **the same code runs in the host and in a plugin**, reading the same
 bytes, and there's still one answer. No read trait, no duplicated logic and no call boundary per read.
+
+### Types are found by index
+
+The block type hash only checks. It answers "does this file's type still match the installed one?" at mount, and "is
+this script's header still good?" when a plugin session starts. It never finds anything: it isn't unique, because a
+descriptor holds no type id, and comparing 32 bytes per table is the slow way to find something.
+
+Today `Registry.types` is a `BTreeMap<String, RegisteredType>`, so every `reg.get(ty)` and `matches` walks a tree
+comparing strings, on the hot path of validation and rendering. Instead:
+
+- **The registry stores types in a `Vec`,** and each gets a dense `TypeIx` when the plugin session starts. A
+  name-to-index map stays, used once to turn `"p.t"` into its index.
+- **A table holds its `TypeIx`,** so a block reaches its type in two array reads: block to table, table to type.
+- **Block type tags are indices too,** so `matches` can be a bit test against a type's tag set, not a string search.
+- **A plugin or a compiled script resolves names to indices once,** then uses the indices.
+
+Two rules keep this safe:
+
+- **`TypeIx` is never stored.** It changes when the load order does, so no file, script header or cache holds one.
+  Files keep plugin plus permanent type number, which is what those numbers are for, and a header keeps the type id.
+- **A frozen block has no `TypeIx`.** Its type may be gone or changed, so its table says none, and it keeps its
+  recorded descriptor and name.
 
 ### What a plugin keeps
 
@@ -148,16 +171,17 @@ a sandbox. That's unchanged by this design.
 - The Rust `RemoteRows` wrapper goes.
 - `Documents`' separate label table can go if labels live in `PwTemplate`.
 
-## The shared-hash bug
+## Why a hash once found tables
 
-This is separate, and is fixed first. Two types with identical fields share a block type hash, because a descriptor
+This was separate, and is fixed. Two types with identical fields share a block type hash, because a descriptor
 holds no type id, and `slot_by_ref` and `doc_spill` find a table by hash alone, so the second type's lookups fail and a
-set member can read as absent. Here, a table is reached from its block, and its type identity is in `PwTable`, so a
-hash is never used to find a table.
+set member can read as absent. That's fixed on the current ABI (`2a61bbb`). Here, a table is reached from its block, and
+its type is in `PwTable`, so a hash is never used to find anything.
 
 ## Plan
 
-1. Fix the shared-hash bug on the current ABI.
+1. Move the registry to a `Vec` with `TypeIx`, tags as indices, and tables holding their index. This stands alone,
+   changes no ABI, and can be measured on its own with `scripts/bench`.
 2. Size the `Document` reshaping with a spike: `Tagged`, `Target` and the spill in `#[repr(C)]` form, measured with
    `scripts/bench`.
 3. Create the shared crate, move the read types onto `DocumentView`, and keep `Document` as its owner.
@@ -183,6 +207,12 @@ hash is never used to find a table.
    feature, or stay in `pw_core`.
 9. **Lean.** What should be proved about the view: bounds on every span?
 10. **Mounted documents.** A `Mount` holds a plain `Document`, and a mount's generation would need an `Arc` to be pinned.
+11. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model. How
+    much of that is `reg.get` and `matches`? A profile should come before the registry change, or at least beside it.
+12. **Tag sets.** A bit set per type needs tag indices assigned at session start. Is a small sorted list as fast, with
+    fewer limits on how many tags exist?
+13. **Type identity across files.** Two files can record a type under different local indices, so `TypeIx` is what
+    makes them comparable in one session. Does anything else need that, such as mounted documents?
 
 ## For reviewers: what to research
 
