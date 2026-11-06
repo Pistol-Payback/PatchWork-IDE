@@ -902,6 +902,7 @@ mod tests {
                     icon: None,
                 }],
                 references: vec![],
+                subroutine: None,
             }),
         };
         let rules = |p: &RenderProfile| -> Vec<&'static str> {
