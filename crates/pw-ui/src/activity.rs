@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_isolate::code::Touch;
 
 use crate::{esc, label};
@@ -17,13 +17,12 @@ fn ago(seconds: f32) -> String {
 }
 
 /// `events`: (age in seconds, touch), newest first. Empty when there is nothing to show.
-pub fn changes(acf: &ConceptFile, events: &[(f32, &Touch)], root: &Path, max: usize) -> String {
+pub fn changes(acf: &PwDocument, events: &[(f32, &Touch)], root: &Path, max: usize) -> String {
     if events.is_empty() {
         return String::new();
     }
     let name = |id: &str| {
-        acf.blocks
-            .iter()
+        acf.blocks()
             .find(|b| b.id == id)
             .map_or(id.to_owned(), |b| label(b).to_owned())
     };

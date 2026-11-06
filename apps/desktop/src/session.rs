@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::Diagnostic;
 use pw_plugins::Loaded;
 use pw_render::canvas::{self, Canvas, Rect};
@@ -41,7 +42,7 @@ pub enum MainTab {
 
 pub struct Doc {
     pub path: PathBuf,
-    pub acf: ConceptFile,
+    pub acf: Arc<Document>,
     pub problems: Vec<Diagnostic>,
     pub profile: String,
     pub focus: Option<String>,
@@ -123,7 +124,7 @@ const ACTIVITY_MAX: usize = 500;
 pub fn code_files(
     ws: &Workspace,
     acf: Option<&Path>,
-    doc: Option<(&ConceptFile, &pw_core::registry::Registry)>,
+    doc: Option<(&Document, &pw_core::registry::Registry)>,
 ) -> (
     Vec<pw_store::search::FileRef>,
     bool,
@@ -167,11 +168,11 @@ fn file_name(p: &Path) -> String {
 pub fn map_code(
     ws: &Workspace,
     reg: &pw_core::registry::Registry,
-    acf: &ConceptFile,
+    acf: &Document,
     acf_path: Option<&Path>,
     facts: Option<&pw_index::Facts>,
 ) -> Option<(pw_isolate::code::Membership, Option<pw_index::Facts>)> {
-    if !acf.blocks.iter().any(|b| {
+    if !acf.blocks().any(|b| {
         reg.role_value(b, pw_core::registry::FieldRole::Code)
             .is_some()
     }) {
@@ -422,7 +423,7 @@ pub enum Bottom {
 #[derive(Debug, Clone)]
 pub struct MapRequest {
     pub path: PathBuf,
-    pub acf: ConceptFile,
+    pub acf: Arc<Document>,
     pub generation: u64,
 }
 
@@ -436,6 +437,8 @@ pub struct Session {
     pub map_request: Option<MapRequest>,
     /// A script run captured and waiting for the command to start it off the UI thread.
     pub script_request: Option<crate::scripts::ScriptJob>,
+    /// The open file with its unapplied edits, while it has any (ADR 0035).
+    shown: Option<pw_core::acf::ConceptFile>,
     /// Bumped by every open, so a late mapping never lands on another document.
     pub open_generation: u64,
     /// The Work Space (ADR 0007): primary roots hold the code being built; reference roots are
@@ -567,6 +570,8 @@ pub struct Session {
     /// Warnings groups the user dismissed, by key, with the fingerprint they had: a group stays
     /// hidden until its content changes (Nif Kit `notifications.ts`).
     pub dismissed_warnings: HashMap<String, u64>,
+    /// Environment validation's report (ADR 0032), filled in from the background when it finishes.
+    pub environment: std::sync::Arc<std::sync::Mutex<Option<pw_host::environment::Report>>>,
     /// Errors the status line reported, newest first, kept until dismissed (at most
     /// [`MAX_REPORTS`]), and the last one recorded.
     pub reports: std::cell::RefCell<Vec<(std::time::Instant, String)>>,
@@ -631,10 +636,12 @@ impl pw_render::RenderCore for ViewCore<'_> {
     fn file_facts(&self, path: &Path) -> Option<pw_render::FileFacts> {
         self.s.file_facts(path)
     }
+    fn session(&self) -> Result<Arc<pw_plugins::Loaded>, String> {
+        Ok(Arc::clone(&self.s.loaded))
+    }
     fn view_context(&self) -> pw_render::ViewContext {
         pw_render::ViewContext {
             profile: self.s.doc.as_ref().map(|d| d.profile.clone()),
-            plugin_dirs: self.s.plugin_dirs.clone(),
         }
     }
     fn call(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -772,9 +779,33 @@ fn explorer_roots(ws: &Workspace) -> Vec<pw_ui::explorer::ExplorerRoot> {
             group: r.group.clone(),
             reference: r.role == Role::Reference,
             description: r.description.clone(),
-            exclude: r.exclude.clone(),
+            exclude: r
+                .exclude
+                .iter()
+                .cloned()
+                .chain(edits_in(ws, &r.path))
+                .collect(),
         });
     top.into_iter().chain(roots).collect()
+}
+
+/// The person's own pending edits on the ACF at `path`, in order.
+fn own_edits(ws: &Workspace, path: &Path) -> Vec<pw_store::influence::AcfChange> {
+    use pw_store::influence as inf;
+    let all = inf::proposals(ws).unwrap_or_default();
+    let file = ws.acf_identity(path);
+    let me = pw_host::influence::caller();
+    (all.iter())
+        .filter(|p| p.author == me && p.state().lifecycle == "pending")
+        .filter(|p| p.current().kind == "acf" && p.current().anchor.file == file)
+        .filter_map(|p| inf::AcfChange::from_value(&p.current().change).ok())
+        .collect()
+}
+
+/// The edits ACF's path in `root`: storage, which the IDE never lists (ADR 0035).
+fn edits_in(ws: &Workspace, root: &Path) -> Option<String> {
+    let rel = ws.edits.as_deref()?.strip_prefix(root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
 /// Where the Concepts panel finds ACFs: the primary roots, and the Work Space root's own folder.
@@ -783,10 +814,12 @@ fn acf_roots(ws: &Workspace) -> Vec<PathBuf> {
     ws.primary().map(|r| r.path.clone()).chain(top).collect()
 }
 
-/// Excluded folders of primary roots, as absolute paths (not scanned for ACF files).
-fn hidden_dirs(ws: &Workspace) -> Vec<PathBuf> {
+/// What's never scanned for ACF files, as absolute paths: primary roots' excluded folders and the
+/// edits ACF.
+fn hidden_paths(ws: &Workspace) -> Vec<PathBuf> {
     ws.primary()
         .flat_map(|r| r.exclude.iter().map(|e| r.path.join(e)))
+        .chain(ws.edits.clone())
         .collect()
 }
 
@@ -804,7 +837,7 @@ impl Session {
         let roots: Vec<PathBuf> = ws.primary().map(|r| r.path.clone()).collect();
         let plugin_dirs = ws.plugin_dirs();
         let loaded = std::sync::Arc::new(host.load_plugins(&plugin_dirs));
-        let (files, files_truncated) = pw_ui::files::discover(&acf_roots(&ws), &hidden_dirs(&ws));
+        let (files, files_truncated) = pw_ui::files::discover(&acf_roots(&ws), &hidden_paths(&ws));
         let mut problems = ws.problems.clone();
         let last_error = (!problems.is_empty()).then(|| problems.remove(0));
         let explorer_open: HashSet<PathBuf> =
@@ -823,6 +856,7 @@ impl Session {
             code_pending: false,
             map_request: None,
             script_request: None,
+            shown: None,
             open_generation: 0,
             pushing: false,
             host: std::sync::Arc::new(host),
@@ -885,6 +919,7 @@ impl Session {
             ready_seen: None,
             last_error,
             dismissed_warnings: HashMap::new(),
+            environment: Default::default(),
             reports: Default::default(),
             last_reported: Default::default(),
             settings: Default::default(),
@@ -898,7 +933,7 @@ impl Session {
     /// the language pack, else lines naming it. At most 30, and whether more were cut.
     fn call_sites(
         &self,
-        acf: &ConceptFile,
+        acf: &Document,
         symbol: &str,
         caller: &str,
     ) -> (Vec<pw_isolate::code::Reference>, bool) {
@@ -926,13 +961,13 @@ impl Session {
 
     /// Block Details for an Endpoint: its definition, as the function row that opens it, and
     /// where that is.
-    fn definition_html(&self, acf: &ConceptFile, id: &str) -> String {
-        let Some(b) = acf.blocks.iter().find(|b| {
+    fn definition_html(&self, acf: &Document, id: &str) -> String {
+        let Some(b) = acf.blocks().find(|b| {
             b.id == id
                 && self
                     .loaded
                     .registry
-                    .role_value(b, pw_core::registry::FieldRole::Symbol)
+                    .role_value(*b, pw_core::registry::FieldRole::Symbol)
                     .is_some()
         }) else {
             return String::new();
@@ -962,19 +997,18 @@ impl Session {
 
     /// The Calls tab (ADR 0013). For a Stitch: each direction between its two Systems with the
     /// Endpoints it uses. For an Endpoint: each Stitch direction that reaches it.
-    fn calls_html(&self, acf: &ConceptFile, id: &str) -> Option<String> {
+    fn calls_html(&self, acf: &Document, id: &str) -> Option<String> {
         let reg = &self.loaded.registry;
-        let b = acf.blocks.iter().find(|b| b.id == id)?;
+        let b = acf.blocks().find(|b| b.id == id)?;
         let name = |i: &str| {
-            acf.blocks
-                .iter()
+            acf.blocks()
                 .find(|b| b.id == i)
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
         // The code is still being mapped (F1): calls are not yet known, never "none".
         if self.code_pending
-            && (reg.crossing(&b.ty).is_some()
+            && (reg.crossing(b.ty).is_some()
                 || reg
                     .role_str(b, pw_core::registry::FieldRole::Symbol)
                     .is_some())
@@ -982,7 +1016,7 @@ impl Session {
             return Some(pw_ui::code_nav::calls_pending());
         }
         let dirs = pw_isolate::crossings(acf, reg);
-        if reg.crossing(&b.ty).is_some() {
+        if reg.crossing(b.ty).is_some() {
             // A Stitch: per direction, each function as the shared row with its call sites.
             let root = pw_run::plain(self.roots.first()?);
             let directions: Vec<(String, Vec<pw_ui::code_nav::FunctionCalls>)> = dirs
@@ -991,9 +1025,9 @@ impl Session {
                 .map(|(_, p, c, via)| {
                     let fns = via
                         .iter()
-                        .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
+                        .filter_map(|e| acf.blocks().find(|x| x.id == e))
                         .map(|e| {
-                            let planned = reg.planned(acf).contains(&e.id);
+                            let planned = reg.planned(acf).contains(e.id);
                             let (sites, truncated) =
                                 match reg.role_str(e, pw_core::registry::FieldRole::Symbol) {
                                     Some(sym) if !planned => self.call_sites(acf, sym, c),
@@ -1003,7 +1037,7 @@ impl Session {
                                 row: self.endpoint_row(
                                     e,
                                     String::new(),
-                                    Some(pw_isolate::item_key(id, c, &e.id)),
+                                    Some(pw_isolate::item_key(id, c, e.id)),
                                 ),
                                 sites,
                                 truncated,
@@ -1023,7 +1057,7 @@ impl Session {
                 .filter(|(_, _, _, via)| via.iter().any(|e| e == id))
                 .map(|(s, p, c, _)| (s, p, c))
                 .collect();
-            let planned = reg.planned(acf).contains(&b.id);
+            let planned = reg.planned(acf).contains(b.id);
             let callers: Vec<(String, Vec<pw_isolate::code::Reference>, bool)> = used
                 .iter()
                 .filter(|_| !planned)
@@ -1135,19 +1169,18 @@ impl Session {
     /// Block Details for a selected Stitch: per direction (`A → B`), whether it is blocked for
     /// isolated testing, and the control that toggles it — the session's `block` policy on that
     /// direction.
-    fn testing_html(&self, acf: &ConceptFile, id: &str) -> String {
+    fn testing_html(&self, acf: &Document, id: &str) -> String {
         let reg = &self.loaded.registry;
-        let Some(b) = acf.blocks.iter().find(|b| b.id == id) else {
+        let Some(b) = acf.blocks().find(|b| b.id == id) else {
             return String::new();
         };
         // Only a Stitch offers it here: one Endpoint is blocked from its row inside a Stitch
         // (Connections), not from the Endpoint itself.
-        if reg.crossing(&b.ty).is_none() {
+        if reg.crossing(b.ty).is_none() {
             return String::new();
         }
         let name = |i: &str| {
-            acf.blocks
-                .iter()
+            acf.blocks()
                 .find(|b| b.id == i)
                 .map_or(i, pw_ui::label)
                 .to_owned()
@@ -1255,7 +1288,7 @@ impl Session {
             .unwrap_or_default();
         notice
             + &pw_ui::runs::panel(
-                self.doc.as_ref().map(|d| &d.acf),
+                self.doc.as_ref().map(|d| &**d.acf),
                 self.run.as_ref(),
                 &state,
                 &root,
@@ -1270,7 +1303,7 @@ impl Session {
             return None;
         }
         let dir = self.runs_dir()?;
-        let current = self.run.as_ref().map(|r| r.id.clone());
+        let current = self.run.as_ref().map(|r| r.id.to_owned());
         // Run ids are sortable timestamps: a newer finished run than the one shown.
         if let Some(id) = pw_run::list(&dir)
             .into_iter()
@@ -1322,15 +1355,18 @@ impl Session {
     }
 
     /// The user's Allow or Deny on a plugin's native code (the Warnings dropdown's buttons, ADR
-    /// 0017): recorded for its libraries as they are now, then plugins reload.
+    /// 0017): recorded for its libraries as they are now. Like every plugin change it applies on
+    /// restart, so nothing changes under a running plugin session (ADR 0032).
     pub fn admit_plugin(&mut self, plugin: &str, allow: bool) -> Patch {
         match pw_host::Host::decide(plugin, allow, &self.plugin_dirs) {
             Ok(_) => {
                 self.notice = Some(format!(
-                    "{} native code of `{plugin}`",
+                    "{} native code of `{plugin}`: restart to apply it",
                     if allow { "Allowed" } else { "Refused" }
                 ));
-                self.refresh()
+                let mut p = Patch::new();
+                p.insert("status", self.status_html());
+                p
             }
             Err(e) => {
                 self.last_error = Some(e);
@@ -1341,15 +1377,28 @@ impl Session {
         }
     }
 
-    /// Reload plugins and rescan files (header refresh button).
+    /// Validate the environment in the background (ADR 0032): nothing waits on it, and what it
+    /// finds joins the Warnings.
+    pub fn validate_environment(&self) {
+        let (host, loaded, ws) = (
+            std::sync::Arc::clone(&self.host),
+            std::sync::Arc::clone(&self.loaded),
+            self.ws.clone(),
+        );
+        let out = std::sync::Arc::clone(&self.environment);
+        std::thread::spawn(move || {
+            let report = pw_host::environment::validate(&host, &loaded, &ws);
+            if let Ok(mut slot) = out.lock() {
+                *slot = Some(report);
+            }
+        });
+    }
+
+    /// Rescan files and read the open ACF again (header refresh button). Plugins stay as they are:
+    /// a plugin session starts only at boot (ADR 0032), so a plugin change applies on restart.
     pub fn refresh(&mut self) -> Patch {
-        self.host = std::sync::Arc::new(pw_host::Host::with_plugins(&self.plugin_dirs));
-        self.text_view = self.host.render_plugin("text@1");
-        self.loaded = std::sync::Arc::new(self.host.load_plugins(&self.plugin_dirs));
-        // Scripts come from the plugins: read them again when next needed.
-        self.settings.scripts.scripts = None;
         let (files, truncated) =
-            pw_ui::files::discover(&acf_roots(&self.ws), &hidden_dirs(&self.ws));
+            pw_ui::files::discover(&acf_roots(&self.ws), &hidden_paths(&self.ws));
         self.files = files;
         self.files_truncated = truncated;
         if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
@@ -1363,8 +1412,58 @@ impl Session {
     /// out, so the links into them are reported (`acf.mount-known`).
     /// The repository ACFs `acf` links into, from the session's cache: a mounted file is read
     /// again only when it changed (S4a), not on every check.
-    fn mounts(&self, acf: &ConceptFile) -> BTreeMap<String, ConceptFile> {
-        self.mount_cache.borrow_mut().mounts_for(&self.ws, acf)
+    fn mounts(&self, acf: &Document) -> BTreeMap<String, pw_core::acf::ConceptFile> {
+        self.mount_cache
+            .borrow_mut()
+            .mounts_for(&self.ws, acf, &self.loaded.registry)
+    }
+
+    /// The open file with what's waiting to be applied (ADR 0035): a run's candidate, then the
+    /// person's own pending edits in order. `None` when nothing is.
+    fn unapplied(&self) -> Option<pw_core::acf::ConceptFile> {
+        let d = self.doc.as_ref().filter(|d| !d.acf.read_only())?;
+        let run = (self.settings.scripts.pending.iter())
+            .find(|r| r.path == d.path && r.result.changed && r.refused.is_empty());
+        let edits = own_edits(&self.ws, &d.path);
+        if run.is_none() && edits.is_empty() {
+            return None;
+        }
+        let base = run.map_or_else(|| d.acf.to_concept_file(), |r| r.result.candidate.clone());
+        Some(edits.iter().fold(base, |acf, e| e.applied_to(&acf)))
+    }
+
+    /// Put [`Self::unapplied`] on show for renderers. Whether the picture changed.
+    fn update_shown(&mut self) -> bool {
+        let draft = self.unapplied();
+        if draft == self.shown {
+            return false;
+        }
+        match draft.as_ref().zip(self.doc.as_ref()) {
+            Some((draft, d)) => match Document::of_edit(draft, &self.loaded.registry, &d.acf) {
+                Ok(rows) => pw_host::preview::show(&d.path, Arc::new(rows)),
+                Err(_) => pw_host::preview::clear(),
+            },
+            None => pw_host::preview::clear(),
+        }
+        self.shown = draft;
+        true
+    }
+
+    /// [`Self::update_shown`], telling the graph when the picture changed.
+    pub(crate) fn refresh_shown(&mut self) -> Patch {
+        let path = self.doc.as_ref().map(|d| d.path.clone());
+        match path.filter(|_| self.update_shown()) {
+            Some(path) => {
+                (self.push_view(ViewSlot::Graph, pw_render::Push::Changed { path: &path })).1
+            }
+            None => Patch::new(),
+        }
+    }
+
+    /// The snapshot of `path` every library reads too: one copy, whoever asks.
+    fn shared_document(&self, path: &Path) -> Result<Arc<Document>, String> {
+        pw_host::acf::shared(path, &self.loaded.registry, self.loaded.session_id())
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The file node `id` opens when entered: its profile rule's `open` field (a `core.acf`
@@ -1372,7 +1471,7 @@ impl Session {
     /// `architecture`), else to the open file's folder.
     fn open_target(&self, id: &str) -> Option<PathBuf> {
         let d = self.doc.as_ref()?;
-        let b = d.acf.blocks.iter().find(|b| b.id == id)?;
+        let b = d.acf.blocks().find(|b| b.id == id)?;
         let reg = &self.loaded.registry;
         let profile = &self
             .loaded
@@ -1383,16 +1482,15 @@ impl Session {
         let field = profile
             .nodes
             .iter()
-            .find(|r| reg.is_a(&b.ty, &r.ty))?
+            .find(|r| reg.matches_block(b.ty, b.template, &r.ty))?
             .open
             .as_deref()?;
         let rel = b.fields.get(field)?.as_str()?;
         let base = d
             .acf
-            .blocks
-            .iter()
+            .blocks()
             .filter(|r| r.links.values().flatten().any(|t| t == id))
-            .find_map(|r| self.ws.root(&r.id))
+            .find_map(|r| self.ws.root(r.id))
             .map(|r| r.path.clone())
             .unwrap_or_else(|| d.path.parent().unwrap_or(Path::new(".")).to_path_buf());
         Some(base.join(rel))
@@ -1421,8 +1519,7 @@ impl Session {
         };
         let path = path.as_path();
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf: ConceptFile =
-            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let acf = self.shared_document(path)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let name = path
@@ -1435,7 +1532,7 @@ impl Session {
         }));
         self.open_generation += 1;
         self.baseline_notes.clear();
-        let has_code = acf.blocks.iter().any(|b| {
+        let has_code = acf.blocks().any(|b| {
             self.loaded
                 .registry
                 .role_value(b, pw_core::registry::FieldRole::Code)
@@ -1519,6 +1616,7 @@ impl Session {
         self.replan();
         self.last_error = None;
         self.notice = None;
+        self.update_shown();
         let mut p = self
             .push_view(ViewSlot::Graph, pw_render::Push::Open { path })
             .1;
@@ -1532,7 +1630,7 @@ impl Session {
     }
 
     /// Map the ACF's Systems onto the primary roots' files (the same check as `patchwork check`).
-    fn code_membership(&self, acf: &ConceptFile) -> Option<pw_isolate::code::Membership> {
+    fn code_membership(&self, acf: &Document) -> Option<pw_isolate::code::Membership> {
         self.code_membership_with(acf, false)
     }
 
@@ -1540,7 +1638,7 @@ impl Session {
     /// the code (an ACF edit does not change the code).
     fn code_membership_with(
         &self,
-        acf: &ConceptFile,
+        acf: &Document,
         reuse_facts: bool,
     ) -> Option<pw_isolate::code::Membership> {
         let cached = if reuse_facts {
@@ -1704,7 +1802,11 @@ impl Session {
     /// A rail panel from the graph's renderer (phase C3): the tree's rows, Block Details' own
     /// sections, occurrence keys.
     fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
-        self.graph_view.as_ref()?.panel(req)
+        let core = ViewCore {
+            s: self,
+            calls: ViewCalls::default(),
+        };
+        self.graph_view.as_ref()?.panel(req, &core)
     }
 
     /// Occurrence keys the renderer says to expand (to reveal `id`, or a file's roots).
@@ -1880,7 +1982,7 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_core::encoding::read_acf(&bytes) {
+        match self.shared_document(&path) {
             Ok(acf) => {
                 self.adopt(acf);
                 self.last_error = None;
@@ -1892,6 +1994,7 @@ impl Session {
                 ));
             }
         }
+        self.update_shown();
         let mut p = self
             .push_view(ViewSlot::Graph, pw_render::Push::Changed { path: &path })
             .1;
@@ -1902,7 +2005,7 @@ impl Session {
     /// Replace the open ACF in place: problems and code mapping are recomputed; selection, focus
     /// and expansion keep every block that still exists; nodes that stay on screen keep their
     /// place and the layout settles from there.
-    fn adopt(&mut self, acf: ConceptFile) {
+    fn adopt(&mut self, acf: Arc<Document>) {
         let membership = self.code_membership_with(&acf, true);
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let mut notes = Vec::new();
@@ -1924,7 +2027,7 @@ impl Session {
             .cloned()
             .collect();
         let Some(d) = self.doc.as_mut() else { return };
-        let exists = |id: &str| acf.blocks.iter().any(|b| b.id == id) || drawn.contains(id);
+        let exists = |id: &str| acf.blocks().any(|b| b.id == id) || drawn.contains(id);
         d.selection.retain(|id| exists(id));
         d.selected = d.selected.take().filter(|id| exists(id));
         d.focus = d.focus.take().filter(|id| exists(id));
@@ -1936,7 +2039,7 @@ impl Session {
             !self
                 .doc
                 .as_ref()
-                .is_some_and(|d| d.acf.blocks.iter().any(|b| b.id == s))
+                .is_some_and(|d| d.acf.blocks().any(|b| b.id == s))
         }) {
             self.active_session = None;
         }
@@ -1984,7 +2087,7 @@ impl Session {
                 .map(|id| {
                     self.doc
                         .as_ref()
-                        .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                        .and_then(|d| d.acf.blocks().find(|b| b.id == id))
                         .map_or(id.clone(), |b| pw_ui::label(b).to_owned())
                 })
                 .collect();
@@ -2041,7 +2144,7 @@ impl Session {
             .map(|id| {
                 self.doc
                     .as_ref()
-                    .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                    .and_then(|d| d.acf.blocks().find(|b| b.id == id))
                     .map_or(id.clone(), |b| pw_ui::label(b).to_owned())
             })
             .collect();
@@ -2089,10 +2192,9 @@ impl Session {
         let Some(d) = self.doc.as_ref() else { return };
         let types: BTreeSet<&str> = d
             .acf
-            .blocks
-            .iter()
-            .filter(|b| d.selection.contains(&b.id))
-            .map(|b| b.ty.as_str())
+            .blocks()
+            .filter(|b| d.selection.iter().any(|s| s == b.id))
+            .map(|b| b.ty)
             .collect();
         let args = serde_json::json!({
             "file": d.path, "blocks": d.selection, "types": types,
@@ -2105,7 +2207,7 @@ impl Session {
     /// Whether `id` can be selected: a block of the file, or what its renderer has details for
     /// (code items are facts, not blocks).
     fn selectable(&self, id: &str) -> bool {
-        let block = |d: &Doc| d.acf.blocks.iter().any(|b| b.id == id);
+        let block = |d: &Doc| d.acf.blocks().any(|b| b.id == id);
         self.doc.as_ref().is_some_and(block) || self.details_panel(id).is_some()
     }
 
@@ -2136,12 +2238,12 @@ impl Session {
         };
         d.selected = Some(id.to_owned());
         // A Stitch or an Endpoint opens on its Calls (its functions in code).
-        if d.acf.blocks.iter().any(|b| {
+        if d.acf.blocks().any(|b| {
             b.id == id
                 && (reg
                     .role_value(b, pw_core::registry::FieldRole::Symbol)
                     .is_some()
-                    || reg.crossing(&b.ty).is_some())
+                    || reg.crossing(b.ty).is_some())
         }) {
             self.details_tab = Tab::Calls;
         }
@@ -2258,7 +2360,7 @@ impl Session {
     }
 
     /// A free session id for the selection: `session.<last id segment>[-<n>]`.
-    fn new_session_id(&self, acf: &ConceptFile, selects: &[String]) -> String {
+    fn new_session_id(&self, acf: &Document, selects: &[String]) -> String {
         let base = format!(
             "session.{}",
             selects
@@ -2275,7 +2377,7 @@ impl Session {
                     format!("{base}-{n}")
                 }
             })
-            .find(|id| !acf.blocks.iter().any(|b| &b.id == id))
+            .find(|id| !acf.blocks().any(|b| b.id == id))
             .unwrap_or(base)
     }
 
@@ -2299,7 +2401,7 @@ impl Session {
             .unwrap_or_else(|| self.new_session_id(&d.acf, &selects));
         let names: Vec<&str> = selects
             .iter()
-            .filter_map(|s| d.acf.blocks.iter().find(|b| &b.id == s))
+            .filter_map(|s| d.acf.blocks().find(|b| b.id == s))
             .map(pw_ui::label)
             .collect();
         let name = pw_isolate::session::session(&d.acf, &id)
@@ -2320,12 +2422,11 @@ impl Session {
         let (acf, unlogged) = pw_host::acf::sessions().edit(
             &path,
             reg,
-            &packs,
             pw_store::changes::Actor::User,
             Some(&format!("save isolation session {id}")),
             |m| {
-                let check = |acf: &ConceptFile| {
-                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf))
+                let check = |acf: &Document| {
+                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf, reg))
                 };
                 let refused = |d: Vec<pw_core::registry::Diagnostic>| {
                     format!(
@@ -2334,7 +2435,7 @@ impl Session {
                     )
                 };
                 let block = session_block(&m.acf, reg, &id, Some(&name), &selects, mode, &suites)?;
-                let roots = if m.acf.roots.contains(&id) {
+                let roots = if m.acf.roots().contains(&id.as_str()) {
                     vec![]
                 } else {
                     vec![id.clone()]
@@ -2343,21 +2444,21 @@ impl Session {
                     blocks: vec![block],
                     roots,
                 };
-                m.apply(m.revision, edit, check).map_err(refused)?;
+                m.apply(m.revision, edit, reg, check).map_err(refused)?;
                 for (stitch, policy) in drafts {
                     let blocks = policy_blocks(&m.acf, reg, &id, stitch, policy, None)?;
                     let edit = pw_store::mount::Edit::Upsert {
                         blocks,
                         roots: vec![],
                     };
-                    m.apply(m.revision, edit, check).map_err(refused)?;
+                    m.apply(m.revision, edit, reg, check).map_err(refused)?;
                 }
                 m.save(ws, reg, &packs)?;
                 Ok(m.acf.clone())
             },
         )?;
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
         // Our own write: recorded so hot reload does not read it back.
         if let Some(d) = self.doc.as_mut() {
             d.stamp = Stamp {
@@ -2488,8 +2589,7 @@ impl Session {
         let owner = n.parent.clone().filter(|o| d.exploded.contains(o));
         let name = |i: &str| {
             d.acf
-                .blocks
-                .iter()
+                .blocks()
                 .find(|b| b.id == i)
                 .map_or(i, pw_ui::label)
                 .to_owned()
@@ -2720,7 +2820,7 @@ impl Session {
             let name = self
                 .doc
                 .as_ref()
-                .and_then(|d| d.acf.blocks.iter().find(|b| &b.id == id))
+                .and_then(|d| d.acf.blocks().find(|b| b.id == id))
                 .map_or_else(|| id.clone(), |b| pw_ui::label(b).to_owned());
             Some((id.clone(), name))
         });
@@ -2839,7 +2939,7 @@ impl Session {
                     "Open with {} · {}{}",
                     v.label,
                     v.plugin,
-                    if chosen.as_deref() == Some(v.id.as_str()) {
+                    if chosen.as_deref() == Some(&v.id) {
                         " (default)"
                     } else {
                         ""
@@ -3008,7 +3108,7 @@ impl Session {
     /// language pack's facts and where it is defined, from code membership.
     fn endpoint_row(
         &self,
-        e: &pw_core::acf::Block,
+        e: pw_core::view::BlockRef<'_>,
         toggle: String,
         policy_key: Option<String>,
     ) -> pw_ui::code_nav::EndpointRow {
@@ -3039,7 +3139,7 @@ impl Session {
         pw_ui::code_nav::EndpointRow {
             toggle,
             policy_key,
-            id: e.id.clone(),
+            id: e.id.to_owned(),
             name: pw_ui::label(e).to_owned(),
             signature: self
                 .facts
@@ -3055,22 +3155,21 @@ impl Session {
 
     /// Every block listed as a function wherever it appears in Connections (Endpoints: blocks
     /// naming a `symbol`), by id: one component for an Endpoint in any list.
-    fn function_rows(&self, acf: &ConceptFile) -> BTreeMap<String, String> {
+    fn function_rows(&self, acf: &Document) -> BTreeMap<String, String> {
         let Some(root) = self.roots.first() else {
             return BTreeMap::new();
         };
         let root = pw_run::plain(root);
-        acf.blocks
-            .iter()
+        acf.blocks()
             .filter(|b| {
                 self.loaded
                     .registry
-                    .role_value(b, pw_core::registry::FieldRole::Symbol)
+                    .role_value(*b, pw_core::registry::FieldRole::Symbol)
                     .is_some()
             })
             .map(|b| {
                 (
-                    b.id.clone(),
+                    b.id.to_owned(),
                     pw_ui::code_nav::function_row(
                         &root,
                         &self.endpoint_row(b, String::new(), None),
@@ -3084,10 +3183,9 @@ impl Session {
     /// Callers list it (ADR 0013): its title (the other System: the group gives the direction), the
     /// functions used that way, and hover block actions for the direction and each function.
     /// Directions into an External System get none.
-    fn inline_bodies(&self, acf: &ConceptFile, id: &str) -> InlineViews {
+    fn inline_bodies(&self, acf: &Document, id: &str) -> InlineViews {
         let reg = &self.loaded.registry;
-        let (Some(b), Some(root)) = (acf.blocks.iter().find(|b| b.id == id), self.roots.first())
-        else {
+        let (Some(b), Some(root)) = (acf.blocks().find(|b| b.id == id), self.roots.first()) else {
             return Default::default();
         };
         let toggle = |key: &str, what: &str| {
@@ -3099,14 +3197,13 @@ impl Session {
             }
         };
         let name = |i: &str| {
-            acf.blocks
-                .iter()
+            acf.blocks()
                 .find(|b| b.id == i)
                 .map_or(i, pw_ui::label)
                 .to_owned()
         };
-        let targets: Vec<&String> = reg
-            .links(&b.ty)
+        let targets: Vec<&str> = reg
+            .links(b.ty)
             .into_iter()
             .filter(|l| l.inline)
             .flat_map(|l| b.links.get(&l.label).into_iter().flatten())
@@ -3117,9 +3214,8 @@ impl Session {
         let mut titles = BTreeMap::new();
         for t in targets {
             let other = acf
-                .blocks
-                .iter()
-                .find(|x| &x.id == t)
+                .blocks()
+                .find(|x| x.id == t)
                 .and_then(|x| pw_isolate::sides(reg, x))
                 .and_then(|s| s.into_iter().find(|x| x != id));
             let mut directed = false;
@@ -3133,15 +3229,15 @@ impl Session {
                 let title = if c == id { name(p) } else { name(c) };
                 let rows = via
                     .iter()
-                    .filter_map(|e| acf.blocks.iter().find(|x| &x.id == e))
+                    .filter_map(|e| acf.blocks().find(|x| x.id == e))
                     .map(|e| {
                         self.endpoint_row(
                             e,
                             toggle(
-                                &pw_isolate::item_key(t, c, &e.id),
+                                &pw_isolate::item_key(t, c, e.id),
                                 &format!("{} → {}", name(c), pw_ui::label(e)),
                             ),
-                            Some(pw_isolate::item_key(t, c, &e.id)),
+                            Some(pw_isolate::item_key(t, c, e.id)),
                         )
                     })
                     .collect();
@@ -3162,7 +3258,7 @@ impl Session {
                 titles.insert(key, title);
             }
             if let (false, Some(other)) = (directed, &other) {
-                titles.insert(t.clone(), name(other));
+                titles.insert(t.to_owned(), name(other));
             }
         }
         (out, actions, titles)
@@ -3183,8 +3279,7 @@ impl Session {
         let acf = &d.acf;
         let reg = &self.loaded.registry;
         let name = |i: &str| {
-            acf.blocks
-                .iter()
+            acf.blocks()
                 .find(|b| b.id == i)
                 .map_or(i, pw_ui::label)
                 .to_owned()
@@ -3213,7 +3308,7 @@ impl Session {
         let mut items: Vec<MenuItem> = Vec::new();
         match target {
             MenuTarget::Function { id, key } => {
-                let Some(e) = acf.blocks.iter().find(|b| &b.id == id) else {
+                let Some(e) = acf.blocks().find(|b| b.id == id) else {
                     return String::new();
                 };
                 let row = self.endpoint_row(e, String::new(), None);
@@ -3340,8 +3435,8 @@ impl Session {
                 // Actions registered functions offer on this block's type (Rebuild on a
                 // repository, ADR 0018). The selection parameter gets the selected blocks the
                 // action applies to when this node is among them, else just this one.
-                if let Some(b) = acf.blocks.iter().find(|b| b.id == n.id) {
-                    let actions = self.host.actions_for(&b.ty, reg);
+                if let Some(b) = acf.blocks().find(|b| b.id == n.id) {
+                    let actions = self.host.actions_for(b.ty, reg);
                     if !actions.is_empty() {
                         items.push(MenuItem::separator());
                     }
@@ -3349,8 +3444,8 @@ impl Session {
                         let mut args = a.args.clone();
                         if let Some(param) = &a.selection {
                             let applies = |id: &String| {
-                                acf.blocks.iter().any(|x| {
-                                    &x.id == id && a.applies_to.iter().any(|t| reg.is_a(&x.ty, t))
+                                acf.blocks().any(|x| {
+                                    x.id == id && a.applies_to.iter().any(|t| reg.matches(x.ty, t))
                                 })
                             };
                             let keys: Vec<&str> = if d.selection.contains(&n.id) {
@@ -3360,7 +3455,7 @@ impl Session {
                                     .map(String::as_str)
                                     .collect()
                             } else {
-                                vec![n.id.as_str()]
+                                vec![&n.id]
                             };
                             args.insert(param.clone(), json!(keys));
                         }
@@ -4198,6 +4293,7 @@ impl Session {
         self.ready_seen = Some(seen);
         let mut p = Patch::new();
         self.ready_into(&mut p);
+        p.extend(self.refresh_shown());
         Some(p)
     }
 
@@ -4366,7 +4462,7 @@ impl Session {
                 let r = p.current();
                 let (s, e) = inf::assess(&r.anchor, old).located()?;
                 Some(Overlay {
-                    id: p.id.clone(),
+                    id: p.id.to_owned(),
                     revision: r.digest.clone(),
                     s,
                     e,
@@ -4986,7 +5082,7 @@ impl Session {
                     .map(|d| pw_isolate::session::sessions(&d.acf))
                     .unwrap_or_default();
                 pw_ui::isolation::render(
-                    self.doc.as_ref().map(|d| &d.acf),
+                    self.doc.as_ref().map(|d| &**d.acf),
                     &self.loaded.registry,
                     self.island_plan.as_ref(),
                     self.iso_mode,
@@ -5178,7 +5274,7 @@ impl Session {
     fn info_html(&self) -> String {
         let d = self.doc.as_ref();
         let mut html = pw_ui::panels::info(
-            d.map(|d| &d.acf),
+            d.map(|d| &**d.acf),
             &self.loaded.registry,
             d.and_then(|d| d.canvas.info.as_ref()),
             d.map_or("", |d| d.profile.as_str()),
@@ -5254,6 +5350,13 @@ impl Session {
                 "views",
                 "Render plugins".to_owned(),
                 self.view_problems.clone(),
+            ),
+            (
+                "environment",
+                "Environment".to_owned(),
+                (self.environment.lock().ok())
+                    .and_then(|r| r.as_ref().map(|r| r.findings.clone()))
+                    .unwrap_or_default(),
             ),
         ];
         if let Some(d) = &self.doc {
@@ -5381,7 +5484,7 @@ mod tests {
     /// (the top: those no `enter` link reaches), on a grid, one picking disc each, no edges.
     struct StandIn {
         id: &'static str,
-        acf: Option<ConceptFile>,
+        acf: Option<Document>,
         profile: Option<pw_plugins::render::RenderProfile>,
         registry: Option<pw_core::registry::Registry>,
         focus: Option<String>,
@@ -5409,13 +5512,16 @@ mod tests {
                 self.profile.as_ref()?,
                 self.registry.as_ref()?,
             );
-            let b = acf.blocks.iter().find(|b| b.id == id)?;
-            let rule = profile.nodes.iter().find(|r| reg.is_a(&b.ty, &r.ty))?;
+            let b = acf.blocks().find(|b| b.id == id)?;
+            let rule = profile
+                .nodes
+                .iter()
+                .find(|r| reg.matches_block(b.ty, b.template, &r.ty))?;
             Some(
                 rule.enter
                     .as_ref()
                     .and_then(|l| b.links.get(l))
-                    .cloned()
+                    .map(|t| t.to_vec())
                     .unwrap_or_default(),
             )
         }
@@ -5426,14 +5532,12 @@ mod tests {
                 Some(f) => self.enter(f).unwrap_or_default(),
                 None => {
                     let reached: HashSet<String> = acf
-                        .blocks
-                        .iter()
-                        .flat_map(|b| self.enter(&b.id).unwrap_or_default())
+                        .blocks()
+                        .flat_map(|b| self.enter(b.id).unwrap_or_default())
                         .collect();
-                    acf.blocks
-                        .iter()
-                        .filter(|b| self.enter(&b.id).is_some() && !reached.contains(&b.id))
-                        .map(|b| b.id.clone())
+                    acf.blocks()
+                        .filter(|b| self.enter(b.id).is_some() && !reached.contains(b.id))
+                        .map(|b| b.id.to_owned())
                         .collect()
                 }
             }
@@ -5443,8 +5547,7 @@ mod tests {
             let Some(acf) = &self.acf else { return };
             let ids = self.level();
             let label = |id: &str| {
-                acf.blocks
-                    .iter()
+                acf.blocks()
                     .find(|b| b.id == id)
                     .map_or(id, pw_ui::label)
                     .to_owned()
@@ -5476,15 +5579,14 @@ mod tests {
             let mut breadcrumb = vec![];
             let mut cur = self.focus.clone();
             while let Some(c) = cur.take() {
-                if breadcrumb.len() > acf.blocks.len() {
+                if breadcrumb.len() > acf.len() {
                     break;
                 }
                 breadcrumb.insert(0, c.clone());
                 cur = acf
-                    .blocks
-                    .iter()
-                    .find(|b| self.enter(&b.id).is_some_and(|t| t.contains(&c)))
-                    .map(|b| b.id.clone());
+                    .blocks()
+                    .find(|b| self.enter(b.id).is_some_and(|t| t.contains(&c)))
+                    .map(|b| b.id.to_owned());
             }
             self.pending = Some(canvas::Update {
                 list: Some(canvas::List {
@@ -5521,10 +5623,15 @@ mod tests {
             match push {
                 pw_render::Push::Open { path } | pw_render::Push::Changed { path } => {
                     let ctx = core.view_context();
-                    let loaded = pw_plugins::load(&ctx.plugin_dirs);
+                    let Ok(loaded) = core.session() else {
+                        return false;
+                    };
                     let Ok(acf) = std::fs::read(path)
                         .map_err(|e| e.to_string())
-                        .and_then(|b| pw_core::encoding::read_acf(&b).map_err(|e| e.to_string()))
+                        .and_then(|b| {
+                            pw_core::encoding::read_document(&b, &loaded.registry)
+                                .map_err(|e| e.to_string())
+                        })
                     else {
                         return false;
                     };
@@ -5533,7 +5640,7 @@ mod tests {
                         .iter()
                         .find(|p| Some(&p.id) == ctx.profile.as_ref())
                         .map(|p| p.profile.clone());
-                    self.registry = Some(loaded.registry);
+                    self.registry = Some(loaded.registry.clone());
                     if matches!(push, pw_render::Push::Open { .. }) {
                         self.focus = None;
                         self.expanded.clear();
@@ -5556,12 +5663,11 @@ mod tests {
                     let is_node = self.enter(id).is_some();
                     if is_node && !self.level().iter().any(|x| x == id) {
                         self.focus = self.acf.as_ref().and_then(|acf| {
-                            acf.blocks
-                                .iter()
+                            acf.blocks()
                                 .find(|b| {
-                                    self.enter(&b.id).is_some_and(|t| t.iter().any(|t| t == id))
+                                    self.enter(b.id).is_some_and(|t| t.iter().any(|t| t == id))
                                 })
-                                .map(|b| b.id.clone())
+                                .map(|b| b.id.to_owned())
                         });
                         self.draw();
                     }
@@ -5585,27 +5691,27 @@ mod tests {
         /// The least panels the session needs: every block as a flat row (search: text in id,
         /// name or type), and a block's identity, fields and outgoing links as one group. The
         /// real Concept Tree and Block Details are the `acf` plugin's (its tests).
-        fn panel(&self, req: &PanelRequest) -> Option<Panel> {
+        fn panel(&self, req: &PanelRequest, _core: &dyn pw_render::RenderCore) -> Option<Panel> {
             let (acf, reg) = (self.acf.as_ref()?, self.registry.as_ref()?);
             let entry = |id: &str| {
-                let b = acf.blocks.iter().find(|b| b.id == id);
+                let b = acf.blocks().find(|b| b.id == id);
                 Entry {
                     id: id.to_owned(),
                     label: b.map_or(id, pw_ui::label).to_owned(),
-                    kind: b.map_or("missing".into(), |b| b.ty.clone()),
+                    kind: b.map_or("missing".into(), |b| b.ty.to_owned()),
                     missing: b.is_none(),
                     ends: vec![],
                     values: vec![],
                     chips: vec![],
                 }
             };
-            let row = |b: &pw_core::acf::Block| TreeRow {
-                key: b.id.clone(),
+            let row = |b: pw_core::view::BlockRef<'_>| TreeRow {
+                key: b.id.to_owned(),
                 depth: 0,
-                id: b.id.clone(),
+                id: b.id.to_owned(),
                 label: pw_ui::label(b).to_owned(),
                 kind: reg.label(b).to_owned(),
-                kind_id: b.ty.clone(),
+                kind_id: b.ty.to_owned(),
                 via: None,
                 expandable: false,
                 expanded: false,
@@ -5619,14 +5725,13 @@ mod tests {
                 PanelRequest::Tree { search, .. } => {
                     let q = search.trim().to_lowercase();
                     let rows: Vec<TreeRow> = acf
-                        .blocks
-                        .iter()
+                        .blocks()
                         .filter(|b| {
                             q.is_empty()
                                 || q.split_whitespace().all(|t| {
                                     let t = t.split_once(':').map_or(t, |(_, v)| v);
                                     b.id.to_lowercase().contains(t)
-                                        || pw_ui::label(b).to_lowercase().contains(t)
+                                        || pw_ui::label(*b).to_lowercase().contains(t)
                                         || b.ty.to_lowercase().contains(t)
                                 })
                         })
@@ -5661,8 +5766,8 @@ mod tests {
                     }))
                 }
                 PanelRequest::Details { id, .. } => {
-                    let b = acf.blocks.iter().find(|b| &b.id == id)?;
-                    let row = |t: &String, view: String| GroupRow {
+                    let b = acf.blocks().find(|b| b.id == id)?;
+                    let row = |t: &str, view: String| GroupRow {
                         entry: entry(t),
                         tag: None,
                         view,
@@ -5672,11 +5777,10 @@ mod tests {
                     let dirs = pw_isolate::crossings(acf, reg);
                     let mut groups = vec![];
                     for (label, targets) in &b.links {
-                        let inline = reg.link(&b.ty, label).is_some_and(|l| l.inline);
+                        let inline = reg.link(b.ty, label).is_some_and(|l| l.inline);
                         let crossing = targets.iter().any(|t| {
-                            acf.blocks
-                                .iter()
-                                .any(|x| &x.id == t && reg.crossing(&x.ty).is_some())
+                            acf.blocks()
+                                .any(|x| x.id == t && reg.crossing(x.ty).is_some())
                         });
                         if inline && crossing {
                             for (part, title, mine) in
@@ -5687,7 +5791,7 @@ mod tests {
                                     .filter_map(|t| {
                                         dirs.iter()
                                             .find(|(s, p, c, _)| {
-                                                s == t && (if mine { c } else { p }) == &b.id
+                                                s == t && (if mine { c } else { p }) == b.id
                                             })
                                             .map(|(s, _, c, _)| {
                                                 row(t, pw_isolate::direction_key(s, c))
@@ -5705,15 +5809,15 @@ mod tests {
                             }
                             continue;
                         }
-                        let mut title = label.clone();
+                        let mut title = label.to_owned();
                         title[..1].make_ascii_uppercase();
                         groups.push(LinkGroup {
                             key: format!("out:{label}"),
-                            title,
+                            title: title.to_string(),
                             open: true,
                             inline,
                             total: targets.len(),
-                            rows: targets.iter().map(|t| row(t, t.clone())).collect(),
+                            rows: targets.iter().map(|t| row(t, t.to_string())).collect(),
                         });
                     }
                     Panel::Details(Box::new(DetailsPanel {
@@ -5722,17 +5826,17 @@ mod tests {
                         count: 0,
                         count_hint: String::new(),
                         context: vec![],
-                        id: b.id.clone(),
+                        id: b.id.to_owned(),
                         label: pw_ui::label(b).to_owned(),
-                        kind: b.ty.clone(),
-                        kind_id: b.ty.clone(),
+                        kind: b.ty.to_owned(),
+                        kind_id: b.ty.to_owned(),
                         fields: b
                             .fields
                             .iter()
                             .map(|(k, v)| Field {
-                                name: k.clone(),
+                                name: k.to_owned(),
                                 hint: String::new(),
-                                value: Some(v.clone()),
+                                value: Some(v.to_json()),
                             })
                             .collect(),
                         field_count: b.fields.len(),
@@ -5750,7 +5854,8 @@ mod tests {
         fn info(&self) -> pw_host::PluginInfo {
             pw_host::PluginInfo {
                 id: "test-stand-ins".into(),
-                version: "0".into(),
+                version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+                links: Default::default(),
                 api: pw_host::HOST_API,
             }
         }
@@ -5828,7 +5933,7 @@ mod tests {
             .doc
             .as_ref()
             .and_then(|d| d.canvas.info.as_ref())
-            .map(|i| i.nodes.iter().map(|n| n.id.clone()).collect())
+            .map(|i| i.nodes.iter().map(|n| n.id.to_owned()).collect())
             .unwrap_or_default();
         v.sort();
         v
@@ -5938,6 +6043,93 @@ mod tests {
     }
 
     #[test]
+    fn the_persons_pending_edits_compose_and_the_edits_file_stays_out_of_sight() {
+        let dir = std::env::temp_dir().join(format!("pw-desktop-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let created = pw_store::workspace::create(&dir.join("shop"), Some("Shop")).unwrap();
+        pw_host::influence::set_caller("user:pat");
+        let s = Session::new(created.workspace);
+        let edits = s.ws.edits.clone().unwrap();
+        assert!(!s.files.iter().any(|f| f.abs == edits), "not in Concepts");
+        assert!(s
+            .explorer_roots
+            .iter()
+            .any(|r| r.exclude.iter().any(|e| e.ends_with("workspace.edits.acf"))));
+
+        let acf = s.ws.acf.clone().unwrap();
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        let cwd = s.roots[0].clone();
+        let ctx = pw_host::Context {
+            workspace: &s.ws,
+            plugins: &s.loaded,
+            plugin_dirs: &[],
+            cwd: &cwd,
+            invocation: pw_host::Invocation::top(),
+        };
+        let call = |name: &str, args: serde_json::Value| {
+            s.host.call(name, args.as_object().unwrap(), &ctx)
+        };
+        // A person's edit is a proposal: the file is untouched, and the edit composes over it.
+        let before = std::fs::read(&acf).unwrap();
+        let group = json!({ "id": "grp.pay", "type": "core.group", "name": "Payments" });
+        let held = call(
+            "acf:set",
+            json!({ "file": acf, "blocks": group.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&acf).unwrap(), before, "only Apply writes");
+        let mine = own_edits(&s.ws, &acf);
+        let empty: pw_core::acf::ConceptFile =
+            serde_json::from_value(json!({ "schemaVersion": 1, "blocks": [] })).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].applied_to(&empty).blocks[0].id, "grp.pay");
+        // Another author's isn't the person's own.
+        pw_host::influence::set_caller("user:sam");
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        pw_host::influence::set_caller("user:pat");
+        // Rejected, it's gone.
+        let id = held["proposal"]["id"].clone();
+        call("influence:reject", json!({ "id": id })).unwrap();
+        assert!(own_edits(&s.ws, &acf).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_a_locked_type_opens_read_only_and_says_why() {
+        let pack = r#"{"namespace":"gone","types":[{"id":"t","number":1,"title":"T"}]}"#;
+        let (reg, d) = pw_core::registry::Registry::build([(
+            "gone".to_owned(),
+            serde_json::from_str(pack).unwrap(),
+        )]);
+        assert!(d.is_empty(), "{d:?}");
+        let cf: pw_core::acf::ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"roots":["x"],"blocks":[{"id":"x","type":"gone.t"}]}"#,
+        )
+        .unwrap();
+        let bytes = pw_core::encoding::encode(&cf, &reg, &Default::default(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("locked.acf");
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut s = session();
+        s.open(&path).unwrap();
+        let doc = s.doc.as_ref().unwrap();
+        assert!(doc.acf.read_only());
+        let rules: Vec<_> = doc.problems.iter().map(|p| p.rule).collect();
+        assert_eq!(rules, ["acf.read-only"]);
+        assert_eq!(doc.problems[0].subject, "gone.t");
+        assert_eq!(doc.acf.get("x").unwrap().ty, "gone.t (locked)");
+        let shared = pw_host::acf::shared(&path, &s.loaded.registry, s.loaded.session_id());
+        assert!(
+            Arc::ptr_eq(&doc.acf, &shared.unwrap()),
+            "one copy of the data"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cancelling_a_run_offers_nothing_for_apply() {
         use pw_script::catalogue::ActionScope;
         let edit = "Scope Run\nFor (int i : range(100000))\nloop\npass()\nend";
@@ -5955,11 +6147,11 @@ mod tests {
     fn block_details_lists_the_actions_tagged_for_its_type_and_runs_on_exactly_it() {
         use pw_script::catalogue::ActionScope;
         let source = "Scope Block\nreport(this.Id)\npass()\nend";
-        let mut s = scripted(source, ActionScope::Block, &["core.abstract"]);
+        let mut s = scripted(source, ActionScope::Block, &["*"]);
         let root = s.roots[0].clone();
         s.open(&pw_store::workspace::Workspace::discover(&root).acf.unwrap())
             .unwrap();
-        let id = s.doc.as_ref().unwrap().acf.roots[0].clone();
+        let id = s.doc.as_ref().unwrap().acf.roots()[0].to_owned();
         s.select(&id);
         let html = s.block_scripts_html();
         assert!(
@@ -6046,7 +6238,7 @@ mod tests {
         s.open(&json).unwrap();
         let (acf, profile) = {
             let d = s.doc.as_ref().unwrap();
-            (d.acf.clone(), d.profile.clone())
+            (d.acf.to_concept_file(), d.profile.clone())
         };
         let bytes =
             pw_core::encoding::encode(&acf, &s.loaded.registry, &s.loaded.pack_identities(), None)
@@ -6058,7 +6250,7 @@ mod tests {
             .map(|_| s.doc.as_ref().map(|d| (d.acf.clone(), d.profile.clone())));
         let _ = std::fs::remove_file(&bin);
         let (bin_acf, bin_profile) = opened.unwrap().unwrap();
-        assert_eq!(bin_acf, acf);
+        assert_eq!(bin_acf.to_concept_file(), acf);
         assert_eq!(bin_profile, profile);
     }
 
@@ -6325,10 +6517,9 @@ mod tests {
         assert!(!p["details"].contains(">Calls<"));
 
         // A two-way boundary: the same Stitch also references an Endpoint the CLI owns.
-        let text =
-            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
-                .unwrap();
-        let mut acf: ConceptFile = serde_json::from_str(&text).unwrap();
+        let bytes =
+            std::fs::read(pw_store::workspace::Workspace::discover(&root).acf.unwrap()).unwrap();
+        let mut acf: pw_core::acf::ConceptFile = pw_core::encoding::read_acf(&bytes).unwrap();
         acf.blocks.push(
             serde_json::from_value(serde_json::json!({ "id": "ep.cli.callback", "type": "architecture.endpoint", "name": "Callback", "fields": { "symbol": "main" } })).unwrap(),
         );
@@ -6342,7 +6533,8 @@ mod tests {
                 .or_default()
                 .push("ep.cli.callback".into());
         }
-        let two_way = serde_json::to_string_pretty(&acf).unwrap();
+        let two_way =
+            pw_core::encoding::encode(&acf, &s.loaded.registry, &Default::default(), None).unwrap();
         let dir = std::env::temp_dir().join(format!("pw-desktop-calls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("two-way.acf");
@@ -6530,7 +6722,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-sessions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        let before = std::fs::read_to_string(
+        let before = std::fs::read(
             pw_store::workspace::Workspace::discover(&s.roots[0])
                 .acf
                 .unwrap(),
@@ -6546,15 +6738,17 @@ mod tests {
         assert!(s.set_policy(&search, "nope").is_err());
 
         assert_eq!(s.save_session().unwrap(), "session.workspace");
-        let after = std::fs::read_to_string(&path).unwrap();
-        // Line-preserving: the old lines stay, the session and its policy are new lines.
-        let old: HashSet<&str> = before.lines().map(|l| l.trim_end_matches(',')).collect();
-        let added: Vec<&str> = after
-            .lines()
-            .filter(|l| !old.contains(l.trim_end_matches(',')))
-            .collect();
-        assert_eq!(added.len(), 3, "roots, session, policy: {added:#?}");
-        assert!(added.iter().any(|l| l.contains(r#""policy": "stub""#)));
+        let after = std::fs::read(&path).unwrap();
+        // The ACF stays binary: the old blocks stay, the session and its policy are new blocks.
+        assert!(after.starts_with(&pw_core::encoding::MAGIC));
+        let old = pw_core::encoding::read_document(&before, &s.loaded.registry).unwrap();
+        let ids: HashSet<&str> = old.blocks().map(|b| b.id).collect();
+        let saved = pw_core::encoding::read_document(&after, &s.loaded.registry).unwrap();
+        let added: Vec<_> = saved.blocks().filter(|b| !ids.contains(b.id)).collect();
+        assert_eq!(added.len(), 2, "session, policy: {added:#?}");
+        assert!(added
+            .iter()
+            .any(|b| b.fields.get("policy").and_then(|v| v.as_str()) == Some("stub")));
 
         s.load_session(None);
         s.click(None);
@@ -6574,13 +6768,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-desktop-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patchwork.acf");
-        let text = std::fs::read_to_string(
+        let bytes = std::fs::read(
             pw_store::workspace::Workspace::discover(&s.roots[0])
                 .acf
                 .unwrap(),
         )
         .unwrap();
-        std::fs::write(&path, &text).unwrap();
+        let mut edited = pw_core::encoding::read_acf(&bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         s.open(&path).unwrap();
         s.enter("sys.patchwork");
         s.select("grp.model");
@@ -6589,17 +6784,23 @@ mod tests {
             "nothing changed"
         );
         // An edit made elsewhere: a new group at this level, and a renamed one.
-        let edited = pw_core::edit::upsert(
-            &text,
-            &[serde_json::from_value(serde_json::json!({ "id": "grp.tools", "type": "architecture.group", "name": "Tools", "links": { "includes": ["sys.tooling"] } })).unwrap()],
-            &[],
-        )
-        .unwrap()
-        .replace(r#""name": "Code Understanding""#, r#""name": "Code Insight""#);
-        let edited = edited.replace(
-            r#""sys.isolate", "grp.model""#,
-            r#""sys.isolate", "grp.tools", "grp.model""#,
-        );
+        edited.blocks.push(serde_json::from_value(serde_json::json!({ "id": "grp.tools", "type": "architecture.group", "name": "Tools", "links": { "includes": ["sys.tooling"] } })).unwrap());
+        for b in &mut edited.blocks {
+            if b.name == Some("Code Understanding".to_string()) {
+                b.name = Some("Code Insight".into());
+            }
+            for targets in b.links.values_mut() {
+                let after = targets
+                    .windows(2)
+                    .position(|w| w[0] == "sys.isolate" && w[1] == "grp.model");
+                if let Some(at) = after {
+                    targets.insert(at + 1, "grp.tools".into());
+                }
+            }
+        }
+        let edited =
+            pw_core::encoding::encode(&edited, &s.loaded.registry, &Default::default(), None)
+                .unwrap();
         std::fs::write(&path, &edited).unwrap();
         assert!(
             s.poll_acf().is_none(),
@@ -6629,8 +6830,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .acf
-            .blocks
-            .iter()
+            .blocks()
             .any(|b| b.id == "grp.tools"));
 
         // Fixed again: reloads.
@@ -6851,7 +7051,7 @@ mod tests {
         assert!(!d.contains("fn-dir"), "one direction: no owner headings");
         assert!(
             d.contains(r#"<span class="fn-ret">Plan</span>"#)
-                && d.contains(r#"<span class="fn-args">(acf: &amp;ConceptFile"#)
+                && d.contains(r#"<span class="fn-args">(acf: &amp;PwDocument"#)
         );
         // The function's name is the link to its definition; its symbol is only the tooltip.
         assert!(
@@ -7438,9 +7638,9 @@ e
             Some("test-stand-ins:highlight")
         );
         let p = s.open_code(&acf);
-        // The first key's quotes (after `{`, a newline and two spaces), in UTF-16 offsets.
+        // The stand-in marks the outline's first quoted name.
         assert!(
-            p["@editor"].contains(r#""tokens":[[4,19,"key"]]"#),
+            p["@editor"].contains(r#""tokens":[["#) && p["@editor"].contains(r#","key"]]"#),
             "{}",
             p["@editor"]
         );

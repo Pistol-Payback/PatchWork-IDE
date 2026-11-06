@@ -1,0 +1,4 @@
+interface:
+  display_name: "PatchWork Architecture"
+  short_description: "Find the Systems and Stitches a change touches"
+  default_prompt: "Use $patchwork-architecture to find the Systems and Stitches this change touches."

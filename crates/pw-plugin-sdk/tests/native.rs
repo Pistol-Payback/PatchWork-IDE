@@ -89,7 +89,7 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     std::fs::create_dir_all(probe.join("bin")).unwrap();
     std::fs::write(
         probe.join("plugin.json"),
-        json!({ "manifestVersion": 1, "id": "probe", "title": "Probe", "version": "1",
+        json!({ "manifestVersion": 1, "id": "probe", "title": "Probe", "version": "1.0.0",
                 "components": [{ "kind": "native", "id": "code", "title": "Probe code",
                                  "library": "bin/pw_native_probe" }] })
         .to_string(),
@@ -203,10 +203,204 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         other => panic!("{other:?}"),
     }
 
+    // A full walk in the library reads what the host holds, from a function, a push and a panel:
+    // types sharing a hash, spilled fields and links, an open field, an unresolved target, labels.
+    let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
+        { "name": "weight", "number": 1, "type": "int" } ] },
+        { "id": "same", "number": 10, "title": "Same", "fields": [
+        { "name": "weight", "number": 1, "type": "int" } ] }],
+        "templates": [{ "id": "tag", "number": 1, "base": "p.t", "label": "Tag",
+            "labels": { "weight": "Mass" } }] }"#;
+    let (reg, problems) =
+        pw_core::registry::Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
+        { "id": "a", "type": "p.t", "template": "p.tag", "fields": { "weight": 1, "open": [1, "x"] },
+          "links": { "to": ["twin", "q/mounted"], "open": ["a"] } },
+        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615 } },
+        { "id": "twin", "type": "p.same", "fields": { "weight": 5 } } ] }"#;
+    let walked = tmp.join("walk.acf");
+    let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
+    std::fs::write(&walked, bytes).unwrap();
+    let hosted = pw_host::acf::documents()
+        .open(&walked, &loaded.registry, loaded.session_id())
+        .unwrap();
+    let expected = serde_json::to_string(&*hosted).unwrap();
+    let walk = |ctx: &pw_host::Context| {
+        host.call(
+            "probe:walk",
+            json!({ "file": walked }).as_object().unwrap(),
+            ctx,
+        )
+    };
+    let ctx = pw_host::Context {
+        workspace: &ws,
+        plugins: &loaded,
+        plugin_dirs: &dirs,
+        cwd: &tmp,
+        invocation: pw_host::Invocation::top(),
+    };
+    let out = walk(&ctx).unwrap();
+    assert_eq!(
+        out["generation"], hosted.generation,
+        "the same snapshot, not a copy"
+    );
+    // The library has the host's session, without reading plugin folders of its own.
+    assert_eq!(out["session"], loaded.session_id());
+    assert_eq!(out["plugins"], loaded.plugins.len());
+    assert_eq!(out["acf"], serde_json::to_value(&*hosted).unwrap());
+    let file = walked.to_string_lossy().into_owned();
+    let command = Push::Command {
+        name: "walk",
+        id: Some(&file),
+    };
+    assert!(view.push(&command, &mut core));
+    assert_eq!(core.status.as_deref(), Some(expected.as_str()));
+    let req = pw_render::panel::PanelRequest::Details {
+        id: file.clone(),
+        filters: Default::default(),
+    };
+    match view.panel(&req, &core) {
+        Some(pw_render::panel::Panel::Keys { keys }) => {
+            assert_eq!(keys, std::slice::from_ref(&expected))
+        }
+        other => panic!("{other:?}"),
+    }
+    // A library's documents take their numbers from the host's counter.
+    let number = || {
+        let draft = pw_core::acf::ConceptFile {
+            schema_version: 1,
+            roots: vec![],
+            blocks: vec![],
+        };
+        draft.document(&loaded.registry).unwrap().generation
+    };
+    let before = number();
+    let made = host
+        .call("probe:generation", &Default::default(), &ctx)
+        .unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        before < made && made < number(),
+        "one counter for the process"
+    );
+
+    // A run's candidate stands in for the file, in the library too.
+    let candidate = pw_core::acf::ConceptFile {
+        schema_version: 1,
+        roots: vec![],
+        blocks: vec![],
+    };
+    let during =
+        pw_host::candidate::with(walked.clone(), 1, &candidate, &ctx.plugins.registry, || {
+            walk(&ctx).unwrap()
+        });
+    pw_host::candidate::clear();
+    assert_eq!(during["acf"]["blocks"], json!([]));
+    assert_eq!(walk(&ctx).unwrap()["generation"], hosted.generation);
+
     // Changed bytes need deciding again.
     let mut bytes = std::fs::read(&placed).unwrap();
     bytes.extend_from_slice(b"changed");
     std::fs::write(&placed, bytes).unwrap();
     assert_eq!(Host::with_plugins(&dirs).natives()[0].state, "pending");
     drop(view);
+}
+
+/// A plugin reads the host's own memory through one header, and sees what the host sees.
+#[test]
+fn a_library_reads_the_hosts_document_through_one_header() {
+    let dir = std::env::temp_dir().join(format!("pw-sdk-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rows.acf");
+    let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
+        { "name": "label", "number": 1, "type": "string" },
+        { "name": "weight", "number": 2, "type": "int" },
+        { "name": "ratio", "number": 3, "type": "float" } ] },
+        { "id": "same", "number": 10, "title": "Same", "fields": [
+        { "name": "label", "number": 1, "type": "string" },
+        { "name": "weight", "number": 2, "type": "int" },
+        { "name": "ratio", "number": 3, "type": "float" } ] }],
+        "templates": [{ "id": "tag", "number": 1, "base": "p.t", "label": "Tag",
+            "labels": { "weight": "Mass" } }] }"#;
+    let (reg, problems) =
+        pw_core::registry::Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
+        { "id": "a", "type": "p.t", "fields": { "label": "hello", "weight": 42 } },
+        { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615, "ratio": 2 } },
+        { "id": "tagged", "type": "p.t", "template": "p.tag" },
+        { "id": "twin", "type": "p.same", "fields": { "weight": 5, "ratio": 1 } }
+        ] }"#;
+    let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let mut loaded = pw_plugins::load(&[]);
+    loaded.registry = reg;
+    let session = pw_host::native::publish(&loaded);
+    pw_host::native::with_session(session, std::ptr::null_mut(), |core| {
+        let doc = pw_host::native::open_document(core, &path).unwrap();
+        let again = pw_host::native::open_document(core, &path).unwrap();
+        assert_eq!(doc.generation, again.generation);
+        let hosted = pw_host::acf::documents()
+            .open(&path, &loaded.registry, session)
+            .unwrap();
+        let header: *const pw_core::document::PwDocument = &**hosted;
+        assert!(std::ptr::eq(doc, header), "one copy of the data");
+        let a = doc.get("a").unwrap();
+        assert_eq!(a.fields.get("label").unwrap(), serde_json::json!("hello"));
+        assert_eq!(a.fields.get("weight").unwrap().as_i64(), Some(42));
+        // By permanent identity, in the slot, with the spill beside it.
+        let slot = doc.slot_of(a.ix, "p", 9, 2).unwrap();
+        assert_eq!(doc.slot_ref(a.ix, slot).unwrap().as_i64(), Some(42));
+        let big = doc.find("big").unwrap();
+        let slot = doc.slot_of(big, "p", 9, 2).unwrap();
+        assert!(doc.slot_ref(big, slot).is_none());
+        assert!(
+            doc.spilled(big, slot).is_some(),
+            "a clear bit isn't absence"
+        );
+        assert_eq!(
+            doc.get("big")
+                .unwrap()
+                .fields
+                .get("weight")
+                .unwrap()
+                .as_u64(),
+            Some(u64::MAX)
+        );
+        // Two types with one hash answer for themselves.
+        let twin = doc.find("twin").unwrap();
+        assert_eq!(doc.layout(twin).hash, doc.layout(a.ix).hash);
+        assert_eq!(doc.type_name(twin), "p.same");
+        assert!(doc.slot_of(twin, "p", 9, 2).is_none());
+        // A template names its members, and only its own.
+        let tagged = doc.blocks().find(|b| b.template == Some("p.tag")).unwrap();
+        assert_eq!(doc.member_label(tagged.ix, "weight"), Some("Mass"));
+        assert_eq!(doc.member_label(tagged.ix, "nope"), None);
+        assert_eq!(doc.member_label(a.ix, "weight"), None);
+        assert!(doc.get("nope").is_none());
+    });
+    // A call can't open anything once it's over, or from another thread.
+    pw_host::native::with_table(std::ptr::null_mut(), |core| {
+        let scope = core.scope as usize;
+        let open = core.doc_open;
+        let path = path.to_string_lossy().into_owned();
+        let refused = std::thread::spawn(move || {
+            let (mut out, mut error) = (std::ptr::null(), pw_plugin_abi::PwBuf::EMPTY);
+            let p = pw_plugin_abi::PwStr::from_bytes(path.as_bytes());
+            let code = unsafe { open(scope as *mut _, p, &mut out, &mut error) };
+            (code, unsafe { error.into_vec() })
+        });
+        let (code, why) = refused.join().unwrap();
+        assert_eq!(code, pw_plugin_abi::ERR);
+        assert!(String::from_utf8_lossy(&why).contains("during PatchWork's call"));
+    });
+    let err = pw_host::native::with_table(std::ptr::null_mut(), |core| {
+        pw_host::native::open_document(core, &dir.join("gone.acf"))
+            .map(|_| ())
+            .unwrap_err()
+    });
+    assert!(err.contains("gone.acf"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

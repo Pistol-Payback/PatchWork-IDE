@@ -39,7 +39,8 @@ fn owner<'a>(ws: &'a Workspace, path: &Path) -> Result<&'a crate::workspace::Roo
         .ok_or_else(|| format!("{} is outside the Work Space", path.display()))
 }
 
-/// Read a UTF-8 text file in some root of the Work Space.
+/// Read a UTF-8 text file in some root of the Work Space. A binary ACF reads as its text outline,
+/// read-only (ADR 0019): `base` stays the fingerprint of the file's bytes.
 pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
     let root = owner(ws, path)?;
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -54,16 +55,23 @@ pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
         ));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes[..bytes.len().min(8000)].contains(&0) {
-        return Err(format!("{} is a binary file", path.display()));
-    }
     let base = fingerprint(&bytes);
-    let text = String::from_utf8(bytes).map_err(|_| {
-        format!(
-            "{} is not UTF-8 text; it is not opened so it cannot be re-encoded on save",
-            path.display()
-        )
-    })?;
+    let projected = pw_core::encoding::is_binary(&bytes);
+    let text = if projected {
+        let acf =
+            pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        pw_core::edit::outline(&acf, MAX_TEXT_BYTES as usize)
+    } else {
+        if bytes[..bytes.len().min(8000)].contains(&0) {
+            return Err(format!("{} is a binary file", path.display()));
+        }
+        String::from_utf8(bytes).map_err(|_| {
+            format!(
+                "{} is not UTF-8 text; it is not opened so it cannot be re-encoded on save",
+                path.display()
+            )
+        })?
+    };
     let rel = path
         .strip_prefix(&root.path)
         .unwrap_or(path)
@@ -74,7 +82,7 @@ pub fn read_file(ws: &Workspace, path: &Path) -> Result<TextFile, String> {
         root: root.id.clone(),
         rel,
         text,
-        read_only: root.read_only || root.role == Role::Reference,
+        read_only: projected || root.read_only || root.role == Role::Reference,
         base,
     })
 }

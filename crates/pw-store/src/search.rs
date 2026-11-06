@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 
 use crate::workspace::{Role, Root, Workspace};
@@ -271,7 +271,7 @@ fn search_root(
             };
             if q.paths && m.path(&rel) {
                 push(Hit {
-                    root: root.id.clone(),
+                    root: root.id.to_owned(),
                     path: rel.clone(),
                     line: None,
                     text: None,
@@ -280,7 +280,7 @@ fn search_root(
             if q.content && !is_secret(&name) {
                 let cut = content_hits(&p, m, q.per_file, |line, text| {
                     push(Hit {
-                        root: root.id.clone(),
+                        root: root.id.to_owned(),
                         path: rel.clone(),
                         line: Some(line),
                         text: Some(text),
@@ -337,7 +337,7 @@ pub struct FileRef {
 /// own repository). Other primary roots — a plugins repository in the Plugins group — have their
 /// own architecture and are not mapped onto this one. Bounded like [`list_files`].
 pub fn code_files(ws: &Workspace, max: usize) -> (Vec<FileRef>, bool) {
-    match ws.primary().next().map(|r| r.id.clone()) {
+    match ws.primary().next().map(|r| r.id.to_owned()) {
         Some(first) => code_files_in(ws, &first, max),
         None => (Vec::new(), false),
     }
@@ -356,16 +356,16 @@ pub struct CodeRoot {
 
 /// A digest of an ACF's content (its claims among it), as a binding history records what it was
 /// observed against (H3).
-pub fn claims_digest(acf: &ConceptFile) -> String {
+pub fn claims_digest(acf: &PwDocument) -> String {
     let text = serde_json::to_string(acf).unwrap_or_default();
     format!("{:016x}", crate::files::fingerprint(text.as_bytes()))
 }
 
 /// The primary roots `acf`'s code claims name by qualifier (`acf:**`), read by role
 /// (the field its types give the `code` role), in first-claimed order.
-pub fn claimed_roots(acf: &ConceptFile, reg: &Registry) -> Vec<String> {
+pub fn claimed_roots(acf: &PwDocument, reg: &Registry) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for b in &acf.blocks {
+    for b in acf.blocks() {
         for c in reg.role_strings(b, pw_core::registry::FieldRole::Code) {
             if let (Some(q), _) = crate::workspace::split_qualified(&c) {
                 if !out.iter().any(|x| x == q) {
@@ -389,12 +389,12 @@ pub fn code_files_for(
     claimed: &[String],
     max: usize,
 ) -> (Vec<FileRef>, bool, Vec<CodeRoot>) {
-    let Some(home) = ws.code_root(acf).map(|r| r.id.clone()) else {
+    let Some(home) = ws.code_root(acf).map(|r| r.id.to_owned()) else {
         return (Vec::new(), false, Vec::new());
     };
     let mut ids = vec![home.clone()];
     let others: Vec<String> = if ws.is_workspace_acf(acf) {
-        ws.primary().map(|r| r.id.clone()).collect()
+        ws.primary().map(|r| r.id.to_owned()).collect()
     } else {
         claimed
             .iter()
@@ -474,7 +474,7 @@ pub fn list_files(ws: &Workspace, role: Option<Role>, max: usize) -> (Vec<FileRe
                         .to_string_lossy()
                         .replace('\\', "/");
                     files.push(FileRef {
-                        root: root.id.clone(),
+                        root: root.id.to_owned(),
                         rel,
                         abs: p,
                     });
@@ -535,7 +535,7 @@ pub fn search(ws: &Workspace, q: &Query) -> Results {
         timed_out: timed_out.into_inner(),
         files_scanned: files.into_inner(),
         roots_searched: order.iter().map(|s| (*s).to_owned()).collect(),
-        roots_missing: missing.iter().map(|r| r.id.clone()).collect(),
+        roots_missing: missing.iter().map(|r| r.id.to_owned()).collect(),
     }
 }
 

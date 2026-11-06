@@ -45,9 +45,16 @@ fn a_report_on_a_method_lists_dynamic_dispatch_other_languages_and_no_runtime_ev
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
     ])
     .registry;
-    let m = membership(&acf, &reg, &files, false, Some(&facts), &BTreeMap::new());
+    let m = membership(
+        &acf.document(&reg).unwrap(),
+        &reg,
+        &files,
+        false,
+        Some(&facts),
+        &BTreeMap::new(),
+    );
     let input = Input {
-        acf: &acf,
+        acf: &acf.document(&reg).unwrap(),
         membership: &m,
         facts: &facts,
         contracts_dir: None,

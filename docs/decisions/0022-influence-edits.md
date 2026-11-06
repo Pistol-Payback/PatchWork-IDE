@@ -1,5 +1,7 @@
 # ADR 0022 — Influence edits: human changes the AI reads before they are applied
 
+- **Amended by [ADR 0035](0035-unapplied-edits-are-what-is-shown.md):** a renderer shows the file with the person's own
+  unapplied edits, and the IDE never lists the edits ACF.
 - **Status:** accepted for implementation (owner, 2026-11-03: "continue the implementations until
   completion"); built as described under *Implementation*. The owner's decisions are D1–D12; where
   an open question had no ruling, the reviewers' proposed answer is what is built, marked so, for
@@ -38,8 +40,7 @@ changes in a pack. Structural changes stay pending, so the real ACF's mapping on
 while the AI uses the intended structure.
 
 **D12. Block types say what is edited directly (owner; shape revised by the D12 review).** A block
-pack declares on a **type** `"edit": "direct" | "influence"` (default `influence`; inherited, and a
-subtype may declare its own). A block of a direct type is written at once, even in influence mode:
+pack declares on a **type** `"edit": "direct" | "influence"` (default `influence`). *(ADR 0031: types no longer inherit it.)* A block of a direct type is written at once, even in influence mode:
 context with no structural implication on the code, such as the Summary, Intent and Reason notes
 (N1), which declare `direct`. Saving it applies it immediately with no separate human diff: the
 block records who last edited it and when (N1's block-level `author` and `updated`), and the
@@ -69,8 +70,8 @@ change log records the save.
   load-bearing for D12 as well as D10.
 - **Mixed saves:** one action changing a direct note and a System's structure writes the direct
   part first; the proposal's base is the digest after it; the report names both.
-- **Frozen blocks** (a type whose plugin is missing or changed) have no installed type to read the
-  attribute from: they default to influence. The attribute is behaviour, not interpretation, so it
+- **An unregistered type** has no installed type to read the attribute from: it defaults to influence. A file with a
+  locked type takes no change at all ([ADR 0034](0034-read-only-files.md)). The attribute is behaviour, not interpretation, so it
   is not in the effective descriptor (ADR 0019), as `concealInSimple` is not.
 
 **D7. A global preference turns influence editing off (owner).** `influenceEdits` (default on) in
@@ -373,7 +374,7 @@ and report truncation.
   influence state is unavailable, and refuses direct edits of ACF files, pointing at `acf:set`.
   Claude Code and Codex both run it (`.claude/settings.json`, `.codex/hooks.json`); Codex's edits
   arrive as `apply_patch`. It covers file-writing tools, not shell commands.
-- **The ACF skill** (`.claude/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
+- **The ACF skill** (`.codex/skills/acf/SKILL.md`): how the IDE is used, ACFs, the facts, and the
   influence workflow for the AI.
 - **Lean** (`Influence.lean`): intent noninterference, guarded application writing only its file
   and never twice, sound and idempotent recovery, conflicts kept by merge, host-mediated

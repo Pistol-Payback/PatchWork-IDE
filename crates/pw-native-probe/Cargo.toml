@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+pw-core.workspace = true
 pw-host.workspace = true
 pw-plugin-sdk.workspace = true
 pw-render.workspace = true

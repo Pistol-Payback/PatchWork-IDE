@@ -136,7 +136,7 @@ latest-loaded plugin's. The desktop calls it in process when a code tab opens an
 save, converts the spans to UTF-16 offsets and sends them with the editor message; the editor
 glue lays them over the shared editor's own highlighting as CodeMirror marks with its theme's
 token classes (the vendored editor is unchanged). The `acf-graph` plugin registers `acf-graph:highlight`
-for `*.acf` (JSON tokens with ACF-aware kinds: `type`, `id`, `ref` for link targets). Not yet:
+for an ACF's text outline (tokens with ACF-aware kinds: `type`, `id`, `ref` for link targets). Not yet:
 decorations, code actions, navigation, re-highlighting while typing (spans map through edits
 until the next save).
 

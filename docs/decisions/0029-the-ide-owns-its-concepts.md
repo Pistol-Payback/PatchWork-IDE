@@ -39,7 +39,7 @@ act on without Systems. A plugin is something a Work Space can go without. These
   whose `fx.*` types now extend the built-in shapes.
 - The test that runs the IDE's architecture functions with the Rust pack and the graph plugin together is in `acf-graph`,
   so PatchWork has no dependency on a plugin.
-- Drawing a knowledge graph needs `acf-graph`; without it an ACF opens as text, as before.
+- Drawing a knowledge graph needs `acf-graph`; without it an ACF opens as its text outline.
 - `architecture/contracts` moved to the Work Space root with the ACF, since `check` reads contracts beside the ACF that
   names them and every one is named there.
 - Retired repositories stay on GitHub. History isn't rewritten: their block numbers are in the ledgers beside the packs.

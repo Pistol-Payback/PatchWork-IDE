@@ -3,7 +3,8 @@
 //! `acf:walk` differ only in what they follow, where they stop and what a bound means to them.
 use std::collections::{HashSet, VecDeque};
 
-use crate::acf::{qualifier, Block};
+use crate::acf::qualifier;
+use crate::document::PwDocument;
 
 /// How far a walk may go.
 #[derive(Debug, Clone, Copy)]
@@ -40,14 +41,28 @@ pub struct Walk {
     pub stopped: Option<Stop>,
 }
 
-/// Walks from `starts`. `get` reads a block by key (a candidate, an overlay or a view); `follow`
-/// says which of a block's links to take. A target `get` can't find still counts as visited when
+/// A block's links in the form a walk reads them, from any store of blocks.
+pub type Links<'a> = Vec<(&'a str, Vec<&'a str>)>;
+
+/// A block's links in a document, for [`walk`].
+pub fn links_in<'a>(doc: &'a PwDocument, key: &str) -> Option<Links<'a>> {
+    let b = doc.get(key)?;
+    Some(
+        b.links
+            .iter()
+            .map(|(l, ts)| (l, ts.iter().collect()))
+            .collect(),
+    )
+}
+
+/// Walks from `starts`. `get` reads a block's links by key (a candidate, an overlay or a view);
+/// `follow` says which of a block's links to take. A target `get` can't find still counts as visited when
 /// `dangling` says so, as `acf:walk` reports it; a target in another ACF (qualified) is skipped
 /// otherwise.
 pub fn walk<'a>(
     starts: impl IntoIterator<Item = &'a str>,
-    get: impl Fn(&str) -> Option<&'a Block>,
-    follow: impl Fn(&Block, &str) -> bool,
+    get: impl Fn(&str) -> Option<Links<'a>>,
+    follow: impl Fn(&str, &str) -> bool,
     bounds: Bounds,
     dangling: bool,
 ) -> Walk {
@@ -68,9 +83,9 @@ pub fn walk<'a>(
     }
     let mut edges = 0usize;
     'walk: while let Some((key, depth)) = queue.pop_front() {
-        let Some(block) = get(key) else { continue };
-        for (label, targets) in &block.links {
-            if !follow(block, label) {
+        let Some(links) = get(key) else { continue };
+        for (label, targets) in links {
+            if !follow(key, label) {
                 continue;
             }
             for target in targets {
@@ -83,7 +98,7 @@ pub fn walk<'a>(
                 if !known && (qualifier(target).is_some() || !dangling) {
                     continue;
                 }
-                if seen.contains(target.as_str()) {
+                if seen.contains(target) {
                     continue;
                 }
                 if depth + 1 > bounds.depth {
@@ -94,14 +109,14 @@ pub fn walk<'a>(
                     stopped = Some(Stop::Visits);
                     break 'walk;
                 }
-                seen.insert(target.as_str());
+                seen.insert(target);
                 visits.push(Visit {
-                    key: target.clone(),
+                    key: target.to_owned(),
                     depth: depth + 1,
                     from: Some(key.to_owned()),
-                    label: Some(label.clone()),
+                    label: Some(label.to_owned()),
                 });
-                queue.push_back((target.as_str(), depth + 1));
+                queue.push_back((target, depth + 1));
             }
         }
     }
@@ -111,7 +126,18 @@ pub fn walk<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::acf::{Block, ConceptFile};
+    use crate::document::Document;
+    use crate::registry::Registry;
+
+    fn doc(blocks: Vec<Block>) -> Document {
+        let draft = ConceptFile {
+            schema_version: 1,
+            roots: vec![],
+            blocks,
+        };
+        draft.document(&Registry::with_core()).unwrap()
+    }
 
     fn block(id: &str, links: &[(&str, &[&str])]) -> Block {
         Block {
@@ -142,13 +168,13 @@ mod tests {
         let a = block("a", &[("x", &["b", "c"])]);
         let b = block("b", &[("x", &["c", "a"])]);
         let c = block("c", &[("y", &["a"])]);
-        let all: HashMap<&str, &Block> = [("a", &a), ("b", &b), ("c", &c)].into();
-        let w = walk(["a"], |k| all.get(k).copied(), |_, _| true, WIDE, false);
+        let all = doc(vec![a, b, c]);
+        let w = walk(["a"], |k| links_in(&all, k), |_, _| true, WIDE, false);
         let keys: Vec<&str> = w.visits.iter().map(|v| v.key.as_str()).collect();
         assert_eq!(keys, ["a", "b", "c"]);
         assert_eq!(w.stopped, None);
         assert_eq!(w.visits[2].depth, 1);
-        let w = walk(["a"], |k| all.get(k).copied(), |_, l| l == "y", WIDE, false);
+        let w = walk(["a"], |k| links_in(&all, k), |_, l| l == "y", WIDE, false);
         assert_eq!(w.visits.len(), 1);
     }
 
@@ -157,8 +183,8 @@ mod tests {
         let a = block("a", &[("x", &["b", "c", "d"])]);
         let b = block("b", &[("x", &["d"])]);
         let (c, d) = (block("c", &[]), block("d", &[]));
-        let all: HashMap<&str, &Block> = [("a", &a), ("b", &b), ("c", &c), ("d", &d)].into();
-        let run = |bounds| walk(["a"], |k| all.get(k).copied(), |_, _| true, bounds, false);
+        let all = doc(vec![a, b, c, d]);
+        let run = |bounds| walk(["a"], |k| links_in(&all, k), |_, _| true, bounds, false);
         assert_eq!(
             run(Bounds { visits: 2, ..WIDE }).stopped,
             Some(Stop::Visits)
@@ -170,9 +196,9 @@ mod tests {
     #[test]
     fn a_dangling_target_is_reported_only_when_asked() {
         let a = block("a", &[("x", &["gone", "other/b"])]);
-        let all: HashMap<&str, &Block> = [("a", &a)].into();
+        let all = doc(vec![a]);
         let keys = |dangling| -> Vec<String> {
-            walk(["a"], |k| all.get(k).copied(), |_, _| true, WIDE, dangling)
+            walk(["a"], |k| links_in(&all, k), |_, _| true, WIDE, dangling)
                 .visits
                 .into_iter()
                 .map(|v| v.key)

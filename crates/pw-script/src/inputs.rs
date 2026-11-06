@@ -119,6 +119,7 @@ pub(crate) fn type_text(ty: &Type) -> String {
         Type::Json => "json".into(),
         Type::Untyped => "null".into(),
         Type::Array(item) => format!("array<{}>", type_text(item)),
+        Type::Nullable(inner) => format!("{}?", type_text(inner)),
         Type::Struct(name) => name.clone(),
     }
 }

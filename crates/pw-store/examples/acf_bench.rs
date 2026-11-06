@@ -27,7 +27,26 @@ fn best<T>(runs: usize, mut f: impl FnMut() -> T) -> (f64, T) {
     (ms, out.unwrap())
 }
 
+/// One real file (`PW_BENCH_ACF`): what its blocks cost as rows, and that rows lose nothing.
+fn measure_file(path: &str) {
+    let bytes = std::fs::read(path).unwrap();
+    let decoded = pw_core::encoding::decode(&bytes, None).unwrap();
+    let doc = pw_core::document::Document::of(&decoded).unwrap();
+    println!(
+        "{}",
+        serde_json::json!({
+            "file": path, "fileBytes": bytes.len(), "blocks": doc.len(),
+            "strings": doc.strings.len(), "rowBytes": doc.row_bytes(),
+            "slots16Bytes": doc.slot_count() * 16,
+            "roundTrip": doc.to_concept_file() == decoded.acf,
+        })
+    );
+}
+
 fn main() {
+    if let Ok(path) = std::env::var("PW_BENCH_ACF") {
+        return measure_file(&path);
+    }
     let quick = std::env::args().any(|a| a == "--quick");
     let reg = Registry::with_core();
     let packs = BTreeMap::new();
@@ -47,7 +66,8 @@ fn main() {
         });
         let (validate, problems) = best(runs, || doc.validate(&reg));
         assert!(problems.is_empty(), "{problems:#?}");
-        let (ownerships, _) = best(runs, || pw_core::acf::ownerships(&reg, &doc).len());
+        let rows = doc.document(&reg).unwrap();
+        let (ownerships, _) = best(runs, || pw_core::acf::ownerships(&reg, &rows).len());
         let (encode, bytes) = best(runs, || {
             pw_core::encoding::encode(&doc, &reg, &packs, None).unwrap()
         });
@@ -56,8 +76,8 @@ fn main() {
         });
         let path = dir.join(format!("{name}.acf"));
         std::fs::write(&path, &bytes).unwrap();
-        let (view_open, _) = best(runs, || View::open(&path).unwrap());
-        let (mount_open, mut mount) = best(runs, || Mount::open(&path, &reg, &packs).unwrap());
+        let (view_open, _) = best(runs, || View::open(&path, &reg).unwrap());
+        let (mount_open, mut mount) = best(runs, || Mount::open(&path, &reg).unwrap());
         // One field of one block, admitted with a full validation, as an editor's edit is.
         let mut b = doc.blocks[n / 2].clone();
         b.fields.insert("weight".into(), serde_json::json!(1));
@@ -69,7 +89,8 @@ fn main() {
                         blocks: vec![b.clone()],
                         roots: vec![],
                     },
-                    |acf| acf.validate(&reg),
+                    &reg,
+                    |acf: &pw_core::document::Document| acf.validate(&reg),
                 )
                 .unwrap()
         });

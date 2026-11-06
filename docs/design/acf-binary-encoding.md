@@ -1,15 +1,20 @@
 # Design (agreed direction): binary ACF, mounted sessions, PatchScript traversal, code as blocks
 
+- **Amended by [ADR 0034](../decisions/0034-read-only-files.md):** frozen blocks and records below are gone: a file with
+  a type the installed plugins can't read is read-only.
 - **Status:** agreed direction (owner decisions and the Astra review, 2026-11-01, §0);
   [ADR 0019](../decisions/0019-binary-acf.md). **E0 built:** ADR 0019, the
   [encoding contract](../contracts/acf-encoding.md), permanent numbers on every pack and the
   allocation ledgers (`pw_core::ledger`, `patchwork plugins ledger`). **E1 built:** the codec
-  (`pw_core::encoding`), frozen blocks, pack identities, the dual reader in every ACF reader,
+  (`pw_core::encoding`), frozen blocks, pack identities,
   `patchwork acf convert`. **E2 built:** the session machinery (`pw_store::mount`: views, mounts,
   revisions, handles, frozen blocks, save tokens) and `acf:info/get/find/walk/links/pull/push/set/remove/convert`,
   registered first by the `acf-graph` plugin and, since H1 (patchscript-acf-runtime §8), by the IDE itself
   over one session per file (`pw_store::mount::Sessions`); the `acf` subcommands forward to them. Next: E2b (tree and renderer into `acf`), E3 (diff, merge).
 - **Date:** 2026-11-01
+- **Stored form (owner, 2026-11-05):** an ACF is binary. JSON is import and export only, never a
+  stored ACF; a `.acf` holding JSON is an unconverted file. No part of this design has a JSON-on-disk
+  phase.
 - **Direction (owner):** ACF moves to a NIF-style binary encoding, as Nif Kit moved from JSON to
   NIF encoding (too heavy to store and modify); files are mounted (loaded into memory) to be
   read, edited, diffed and merged, then saved. A block's type is a `u64`: a plugin id (index into
@@ -63,9 +68,9 @@
    own file). Mounts exist for repository boundaries: separate histories, ownership, clones and
    forks, read-only reference roots. They stay (built in W1c, proven in `Mount.lean`) on
    condition that they prove fully reliable in E2–E3's tests; otherwise they are revisited.
-8. **Cutover after CLI and merge parity (owner, review):** one coordinated conversion of every
-   ACF in both repositories, after the dual reader, sessions, minimum CLI and merge drivers
-   qualify (§8). JSON remains lossless import/export.
+8. **Binary is the only stored form (owner, 2026-11-05):** one conversion of every ACF in the Work
+   Space, waiting on nothing; merge drivers follow in their own phase. JSON remains lossless
+   import/export.
 9. **Binary first, then PatchScript, then code as blocks**, with one PatchScript candidate-write
    test pulled forward before conversion.
 
@@ -106,18 +111,17 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
     and can remap them exhaustively, except the slots frozen records pin.
 - **Type table:** `localType:u64le` (plugin index << 32 | permanent type number),
   `qualifiedNameStr`, `descriptorEncodingVersion`, the **effective descriptor** bytes and their
-  `sha256`. The effective descriptor flattens inheritance (each member keeps its declaring
-  identity `MemberRef = declaringPluginId, declaringTypeNumber, permanentMemberNumber`) and carries
-  what interpretation needs: ancestors and allowed-target identities for subtype checks, field
+  `sha256`. The effective descriptor lists the type's members (a `MemberRef` is its plugin, type
+  number and permanent member number) and carries what interpretation needs: its block type tags
+  and allowed targets (ADR 0031), field
   value domains, requiredness, openness, link kind, role, targets, cardinality, **set or
-  sequence**, delete policy, owner and crossing rules, distinct-link groups, and cross-pack parents
-  even when no block instantiates them. Presentation text stays outside the hash.
+  sequence**, delete policy, owner and crossing rules, distinct-link groups. Presentation text stays outside the hash.
 - **Mount table:** the repositories this file's links reach (`patchwork`, `plugins`).
 - **Block directory:** wire index → `(typeEntry, recordOffset, recordLength)`, and a key → index
   lookup: `info`, `get` and one level of children read only what they need.
-- **Blocks:** `typeTableIndex:varuint, flags, key, optionalDisplayName`, then length-delimited
-  fields (descriptor-local member index, value), open fields (`nameStr, taggedValue`) and links
-  (member index, targets: a wire index, or `(mount, key)` for a cross-repository reference).
+- **Blocks:** the exact record is in the [contract](../contracts/acf-encoding.md#sections). Members carry a
+  descriptor-local index, with 0 to 3 the common members and a type's own starting at 4 (ADR 0031), and
+  open fields and links carry their names.
   Member indices are translated to `MemberRef` before files are compared.
 - **Roots.**
 - **Values:** signed and unsigned integers (bounded canonical varints), exact float bits, UTF-8
@@ -128,14 +132,10 @@ nesting depth and varint is checked before allocation, and corrupt input is refu
 | Change | Rule |
 |---|---|
 | Same effective descriptor, different pack bytes | Report the provenance difference; typed edits proceed after registry validation. |
-| Added optional field or link | Read old blocks with the member absent; upgrade a block's descriptor on the first edit that needs the member; absent, present-with-default and null stay distinct. |
-| Removed member, retyped field, new required field, changed ordering, ownership, delete policy or targets | Retire the old member numbers; a versioned migration (input and output descriptors, candidate diff, full validation) before writing the new form. |
-| Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition on that block, freeze its record. Never resolve an incompatible type by name alone. |
-
-**Frozen records:** a frozen block, and the string and block slots it uses, are pinned: no
-renumbering, compaction, deletion or structural edit whose effect on them cannot be proven.
-Unrelated scalar edits are allowed when validation shows their dependencies intact. A fully
-opaque future extension pins the whole index space it could use (Nif Kit's rule).
+| Added optional field or link | Not frozen (ADR 0030). The mount lays every block of the type out in the installed layout, so the member reads as absent and its first assignment writes its slot; the next save writes the installed descriptor. An open value under that name is claimed or kept in the spill, never dropped ([acf-encoding](../contracts/acf-encoding.md)). Absent, present-with-default and null stay distinct. |
+| Changed tags, link targets or other link properties, or an existing member's `required` | Not frozen: blocks mount in the installed layout, normal validation reports any that break the new rule, and the next save writes the installed descriptor. |
+| Removed or renumbered member, retyped or renamed field, new required field, changed `predicate` or `key` | Retire the old member numbers. The file is read-only until it's imported again: there are no migration paths (AGENTS rule 10). |
+| Missing plugin or unsupported descriptor | Show what the core decoder understands, name the missing definition, and make the file read-only. Never resolve an incompatible type by name alone. |
 
 ## 3. Sessions and views
 
@@ -233,7 +233,7 @@ crate like the others):
   shares: the codec (`pw_core::encoding`), the Work Space loader, the block model's validation, and
   the **session machinery** (read-only views, editable mounts, handles, save tokens) that the host
   exposes to plugins through the registry (as the render plugin core is exposed to render
-  plugins). Without the `acf-graph` plugin, an ACF still opens as text (ADR 0016).
+  plugins). Without the `acf-graph` plugin, an ACF still opens as its text outline (ADR 0016, ADR 0019).
 
 ## 6. PatchScript over ACF (master-registry phase 4)
 
@@ -275,12 +275,12 @@ its evidence (rule 5).
 
 | Phase | Delivers |
 |---|---|
-| **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text projection instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
-| **E1 Codec + dual reader** | generic codec, effective descriptors, frozen records, JSON ⇄ binary; readers accept both until cutover |
+| **E0 Contract** | ADR 0019 (amends ADR 0003's JSON rule, AGENTS.md's one-block-per-line and text wording, ADR 0016's plain-text fallback for ACFs: a core-readable bounded text outline instead); `docs/contracts/acf-encoding.md`; pack allocation ledger and permanent numbers; Rust mirrors; Lean model or named proof gaps (the mount theorem does not cover decoding, key allocation or merge) |
+| **E1 Codec** | generic codec, effective descriptors, frozen records, JSON import and export |
 | **E2 Sessions + the `acf-graph` plugin** | read-only views, editable mounts, handles, save tokens in the host; `acf:info/get/find/walk/links/pull/push/set/remove/convert` (the `acf-graph` plugin's at first; the IDE's since H1), reached by `patchwork call` (the hand-written `acf` subcommands retire); one PatchScript candidate-write test |
 | **E2b Tree and renderer into `acf`** | refined as phases C1–C6 of [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md): C1 ✅ (the graph renderers and the generic and Work Space profiles are the `acf-graph` plugin's); then the canvas protocol, the panel API (block tree, Block Details), the text viewer API and `acf`'s graph API |
 | **E3 Diff, merge, drivers** | typed diff, three-way merge with previews and conflicts, git and jj drivers on Windows and Linux |
-| **Cutover** | `patchwork acf convert`: every ACF in both repositories, one change |
+| **Conversion** ✅ | every ACF binary and every JSON path removed (2026-11-05) |
 | **E5 PatchScript** | the full Nif Script port over mounted ACFs |
 | **E6 Code as blocks** | derived code ACF, symbols tier, pins |
 
@@ -293,7 +293,7 @@ small files feel (aws-shop's five types extend `distributed.*` types with many m
 files gain. Storing descriptors through the string table (E1) cut aws-shop from 6,169 bytes. Times
 are not measured yet (E2's gate).
 
-**Cutover gates (review):**
+**Qualification (review).** Run on binary ACFs; a failure is a bug to fix, never a reason to store JSON:
 
 1. **Fidelity and safety:** both repositories' ACFs keep keys, roots, typed values and link
    order; exact no-op binary saves; frozen-record preservation; mixed pack versions; malformed

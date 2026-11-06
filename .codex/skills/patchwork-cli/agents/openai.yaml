@@ -1,0 +1,4 @@
+interface:
+  display_name: "PatchWork CLI"
+  short_description: "Add or change a CLI command, its output or its MCP bridge"
+  default_prompt: "Use $patchwork-cli to add or change this patchwork CLI command."

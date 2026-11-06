@@ -65,10 +65,10 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   subtab, events with script handlers (`core:selection.changed`, `core:script.finished`). What's left
   against Nif Script is [the parity audit](design/patchscript-parity-audit.md). Next: `MoveTo` /
   `Source` / `Patch` / `impact()` once code blocks exist (Phase 3).
-- Proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
+- Otherwise proposed, for review: [PatchScript over delivered ACFs](design/patchscript-acf-runtime.md):
   the scope check and candidate-consistent reads first (S0), trait-style indexed field accessors
   typed by the registry (S1), one core traversal (S2), field roles in the descriptor identity
-  (S3), compact blocks and selective reads with the binary cutover (S4), islands as a run step
+  (S3), compact blocks and selective reads (S4), islands as a run step
   whose ACF records the mapping (S5, S6), versioned resources, regions and capabilities (S7).
   The ACF functions move from the `acf-graph` plugin into the IDE (same `acf:*` names). Binary is for
   speed and size; a whole Work Space in one ACF, with expandable externals, AI semantic groups
@@ -113,7 +113,7 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   layer by every renderer (§15, §16).
   Cross-plugin interactions by an accept whitelist, undeclared ones reported as conflicts (§13).
   Reviewed twice by Astra and by Fable; first the built code system's honesty gaps (C0) and the
-  model's costs on today's format (S4a); S4's prototype gates the binary cutover. Island boundaries are
+  model's costs on today's format (S4a); S4 is measured against the budgets. Island boundaries are
   each language pack's answer (`analyze-boundary`, `verify-boundary`:
   [language-packs §8](design/language-packs.md)); a pack offers a qualified Clone only once its Law is
   proven (in Bend 2 or Lean, its choice) and it passes fidelity and clone/build/test qualification
@@ -161,12 +161,12 @@ Each phase ends with its contracts' verification entries moved from `planned` to
   Work Space, and never feed builds or the fact catalogue; Lean models it.
 
 - [Binary ACF](design/acf-binary-encoding.md) (agreed direction, reviewed by Astra; ADR 0019 in
-  E0): ACF moves from JSON to a NIF-style binary encoding, as Nif Kit did: block types as a `u64`
+  E0): an ACF is a NIF-style binary file, as Nif Kit moved to, and never a JSON file: block types as a `u64`
   (plugin index, permanent type number) in a type table with effective descriptors, plugin and
   string tables in the header, positional links with permanent keys on every authored block;
   read-only views and mounted sessions (Nif Kit's `DocumentSession`), JSON as lossless
   import/export, typed diff and three-way merge by key, CLI exploration; one ACF per repository;
-  one coordinated cutover after CLI and merge parity; then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec, dual reader), E2 (mounted sessions, the `acf-graph` plugin's registered functions).
+  every ACF binary (2026-11-05); then PatchScript and code as blocks. ✅ E0 (ADR 0019, contract, ledgers), E1 (codec), E2 (mounted sessions, the `acf-graph` plugin's registered functions).
 
 - [The IDE, its canvas, and the `acf-graph` plugin](design/ide-canvas-and-acf-plugin.md) (accepted
   direction): PatchWork is the IDE (layout, canvas slot, text viewer, code system); the ACF
@@ -259,6 +259,19 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
+- **Bytes values.** Wire tag 7 can't be told from numeric arrays.
+- **Compiled offsets (ADR 0030 amendment).** A run captures rows, and a field on a known type reads its row by slot, checking the slot's name so a stale binding falls back to the named path. A write, a registered function or a validation still builds a whole draft, so overlays cover reads only. `script-cache/` isn't built: scripts compile from source at load and at run, and a compiled script holds no bytecode to store. PatchScript has no Lean model of nullability or narrowing.
+  The plugin info pass has no Lean model yet.
+- **Binary ACF tooling (ADR 0019).** Every ACF is binary and nothing stores JSON. A fact segment written with another descriptor version is refused, not re-cut:
+  clear `.patchwork/facts` after a format change. A code tab shows a binary ACF's text outline, read-only
+  (`edit::outline`). Until `acf:diff` and the merge driver exist (D1), an ACF diff is
+  unreadable in git and a concurrent edit is a whole-file conflict. `patchwork.workspace.acf`'s retired reader (W1a) is still in `pw_store::workspace`.
+- **Blocks as structs (ADR 0030): what's left.** `Mount`, `View` and every reader hold a `Document`, read through `BlockRef`. `ConceptFile` stays as the draft: edits and
+  `acf:*` writes, PatchScript candidates (`pw_script::document`, values still `serde_json`), influence proposals, mount composition (`validate_mounted`), the fact
+  store's codec and `encode` itself. So each edit lays the whole document out again, and a save goes through a draft: overlay candidates and direct row encoding
+  are not built. `decode` also builds a draft first. Field and link lookup by name compares handles along a layout's name list; an ID map comes only if a large layout measures slow. Reading is slower than the JSON model it replaced until that and the allocation in `links_of` / `fields_of` go: at 5k blocks validate is 11.8 ms against 4.6, a mount 16.7 against 12, a one-field edit 15.8 against 10 (`scripts/bench`, one machine). `encoding::encode` rebuilds the
+  string table on every save, so a save still compacts. Bytes values (wire tag 7) decode to an array and nothing encodes them. Lean: `Layout.lean` covers offsets and interning, not spill or fidelity.
 - The code levels ([renderer](contracts/renderer.md#the-code-levels)): `Lift.lean` models a Stitch lifted through the owning tree, and a
   code level's edges lift through items the same way, with no model of their own. Reading a System's code blocks the view; a shape draws
   the same, so a struct and a function differ by their chip alone; a reference out of the System isn't drawn; a leaf System reads as a
@@ -371,6 +384,6 @@ fails in a tree (10 of `acf`'s 38 unit tests), and the closure can't see that. `
 - No CI workflow yet; `scripts/check.*` is the gate.
 - Lean models only the System graph (its `parent` is the owner slot, so one owner holds by
   construction); the registry and document rules (acyclic forward links and owners,
-  `block.owner-placed`, subtype-checked targets) have no Lean model yet.
+  `block.owner-placed`, tag-checked targets) have no Lean model yet.
 - Owner slots (ADR 0014): delete does not cascade through owner slots yet (`acf remove`
   refuses blocks others link to).

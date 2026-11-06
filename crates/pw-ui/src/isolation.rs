@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
 use pw_isolate::code::IslandCode;
 use pw_isolate::session::{Session, POLICIES};
@@ -15,8 +15,8 @@ use serde_json::json;
 use crate::icons::{icon, Icon};
 use crate::{cmd, esc, label};
 
-fn name<'a>(acf: &'a ConceptFile, id: &'a str) -> &'a str {
-    acf.blocks.iter().find(|b| b.id == id).map_or(id, label)
+fn name<'a>(acf: &'a PwDocument, id: &'a str) -> &'a str {
+    acf.blocks().find(|b| b.id == id).map_or(id, label)
 }
 
 fn mode_toggle(mode: Mode) -> String {
@@ -43,7 +43,7 @@ pub struct SessionPanel<'a> {
     pub running: bool,
 }
 
-fn sessions_section(acf: &ConceptFile, s: &SessionPanel) -> String {
+fn sessions_section(acf: &PwDocument, s: &SessionPanel) -> String {
     let mut body: String = s
         .sessions
         .iter()
@@ -51,7 +51,7 @@ fn sessions_section(acf: &ConceptFile, s: &SessionPanel) -> String {
             let systems: Vec<String> = x.selects.iter().map(|id| esc(name(acf, id))).collect();
             format!(
                 r#"<div class="rel-row{}"><button class="link" {}><span class="link-ic">{}</span><span class="link-name">{}</span></button><div class="rel-ends"><span class="end">{} · {} polic{} · {}</span></div></div>"#,
-                if s.active == Some(x.id.as_str()) { " iso-active" } else { "" },
+                if s.active == Some(&x.id) { " iso-active" } else { "" },
                 cmd("load_session", json!({ "id": x.id })),
                 icon(Icon::Play, 14),
                 esc(&x.name),
@@ -83,7 +83,7 @@ fn policy_control(stitch: &str, current: &str) -> String {
 }
 
 fn crossing_rows(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     cs: &[Crossing],
     policies: Option<&BTreeMap<String, String>>,
@@ -127,7 +127,7 @@ fn section(title: &str, class: &str, n: usize, body: &str) -> String {
 /// The island in code: files and crates, plus undeclared crossings (coupling the boundary
 /// cannot cut), references the pack could not resolve, and members with no code, all shown as
 /// unknowns.
-fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
+fn code_section(acf: &PwDocument, c: &IslandCode) -> String {
     let mut body = format!(
         r#"<div class="rel-row"><span class="end">{} file{}{} · syntax tier</span></div>"#,
         c.files,
@@ -266,7 +266,7 @@ fn code_section(acf: &ConceptFile, c: &IslandCode) -> String {
 }
 
 fn island(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     i: &IslandPlan,
     code: Option<&IslandCode>,
@@ -326,7 +326,7 @@ fn session_actions(s: &SessionPanel) -> String {
 
 /// `code`: per island of `plan`, what it stands for in code (empty when the ACF maps no code).
 pub fn render(
-    acf: Option<&ConceptFile>,
+    acf: Option<&PwDocument>,
     reg: &Registry,
     plan: Option<&Plan>,
     mode: Mode,
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn renders_boundary_sections_and_empty_state() {
-        let acf: ConceptFile = serde_json::from_value(json!({
+        let acf: pw_core::acf::ConceptFile = serde_json::from_value(json!({
             "schemaVersion": 1,
             "blocks": [
                 { "id": "a", "type": "core.abstract", "name": "A" },
@@ -382,7 +382,7 @@ mod tests {
         }))
         .unwrap();
         assert!(render(
-            Some(&acf),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             None,
             Mode::Together,
@@ -411,7 +411,7 @@ mod tests {
             }],
         };
         let html = render(
-            Some(&acf),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,
@@ -484,7 +484,7 @@ mod tests {
             }],
         };
         let html = render(
-            Some(&acf),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,
@@ -527,7 +527,7 @@ mod tests {
             running: true,
         };
         let html = render(
-            Some(&acf),
+            Some(&acf.document(&pw_core::registry::Registry::empty()).unwrap()),
             &Registry::with_core(),
             Some(&plan),
             Mode::Together,

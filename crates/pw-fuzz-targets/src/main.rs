@@ -252,8 +252,11 @@ fn run_acf(bytes: &[u8]) {
     let reg = registry();
     let _ = acf.validate(reg);
     let ids: Vec<String> = acf.blocks.iter().map(|b| b.id.clone()).collect();
+    let Ok(rows) = acf.document(reg) else {
+        return;
+    };
     for mode in [pw_isolate::Mode::Together, pw_isolate::Mode::Separately] {
-        let _ = pw_isolate::plan(&acf, reg, &ids, mode);
+        let _ = pw_isolate::plan(&rows, reg, &ids, mode);
     }
 }
 

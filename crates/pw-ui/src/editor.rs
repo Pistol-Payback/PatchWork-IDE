@@ -16,7 +16,7 @@ pub fn language(path: &Path) -> &'static str {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "json" | "acf" => "json",
+        "json" => "json",
         "html" | "htm" => "html",
         "nks" | "pws" => "nks",
         _ => "plain",
@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn languages_follow_extensions_and_default_to_plain() {
         assert_eq!(language(Path::new("a/b.json")), "json");
-        assert_eq!(language(Path::new("x.ACF")), "json");
+        assert_eq!(language(Path::new("x.ACF")), "plain");
         assert_eq!(language(Path::new("index.html")), "html");
         assert_eq!(language(Path::new("s.pws")), "nks");
         assert_eq!(language(Path::new("main.rs")), "plain");

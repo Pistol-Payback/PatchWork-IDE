@@ -1030,6 +1030,7 @@ fn main() {
         eprintln!("[influence] no caller token for jobs (they run as declared): {e}");
     }
     let mut session = Session::new(ws);
+    session.validate_environment();
     // F1: an opened ACF is drawn at once and its code mapped by the watcher.
     session.map_in_background = true;
     session.incoming = win.transfer;

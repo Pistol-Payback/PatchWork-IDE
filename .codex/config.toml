@@ -4,3 +4,6 @@ command = "target/debug/patchwork"
 args = ["mcp"]
 startup_timeout_sec = 30
 env = { PW_CALLER = "codex" }
+
+[features]
+skills = true

@@ -62,8 +62,9 @@ impl Space {
                              "functions": ["scripts/lib.pws"], "actions": declared }]
         });
         std::fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(dir.join("doc.acf"), ACF).unwrap();
-        std::fs::write(dir.join("other.acf"), ACF).unwrap();
+        let acf = pw_core::encoding::import_core(ACF.as_bytes()).unwrap();
+        std::fs::write(dir.join("doc.acf"), &acf).unwrap();
+        std::fs::write(dir.join("other.acf"), &acf).unwrap();
         Space {
             plugins: vec![dir.join("plugins")],
             ws: Workspace::implicit(&dir),
@@ -371,8 +372,11 @@ fn file_jobs_run_on_the_real_host_in_captured_order_and_apply_stops_at_cancel() 
     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     let later = scripts::apply_all(rest, &s.ws, &loaded, &cancel);
     assert!(later[0].as_ref().unwrap_err().contains("cancelled"));
-    assert!(std::fs::read_to_string(&doc).unwrap().contains("edited"));
-    assert!(!std::fs::read_to_string(&other).unwrap().contains("edited"));
+    let projected = |p: &std::path::Path| {
+        pw_core::edit::canonical(&pw_core::encoding::read_acf(&std::fs::read(p).unwrap()).unwrap())
+    };
+    assert!(projected(&doc).contains("edited"));
+    assert!(!projected(&other).contains("edited"));
 }
 
 #[test]
@@ -679,10 +683,16 @@ fn undo_keeps_a_save_another_writer_made_after_the_commit() {
     assert_eq!(receipt.prior, before);
     assert_eq!(receipt.written, std::fs::read(&doc).unwrap());
     // Someone else saves. The receipt still names what the run wrote, so Undo refuses.
-    std::fs::write(&doc, ACF.replace("\"B\"", "\"theirs\"")).unwrap();
+    let theirs = ACF.replace("\"B\"", "\"theirs\"");
+    std::fs::write(
+        &doc,
+        pw_core::encoding::import_core(theirs.as_bytes()).unwrap(),
+    )
+    .unwrap();
     let undone = scripts::undo(&s.ws, &doc, &receipt.prior, &receipt.written);
     assert!(undone.unwrap_err().contains("changed after the run"));
-    assert!(std::fs::read_to_string(&doc).unwrap().contains("theirs"));
+    let now = pw_core::encoding::read_acf(&std::fs::read(&doc).unwrap()).unwrap();
+    assert!(pw_core::edit::canonical(&now).contains("theirs"));
 }
 
 #[test]

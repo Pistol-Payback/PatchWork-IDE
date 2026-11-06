@@ -291,8 +291,8 @@ impl Session {
         let mut out: Vec<String> = d
             .selection
             .iter()
-            .filter_map(|id| d.acf.blocks.iter().find(|b| &b.id == id))
-            .map(|b| b.ty.clone())
+            .filter_map(|id| d.acf.blocks().find(|b| b.id == id))
+            .map(|b| b.ty.to_owned())
             .collect();
         out.sort();
         out.dedup();
@@ -335,7 +335,7 @@ impl Session {
 
     fn row(&self, a: &Action, records: &Categories) -> ui::ScriptRow {
         ui::ScriptRow {
-            reference: a.id.clone(),
+            reference: a.id.to_owned(),
             title: a.title.clone(),
             pack: a.pack.clone(),
             description: a.description.clone(),
@@ -383,7 +383,7 @@ impl Session {
                 if types.is_empty() {
                     a.block_types.iter().any(|t| t == catalogue::ALL)
                 } else {
-                    a.matches(&types, |t, anc| reg.is_a(t, anc))
+                    a.matches(&types, |t, anc| reg.matches(t, anc))
                 }
             })
             .collect();
@@ -392,7 +392,7 @@ impl Session {
             .categories
             .iter()
             .map(|c| ui::CategoryView {
-                id: c.id.clone(),
+                id: c.id.to_owned(),
                 title: c.title.clone(),
                 open: !st.closed.contains(&c.id),
                 rows: c
@@ -488,12 +488,13 @@ impl Session {
                 )
             }),
             query: st.query.clone(),
-            problems: s
-                .catalogue
-                .problems
-                .iter()
-                .map(|p| (p.plugin.clone(), p.message.clone()))
-                .collect(),
+            problems: if pw_store::prefs::load().hide_invalid_scripts {
+                vec![]
+            } else {
+                (s.catalogue.problems.iter())
+                    .map(|p| (p.plugin.clone(), p.message.clone()))
+                    .collect()
+            },
             error,
             total: actions.len(),
             shown: actions.iter().filter(|a| self.passes(a)).count(),
@@ -539,7 +540,7 @@ impl Session {
             );
         }
         Some(ui::ConfigView {
-            reference: a.id.clone(),
+            reference: a.id.to_owned(),
             title: a.title.clone(),
             pack: a.pack.clone(),
             description: a.description.clone(),
@@ -632,7 +633,7 @@ impl Session {
             Part::Form => a.form_path.as_ref(),
         };
         Some(ui::SourceBar {
-            reference: a.id.clone(),
+            reference: a.id.to_owned(),
             title: a.title.clone(),
             part: st.part,
             read_only: a.read_only,
@@ -809,7 +810,7 @@ impl Session {
                         .unwrap_or_default(),
                     reference: format!("sel:{}", self.display_path(&d.path)),
                     kind: "acf".into(),
-                    blocks: d.acf.blocks.len() as i64,
+                    blocks: d.acf.len() as i64,
                     selected: true,
                 }]
             })
@@ -1211,7 +1212,7 @@ impl Session {
         let Some(d) = self.doc.as_ref() else {
             return self.patch_scripts();
         };
-        if !d.acf.blocks.iter().any(|b| b.id == block) {
+        if !d.acf.blocks().any(|b| b.id == block) {
             self.last_error = Some(format!("{block} is not in this document any more"));
             return self.patch_scripts();
         }
@@ -1287,7 +1288,7 @@ impl Session {
             scope: a.scope,
             structural: a.structural,
             execute: a.execute,
-            label: a.id.clone(),
+            label: a.id.to_owned(),
             limits: host::action_limits(&a),
             requires: host::required(&a, &self.ws),
             block_types: a.execute.then(|| a.block_types.clone()),
@@ -1448,7 +1449,8 @@ impl Session {
         }
         self.settings.scripts.pending = pending;
         self.settings.scripts.failed = failed;
-        let mut p = self.patch_scripts();
+        let mut p = self.refresh_shown();
+        p.extend(self.patch_scripts());
         p.extend(self.patch_console());
         p
     }
@@ -1513,7 +1515,7 @@ impl Session {
         let Some(block) = d
             .selected
             .as_deref()
-            .and_then(|id| d.acf.blocks.iter().find(|b| b.id == id))
+            .and_then(|id| d.acf.blocks().find(|b| b.id == id))
         else {
             return String::new();
         };
@@ -1526,11 +1528,11 @@ impl Session {
             .filter(|a| {
                 a.block_types.iter().any(|t| {
                     t != catalogue::ALL
-                        && (block.ty == *t || self.loaded.registry.is_a(&block.ty, t))
+                        && (block.ty == *t || self.loaded.registry.matches(block.ty, t))
                 })
             })
             .map(|a| ui::BlockAction {
-                id: a.id.clone(),
+                id: a.id.to_owned(),
                 title: a.title.clone(),
                 pack: a.pack.clone(),
                 description: a.description.clone(),
@@ -1539,7 +1541,7 @@ impl Session {
                     .is_some_and(|m| m.inputs.iter().any(|i| i.required)),
             })
             .collect();
-        ui::block_actions(&block.id, &actions, self.settings.scripts.running.is_some())
+        ui::block_actions(block.id, &actions, self.settings.scripts.running.is_some())
     }
 
     /// Apply the last run: each changed document admitted through its mount and saved, all or
@@ -1581,7 +1583,8 @@ impl Session {
             "script",
             &format!("Discarded the run's changes to {n} document(s)"),
         );
-        let mut p = self.patch_scripts();
+        let mut p = self.refresh_shown();
+        p.extend(self.patch_scripts());
         p.extend(self.patch_console());
         p
     }
@@ -1939,8 +1942,8 @@ impl Session {
         use pw_ui::{cmd, MenuItem};
         let records = cats::load().unwrap_or_default();
         let mut items = vec![];
-        if let Some(r) = target.get("script").and_then(Value::as_str) {
-            let category = target.get("category").and_then(Value::as_str);
+        if let Some(r) = target.get("script").and_then(|v| v.as_str()) {
+            let category = target.get("category").and_then(|v| v.as_str());
             items.push(MenuItem::new(
                 "Configure",
                 Icon::Play,
@@ -1997,7 +2000,7 @@ impl Session {
                 action: format!(r#"data-copy="{}""#, pw_ui::esc(r)),
                 danger: false,
             });
-        } else if let Some(c) = target.get("category").and_then(Value::as_str) {
+        } else if let Some(c) = target.get("category").and_then(|v| v.as_str()) {
             items.push(MenuItem::new(
                 "Rename…",
                 Icon::Code,
@@ -2075,8 +2078,8 @@ fn pack_groups(actions: &[Action]) -> Vec<(String, Vec<String>)> {
     let mut groups: Vec<(String, Vec<String>)> = vec![];
     for a in actions.iter().filter(|a| a.read_only) {
         match groups.iter_mut().find(|(t, _)| *t == a.pack) {
-            Some((_, ids)) => ids.push(a.id.clone()),
-            None => groups.push((a.pack.clone(), vec![a.id.clone()])),
+            Some((_, ids)) => ids.push(a.id.to_owned()),
+            None => groups.push((a.pack.clone(), vec![a.id.to_owned()])),
         }
     }
     groups

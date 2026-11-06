@@ -90,14 +90,44 @@ PatchWork's own code build the sibling's program and name it with `PW_LANGUAGE_P
 whoever starts the process. Rust on real code is tested there, in `native/qualification`, a crate of tests that
 depends on PatchWork's crates so the pack needn't.
 
-`examples/plugins/aws-shop` shows a user plugin with generic deployment shapes and AWS types
-extending them, and `examples/aws-shop.acf` maps a small backend with it.
+`examples/plugins/aws-shop` shows a user plugin with deployment and AWS block types, and `examples/aws-shop.acf` maps a small backend with it.
+
+## Plugin info
+
+**ADR 0032; Plugins Plus's `KitInfo`.** Every plugin describes itself to the
+registry in one struct, which load order and [environment validation](#environment-validation) read:
+
+```rust
+pub struct PluginInfo {
+    pub id: String,
+    pub version: PluginVersion,     // major u16, minor u8, patch u8, compared field by field
+    pub api: u32,                   // the HOST_API it was built against
+    pub masters: Vec<PluginMaster>, // required plugins, each with a minimum version
+    pub conflicts: Vec<String>,     // plugins it can't run beside, at any version
+    pub load_after: Vec<String>,    // order only: an uninstalled plugin here is ignored
+    pub load_before: Vec<String>,
+}
+
+pub struct PluginMaster {
+    pub id: String,
+    pub min_version: PluginVersion,
+}
+```
+
+A plugin with a library or built-in code passes it at query (`Plugin::info`, `pw_plugin_query`). Any other plugin,
+a `languagePack` program included, has no query, so its manifest's `info` carries `masters`, `conflicts`,
+`loadAfter` and `loadBefore`, with `id` and `version` from the manifest's top level; it has no `api`, since no
+code of it runs in the host. A plugin with a query leaves `info` out, and its manifest's `id` and `version` must
+agree with the struct (`plugin.info-mismatch`). A version that doesn't fit `u16.u8.u8` keeps the plugin out
+(`plugin.version-invalid`). A native plugin waiting for consent has
+no info yet: it isn't loaded, and a master naming it reports that it's waiting, not missing.
 
 ## Load order
 
 Plugins load in an order the user sets on the Plugins page (↑ / ↓; saved as `pluginOrder` in the
 copy's preferences, [workspace-store](workspace-store.md); applied on restart). Plugins it does
-not list load after it, in discovery order. **A plugin later in the order wins** where several
+not list load after it, in discovery order. [Plugin info](#plugin-info) can correct it: a master always
+loads before what needs it. **A plugin later in the order wins** where several
 offer the same thing, as in a mod load order:
 
 - the view a file opens in (`Host::views_for`: later plugin first, then the render plugin's
@@ -107,7 +137,44 @@ offer the same thing, as in a mod load order:
 - the render profile an ACF is drawn with (a later plugin's admitting profiles are tried
   first; **Open with** a render plugin uses its admitting profile, or says it has none).
 
-Not yet: block types one plugin extends from another by load order (they still merge as packs).
+A plugin reuses another's block type through a template, and groups types with block type tags. No
+block type extends another (ADR 0031).
+
+## Environment validation
+
+One validation answers "does this environment hold together?", so
+nothing has to ask again while reading or running. It runs in the background whenever a **plugin
+session** starts: one loaded set of plugins, begun when the IDE boots. Every plugin change applies on the Restart the IDE
+offers, which starts a new one: reordering, updating, saving, and native consent, Allow or Deny, so
+nothing changes under a running session. A **file session** is a different thing: one
+[mount](workspace-store.md) of one file. It checks, in order:
+
+1. **Plugins:** the host reads every manifest and native consent, queries each allowed plugin, then
+   works through [plugin info](#plugin-info) before loading any:
+   - **Conflicts:** a plugin naming an installed plugin stays out (`plugin.conflict`).
+   - **Masters:** a plugin whose master is missing, or older than its minimum, stays out
+     (`plugin.master-missing`, `plugin.master-version`, `plugin.master-waiting`). A master loading after what needs it moves
+     ahead of it.
+   - **Positions:** `loadAfter` and `loadBefore` move a plugin.
+   A plugin left out is checked for again in everything that named it. Masters in a cycle all stay out
+   (`plugin.master-cycle`), and load hints in a cycle are ignored with a warning (`plugin.load-hint-cycle`). A corrected order is
+   saved to `pluginOrder` and reported (`plugin.order-corrected`), on the Plugins page and in Warnings. Then it loads them in order, with their packs and ledgers, and
+   checks what crosses plugins: a template's base, a link target or a block type tag that no installed plugin
+   provides, and conflicting ids or numbers.
+2. **Work Space ACFs:** each file's Types section only, never its blocks, against the installed types.
+   That finds its missing, changed and grown types, so a locked type is known before the file opens.
+3. **Scripts:** every script's header. One that differs recompiles, which also finds a function or
+   field that's gone ([patchscript](patchscript.md#compiled-field-bindings)).
+
+**A file is validated again when it mounts**, for what the plugin session can't have seen: a file outside the Work
+Space, one changed on disk, and open data a new member claims, which takes reading its blocks. Only
+step 2 and that open-data check run, for that file.
+
+The result is one report: the header's Warnings, and `patchwork:environment` for agents and the CLI, which
+validates only what a call needs. **A finding disables only what it names.** A plugin that fails stays out. A script that doesn't compile
+can't run. A file with a locked type is read-only, and a script that tries to run on it gets
+`script.locked-type`. Everything else keeps working: nothing
+here stops the IDE from opening.
 
 ## Native packages (explicit enable, later)
 
@@ -161,8 +228,8 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 (`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
 `patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
 `plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
-`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 2: the canvas
-protocol, below); plugin authors implement
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 7, beside a layout
+fingerprint: the canvas protocol and shared documents, below); plugin authors implement
 `pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
 the end-to-end test plugin.
@@ -171,20 +238,32 @@ the end-to-end test plugin.
 library's render plugin is `pw_render_new` / `pw_render_drop`, `pw_render_push` (JSON: open,
 changed, selection, resize, lane input, canvas `pointer` input in world coordinates with the
 picked id, `overlays`, `place`, `command`; the answer says whether it took it),
-`pw_render_rail`, `pw_render_panel(inst, req, out)` (a rail panel: `pw_render::panel`
+`pw_render_rail`, `pw_render_panel(inst, req, core, out)` (a rail panel: `pw_render::panel`
 requests and answers as JSON, `out` empty for none), and `pw_render_canvas(inst, tick, out)`: the display-list update since the
 last call (`tick` ≥ 0 first advances a live animation), encoded as `PWC1`, the JSON length and
 position count (`u32` LE), the JSON description, then positions as `f32` LE pairs; empty for
 none. During a push or rail call the plugin calls the core through one request entry
 (`select` with `additive`, `open`, `requestRedraw`, `setStatus`, `report`, `fileFacts`,
-`viewContext`: the render profile and plugin folders). Layout and simulation are the plugin's:
+`viewContext`: the render profile). Layout and simulation are the plugin's:
 there is no `pw_render_layout`. A function declaration may name the file patterns it highlights
 (`highlights`, the text viewer API). Bounded: messages ≤ `MAX_MESSAGE_BYTES`, updates ≤
 `pw_render::canvas::MAX_UPDATE_BYTES` and the canvas bounds, refused whole and reported.
 
 Profiles are plugin data: the generic `acf-graph:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
-plain text (ADR 0016).
+its text outline, read-only (ADR 0016, ADR 0019).
+
+A native plugin reads a document in the host's memory ([ADR 0033](../decisions/0033-shared-document-memory.md)):
+`RenderCore::document` in a render plugin, and `Context::acf` in a function, answer the same snapshot the host reads,
+a run's candidate included. It can't outlive the call. Nothing is copied, nothing is written through it, and the same
+read code runs on both sides. A member is resolved by its permanent identity (`slot_of`); a clear present bit with a
+spill means the value may be in the spill (`spilled`), and only that can say it's absent. `doc_open` refuses another
+thread or a finished call, and says why. A library reads no plugin folders: it rebuilds the host's session from
+`PwCore::session` and refuses it unless `Registry::index_check` matches.
+
+Reading a block never needs a member's name. To show one, the view gives a layout's names and a handle's
+text, and `member_label` gives what a block's template calls a member. A function reads on its call's thread:
+off it a library is refused, not sent to the file.
 
 ## Extension points
 

@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use pw_core::acf::ConceptFile;
 use pw_core::registry::Registry;
 use pw_isolate::code::Membership;
 use schemars::JsonSchema;
@@ -257,7 +256,7 @@ impl Run {
 
 /// What every suite needs: the ACF, registry, code membership and the System tree.
 pub struct Context {
-    pub acf: ConceptFile,
+    pub acf: pw_core::document::Document,
     pub registry: Registry,
     pub membership: Membership,
     /// System → the sub-Systems it owns (`acf::ownerships`).
@@ -276,9 +275,9 @@ impl Context {
     pub fn load(opts: &Options, ws: &pw_store::workspace::Workspace) -> Result<Context, String> {
         let bytes = std::fs::read(&opts.acf_path)
             .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-        let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
-            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         let registry = pw_plugins::load(&opts.plugin_dirs).registry;
+        let acf = pw_core::encoding::read_document(&bytes, &registry)
+            .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
         // The code the ACF describes: its home root and every root its claims name; every
         // primary root for the Work Space ACF (ADR 0018 amendment 2).
         let (files, truncated, parts) = pw_store::search::code_files_for(
@@ -371,10 +370,9 @@ impl Context {
         }
         let has_parent: BTreeSet<String> = has_parent.into_iter().map(str::to_owned).collect();
         let roots = acf
-            .blocks
-            .iter()
-            .filter(|b| systems.contains(b.id.as_str()) && !has_parent.contains(&b.id))
-            .map(|b| b.id.clone())
+            .blocks()
+            .filter(|b| systems.contains(b.id) && !has_parent.contains(b.id))
+            .map(|b| b.id.to_owned())
             .collect();
         let mut selected = BTreeSet::new();
         let picks: Vec<&str> = if opts.systems.is_empty() {
@@ -640,7 +638,8 @@ pub fn run_session(
 ) -> Result<Run, String> {
     let bytes =
         std::fs::read(&opts.acf_path).map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
-    let acf: ConceptFile = pw_core::encoding::read_acf(&bytes)
+    let registry = pw_plugins::load(&opts.plugin_dirs).registry;
+    let acf = pw_core::encoding::read_document(&bytes, &registry)
         .map_err(|e| format!("{}: {e}", opts.acf_path.display()))?;
     let s = pw_isolate::session::session(&acf, id).ok_or_else(|| format!("no session `{id}`"))?;
     let mut o = opts.clone();
@@ -775,7 +774,7 @@ fn run_inner(
         stats,
         rollup,
         rollup_engine: engine,
-        session: session.map(|s| s.id.clone()),
+        session: session.map(|s| s.id.to_owned()),
         islands,
         proofs: proof_results,
         digests: system_digests(&opts.root, &ctx.membership.files),
@@ -840,7 +839,18 @@ mod tests_lib {
         w("crates/a/src/lib.stub", "fn run call:b::write\n");
         w("crates/b/stub.unit", "package b\n");
         w("crates/b/src/lib.stub", "fn write body=x+1\n");
-        w(
+        let acf_at = |rel: &str, body: &str| {
+            let reg = pw_plugins::load(&[
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
+            ])
+            .registry;
+            let bytes =
+                pw_core::encoding::import_json(body.as_bytes(), &reg, &Default::default()).unwrap();
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        acf_at(
             "architecture.acf",
             &serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
                 { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": ["stitch.a.b"] } },

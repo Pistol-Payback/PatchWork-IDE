@@ -6,14 +6,136 @@
       "number": 1,
       "title": "System",
       "description": "A declared boundary: crate, service, module, package or a purely conceptual grouping.",
-      "extends": "architecture.system"
+      "tags": [
+        "architecture.system"
+      ],
+      "fields": [
+        {
+          "name": "kind",
+          "number": 1,
+          "type": "string",
+          "description": "crate | service | module | package | abstract | ..."
+        },
+        {
+          "name": "paths",
+          "number": 2,
+          "type": "stringList",
+          "role": "code",
+          "description": "Globs of code that belongs to this System."
+        },
+        {
+          "name": "packages",
+          "number": 3,
+          "type": "stringList",
+          "role": "packages",
+          "description": "Ecosystem-qualified packages outside the Work Space this System stands for (e.g. cargo:serde). Used by kind: external."
+        }
+      ],
+      "links": [
+        {
+          "label": "subsystems",
+          "number": 4,
+          "kind": "child",
+          "targets": [
+            "architecture.system",
+            "architecture.group"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "Placed under"
+        },
+        {
+          "label": "owner",
+          "number": 5,
+          "kind": "owner",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
+        },
+        {
+          "label": "members",
+          "number": 6,
+          "kind": "child",
+          "targets": [
+            "*"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "Member of"
+        },
+        {
+          "label": "endpoints",
+          "number": 7,
+          "kind": "endpoint",
+          "targets": [
+            "architecture.endpoint"
+          ],
+          "role": "forward",
+          "delete": "owned",
+          "incoming": "Owned by"
+        },
+        {
+          "label": "stitches",
+          "number": 8,
+          "kind": "stitch",
+          "targets": [
+            "architecture.stitch"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "inline": true,
+          "incoming": "Systems"
+        }
+      ]
     },
     {
       "id": "group",
       "number": 2,
       "title": "Group",
       "description": "An abstract grouping for readers (Plugins, Rendering, a layer): it places Systems in the tree (`includes`) without owning them, and owns no code itself; each System's `owner` says whose it is. Its code, Stitches, isolation and evidence are derived from the Systems it includes; a System may be in several groups.",
-      "extends": "architecture.group"
+      "tags": [
+        "architecture.group"
+      ],
+      "fields": [
+        {
+          "name": "container",
+          "number": 1,
+          "type": "bool",
+          "description": "A container of related things that may not interact: a view of it hides outside connections until a member is selected."
+        }
+      ],
+      "links": [
+        {
+          "label": "includes",
+          "number": 2,
+          "kind": "child",
+          "targets": [
+            "architecture.system",
+            "architecture.group"
+          ],
+          "role": "forward",
+          "delete": "back",
+          "incoming": "In groups"
+        },
+        {
+          "label": "owner",
+          "number": 3,
+          "kind": "owner",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "owner": true,
+          "incoming": "Owns"
+        }
+      ]
     },
     {
       "id": "stitch",
@@ -21,14 +143,89 @@
       "title": "Stitch",
       "description": "The connection between two Systems: the Endpoints of either System the other one uses. One per pair of Systems, listed under both (`stitches`, not owned); the direction of each call comes from which System owns the Endpoint. The Concept Tree's Simple mode abstracts it away.",
       "concealInSimple": true,
-      "extends": "architecture.stitch"
+      "tags": [
+        "architecture.stitch"
+      ],
+      "fields": [
+        {
+          "name": "contracts",
+          "number": 1,
+          "type": "stringList",
+          "role": "contracts",
+          "description": "Ids of architecture contracts on this Stitch."
+        }
+      ],
+      "links": [
+        {
+          "label": "systems",
+          "number": 2,
+          "kind": "side",
+          "targets": [
+            "architecture.system"
+          ],
+          "role": "back",
+          "delete": "back",
+          "required": true,
+          "crossing": "sides",
+          "incoming": "Stitches"
+        },
+        {
+          "label": "endpoints",
+          "number": 3,
+          "kind": "reference",
+          "targets": [
+            "architecture.endpoint"
+          ],
+          "role": "back",
+          "delete": "back",
+          "crossing": "via",
+          "incoming": "Used through"
+        }
+      ]
     },
     {
       "id": "endpoint",
       "number": 4,
       "title": "Endpoint",
       "description": "A function or API in a System's code that another System reaches. Owned by the System whose code defines it; Stitches reference it.",
-      "extends": "architecture.endpoint"
+      "tags": [
+        "architecture.endpoint"
+      ],
+      "fields": [
+        {
+          "name": "symbol",
+          "number": 1,
+          "type": "string",
+          "role": "symbol",
+          "description": "Fully qualified callable (or, for an external System, the claimed crate path) that this Endpoint is."
+        },
+        {
+          "name": "signature",
+          "number": 2,
+          "type": "string"
+        },
+        {
+          "name": "contracts",
+          "number": 3,
+          "type": "stringList",
+          "role": "contracts",
+          "description": "Ids of architecture contracts on this Endpoint."
+        }
+      ],
+      "links": [
+        {
+          "label": "implementation",
+          "number": 4,
+          "kind": "reference",
+          "targets": [
+            "*"
+          ],
+          "role": "back",
+          "delete": "back",
+          "cardinality": "one",
+          "incoming": "Implements"
+        }
+      ]
     }
   ]
 }

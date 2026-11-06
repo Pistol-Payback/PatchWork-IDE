@@ -90,7 +90,7 @@ impl pw_script::Functions for HostFunctions<'_> {
             return self.host.call(name, &args, ctx);
         }
         let path = doc_path(ctx.workspace, doc.path);
-        crate::candidate::with(path, doc.generation, doc.acf, || {
+        crate::candidate::with(path, doc.generation, doc.acf, &ctx.plugins.registry, || {
             self.host.call(name, &args, ctx)
         })
     }
@@ -204,7 +204,13 @@ pub fn load(loaded: &Loaded, host: &Host, saved: Option<&Path>) -> Scripts {
                 _ => Err(first_error(&v.diagnostics)),
             }
         },
-        |t| loaded.registry.get(t).is_some(),
+        |t| {
+            let reg = &loaded.registry;
+            t == pw_core::registry::ANY
+                || reg.get(t).is_some()
+                || reg.template(t).is_some()
+                || reg.tag_exists(t)
+        },
     );
     for a in &catalogue.actions {
         if let Some(m) = pw_script::validate(&a.source, &env(a.execute)).metadata {
@@ -314,10 +320,11 @@ pub struct DocumentRun {
 impl DocumentRun {
     /// What changed, in words (`2 changed, 1 added, 1 removed`); empty when nothing did.
     pub fn summary(&self) -> String {
-        let Some(m) = &self.mount else {
+        let Some(m) = self.mount.as_ref().filter(|_| self.result.changed) else {
             return String::new();
         };
-        let (changed, added, removed) = diff_counts(&m.acf, &self.result.candidate);
+        let (changed, added, removed) =
+            diff_counts(&m.acf.to_concept_file(), &self.result.candidate);
         let mut parts = vec![];
         if changed > 0 {
             parts.push(format!("{changed} changed"));
@@ -414,6 +421,18 @@ pub struct BatchRun {
     pub schedule: pw_script::Schedule,
 }
 
+/// Refused on a read-only file: a run reads its draft, whose blocks carry their true type names,
+/// and an installed definition doesn't apply to a locked type (ADR 0034).
+fn runnable(m: &Mount) -> Result<(), String> {
+    match m.acf.locked_types().next() {
+        Some(t) => Err(format!(
+            "script.locked-type: `{t}` is locked in {}, so scripts don't run on it",
+            m.path.display()
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Run `source` (already bound to `arguments`) on one document: mount it, run on a copy, and
 /// keep the mount for [`apply`]. Nothing is written.
 #[allow(clippy::too_many_arguments)]
@@ -468,9 +487,10 @@ pub fn run_documents(
                 |(r, x)| format!("{}/{}", r.id, x.to_string_lossy().replace('\\', "/")),
             )
     };
-    let packs = loaded.pack_identities();
-    let snapshot = |path: &Path| {
-        crate::acf::sessions().with(path, &loaded.registry, &packs, |m| Ok(m.clone()))
+    let snapshot = |path: &Path| -> Result<Mount, String> {
+        let m = crate::acf::sessions().with(path, &loaded.registry, |m| Ok(m.clone()))?;
+        runnable(&m)?;
+        Ok(m)
     };
     /// What a target needs after its jobs: its mount and its write authority.
     struct Read {
@@ -494,10 +514,11 @@ pub fn run_documents(
                 ),
                 RunOn::Blocks { path, selected } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::Blocks {
-                        acf: m.acf.clone(),
+                    let t = pw_script::Target::Rows {
+                        doc: m.acf.clone(),
                         path: rel(path),
                         selected: selected.to_vec(),
+                        file: false,
                     };
                     let scope = Some(selected.iter().cloned().collect());
                     (
@@ -511,10 +532,11 @@ pub fn run_documents(
                 }
                 RunOn::AllBlocks { path } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::Blocks {
-                        selected: m.acf.blocks.iter().map(|b| b.id.clone()).collect(),
-                        acf: m.acf.clone(),
+                    let t = pw_script::Target::Rows {
+                        selected: m.acf.blocks().map(|b| b.id.to_owned()).collect(),
+                        doc: m.acf.clone(),
                         path: rel(path),
+                        file: false,
                     };
                     (
                         Read {
@@ -527,10 +549,11 @@ pub fn run_documents(
                 }
                 RunOn::File { path, selected } => {
                     let m = snapshot(path)?;
-                    let t = pw_script::Target::File {
-                        acf: m.acf.clone(),
+                    let t = pw_script::Target::Rows {
+                        doc: m.acf.clone(),
                         path: rel(path),
                         selected: selected.to_vec(),
+                        file: true,
                     };
                     let scope = (!selected.is_empty()).then(|| selected.iter().cloned().collect());
                     (
@@ -572,7 +595,7 @@ pub fn run_documents(
             if let (Some(m), true) = (&mount, result.changed) {
                 refused = scope_violations(
                     &loaded.registry,
-                    &m.acf,
+                    &m.acf.to_concept_file(),
                     &result,
                     scope.as_ref(),
                     structural,
@@ -1105,7 +1128,11 @@ pub fn scope_violations(
         .map(|b| final_of(&b.id))
         .collect();
     let back: HashMap<String, String> = fwd.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-    let owners = pw_core::acf::owners(reg, cand);
+    let rows = cand.document(reg);
+    let owners = rows
+        .as_ref()
+        .map(|r| pw_core::acf::owners(reg, r))
+        .unwrap_or_default();
     for c in cand.blocks.iter().filter(|c| !from_base.contains(&c.id)) {
         if !structural {
             push(
@@ -1202,10 +1229,12 @@ pub fn apply(
     let reg = &loaded.registry;
     // Mounted ACFs are read once for this Apply.
     let mut cache = pw_store::mount::MountCache::new();
-    let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &m.acf));
+    let base_problems = m
+        .acf
+        .validate_mounted(reg, &cache.mounts_for(ws, &*m.acf, reg));
     let before = pw_script::vm::problem_identities(&base_problems, &run.result.renames);
-    let mounts = cache.mounts_for(ws, &run.result.candidate);
-    let check = |acf: &ConceptFile| -> Vec<Diagnostic> {
+    let mounts = cache.mounts_for(ws, &run.result.candidate, reg);
+    let check = |acf: &pw_core::document::Document| -> Vec<Diagnostic> {
         acf.validate_mounted(reg, &mounts)
             .into_iter()
             .filter(|x| !before.contains(&(x.rule, x.subject.clone(), x.message.clone())))
@@ -1215,13 +1244,14 @@ pub fn apply(
     // the file since the run read it (another revision), or another process did (the save's
     // baseline check).
     // Pending influence proposals on the blocks the run changes must be decided first (D10).
-    pending_admits(ws, &m.path, &m.acf, &run.result.candidate)?;
+    let base = m.acf.to_concept_file();
+    pending_admits(ws, &m.path, &base, &run.result.candidate)?;
     let packs = loaded.pack_identities();
     let read_at = m.revision;
-    let candidate = stamped(reg, &m.acf, &run.result.candidate)?;
+    let candidate = stamped(reg, &base, &run.result.candidate)?;
     let actor = pw_store::changes::Actor::Script(run.label.clone());
-    let (saved, log) = crate::acf::sessions().edit(&m.path, reg, &packs, actor, None, |s| {
-        s.admit(read_at, candidate, check).map_err(|d| {
+    let (saved, log) = crate::acf::sessions().edit(&m.path, reg, actor, None, |s| {
+        s.admit(read_at, candidate, reg, check).map_err(|d| {
             d.iter()
                 .take(5)
                 .map(|x| format!("{}: {} — {}", x.rule, x.subject, x.message))
@@ -1248,8 +1278,9 @@ fn stamped(
     candidate: &ConceptFile,
 ) -> Result<ConceptFile, String> {
     let mut out = candidate.clone();
+    let rows = base.document(reg)?;
     for edit in edit_between(base, candidate) {
-        if let Edit::Upsert { blocks, .. } = crate::acf::stamp_notes(reg, base, edit)? {
+        if let Edit::Upsert { blocks, .. } = crate::acf::stamp_notes(reg, &rows, edit)? {
             for b in blocks {
                 if let Some(slot) = out.blocks.iter_mut().find(|x| x.id == b.id) {
                     *slot = b;
@@ -1329,6 +1360,40 @@ pub fn source_of(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_script_is_refused_on_a_file_with_a_locked_type() {
+        let pack = |ty: &str| {
+            let text = format!(
+                r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
+                    {{"name":"a","number":1,"type":"{ty}"}}]}}]}}"#
+            );
+            let (reg, d) = pw_core::registry::Registry::build([(
+                "p".to_owned(),
+                serde_json::from_str(&text).unwrap(),
+            )]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let cf: pw_core::acf::ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"p.t","fields":{"a":1}}]}"#,
+        )
+        .unwrap();
+        let bytes =
+            pw_core::encoding::encode(&cf, &pack("int"), &Default::default(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-locked-type-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.acf");
+        std::fs::write(&path, bytes).unwrap();
+        // Retyped, the type is locked, and no script runs on the file.
+        let m = Mount::open(&path, &pack("string")).unwrap();
+        assert!(runnable(&m)
+            .unwrap_err()
+            .starts_with("script.locked-type: `p.t`"));
+        // The same file under its own type runs.
+        assert!(runnable(&Mount::open(&path, &pack("int")).unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use pw_core::acf::Block;
 

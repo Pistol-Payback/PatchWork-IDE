@@ -5,14 +5,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_run::{Finding, Run, Severity, Suite};
 use serde_json::json;
 
 use crate::{cmd, esc, label};
 
-fn name<'a>(acf: &'a ConceptFile, id: &'a str) -> &'a str {
-    acf.blocks.iter().find(|b| b.id == id).map_or(id, label)
+fn name<'a>(acf: &'a PwDocument, id: &'a str) -> &'a str {
+    acf.blocks().find(|b| b.id == id).map_or(id, label)
 }
 
 fn sev(s: Severity) -> (String, &'static str) {
@@ -36,7 +36,7 @@ pub struct PanelState<'a> {
     pub zap_minutes: u32,
 }
 
-fn finding_row(acf: &ConceptFile, f: &Finding, root: &Path, show_system: bool) -> String {
+fn finding_row(acf: &PwDocument, f: &Finding, root: &Path, show_system: bool) -> String {
     let (icon, class) = sev(f.severity);
     let mut meta = vec![format!(
         r#"<span class="suite-badge">{}</span>"#,
@@ -125,7 +125,7 @@ fn suite_toggles(state: &PanelState) -> String {
 
 /// The Runs panel: suites, scope, the Run button, live progress, and the last run's findings.
 pub fn panel(
-    acf: Option<&ConceptFile>,
+    acf: Option<&PwDocument>,
     run: Option<&Run>,
     state: &PanelState,
     root: &Path,
@@ -220,7 +220,7 @@ Snapshot {}
 
 /// A session run's islands (each crate's isolated build, the policy on each boundary Stitch)
 /// and the Lean proofs its contracts name (ADR 0010).
-fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
+fn session_evidence(acf: &PwDocument, run: &Run) -> String {
     let Some(id) = &run.session else {
         return String::new();
     };
@@ -283,7 +283,7 @@ fn session_evidence(acf: &ConceptFile, run: &Run) -> String {
 
 /// The notice over stale evidence: these Systems' code changed after the run
 /// (`evidence.stale-visible`). Empty when nothing is stale.
-pub fn stale_notice(acf: &ConceptFile, stale: &[String]) -> String {
+pub fn stale_notice(acf: &PwDocument, stale: &[String]) -> String {
     if stale.is_empty() {
         return String::new();
     }
@@ -299,17 +299,13 @@ pub fn stale_notice(acf: &ConceptFile, stale: &[String]) -> String {
 /// selected block and what it contains — data it names that is not here (code, a type, a link
 /// target, a function) and rules it breaks. Each row names its block (which selects it), the
 /// message and the rule.
-pub fn workspace_problems(
-    acf: &ConceptFile,
-    problems: &[&pw_core::registry::Diagnostic],
-) -> String {
+pub fn workspace_problems(acf: &PwDocument, problems: &[&pw_core::registry::Diagnostic]) -> String {
     let rows: String = problems
         .iter()
         .take(200)
         .map(|p| {
             let name = acf
-                .blocks
-                .iter()
+                .blocks()
                 .find(|b| b.id == p.subject)
                 .map_or(p.subject.as_str(), label);
             format!(
@@ -335,7 +331,7 @@ pub fn workspace_problems(
 
 /// has no evidence there. Returns (problem count, body).
 pub fn errors_tab(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     run: &Run,
     id: &str,
     ids: &BTreeSet<String>,
@@ -521,7 +517,7 @@ mod tests {
         }
     }
 
-    fn acf() -> ConceptFile {
+    fn acf() -> pw_core::acf::ConceptFile {
         serde_json::from_value(json!({ "schemaVersion": 1, "blocks": [
             { "id": "p", "type": "core.abstract", "name": "Parent" },
             { "id": "c", "type": "core.abstract", "name": "Child" },
@@ -533,7 +529,14 @@ mod tests {
     fn errors_tab_lists_subtree_findings_with_location_and_stitch() {
         let (r, a) = (run(), acf());
         let ids: BTreeSet<String> = ["p".into(), "c".into()].into();
-        let (n, html) = errors_tab(&a, &r, "p", &ids, Path::new("/w")).unwrap();
+        let (n, html) = errors_tab(
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
+            &r,
+            "p",
+            &ids,
+            Path::new("/w"),
+        )
+        .unwrap();
         assert_eq!(n, 1);
         assert!(html.contains("1 error") && html.contains("Hang in fuzz target"));
         assert!(
@@ -542,9 +545,23 @@ mod tests {
         assert!(html.contains("input &lt;b&gt;"), "details are escaped");
         // A System with no evidence has no Errors tab.
         let none: BTreeSet<String> = ["s".into()].into();
-        assert!(errors_tab(&a, &r, "zzz", &none, Path::new("/w")).is_none());
+        assert!(errors_tab(
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
+            &r,
+            "zzz",
+            &none,
+            Path::new("/w")
+        )
+        .is_none());
         // A Stitch shows the findings attributed to it.
-        assert!(errors_tab(&a, &r, "s", &none, Path::new("/w")).is_some());
+        assert!(errors_tab(
+            &a.document(&pw_core::registry::Registry::empty()).unwrap(),
+            &r,
+            "s",
+            &none,
+            Path::new("/w")
+        )
+        .is_some());
     }
 
     #[test]
@@ -559,7 +576,12 @@ mod tests {
             fuzz_seconds: 10.0,
             zap_minutes: 3,
         };
-        let html = panel(Some(&a), Some(&r), &state, Path::new("/w"));
+        let html = panel(
+            Some(&a.document(&pw_core::registry::Registry::empty()).unwrap()),
+            Some(&r),
+            &state,
+            Path::new("/w"),
+        );
         assert!(
             html.contains("Running…") && html.contains("disabled") && html.contains("run-log live")
         );
@@ -599,7 +621,12 @@ mod tests {
             status: "passing".into(),
             systems: vec!["p".into()],
         }];
-        let html = panel(Some(&a), Some(&s), &state, Path::new("/w"));
+        let html = panel(
+            Some(&a.document(&pw_core::registry::Registry::empty()).unwrap()),
+            Some(&s),
+            &state,
+            Path::new("/w"),
+        );
         assert!(
             html.contains("Session session.p")
                 && html.contains("<code>pw-p</code> 3 passed · 1 failed (1 at a stub)")

@@ -254,20 +254,26 @@ pub fn person_edit(
     let ws = ctx.workspace;
     let before_bytes = std::fs::read(&path).unwrap_or_default();
     let ((s, bytes, revision), log) =
-        sessions().edit(&path, reg, &packs, actor_, note, |m: &mut Mount| {
+        sessions().edit(&path, reg, actor_, note, |m: &mut Mount| {
             crate::acf::check_base(m, &path, base)?;
-            let before = m.acf.clone();
-            let e = crate::acf::stamp_notes(reg, &before, e)?;
+            let before = m.acf.to_concept_file();
+            let e = crate::acf::stamp_notes(reg, &m.acf, e)?;
             let s = split(reg, &before, &edited(&before, &e));
             if !s.direct.is_empty() {
                 let direct = s.direct.applied_to(&before);
                 let keys = inf::changed_keys(&before, &direct);
                 crate::acf::admit_here(ws, &path, &keys, considered, None)?;
-                m.admit(m.revision, direct, |acf: &ConceptFile| {
-                    let mut d = acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
-                    d.extend(crate::acf::notes_bound(acf));
-                    d
-                })
+                m.admit(
+                    m.revision,
+                    direct,
+                    reg,
+                    |acf: &pw_core::document::Document| {
+                        let mut d =
+                            acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf, reg));
+                        d.extend(crate::acf::notes_bound(acf));
+                        d
+                    },
+                )
                 .map_err(|d| {
                     d.iter()
                         .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
@@ -349,7 +355,7 @@ fn changes_a_role(
         .any(|t| {
             new.get(t.as_str())
                 .or(old.get(t.as_str()))
-                .is_some_and(|x| reg.role_bearing(x))
+                .is_some_and(|x| reg.draft_role_bearing(x))
         })
 }
 
@@ -445,6 +451,10 @@ pub fn mapping_report(
     candidate: &ConceptFile,
 ) -> Value {
     let reg = &ctx.plugins.registry;
+    let (Ok(current), Ok(candidate)) = (current.document(reg), candidate.document(reg)) else {
+        return json!({ "unknowns": ["the ACF could not be laid out"] });
+    };
+    let (current, candidate) = (&current, &candidate);
     let mut claimed = pw_store::search::claimed_roots(current, reg);
     for r in pw_store::search::claimed_roots(candidate, reg) {
         if !claimed.contains(&r) {
@@ -912,7 +922,7 @@ pub fn register(r: &mut Registrar) -> Result<(), String> {
             let r = p.current();
             let target = inf::resolve(ctx.workspace, &r.anchor.file)?;
             if r.kind == "acf" {
-                let (current, candidate) = acf_candidate(&target, &r.change)?;
+                let (current, candidate) = acf_candidate(&target, &r.change, &ctx.plugins.registry)?;
                 let problems = candidate.validate(&ctx.plugins.registry);
                 let mapping = mapping_report(ctx, &target, &current, &candidate);
                 return Ok(json!({ "revision": r.digest, "valid": problems.is_empty(), "problems": problems, "mapping": mapping }));
@@ -1235,9 +1245,20 @@ fn propose(ctx: &Context, a: &Args) -> Result<Value, String> {
     Ok(json!({ "id": id, "revision": rev }))
 }
 
-/// The ACF at `target` now, and with an `acf` change made.
-fn acf_candidate(target: &Path, change: &Value) -> Result<(ConceptFile, ConceptFile), String> {
-    let current = View::open(target)?.acf;
+/// The ACF at `target` now, and with an `acf` change made. A read-only file takes no change.
+fn acf_candidate(
+    target: &Path,
+    change: &Value,
+    reg: &Registry,
+) -> Result<(ConceptFile, ConceptFile), String> {
+    let view = View::open(target, reg)?;
+    if let Some(t) = view.acf.locked_types().next() {
+        return Err(format!(
+            "session.read-only: {} is read-only: the installed plugins can't read `{t}`",
+            target.display()
+        ));
+    }
+    let current = view.acf.to_concept_file();
     let candidate = AcfChange::from_value(change)?.applied_to(&current);
     Ok((current, candidate))
 }
@@ -1382,7 +1403,7 @@ fn apply_acf(
     let all = inf::proposals(ws)?;
     let r = inf::applicable(&all, id, revision)?.current().clone();
     let target = inf::resolve(ws, &r.anchor.file)?;
-    let (current, candidate) = acf_candidate(&target, &r.change)?;
+    let (current, candidate) = acf_candidate(&target, &r.change, &ctx.plugins.registry)?;
     if inf::digest(&std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?)
         != r.anchor.base
     {
@@ -1423,7 +1444,7 @@ fn apply_acf(
                 revision,
                 &target,
                 &r.anchor.base,
-                inf::Expected::Acf(inf::content_digest(acf)?),
+                inf::Expected::Acf(inf::content_digest(&acf.to_concept_file())?),
                 who,
             )?);
             Ok(())
@@ -1451,7 +1472,7 @@ mod tests {
         let p: pw_core::registry::BlockPack = serde_json::from_str(
             r#"{"namespace":"n","types":[
             {"id":"note","number":1,"title":"Note","edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
-            {"id":"sub","number":2,"title":"Sub","extends":"n.note"},
+            {"id":"sub","number":2,"title":"Sub","tags": ["n.note"],"edit":"direct","fields":[{"name":"text","number":1,"type":"string"}]},
             {"id":"tag","number":3,"title":"Tag"},
             {"id":"thing","number":4,"title":"Thing","links":[
               {"label":"labels","number":1,"kind":"reference","targets":["n.tag"],"role":"back","delete":"back","edit":"direct"},

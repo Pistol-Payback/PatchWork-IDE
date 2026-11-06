@@ -315,7 +315,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("a.acf"),
-            r#"{"schemaVersion":1,"roots":["g"],"blocks":[{"id":"g","type":"core.group","name":"G"}]}"#,
+            pw_core::encoding::import_core(
+                br#"{"schemaVersion":1,"roots":["g"],"blocks":[{"id":"g","type":"core.group","name":"G"}]}"#,
+            )
+            .unwrap(),
         )
         .unwrap();
         let host = pw_host::Host::with_plugins(&[]);

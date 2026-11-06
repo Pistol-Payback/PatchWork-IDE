@@ -23,16 +23,40 @@ pub const PACK: &str = r#"{
         { "name": "threshold", "type": "int" },
         { "name": "declared", "type": "bool" },
         { "name": "label", "type": "string" },
-        { "name": "tags", "type": "stringList" },
+        { "name": "labels", "type": "stringList" },
         { "name": "extra", "type": "json" }
       ],
       "links": [
-        { "label": "members", "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned" },
+        { "label": "members", "kind": "child", "targets": ["*"], "role": "forward", "delete": "owned" },
         { "label": "calls", "kind": "call", "targets": ["code.unit"], "role": "back", "delete": "back" },
-        { "label": "uses", "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back" }
+        { "label": "uses", "kind": "reference", "targets": ["*"], "role": "back", "delete": "back" }
       ] },
-    { "id": "function", "title": "Function", "extends": "code.unit" },
-    { "id": "module", "title": "Module", "extends": "code.unit" }
+    { "id": "function", "title": "Function", "tags": ["code.unit"],
+      "fields": [
+        { "name": "threshold", "type": "int" },
+        { "name": "declared", "type": "bool" },
+        { "name": "label", "type": "string" },
+        { "name": "labels", "type": "stringList" },
+        { "name": "extra", "type": "json" }
+      ],
+      "links": [
+        { "label": "members", "kind": "child", "targets": ["*"], "role": "forward", "delete": "owned" },
+        { "label": "calls", "kind": "call", "targets": ["code.unit"], "role": "back", "delete": "back" },
+        { "label": "uses", "kind": "reference", "targets": ["*"], "role": "back", "delete": "back" }
+      ] },
+    { "id": "module", "title": "Module", "tags": ["code.unit"],
+      "fields": [
+        { "name": "threshold", "type": "int" },
+        { "name": "declared", "type": "bool" },
+        { "name": "label", "type": "string" },
+        { "name": "labels", "type": "stringList" },
+        { "name": "extra", "type": "json" }
+      ],
+      "links": [
+        { "label": "members", "kind": "child", "targets": ["*"], "role": "forward", "delete": "owned" },
+        { "label": "calls", "kind": "call", "targets": ["code.unit"], "role": "back", "delete": "back" },
+        { "label": "uses", "kind": "reference", "targets": ["*"], "role": "back", "delete": "back" }
+      ] }
   ]
 }"#;
 
@@ -303,6 +327,7 @@ impl Fixture {
                 // What `run` returns for a script that does not load: the document unchanged.
                 let candidate = match target {
                     Target::Blocks { acf, .. } | Target::File { acf, .. } => acf,
+                    Target::Rows { doc, .. } => doc.to_concept_file(),
                     Target::Scratch => pw_script::vm::scratch(),
                 };
                 return RunResult {

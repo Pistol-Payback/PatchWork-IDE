@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reference Library"
+  short_description: "Check how researched projects solved this before designing it"
+  default_prompt: "Use $reference-library to find how a researched project solved this."

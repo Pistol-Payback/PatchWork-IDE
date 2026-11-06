@@ -3319,6 +3319,7 @@ dependencies = [
 name = "pw-native-probe"
 version = "0.1.0"
 dependencies = [
+ "pw-core",
  "pw-host",
  "pw-plugin-sdk",
  "pw-render",
@@ -3371,6 +3372,8 @@ name = "pw-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "pw-core",
+ "pw-plugins",
  "serde",
  "serde_json",
  "wgpu",

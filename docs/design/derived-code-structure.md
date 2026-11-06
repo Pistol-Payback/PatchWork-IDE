@@ -32,7 +32,7 @@ attaches to it (below). Whether a Stitch needs more than that is open in ADR 002
 
 ## Templates
 
-A template supplies registry-resolved presentation and classification for an existing block type. The ACF
+A template reuses an existing type's layout, and supplies registry-resolved presentation and classification for an existing block type. The ACF
 retains its base type and template identity. Missing presentation falls back gracefully; missing semantics
 remain explicitly unresolved.
 
@@ -54,7 +54,7 @@ it.
 **Storage.** A block keeps two things and copies nothing else:
 
 ```json
-{ "id": "…", "type": "code.symbol", "template": "rust.struct" }
+{ "id": "…", "type": "code.entity", "template": "rust.struct" }
 ```
 
 - `type` is always the base, because a block naming only its template couldn't say what it is once the template

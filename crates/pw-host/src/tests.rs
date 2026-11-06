@@ -19,7 +19,8 @@ impl Plugin for Toy {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "toy".into(),
-            version: "1".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: self.api,
         }
     }
@@ -204,7 +205,8 @@ impl Plugin for Cut {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "cut".into(),
-            version: "1".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }
@@ -248,7 +250,7 @@ fn s0_on(
 ) -> (
     scripts::DocumentRun,
     Result<scripts::CommitReceipt, String>,
-    ConceptFile,
+    pw_core::acf::ConceptFile,
 ) {
     s0_between(name, doc, body, select, structural, &|_, _| {})
 }
@@ -264,13 +266,17 @@ fn s0_between(
 ) -> (
     scripts::DocumentRun,
     Result<scripts::CommitReceipt, String>,
-    ConceptFile,
+    pw_core::acf::ConceptFile,
 ) {
     let dir = std::env::temp_dir().join(format!("pw-host-s0-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("doc.acf");
-    std::fs::write(&file, doc).unwrap();
+    std::fs::write(
+        &file,
+        pw_core::encoding::import_core(doc.as_bytes()).unwrap(),
+    )
+    .unwrap();
     let ws = Workspace::implicit(&dir);
     let mut host = Host::builtin();
     host.load(&Cut);
@@ -334,8 +340,8 @@ fn s0_between(
             Some(&pw_store::changes::Actor::Script(format!("test:{name}")))
         );
     }
-    let after: ConceptFile =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let after: pw_core::acf::ConceptFile =
+        pw_core::encoding::read_acf(&std::fs::read(&file).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     (run, applied, after)
 }
@@ -348,7 +354,7 @@ fn s0(
 ) -> (
     scripts::DocumentRun,
     Result<scripts::CommitReceipt, String>,
-    ConceptFile,
+    pw_core::acf::ConceptFile,
 ) {
     s0_on(name, S0_DOC, body, select, structural)
 }
@@ -360,7 +366,7 @@ fn refused(run: &scripts::DocumentRun) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn name_of<'a>(acf: &'a ConceptFile, id: &str) -> Option<&'a str> {
+fn name_of<'a>(acf: &'a pw_core::acf::ConceptFile, id: &str) -> Option<&'a str> {
     acf.blocks
         .iter()
         .find(|b| b.id == id)
@@ -487,8 +493,14 @@ fn a_problem_traded_for_another_of_the_same_rule_is_new() {
 #[test]
 fn a_candidate_view_lives_only_for_its_call() {
     let path = std::env::temp_dir().join("pw-host-s0-view.acf");
-    let acf: ConceptFile = serde_json::from_str(S0_DOC).unwrap();
-    let during = candidate::with(path.clone(), 3, &acf, || candidate::of(&path).is_some());
+    let acf: pw_core::acf::ConceptFile = serde_json::from_str(S0_DOC).unwrap();
+    let during = candidate::with(
+        path.clone(),
+        3,
+        &acf,
+        &pw_core::registry::Registry::with_core(),
+        || candidate::of(&path).is_some(),
+    );
     assert!(during);
     // After the call, and after the run clears it, an expired view is never reused.
     assert!(candidate::of(&path).is_none());
@@ -503,7 +515,8 @@ impl Plugin for OldAcf {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "acf-graph".into(),
-            version: "0".into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }
@@ -550,11 +563,15 @@ fn the_acf_foundation_functions_are_the_ides_and_a_plugin_cannot_take_them() {
 }
 
 #[test]
-fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
+fn acf_set_with_no_plugins_edits_one_block_and_reads_back_through_the_session() {
     let dir = std::env::temp_dir().join(format!("pw-host-h1-set-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("doc.acf"), S0_DOC).unwrap();
+    std::fs::write(
+        dir.join("doc.acf"),
+        pw_core::encoding::import_core(S0_DOC.as_bytes()).unwrap(),
+    )
+    .unwrap();
     let ws = Workspace::implicit(&dir);
     let host = Host::builtin();
     let loaded = host.load_plugins(&[]);
@@ -581,13 +598,20 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         (first["revision"].as_u64(), second["revision"].as_u64()),
         (Some(1), Some(2))
     );
-    let text = std::fs::read_to_string(dir.join("doc.acf")).unwrap();
-    assert!(text.contains(r#""name": "A3""#), "{text}");
-    // Only the edited block's line changed.
-    assert!(
-        text.contains(r#"{"id": "d", "type": "core.abstract", "name": "D"}"#),
-        "{text}"
-    );
+    let bytes = std::fs::read(dir.join("doc.acf")).unwrap();
+    let saved = pw_core::encoding::read_acf(&bytes).unwrap();
+    let named = |id: &str| {
+        saved
+            .blocks
+            .iter()
+            .find(|b| b.id == id)
+            .unwrap()
+            .name
+            .clone()
+    };
+    assert_eq!(named("a").as_deref(), Some("A3"));
+    // Only the edited block changed.
+    assert_eq!(named("d").as_deref(), Some("D"));
     let got = host
         .call(
             "acf:get",
@@ -603,7 +627,7 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         &ctx,
     );
     assert!(bad.unwrap_err().contains("would make the ACF invalid"));
-    assert_eq!(std::fs::read_to_string(dir.join("doc.acf")).unwrap(), text);
+    assert_eq!(std::fs::read(dir.join("doc.acf")).unwrap(), bytes);
     // A stale base is a conflict.
     let stale = host.call(
         "acf:remove",
@@ -636,9 +660,10 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         )
         .unwrap();
     let base = pull["base"].as_str().unwrap().to_owned();
-    let elsewhere = std::fs::read_to_string(dir.join("doc.acf"))
-        .unwrap()
+    let acf = pw_core::encoding::read_acf(&std::fs::read(dir.join("doc.acf")).unwrap()).unwrap();
+    let elsewhere = pw_core::edit::canonical(&acf)
         .replace(r#""name": "Store""#, r#""name": "Changed elsewhere""#);
+    let elsewhere = pw_core::encoding::import_core(elsewhere.as_bytes()).unwrap();
     std::fs::write(dir.join("doc.acf"), &elsewhere).unwrap();
     let stale = host.call(
         "acf:push",
@@ -646,10 +671,7 @@ fn acf_set_with_no_plugins_edits_one_line_and_reads_back_through_the_session() {
         &ctx,
     );
     assert!(stale.unwrap_err().starts_with("conflict"));
-    assert_eq!(
-        std::fs::read_to_string(dir.join("doc.acf")).unwrap(),
-        elsewhere
-    );
+    assert_eq!(std::fs::read(dir.join("doc.acf")).unwrap(), elsewhere);
     crate::acf::sessions().close(&dir.join("doc.acf"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -701,7 +723,11 @@ fn m1_fixture(name: &str) -> (PathBuf, Workspace) {
     let dir = std::env::temp_dir().join(format!("pw-host-m1-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("arch")).unwrap();
-    std::fs::write(dir.join("arch/doc.acf"), S0_DOC).unwrap();
+    std::fs::write(
+        dir.join("arch/doc.acf"),
+        pw_core::encoding::import_core(S0_DOC.as_bytes()).unwrap(),
+    )
+    .unwrap();
     let dir = dir.canonicalize().unwrap();
     std::fs::write(
         pw_store::siblings::baseline(&dir.join("arch/doc.acf")),
@@ -789,7 +815,11 @@ fn a_moved_acf_takes_everything_kept_about_it() {
     );
     assert!(!dir.join("arch/.doc.acf.patchwork-move").exists());
     // Nothing may be moved onto something that exists.
-    std::fs::write(dir.join("arch/doc.acf"), S0_DOC).unwrap();
+    std::fs::write(
+        dir.join("arch/doc.acf"),
+        pw_core::encoding::import_core(S0_DOC.as_bytes()).unwrap(),
+    )
+    .unwrap();
     let e = m1_call(
         &dir,
         &ws,

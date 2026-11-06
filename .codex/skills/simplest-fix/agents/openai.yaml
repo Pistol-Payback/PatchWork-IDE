@@ -1,0 +1,4 @@
+interface:
+  display_name: "Simplest Fix"
+  short_description: "Check what is already decided before adding architecture"
+  default_prompt: "Use $simplest-fix to weigh this proposal and find the simplest fix that holds."

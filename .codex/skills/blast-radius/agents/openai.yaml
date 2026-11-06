@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blast Radius"
+  short_description: "Work out what a change reaches"
+  default_prompt: "Use $blast-radius to work out what this change reaches."

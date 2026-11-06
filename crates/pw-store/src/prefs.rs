@@ -77,6 +77,9 @@ pub struct Preferences {
     /// Show the Warnings summary in the header (validation still runs when hidden).
     #[serde(default = "yes")]
     pub show_diagnostics: bool,
+    /// Hide scripts that don't compile, rather than list them with why.
+    #[serde(default)]
+    pub hide_invalid_scripts: bool,
     /// Back up code tabs with unsaved changes every this many minutes (0: off), into the data
     /// folder's `backups` ([`crate::backups`]): never over the file, and never marking it saved.
     #[serde(default = "twenty")]
@@ -117,6 +120,7 @@ impl Default for Preferences {
             version: VERSION,
             density: Density::Compact,
             show_diagnostics: true,
+            hide_invalid_scripts: false,
             autosave_minutes: twenty(),
             influence_edits: true,
             user_name: None,

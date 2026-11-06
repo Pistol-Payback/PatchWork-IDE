@@ -56,9 +56,10 @@ macro_rules! export_plugin {
             fid: u64,
             ctx: $crate::abi::PwStr,
             args: $crate::abi::PwStr,
+            core: *const $crate::abi::PwCore,
             out: *mut $crate::abi::PwBuf,
         ) -> i32 {
-            unsafe { $crate::call(__pw_local(), fid, ctx, args, out) }
+            unsafe { $crate::call(__pw_local(), fid, ctx, args, core, out) }
         }
         #[no_mangle]
         pub extern "C" fn pw_render_new(rid: u64) -> *mut ::std::ffi::c_void {
@@ -102,14 +103,15 @@ macro_rules! export_plugin {
             unsafe { $crate::render_canvas(inst, tick, out) }
         }
         /// # Safety
-        /// `inst` from `pw_render_new`; buffers valid for the call.
+        /// `inst` from `pw_render_new`; buffers and `core` valid for the call.
         #[no_mangle]
         pub unsafe extern "C" fn pw_render_panel(
             inst: *mut ::std::ffi::c_void,
             req: $crate::abi::PwStr,
+            core: *const $crate::abi::PwCore,
             out: *mut $crate::abi::PwBuf,
         ) -> i32 {
-            unsafe { $crate::render_panel(inst, req, out) }
+            unsafe { $crate::render_panel(inst, req, core, out) }
         }
         /// # Safety
         /// `buf` was returned by this library, freed once.
@@ -127,8 +129,17 @@ impl Local {
         let i = plugin.info();
         let info = serde_json::to_vec(&abi::PluginInfo {
             id: i.id,
-            version: i.version,
+            version: i.version.to_string(),
             api: i.api,
+            masters: (i.links.masters.iter())
+                .map(|m| abi::PluginMaster {
+                    id: m.id.clone(),
+                    min_version: m.min_version.to_string(),
+                })
+                .collect(),
+            conflicts: i.links.conflicts,
+            load_after: i.links.load_after,
+            load_before: i.links.load_before,
         })
         .unwrap_or_default();
         let functions = host
@@ -195,9 +206,11 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
         return abi::ERR;
     }
     let host = unsafe { &*host };
-    if host.abi != abi::ABI_VERSION || !local.host.diagnostics.is_empty() {
+    let same = host.abi == abi::ABI_VERSION && host.layout == pw_core::shared::LAYOUT;
+    if !same || !local.host.diagnostics.is_empty() {
         return abi::ERR;
     }
+    pw_core::shared::use_generations(host.next_generation);
     for (fid, f) in local.host.functions().into_iter().enumerate() {
         let d = abi::FunctionDecl {
             name: f.decl.name,
@@ -259,9 +272,20 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
 }
 
 /// # Safety
-/// Buffers valid for the call.
-pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut PwBuf) -> i32 {
+/// Buffers and `core` valid for the call.
+pub unsafe fn call(
+    local: &Local,
+    fid: u64,
+    ctx: PwStr,
+    args: PwStr,
+    core: *const PwCore,
+    out: *mut PwBuf,
+) -> i32 {
     let (ctx, args) = unsafe { (bytes(ctx), bytes(args)) };
+    if core.is_null() {
+        return unsafe { answer(out, Err("no core".to_owned())) };
+    }
+    let core = unsafe { &*core };
     let r = guard(|| {
         let name = local
             .functions
@@ -276,19 +300,21 @@ pub unsafe fn call(local: &Local, fid: u64, ctx: PwStr, args: PwStr, out: *mut P
             pw_store::workspace::Workspace::discover(&ws_path)
         };
         let dirs: Vec<PathBuf> = c.plugin_dirs.iter().map(PathBuf::from).collect();
-        let plugins = pw_plugins::load(&dirs);
+        let plugins = pw_host::native::session(core)?;
         let cwd = PathBuf::from(&c.cwd);
-        let result = local.host.call(
-            name,
-            &a,
-            &pw_host::Context {
-                workspace: &ws,
-                plugins: &plugins,
-                plugin_dirs: &dirs,
-                cwd: &cwd,
-                invocation: pw_host::Invocation::top(),
-            },
-        )?;
+        let result = pw_host::native::with_call(core, || {
+            local.host.call(
+                name,
+                &a,
+                &pw_host::Context {
+                    workspace: &ws,
+                    plugins: &plugins,
+                    plugin_dirs: &dirs,
+                    cwd: &cwd,
+                    invocation: pw_host::Invocation::top(),
+                },
+            )
+        })?;
         serde_json::to_vec(&result).map_err(|e| e.to_string())
     });
     unsafe { answer(out, r) }
@@ -358,6 +384,14 @@ impl RemoteCore<'_> {
 }
 
 impl RenderCore for RemoteCore<'_> {
+    fn document(&self, path: &Path) -> Result<&pw_core::document::PwDocument, String> {
+        pw_host::native::open_document(self.core, path)
+    }
+
+    fn session(&self) -> Result<std::sync::Arc<pw_plugins::Loaded>, String> {
+        pw_host::native::session(self.core)
+    }
+
     fn select(&mut self, id: &str) {
         self.request(&abi::CoreRequest::Select {
             id: id.to_owned(),
@@ -505,14 +539,25 @@ pub unsafe fn render_canvas(inst: *mut c_void, tick: f32, out: *mut PwBuf) -> i3
 }
 
 /// # Safety
-/// As [`plugin`]; buffers valid for the call.
-pub unsafe fn render_panel(inst: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
+/// As [`render_push`].
+pub unsafe fn render_panel(
+    inst: *mut c_void,
+    req: PwStr,
+    core: *const PwCore,
+    out: *mut PwBuf,
+) -> i32 {
     let req = unsafe { bytes(req) };
     let r = unsafe { plugin(inst) }.and_then(|p| {
+        if core.is_null() {
+            return Err("no core".into());
+        }
+        let remote = RemoteCore {
+            core: unsafe { &*core },
+        };
         guard(|| {
             let req: pw_render::panel::PanelRequest =
                 serde_json::from_slice(req).map_err(|e| e.to_string())?;
-            match p.panel(&req) {
+            match p.panel(&req, &remote) {
                 Some(panel) => serde_json::to_vec(&panel).map_err(|e| e.to_string()),
                 None => Ok(Vec::new()),
             }

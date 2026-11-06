@@ -941,9 +941,10 @@ fn transact_reviews<R>(
     let path = edits_path(ws)?.ok_or("the Work Space names no edits ACF (`edits`)")?;
     let reg = Registry::with_core();
     let packs = BTreeMap::new();
-    let (r, log) = sessions.edit(&path, &reg, &packs, actor, Some(note), |m: &mut Mount| {
-        let all = read(&m.acf)?;
-        let reviews = read_reviews(&m.acf);
+    let (r, log) = sessions.edit(&path, &reg, actor, Some(note), |m: &mut Mount| {
+        let draft = m.acf.to_concept_file();
+        let all = read(&draft)?;
+        let reviews = read_reviews(&draft);
         let (blocks, roots, r) = f(&all, &reviews)?;
         let bytes: usize = blocks
             .iter()
@@ -956,9 +957,12 @@ fn transact_reviews<R>(
                 path.display()
             ));
         }
-        m.apply(m.revision, Edit::Upsert { blocks, roots }, |acf: &ConceptFile| {
-            acf.validate(&reg)
-        })
+        m.apply(
+            m.revision,
+            Edit::Upsert { blocks, roots },
+            &reg,
+            |acf: &pw_core::document::Document| acf.validate(&reg),
+        )
         .map_err(|d| {
             d.iter()
                 .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
@@ -2326,7 +2330,8 @@ pub fn init(ws: &Workspace) -> Result<PathBuf, String> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    std::fs::write(&p, crate::workspace::EMPTY_ACF).map_err(|e| format!("{}: {e}", p.display()))?;
+    std::fs::write(&p, pw_core::encoding::empty_acf())
+        .map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(p)
 }
 

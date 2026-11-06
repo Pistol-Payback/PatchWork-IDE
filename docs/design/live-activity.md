@@ -105,8 +105,8 @@ Per changed file, old facts against new:
 
 ## 4. Agents edit the ACF through the CLI
 
-- `patchwork acf set <block-json | @file> [--root] [--file]` — create or replace blocks with
-  the line-preserving editor (`pw_core::edit`), refusing any edit that would make the ACF
+- `patchwork acf set <block-json | @file> [--root] [--file]` — create or replace blocks through
+  the file's session, refusing any edit that would make the ACF
   invalid; one JSON envelope with the blocks written.
 - `patchwork acf remove <id>… [--file]` — remove blocks, refusing removals that leave dangling
   links (the safe-removal rules of systems-and-stitches).
@@ -126,7 +126,7 @@ result itself.
 | Phase | Delivers | Exit criteria |
 |---|---|---|
 | **A1 ACF hot reload** ✅ | Poll, settle, adopt in place, keep last valid, ignore own writes | Editing `patchwork.acf` elsewhere updates the render window within a second, keeping level, selection and layout |
-| **A2 `acf set/remove`** ✅ | CLI commands over `pw_core::edit`; AGENTS.md rule | An agent adds a group with one command; `check` passes; the desktop shows it |
+| **A2 `acf set/remove`** ✅ | CLI commands over the file's session; AGENTS.md rule | An agent adds a group with one command; `check` passes; the desktop shows it |
 | **A3 Watch, re-cut, diff** ✅ | Watcher, settle, crate-level incremental cut, item and call diff, attribution | Saving a function in `pw-isolate` reports that item on `sys.isolate` within 250 ms |
 | **A4 Show** ✅ | Pulses on nodes and Stitch arrows (lifted to groups), Changes list, unowned and live crossing warnings | Editing code pulses its System at every level; an unowned new file is flagged |
 | **A5 Stale evidence** ✅ | Runs marked stale per System by changed code | Halos of changed Systems desaturate until re-run |

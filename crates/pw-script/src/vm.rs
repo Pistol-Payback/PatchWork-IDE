@@ -37,6 +37,15 @@ pub enum Target {
         path: String,
         selected: Vec<String>,
     },
+    /// A whole ACF already in rows, or `selected` of it. Nothing makes a draft until a write or a
+    /// registered function needs one, and a run that changes nothing never does.
+    Rows {
+        doc: Arc<pw_core::document::Document>,
+        path: String,
+        selected: Vec<String>,
+        /// `Scope File`'s capture: empty `selected` is every block.
+        file: bool,
+    },
     /// An empty scratch document (path `""`).
     Scratch,
 }
@@ -598,7 +607,13 @@ impl<'a> Script<'a> {
             }
             ExpressionNode::Binary(left, op, right) => {
                 let lhs = self.resolve(left)?;
-                if op == "&&" && !lhs.boolean()? {
+                if op == "??" {
+                    if lhs == RuntimeValue::Null {
+                        self.resolve(right)?
+                    } else {
+                        lhs
+                    }
+                } else if op == "&&" && !lhs.boolean()? {
                     RuntimeValue::Bool(false)
                 } else if op == "||" && lhs.boolean()? {
                     RuntimeValue::Bool(true)

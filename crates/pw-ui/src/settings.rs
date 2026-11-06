@@ -109,6 +109,7 @@ pub struct General {
     /// `compact` or `comfortable`.
     pub density: String,
     pub show_diagnostics: bool,
+    pub hide_invalid_scripts: bool,
     pub autosave_minutes: u32,
     pub data_dir: String,
     pub prefs_file: String,
@@ -160,9 +161,20 @@ pub fn general(g: &General) -> String {
         r#"<h3>General</h3>{err}<p class="dim">Stored by this copy of PatchWork in its data folder. Preferences never change a Work Space or its files.</p>
 <div class="field"><span class="field-label">Density</span><div class="seg-group" role="group" aria-label="Density">{density}</div><p class="hint">Row and control spacing across the window.</p></div>
 <div class="field"><span class="field-label">Warnings summary</span><button type="button" class="switch" role="switch" aria-checked="{diag}" {diag_cmd}>{diag_label}</button><p class="hint">The header's warning count. Validation still runs when it is hidden.</p></div>
+<div class="field"><span class="field-label">Scripts that don't compile</span><button type="button" class="switch" role="switch" aria-checked="{hide}" {hide_cmd}>{hide_label}</button><p class="hint">Listed with why, or hidden. Either way they can't run.</p></div>
 <div class="field"><label class="field-label" for="pref-autosave">Autosave backups</label><select class="input" id="pref-autosave" data-input-cmd="pref_input" data-args="{autosave_args}">{autosave}</select><p class="hint">Every interval, PatchWork writes a versioned backup copy of each code tab with unsaved changes into {backups}. Backups never overwrite the file and do not mark it saved; each file keeps its newest 10.</p></div>
 <h4>Data folder</h4><p>{data}{env}</p><p class="dim">Preferences: {file}</p>"#,
         err = g.error.as_deref().map(error).unwrap_or_default(),
+        hide = g.hide_invalid_scripts,
+        hide_cmd = cmd(
+            "pref_set",
+            json!({ "key": "hideInvalidScripts", "value": !g.hide_invalid_scripts })
+        ),
+        hide_label = if g.hide_invalid_scripts {
+            "Hidden"
+        } else {
+            "Listed"
+        },
         diag = g.show_diagnostics,
         diag_cmd = cmd(
             "pref_set",
@@ -769,7 +781,7 @@ pub fn plugins(v: &PluginsView) -> String {
         .collect();
     format!(
         r#"<p class="hint">Plugins add block types, render profiles, views and functions. Data loads at once; native code loads only after you allow its exact bytes, recorded in this copy's consent store.</p>{waiting}
-<div class="settings-actions"><button type="button" class="btn" {reload}>Reload plugins</button></div>
+<div class="settings-actions"><button type="button" class="btn" {reload}>Rescan files</button></div>
 <h3>Installed</h3>{installed}
 <h3>Built-in</h3><ul class="plugin-list">{builtins}</ul>
 {order}{folders}{views}{diag_block}"#,

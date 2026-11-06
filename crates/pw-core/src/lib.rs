@@ -11,14 +11,22 @@
 //! are pack data (typed targets, required links, distinct links, forward-tree acyclicity) and
 //! are modelled in `proofs/PatchWorkProofs/SystemGraph.lean`.
 
+#![deny(unsafe_code)]
+
 pub mod acf;
+pub mod document;
 pub mod edit;
 pub mod encoding;
+pub mod layout;
 pub mod ledger;
 pub mod present;
 pub mod registry;
+#[allow(unsafe_code)]
+pub mod shared;
+pub mod strings;
 pub mod synthetic;
 pub mod traversal;
+pub mod view;
 
 #[cfg(test)]
 mod templates_tests;

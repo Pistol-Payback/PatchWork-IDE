@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 
-use pw_core::acf::{Block, ConceptFile};
+use pw_core::acf::Block;
+use pw_core::document::PwDocument;
 use pw_core::registry::Registry;
+use pw_core::view::BlockRef;
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::{plan, Mode, Plan};
 
@@ -103,25 +105,24 @@ impl Session {
             .collect()
     }
 
-    pub fn plan(&self, acf: &ConceptFile, reg: &Registry) -> Plan {
+    pub fn plan(&self, acf: &PwDocument, reg: &Registry) -> Plan {
         plan(acf, reg, &self.selects, self.mode)
     }
 }
 
-fn strings(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array)
+fn strings(v: Option<pw_core::view::ValueRef<'_>>) -> Vec<String> {
+    v.and_then(|v| v.as_array())
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        .filter_map(|v| v.as_str())
         .map(str::to_owned)
         .collect()
 }
 
 /// Every session in the ACF.
-pub fn sessions(acf: &ConceptFile) -> Vec<Session> {
-    let by_id: BTreeMap<&str, &Block> = acf.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    acf.blocks
-        .iter()
+pub fn sessions(acf: &PwDocument) -> Vec<Session> {
+    let by_id: BTreeMap<&str, BlockRef<'_>> = acf.blocks().map(|b| (b.id, b)).collect();
+    acf.blocks()
         .filter(|b| b.links.contains_key("selects"))
         .map(|b| {
             let policies = b
@@ -129,40 +130,48 @@ pub fn sessions(acf: &ConceptFile) -> Vec<Session> {
                 .get("policies")
                 .into_iter()
                 .flatten()
-                .filter_map(|id| by_id.get(id.as_str()))
+                .filter_map(|id| by_id.get(id))
                 .filter_map(|p| {
                     Some(Policy {
-                        block: p.id.clone(),
-                        stitch: p.links.get("stitch")?.first()?.clone(),
-                        from: p.links.get("from")?.first()?.clone(),
-                        endpoint: p.links.get("endpoint").and_then(|e| e.first()).cloned(),
+                        block: p.id.to_owned(),
+                        stitch: p.links.get("stitch")?.first()?.to_owned(),
+                        from: p.links.get("from")?.first()?.to_owned(),
+                        endpoint: p
+                            .links
+                            .get("endpoint")
+                            .and_then(|e| e.first())
+                            .map(str::to_owned),
                         policy: p.fields.get("policy")?.as_str()?.to_owned(),
                         fault: p
                             .fields
                             .get("fault")
-                            .and_then(Value::as_str)
+                            .and_then(|v| v.as_str())
                             .map(str::to_owned),
                     })
                 })
                 .collect();
             Session {
-                id: b.id.clone(),
-                name: b.name.clone().unwrap_or_else(|| b.id.clone()),
+                id: b.id.to_owned(),
+                name: b.name.unwrap_or(b.id).to_owned(),
                 mode: b
                     .fields
                     .get("mode")
-                    .and_then(Value::as_str)
+                    .and_then(|v| v.as_str())
                     .and_then(Mode::parse)
                     .unwrap_or_default(),
                 suites: strings(b.fields.get("suites")),
-                selects: b.links.get("selects").cloned().unwrap_or_default(),
+                selects: b
+                    .links
+                    .get("selects")
+                    .map(|t| t.to_vec())
+                    .unwrap_or_default(),
                 policies,
             }
         })
         .collect()
 }
 
-pub fn session(acf: &ConceptFile, id: &str) -> Option<Session> {
+pub fn session(acf: &PwDocument, id: &str) -> Option<Session> {
     sessions(acf).into_iter().find(|s| s.id == id)
 }
 
@@ -177,7 +186,7 @@ fn require_types(reg: &Registry) -> Result<(), String> {
 
 /// The block of a new session (or the replacement of an existing one, keeping its policies).
 pub fn session_block(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     id: &str,
     name: Option<&str>,
@@ -187,7 +196,7 @@ pub fn session_block(
 ) -> Result<Block, String> {
     require_types(reg)?;
     for s in selects {
-        if !acf.blocks.iter().any(|b| &b.id == s) {
+        if !acf.blocks().any(|b| b.id == s) {
             return Err(format!("no block `{s}`"));
         }
         if !crate::can_root(acf, reg, s) {
@@ -199,11 +208,7 @@ pub fn session_block(
     if let Some(bad) = suites.iter().find(|s| !SUITES.contains(&s.as_str())) {
         return Err(format!("unknown suite `{bad}` ({})", SUITES.join(", ")));
     }
-    if acf
-        .blocks
-        .iter()
-        .any(|b| b.id == id && b.ty != SESSION_TYPE)
-    {
+    if acf.blocks().any(|b| b.id == id && b.ty != SESSION_TYPE) {
         return Err(format!(
             "`{id}` already names a block that is not a session"
         ));
@@ -229,8 +234,8 @@ pub fn session_block(
 pub const EXTERNAL_STAYS_REAL: &str = "`{key}` calls an External System: external packages stay real in isolated builds (E1), so it can only pass";
 
 /// The System called in the direction `stitch` ← `from`: the Stitch's other side.
-pub fn called(acf: &ConceptFile, reg: &Registry, stitch: &str, from: &str) -> Option<String> {
-    let b = acf.blocks.iter().find(|b| b.id == stitch)?;
+pub fn called(acf: &PwDocument, reg: &Registry, stitch: &str, from: &str) -> Option<String> {
+    let b = acf.blocks().find(|b| b.id == stitch)?;
     let sides = crate::sides(reg, b)?;
     let i = sides.iter().position(|s| s == from)?;
     Some(sides[1 - i].clone())
@@ -239,7 +244,7 @@ pub fn called(acf: &ConceptFile, reg: &Registry, stitch: &str, from: &str) -> Op
 /// Whether the direction (or Endpoint) under policy key `key` calls an External System
 /// ([`crate::code::is_external_system`]): isolated builds keep it real whatever its policy, so
 /// only `pass` may be set on it.
-pub fn external_direction(acf: &ConceptFile, reg: &Registry, key: &str) -> bool {
+pub fn external_direction(acf: &PwDocument, reg: &Registry, key: &str) -> bool {
     parse_key(key)
         .and_then(|(stitch, from, _)| called(acf, reg, stitch, from))
         .is_some_and(|to| crate::code::is_external_system(acf, reg, &to))
@@ -249,7 +254,7 @@ pub fn external_direction(acf: &ConceptFile, reg: &Registry, key: &str) -> bool 
 /// Endpoint in it) in `session`: the policy block and the session with it linked. `pass` keeps
 /// an explicit block (a recorded decision), like any other policy.
 pub fn policy_blocks(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     session_id: &str,
     key: &str,
@@ -264,19 +269,17 @@ pub fn policy_blocks(
         ));
     }
     let s = acf
-        .blocks
-        .iter()
+        .blocks()
         .find(|b| b.id == session_id && b.links.contains_key("selects"))
         .ok_or_else(|| format!("no session `{session_id}`"))?;
     let (stitch, from, endpoint) = parse_key(key).ok_or_else(|| {
         format!("`{key}` is not a policy key (`<stitch>@<calling System>[#<endpoint>]`)")
     })?;
     let st = acf
-        .blocks
-        .iter()
+        .blocks()
         .find(|b| b.id == stitch)
         .ok_or_else(|| format!("no block `{stitch}`"))?;
-    if reg.crossing(&st.ty).is_none() {
+    if reg.crossing(st.ty).is_none() {
         return Err(format!("`{stitch}` is not a Stitch"));
     }
     let to = called(acf, reg, stitch, from)
@@ -313,7 +316,7 @@ pub fn policy_blocks(
         "links": links,
     }))
     .map_err(|e| e.to_string())?;
-    let mut session = s.clone();
+    let mut session = s.to_block();
     let list = session.links.entry("policies".into()).or_default();
     if !list.contains(&id) {
         list.push(id);
@@ -325,26 +328,25 @@ pub fn policy_blocks(
 mod tests {
     use super::*;
 
-    fn fixture() -> (ConceptFile, Registry) {
+    fn fixture() -> (pw_core::document::Document, Registry) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let reg = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root)).registry;
-        let text =
-            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
-                .unwrap();
-        (serde_json::from_str(&text).unwrap(), reg)
+        let bytes =
+            std::fs::read(pw_store::workspace::Workspace::discover(&root).acf.unwrap()).unwrap();
+        (pw_core::encoding::read_document(&bytes, &reg).unwrap(), reg)
     }
 
     #[test]
     fn sessions_round_trip_through_acf_edits_and_validate() {
-        let (acf, reg) = fixture();
+        let (_, reg) = fixture();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = root
             .ancestors()
             .map(|a| a.join("architecture/workspace.acf"));
-        let text =
-            std::fs::read_to_string(path.into_iter().find(|p| p.is_file()).unwrap()).unwrap();
+        let bytes = std::fs::read(path.into_iter().find(|p| p.is_file()).unwrap()).unwrap();
+        let mut acf = pw_core::encoding::read_acf(&bytes).unwrap();
         let s = session_block(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             "session.store",
             Some("Store alone"),
@@ -353,15 +355,27 @@ mod tests {
             &["tests".into(), "proofs".into()],
         )
         .unwrap();
-        let text = pw_core::edit::upsert(&text, &[s], &["session.store".into()]).unwrap();
-        let acf: ConceptFile = serde_json::from_str(&text).unwrap();
+        acf.blocks.push(s);
+        acf.roots.push("session.store".into());
         // Stub one Endpoint of the CLI's calls into the Workspace Store.
         let search = crate::item_key("stitch.cli.workspace", "sys.cli", "ep.workspace.search");
-        let blocks = policy_blocks(&acf, &reg, "session.store", &search, "stub", None).unwrap();
-        let text = pw_core::edit::upsert(&text, &blocks, &[]).unwrap();
-        let acf: ConceptFile = serde_json::from_str(&text).unwrap();
+        let blocks = policy_blocks(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            "session.store",
+            &search,
+            "stub",
+            None,
+        )
+        .unwrap();
+        for b in blocks {
+            match acf.blocks.iter_mut().find(|x| x.id == b.id) {
+                Some(x) => *x = b,
+                None => acf.blocks.push(b),
+            }
+        }
         assert!(acf.validate(&reg).is_empty(), "{:#?}", acf.validate(&reg));
-        let s = session(&acf, "session.store").unwrap();
+        let s = session(&acf.document(&reg).unwrap(), "session.store").unwrap();
         assert_eq!(
             (s.name.as_str(), s.mode, s.suites.len()),
             ("Store alone", Mode::Together, 2)
@@ -391,7 +405,7 @@ mod tests {
         );
         // A direction is named by its calling side, which must be one of the two Systems.
         assert!(policy_blocks(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             "session.store",
             "stitch.cli.workspace@sys.core",
@@ -402,14 +416,34 @@ mod tests {
         .contains("not one of"));
         // A direction into an External System stays real: only `pass` may be set on it.
         let ext = crate::direction_key("stitch.external.workspace", "sys.workspace");
-        assert!(external_direction(&acf, &reg, &ext));
-        assert!(!external_direction(&acf, &reg, &search));
-        let err = policy_blocks(&acf, &reg, "session.store", &ext, "block", None).unwrap_err();
+        assert!(external_direction(&acf.document(&reg).unwrap(), &reg, &ext));
+        assert!(!external_direction(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &search
+        ));
+        let err = policy_blocks(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            "session.store",
+            &ext,
+            "block",
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("stay real"), "{err}");
-        assert!(policy_blocks(&acf, &reg, "session.store", &ext, "pass", None).is_ok());
+        assert!(policy_blocks(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            "session.store",
+            &ext,
+            "pass",
+            None
+        )
+        .is_ok());
         // Re-saving the session keeps its policies.
         let again = session_block(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             "session.store",
             None,
@@ -422,7 +456,7 @@ mod tests {
             again.links["policies"],
             ["session.store.policy.stitch.cli.workspace.from.sys.cli.ep.workspace.search"]
         );
-        assert!(s.plan(&acf, &reg).islands[0]
+        assert!(s.plan(&acf.document(&reg).unwrap(), &reg).islands[0]
             .inbound
             .iter()
             .any(|c| c.block == "stitch.cli.workspace" && c.consumer == "sys.cli"));

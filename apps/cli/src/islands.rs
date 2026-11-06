@@ -30,7 +30,7 @@ const CONTEXT: [&str; 5] = [
     "CLAUDE.md",
     "architecture/contracts/**",
     "docs/contracts/**",
-    ".claude/skills/**",
+    ".codex/skills/**",
 ];
 
 const NOT_GUARDED: &str = "no grant yet (ADR 0026's order, step 3) and no sandbox: this is a tree and a history, and nothing stops a write in it";
@@ -446,7 +446,8 @@ fn branch(ctx: &Context, a: &Args) -> Result<Value, String> {
         cut: Some(CutFile {
             root: acf_root.clone(),
             path: acf_rel,
-            bytes: pw_core::edit::canonical(&cut.file).into_bytes(),
+            bytes: pw_core::encoding::encode(&cut.file, reg, &ctx.plugins.pack_identities(), None)
+                .map_err(|d| format!("the cut ACF: {d:?}"))?,
         }),
         made,
         stubs: cut.stubs,
@@ -553,7 +554,8 @@ impl Plugin for IslandPlugin {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "island".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: pw_plugins::info::PluginVersion::new(1, 0, 0),
+            links: Default::default(),
             api: HOST_API,
         }
     }

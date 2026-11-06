@@ -8,7 +8,8 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Work | Owning contract / spec | Skill |
 |---|---|---|
 | Any change that crosses a System boundary, adds a crate, moves a module | [systems-and-stitches](docs/contracts/systems-and-stitches.md), `architecture/workspace.acf` | `patchwork-architecture` |
-| Mapping a concept into blocks; new block types or plugins | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
+| Weighing a review or a proposal; a fix that adds a new concept | | `simplest-fix` |
+| Mapping a concept into blocks; new block types or plugins; templates and block type tags (ADR 0031); plugin info and environment validation (ADR 0032) | [block-model](docs/contracts/block-model.md), [plugins](docs/contracts/plugins.md) | `block-mapping` |
 | New invariant, Lean model, theorem | [verification](docs/verification.md) | `lean-proofs` |
 | Architecture contracts, evidence | [evidence](docs/contracts/evidence.md) | `architecture-contracts` |
 | Blast radius, statistical analysis, Bend | [evidence](docs/contracts/evidence.md), [verification](docs/verification.md), [blast-radius-precision](docs/design/blast-radius-precision.md) | `blast-radius` |
@@ -27,7 +28,7 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
 | Isolated testing, fuzzing, scanning, proofs on selected Systems (design stage) | [isolated-verification](docs/design/isolated-verification.md) | `lean-proofs`, `blast-radius` |
 | Language support: symbols, control flow, isolated builds; `patchwork packs`, `patchwork island` | [language-packs](docs/design/language-packs.md), ADR 0009, ADR 0020 (pack Laws, proposed), `patchwork-rust/QUALIFICATION.md` | `reference-library`, `patchwork-architecture` |
 | Looking up how a researched project does something | `references/manifest.json` at the Work Space root (ADR 0028), `patchwork search --role reference` | `reference-library` |
-| Binary ACF encoding, permanent type numbers, allocation ledgers | ADR 0019, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
+| Binary ACF encoding, permanent type numbers, allocation ledgers; blocks in memory as structs, offsets | ADR 0019, ADR 0030, [acf-encoding](docs/contracts/acf-encoding.md), [design](docs/design/acf-binary-encoding.md) | `block-mapping` |
 | Derived code structure: templates, Rust primitives, derived Endpoints, authored intent | ADR 0024, [derived-code-structure](docs/design/derived-code-structure.md) | `block-mapping` |
 | How agents query and traverse a Work Space: questions, answers, System scope | [ai-traversal-and-query](docs/design/ai-traversal-and-query.md) (proposed), [cli](docs/contracts/cli.md) | `acf` |
 | What's left on a System: specs, to-dos, tags | `architecture:status`, [roadmap](docs/roadmap.md#whats-left-by-system) | `acf` |
@@ -46,17 +47,19 @@ with Lean and statistical control-flow analysis. Read [`docs/vision.md`](docs/vi
    its Lean model (or the roadmap's known gaps) in the same change.
 4. **Architecture is code.** New boundaries or cross-System calls update
    `architecture/workspace.acf` (the one Work Space ACF: every repository, other roots' files
-   qualified by root id, `acf:…`) — with `patchwork acf set` / `acf remove`, which keep it one
-   block per line (until the binary ACF cutover, ADR 0019) and refuse invalid edits;
-   `patchwork check` must pass. Block types, fields and links carry permanent `number`s;
+   qualified by root id, `acf:…`) — with `patchwork acf set` / `acf remove`, which refuse
+   invalid edits; `patchwork check` must pass. **An ACF is binary (ADR 0019). JSON is import and
+   export only (`acf:pull`, `acf:push`, `acf:convert`, block input to `acf:set`), never a stored ACF:** a `.acf` holding
+   JSON is an unconverted file to fix, not a format to keep or plan around. Block types, fields and links carry permanent `number`s;
    publish a pack's allocations with `patchwork plugins ledger <plugin> --publish`.
 5. **Evidence is honest.** Statistics never satisfy a proof obligation; impact reports list
    their unknowns; stale evidence is marked stale.
 6. **Bounded everything.** Walks, queries, scripts and plugin loads carry limits and report truncation.
 7. **CLI output** is one JSON envelope on stdout; logs on stderr (`patchwork mcp` speaks the
    MCP protocol on stdout instead).
-8. Safe Rust (one exception: the native plugin boundary — `pw_host::native` and
-   `pw-plugin-sdk`'s export glue, ADR 0017 — and nothing else);
+8. Safe Rust (one exception: the native plugin boundary — `pw_host::native`,
+   `pw-plugin-sdk`'s export glue, ADR 0017, and `pw_core::shared`, the document memory plugins
+   read — and nothing else);
    UTF-8 + LF; Windows and Linux are both first-class; `cargo` with `--locked` in CI.
 9. Nif Kit (`J:\NifKit\NifKit`) is the base (ADR 0002): port its Work Spaces, block graph,
    Nif Script, plugins, UI and shared text editor with their tests, minus NIF specifics.

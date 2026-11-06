@@ -27,6 +27,7 @@ pub mod plugins;
 
 use std::path::{Path, PathBuf};
 
+use pw_core::document::PwDocument;
 use serde::{Deserialize, Serialize};
 
 /// Input over the render lane, in lane pixels (physical), as the page forwards it.
@@ -131,12 +132,11 @@ pub struct FileFacts {
 }
 
 /// What a profile-driven renderer needs to read its file the way the IDE does: the render
-/// profile chosen for it (qualified id) and the plugin folders the registry is built from.
+/// profile chosen for it (qualified id). Its registry is the session's.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewContext {
     pub profile: Option<String>,
-    pub plugin_dirs: Vec<PathBuf>,
 }
 
 /// A problem a renderer reports: the core files it in Warnings under the renderer.
@@ -166,7 +166,7 @@ pub trait RenderCore {
     fn report(&mut self, problem: Problem);
     /// Facts about a file in the Work Space.
     fn file_facts(&self, path: &Path) -> Option<FileFacts>;
-    /// The profile and plugin folders for the open file.
+    /// The profile for the open file.
     fn view_context(&self) -> ViewContext {
         ViewContext::default()
     }
@@ -174,6 +174,16 @@ pub trait RenderCore {
     /// other, so what writes is refused. It blocks the view, so ask for what the level needs.
     fn call(&self, name: &str, _args: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err(format!("this core can't call `{name}`"))
+    }
+    /// The document at `path` for the rest of this call, in the host's own memory: what's on show
+    /// (the file with its unapplied edits, ADR 0035), else the open session, else the file. `Err`
+    /// says why not.
+    fn document(&self, path: &Path) -> Result<&PwDocument, String> {
+        Err(format!("this core can't read {}", path.display()))
+    }
+    /// The plugin session: registry, profiles and packs, the host's and no other.
+    fn session(&self) -> Result<std::sync::Arc<pw_plugins::Loaded>, String> {
+        Err("this core has no plugin session".to_owned())
     }
 }
 
@@ -212,7 +222,7 @@ pub trait RenderPlugin: Send {
     }
     /// The rail's panels (phase C3): the rows of the IDE's tree and the sections of its details
     /// surface for the open file (`None`: this renderer fills no panel of that kind).
-    fn panel(&self, _req: &panel::PanelRequest) -> Option<panel::Panel> {
+    fn panel(&self, _req: &panel::PanelRequest, _core: &dyn RenderCore) -> Option<panel::Panel> {
         None
     }
 }

@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::Document;
 use pw_core::registry::Diagnostic;
+pub use pw_plugins::info::{PluginLinks, PluginVersion};
 use pw_plugins::Loaded;
 use pw_store::workspace::Workspace;
 use serde::Serialize;
@@ -24,17 +25,19 @@ pub mod builtin;
 pub mod console;
 pub mod context;
 pub mod docs;
+pub mod environment;
 pub mod events;
 pub mod facts;
 pub mod influence;
 pub mod make;
 pub mod native;
+pub mod preview;
 pub mod scripts;
 pub mod trail;
 
 /// The host interface version plugins are built against (NVSE `nvseVersion`); a plugin built
 /// for another refuses to load at query.
-pub const HOST_API: u32 = 2;
+pub const HOST_API: u32 = pw_plugin_abi::ABI_VERSION;
 /// Functions one plugin may register (bounded, as every registry is).
 pub const MAX_FUNCTIONS_PER_PLUGIN: usize = 256;
 /// The largest ACF a function reads.
@@ -46,9 +49,16 @@ pub const MAX_ACF_BYTES: u64 = 16 * 1024 * 1024;
 pub struct PluginInfo {
     /// Its id: the namespace of everything it registers (`<id>:<name>`).
     pub id: String,
-    pub version: String,
+    pub version: pw_plugins::info::PluginVersion,
     /// The [`HOST_API`] it was built against.
     pub api: u32,
+    /// What it needs of other plugins (ADR 0032).
+    pub links: pw_plugins::info::PluginLinks,
+}
+
+/// This build's version, as the built-in plugins report it.
+pub(crate) fn host_version() -> pw_plugins::info::PluginVersion {
+    pw_plugins::info::PluginVersion::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
 }
 
 /// A plugin that brings code (ADR 0017: a plugin that is not scripts-only owns its code).
@@ -159,13 +169,12 @@ pub fn health(
             "the Work Space's dedicated ACF is missing: no Systems to answer from".to_owned(),
         );
     }
-    // A block type no pack defines: its blocks are frozen, and what reads them can't.
-    if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a)) {
+    // A block type no pack defines: it's locked, and what reads the file can't use it.
+    if let Some(Ok(view)) = acf.map(|a| pw_store::mount::View::open(a, &loaded.registry)) {
         let unknown: std::collections::BTreeSet<&str> = view
             .acf
-            .blocks
-            .iter()
-            .map(|b| b.ty.as_str())
+            .blocks()
+            .map(|b| b.ty)
             .filter(|t| loaded.registry.get(t).is_none())
             .collect();
         if !unknown.is_empty() {
@@ -460,6 +469,24 @@ impl Invocation {
     }
 }
 
+/// A document a function reads: a snapshot this process holds, or, in a library, one its host does.
+#[derive(Clone)]
+pub enum Snapshot<'a> {
+    Owned(std::sync::Arc<Document>),
+    Shared(&'a pw_core::document::PwDocument),
+}
+
+impl std::ops::Deref for Snapshot<'_> {
+    type Target = pw_core::document::PwDocument;
+
+    fn deref(&self) -> &pw_core::document::PwDocument {
+        match self {
+            Snapshot::Owned(d) => d,
+            Snapshot::Shared(d) => d,
+        }
+    }
+}
+
 /// What a function runs with: the Work Space, the loaded plugin data (and the folders it came
 /// from), the caller's folder, and what this call runs under.
 pub struct Context<'a> {
@@ -493,14 +520,17 @@ impl Context<'_> {
     /// The ACF at `rel`, bounded by [`MAX_ACF_BYTES`]. During a script's call of a registered
     /// function, the run's own document reads as the run's candidate (S0), never the saved
     /// file.
-    pub fn acf(&self, rel: &str) -> Result<ConceptFile, String> {
+    pub fn acf(&self, rel: &str) -> Result<Snapshot<'_>, String> {
         let path = self.path(rel);
-        if let Some(acf) = candidate::of(&path) {
-            return Ok(acf);
+        if let Some(doc) = native::shared(&path) {
+            return doc.map(Snapshot::Shared);
+        }
+        if let Some(doc) = candidate::of(&path) {
+            return doc.map(Snapshot::Owned);
         }
         // An edit through this process's session is what it reads next (H1).
-        if acf::sessions().revision(&path).is_some() {
-            return acf::sessions().read(&path).map(|v| v.acf);
+        if let Some(v) = acf::sessions().open_view(&path) {
+            return Ok(Snapshot::Owned(v.acf));
         }
         let len = std::fs::metadata(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?
@@ -512,7 +542,9 @@ impl Context<'_> {
             ));
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        pw_core::encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        pw_core::encoding::read_document(&bytes, &self.plugins.registry)
+            .map(|d| Snapshot::Owned(std::sync::Arc::new(d)))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -733,6 +765,28 @@ impl Registrar<'_> {
     }
 }
 
+/// The plugins in `dirs`, queried and put through plugin info (ADR 0032), in the user's order.
+fn ordered(dirs: &[PathBuf]) -> Loaded {
+    let store = admission::Store::load();
+    let order = pw_store::prefs::load().plugin_order;
+    pw_plugins::load_queried(dirs, &order, &|p| native::query(p, &store))
+}
+
+/// Keep an order plugin info corrected, as Plugins Plus writes its back. An order nobody set
+/// stays unset: it's corrected the same way every time.
+fn save_corrected(loaded: &Loaded) {
+    let mut prefs = pw_store::prefs::load();
+    if !loaded.corrected || prefs.plugin_order.is_empty() {
+        return;
+    }
+    prefs.plugin_order = loaded
+        .plugins
+        .iter()
+        .map(|p| p.manifest.id.clone())
+        .collect();
+    let _ = pw_store::prefs::save(&prefs);
+}
+
 /// A parse of `name@version`.
 fn split_version(name: &str) -> Result<(&str, Option<u32>), String> {
     match name.split_once('@') {
@@ -793,7 +847,7 @@ impl Host {
     /// Admit and load the native components of the plugins in `dirs`.
     pub fn load_natives(&mut self, dirs: &[PathBuf]) {
         // In the load order: a later plugin's render plugins rank first (`views_for`).
-        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let data = ordered(dirs);
         let store = admission::Store::load();
         for p in &data.plugins {
             for c in &p.natives {
@@ -860,7 +914,7 @@ impl Host {
     /// Admit the language packs of the plugins in `dirs` and nothing else: what a command that
     /// reads code needs, without loading a host.
     pub fn load_language_packs(dirs: &[PathBuf]) {
-        let data = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let data = ordered(dirs);
         let store = admission::Store::load();
         for p in &data.plugins {
             for c in &p.language_packs {
@@ -931,7 +985,7 @@ impl Host {
         }
         let mut r = Registrar {
             host: self,
-            plugin: info.id.clone(),
+            plugin: info.id.to_owned(),
             functions: 0,
         };
         if let Err(e) = p.load(&mut r) {
@@ -1009,7 +1063,7 @@ impl Host {
         for (name, versions) in &self.functions {
             let Some(f) = versions.last() else { continue };
             for a in &f.decl.actions {
-                if a.applies_to.iter().any(|t| reg.is_a(ty, t)) {
+                if a.applies_to.iter().any(|t| reg.matches(ty, t)) {
                     out.push((name.clone(), a.clone()));
                 }
             }
@@ -1116,7 +1170,7 @@ impl Host {
         self.renderers
             .iter()
             .map(|r| RenderPluginInfo {
-                id: r.decl.id.clone(),
+                id: r.decl.id.to_owned(),
                 label: r.decl.label.clone(),
                 plugin: r.plugin.clone(),
                 files: r.decl.files.clone(),
@@ -1179,7 +1233,8 @@ impl Host {
     /// the registered render plugins: a profile naming one this host does not have is left out
     /// (`renderer.plugin-known`).
     pub fn load_plugins(&self, dirs: &[PathBuf]) -> Loaded {
-        let mut loaded = pw_plugins::load_ordered(dirs, &pw_store::prefs::load().plugin_order);
+        let mut loaded = ordered(dirs);
+        save_corrected(&loaded);
         let known: Vec<&str> = self.renderers.iter().map(|r| r.decl.id.as_str()).collect();
         let mut kept = Vec::new();
         for p in std::mem::take(&mut loaded.profiles) {
@@ -1197,18 +1252,19 @@ impl Host {
             }
         }
         loaded.profiles = kept;
+        native::publish(&loaded);
         loaded
     }
 }
 
 /// An argument the declaration says is there (required, or optional and given).
 pub fn text<'a>(args: &'a Args, name: &str) -> Option<&'a str> {
-    args.get(name).and_then(Value::as_str)
+    args.get(name).and_then(|v| v.as_str())
 }
 
 pub fn list(args: &Args, name: &str) -> Vec<String> {
     args.get(name)
-        .and_then(Value::as_array)
+        .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
@@ -1224,17 +1280,20 @@ mod tests;
 /// on the calling thread, keyed by the document's path and edit generation, so `Context::acf`
 /// reads the candidate a script sees. Native plugin functions read files themselves and do not
 /// see it (their ACF functions move into the IDE, design §1).
-pub(crate) mod candidate {
+#[doc(hidden)]
+pub mod candidate {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use pw_core::acf::ConceptFile;
+    use pw_core::document::Document;
 
     struct Current {
         path: PathBuf,
         generation: u64,
-        acf: Arc<ConceptFile>,
+        /// Laid out when it's published, so reading it costs nothing and a reader sees one snapshot.
+        doc: Result<Arc<Document>, String>,
         active: bool,
     }
 
@@ -1258,7 +1317,13 @@ pub(crate) mod candidate {
 
     /// `f` with `acf` (at `generation`) standing in for the file at `path`. The copy is reused
     /// within one run while the generation does not change.
-    pub fn with<R>(path: PathBuf, generation: u64, acf: &ConceptFile, f: impl FnOnce() -> R) -> R {
+    pub fn with<R>(
+        path: PathBuf,
+        generation: u64,
+        acf: &ConceptFile,
+        reg: &pw_core::registry::Registry,
+        f: impl FnOnce() -> R,
+    ) -> R {
         CURRENT.with(|c| {
             let mut c = c.borrow_mut();
             let fresh = !matches!(&*c, Some(x) if x.generation == generation && x.path == path);
@@ -1266,7 +1331,7 @@ pub(crate) mod candidate {
                 *c = Some(Current {
                     path,
                     generation,
-                    acf: Arc::new(acf.clone()),
+                    doc: acf.document(reg).map(Arc::new),
                     active: true,
                 });
             } else if let Some(x) = c.as_mut() {
@@ -1283,12 +1348,12 @@ pub(crate) mod candidate {
     }
 
     /// The candidate standing in for `path`, during a call.
-    pub fn of(path: &Path) -> Option<ConceptFile> {
+    pub fn of(path: &Path) -> Option<Result<Arc<Document>, String>> {
         CURRENT.with(|c| {
             c.borrow()
                 .as_ref()
                 .filter(|x| x.active && same(&x.path, path))
-                .map(|x| (*x.acf).clone())
+                .map(|x| x.doc.clone())
         })
     }
 }

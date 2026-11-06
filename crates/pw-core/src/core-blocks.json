@@ -4,14 +4,8 @@
     {
       "id": "abstract", "number": 1,
       "title": "Abstract block",
-      "description": "The base of every block type. Instantiate it directly to map any concept that no plugin models yet; it accepts free-form fields and links to any block.",
-      "openFields": true,
-      "links": [
-        { "label": "children", "number": 1, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "incoming": "Parent" },
-        { "label": "references", "number": 2, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Referenced by" },
-        { "label": "notes", "number": 3, "kind": "note", "targets": ["core.note"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Note on" },
-        { "label": "tags", "number": 4, "kind": "reference", "targets": ["core.tag"], "role": "back", "delete": "back", "edit": "direct", "incoming": "Tagged" }
-      ]
+      "description": "The free-form type. Instantiate it directly to map any concept that no plugin models yet; it accepts free-form fields and links to any block.",
+      "openFields": true
     },
     {
       "id": "workspace", "number": 2,
@@ -23,7 +17,7 @@
       "links": [
         { "label": "roots", "number": 2, "kind": "child", "targets": ["core.root"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
         { "label": "groups", "number": 3, "kind": "child", "targets": ["core.group"], "role": "forward", "delete": "owned", "incoming": "Work Space" },
-        { "label": "stitches", "number": 4, "kind": "stitch", "targets": ["core.abstract"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Work Space" }
+        { "label": "stitches", "number": 4, "kind": "stitch", "targets": ["*"], "role": "forward", "delete": "owned", "inline": true, "incoming": "Work Space" }
       ]
     },
     {
@@ -44,11 +38,18 @@
       "id": "repo", "number": 4,
       "title": "Repository",
       "description": "A root with history: a version-controlled repository (ADR 0018). A view type, built from a root of patchwork.workspace.json that has `vcs`.",
-      "extends": "core.root",
+      "tags": ["core.root"],
       "fields": [
+        { "name": "path", "number": 4, "type": "string", "required": true, "description": "Relative to the Work Space file, or absolute." },
+        { "name": "role", "number": 5, "type": "string", "description": "primary (default) | reference. Plugins and ACFs are discovered only in primary roots; reference roots are never written, built or discovered." },
+        { "name": "exclude", "number": 6, "type": "stringList", "description": "Root-relative folders hidden from listing, discovery and search." },
         { "name": "vcs", "number": 1, "type": "string", "description": "jj | git | none." },
         { "name": "remote", "number": 2, "type": "string", "description": "Where it is pushed and pulled; never used without the user's command." },
         { "name": "build", "number": 3, "type": "json", "description": "How Rebuild builds it: { steps: [{ run: [program, args…], env: {…} }], outputs: [{ from, to } | { plugins: true }] }, with {target} (its build folder under the test root), {build} (the versioned build folder) and {exe} (the platform's executable suffix)." }
+      ],
+      "links": [
+        { "label": "architecture", "number": 7, "kind": "child", "targets": ["core.acf"], "role": "forward", "delete": "owned", "incoming": "Architecture of" },
+        { "label": "entries", "number": 8, "kind": "child", "targets": ["core.folder", "core.file"], "role": "forward", "delete": "owned" }
       ]
     },
     {
@@ -56,7 +57,7 @@
       "title": "Group",
       "description": "Placement only, for any block: where blocks show for people (the Explorer's root groups, the render window). It owns nothing; a block may be in several groups.",
       "links": [
-        { "label": "includes", "number": 2, "kind": "child", "targets": ["core.abstract"], "role": "forward", "delete": "back", "incoming": "In groups" }
+        { "label": "includes", "number": 2, "kind": "child", "targets": ["*"], "role": "forward", "delete": "back", "incoming": "In groups" }
       ]
     },
     {
@@ -97,7 +98,7 @@
         { "name": "created", "number": 2, "type": "string", "required": true, "description": "RFC 3339 in UTC." }
       ],
       "links": [
-        { "label": "about", "number": 5, "kind": "reference", "targets": ["core.abstract"], "role": "back", "delete": "back", "incoming": "Influenced by" },
+        { "label": "about", "number": 5, "kind": "reference", "targets": ["*"], "role": "back", "delete": "back", "incoming": "Influenced by" },
         { "label": "realizes", "number": 6, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "cardinality": "one", "incoming": "Realized by" },
         { "label": "depends", "number": 7, "kind": "reference", "targets": ["core.influence"], "role": "back", "delete": "back", "incoming": "Needed by" }
       ]
@@ -175,9 +176,6 @@
         { "name": "basis", "number": 6, "type": "string", "present": "hidden", "description": "The fingerprint of what it described when written." }
       ]
     },
-    { "id": "summary", "number": 13, "title": "Summary", "description": "What the block is.", "extends": "core.note", "show": "glance" },
-    { "id": "intent", "number": 14, "title": "Intent", "description": "What the user wants from the block.", "extends": "core.note", "show": "glance" },
-    { "id": "reason", "number": 15, "title": "Reason", "description": "Why the block exists.", "extends": "core.note", "show": "glance" },
     {
       "id": "tag", "number": 16,
       "title": "Tag",
@@ -189,5 +187,10 @@
         { "name": "lifecycle", "number": 4, "type": "string", "role": "lifecycle", "description": "What this tag means to the IDE, whatever it is called. `planned`: blocks carrying it aren't built yet, so their code isn't expected. Changing it changes checks on every block carrying the tag, so it is an influence, never a direct edit." }
       ]
     }
+  ],
+  "templates": [
+    { "id": "summary", "number": 1, "base": "core.note", "label": "Summary", "description": "What the block is.", "show": "glance" },
+    { "id": "intent", "number": 2, "base": "core.note", "label": "Intent", "description": "What the user wants from the block.", "show": "glance" },
+    { "id": "reason", "number": 3, "base": "core.note", "label": "Reason", "description": "Why the block exists.", "show": "glance" }
   ]
 }

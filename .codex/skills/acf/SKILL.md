@@ -82,8 +82,9 @@ Docs are the source of truth. The ACF says where each System stands against them
 
 ## ACF files
 
-- An **ACF** is a document of typed blocks (`docs/contracts/block-model.md`). Like JSON, it is
-  one format for any abstraction: an architecture, a domain model, a deployment, a plan. Block
+- An **ACF** is a binary document of typed blocks (`docs/contracts/block-model.md`,
+  `docs/contracts/acf-encoding.md`). It is never a JSON file: JSON is import and export only
+  (`acf:pull`, `acf:push`, `acf:convert`, block input to `acf:set`). It is one format for any abstraction: an architecture, a domain model, a deployment, a plan. Block
   types come from plugins' packs; never invent a type in code (hard rule 2).
 - A Work Space has exactly **one dedicated ACF** (`acf` in `patchwork.workspace.json`, usually
   `architecture/workspace.acf`): its architecture, mapped onto its code (Systems claim files,

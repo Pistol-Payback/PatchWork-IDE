@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use pw_core::acf::{Block, ConceptFile};
+use pw_core::document::Document;
+use pw_core::view::BlockRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -157,80 +158,79 @@ fn bounded(v: Option<&Value>) -> Option<Value> {
 
 /// What changed from `before` to `after`, by key, in `after`'s block order (removals first);
 /// at most [`MAX_CHANGES`], with the count left out.
-pub fn diff(before: &ConceptFile, after: &ConceptFile) -> (Vec<Change>, usize) {
-    let old: BTreeMap<&str, &Block> = before.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-    let new: BTreeMap<&str, &Block> = after.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+pub fn diff(before: &Document, after: &Document) -> (Vec<Change>, usize) {
+    let old: BTreeMap<&str, BlockRef<'_>> = before.blocks().map(|b| (b.id, b)).collect();
+    let new: BTreeMap<&str, BlockRef<'_>> = after.blocks().map(|b| (b.id, b)).collect();
     let mut out = Vec::new();
-    for b in &before.blocks {
-        if !new.contains_key(b.id.as_str()) {
+    for b in before.blocks() {
+        if !new.contains_key(b.id) {
             out.push(Change::Removed {
-                key: b.id.clone(),
-                ty: b.ty.clone(),
+                key: b.id.to_owned(),
+                ty: b.ty.to_owned(),
             });
         }
     }
-    for b in &after.blocks {
-        let Some(o) = old.get(b.id.as_str()) else {
+    for b in after.blocks() {
+        let Some(o) = old.get(b.id) else {
             out.push(Change::Added {
-                key: b.id.clone(),
-                ty: b.ty.clone(),
+                key: b.id.to_owned(),
+                ty: b.ty.to_owned(),
             });
             continue;
         };
         if o.name != b.name {
             out.push(Change::Renamed {
-                key: b.id.clone(),
-                from: o.name.clone(),
-                to: b.name.clone(),
+                key: b.id.to_owned(),
+                from: o.name.map(str::to_owned),
+                to: b.name.map(str::to_owned),
             });
         }
         if o.ty != b.ty {
             out.push(Change::Retyped {
-                key: b.id.clone(),
-                from: o.ty.clone(),
-                to: b.ty.clone(),
+                key: b.id.to_owned(),
+                from: o.ty.to_owned(),
+                to: b.ty.to_owned(),
             });
         }
-        let fields: std::collections::BTreeSet<&String> =
+        let fields: std::collections::BTreeSet<&str> =
             o.fields.keys().chain(b.fields.keys()).collect();
         for f in fields {
             if o.fields.get(f) != b.fields.get(f) {
                 out.push(Change::Field {
-                    key: b.id.clone(),
-                    field: f.clone(),
-                    from: bounded(o.fields.get(f)),
-                    to: bounded(b.fields.get(f)),
+                    key: b.id.to_owned(),
+                    field: f.to_owned(),
+                    from: bounded(o.fields.get(f).map(|v| v.to_json()).as_ref()),
+                    to: bounded(b.fields.get(f).map(|v| v.to_json()).as_ref()),
                 });
             }
         }
-        let labels: std::collections::BTreeSet<&String> =
+        let labels: std::collections::BTreeSet<&str> =
             o.links.keys().chain(b.links.keys()).collect();
         for l in labels {
-            let was = o.links.get(l).map(Vec::as_slice).unwrap_or(&[]);
-            let is = b.links.get(l).map(Vec::as_slice).unwrap_or(&[]);
+            let was = o.links.get(l).map(|t| t.to_vec()).unwrap_or_default();
+            let is = b.links.get(l).map(|t| t.to_vec()).unwrap_or_default();
             let added: Vec<String> = is.iter().filter(|t| !was.contains(t)).cloned().collect();
             let removed: Vec<String> = was.iter().filter(|t| !is.contains(t)).cloned().collect();
             if !added.is_empty() || !removed.is_empty() {
                 out.push(Change::Links {
-                    key: b.id.clone(),
-                    label: l.clone(),
+                    key: b.id.to_owned(),
+                    label: l.to_owned(),
                     added,
                     removed,
                 });
             }
         }
     }
-    let added: Vec<String> = after
-        .roots
+    let (was, is) = (before.roots(), after.roots());
+    let added: Vec<String> = is
         .iter()
-        .filter(|r| !before.roots.contains(r))
-        .cloned()
+        .filter(|r| !was.contains(r))
+        .map(|r| (*r).to_owned())
         .collect();
-    let removed: Vec<String> = before
-        .roots
+    let removed: Vec<String> = was
         .iter()
-        .filter(|r| !after.roots.contains(r))
-        .cloned()
+        .filter(|r| !is.contains(r))
+        .map(|r| (*r).to_owned())
         .collect();
     if !added.is_empty() || !removed.is_empty() {
         out.push(Change::Roots { added, removed });
@@ -295,8 +295,11 @@ pub fn read(acf: &Path, max: usize) -> (Vec<Entry>, bool, usize) {
 mod tests {
     use super::*;
 
-    fn acf(json: serde_json::Value) -> ConceptFile {
-        serde_json::from_value(json).unwrap()
+    fn acf(json: serde_json::Value) -> Document {
+        let draft: pw_core::acf::ConceptFile = serde_json::from_value(json).unwrap();
+        draft
+            .document(&pw_core::registry::Registry::empty())
+            .unwrap()
     }
 
     #[test]

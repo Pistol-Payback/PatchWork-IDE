@@ -7,6 +7,16 @@
   are folded in and listed in §12. Owner decisions are recorded in §10 and §12; what stays open (§10
   questions 1–4) is naming and syntax that can wait for implementation.
 - **Date:** 2026-11-02
+- **Amended by [ADR 0034](../decisions/0034-read-only-files.md) (owner, 2026-11-05):** frozen blocks and records below are
+  gone: a file with a type the installed plugins can't read is read-only.
+- **Amended by ADR 0031 (owner, 2026-11-05):** block types are flat. There is no `extends`, and
+  "subtype" and "inherited" below are superseded. A block type tag classifies and proves no fields, and
+  matching reads block type tags.
+- **Accepted amendment (owner, 2026-11-05):** direct named fields,
+  nullable values with explicit presence checks, and block type hashes for compiled offset bindings.
+  These parts of §3/§4 are now governed by the [PatchScript contract](../contracts/patchscript.md#direct-fields-and-nullable-values)
+  and ADR 0030's amendment; other proposed parts keep their status above.
+- **Stored form (owner, 2026-11-05):** an ACF is binary and JSON is import and export only. "Cutover" in the review records below is history, not a pending gate.
 - **Refines:** [acf-binary-encoding](acf-binary-encoding.md) §2 (values, string table) and §6
   (PatchScript over ACF), [ide-canvas-and-acf-plugin](ide-canvas-and-acf-plugin.md) §6 (the code
   system stays in the IDE), the [patchscript](../contracts/patchscript.md) contract's handles and
@@ -210,17 +220,39 @@ it:
 
 ### PatchScript members
 
+**Accepted addition (owner, 2026-11-05).** Ordinary declared fields use
+`B.label` and `B.label = "Updated"` as shorthand for `B.Get("label")` and
+`B.Set("label", "Updated")`. Keep explicit `Has`, `Get`, `Set`. Fields should normally be
+required (`T`); optional fields expose `T?` when absence has meaning.
+`null` denotes absence and clears an optional field, never supplies a primitive default.
+`B.label ?? "Untitled"` supplies an explicit, lazily evaluated fallback, not an existence check.
+`if B.Has("label") { ... }` explicitly tests presence and narrows the field while it stays
+unchanged; a typed `!= null` check also narrows. A present empty string, zero, false or empty
+list passes `Has`. Conditions require `bool`: no implicit nullable-presence or truthiness
+conversion. `B.Has("enabled") && B.enabled == true` checks present-and-true, with narrowing
+on the right side of short-circuit `&&`; `B.enabled ?? false` supplies a boolean fallback.
+Braced `if` is accepted
+alongside `if ... endif`. Missing required fields and invalid typed values are diagnostics.
+See the contract for narrowing invalidation, dynamic access and full rules. These examples
+describe the accepted language addition, not the current parser.
+
+No-index `Get` and `Set` operate on the whole field, including a whole list, identically to
+dot reads/assignments. Optional no-index reads return null when absent. Explicit indexed
+operations and typed getters retain their missing-element/value checks. Computed field names
+use explicit methods. The table below describes the accepted target, not today's accessor
+defaults; see the contract's current-engine table for the implemented behavior.
+
 Every field is a **sequence of values**: a scalar field holds 0 or 1 value, a list field holds
-any number (bounded). One rule covers both, as one `AuxVector` covers both.
+any number (bounded). This is the indexed-access view, as one `AuxVector` covers both.
 
 | Member | Like | Type | Notes |
 |---|---|---|---|
 | `B.Has(f)` | `HasFormTrait` | bool | present (an empty list is present) |
 | `B.Size(f)` | `GetFormTraitSize` | int | 0 when absent; 1 for a set scalar |
 | `B.TypeOf(f [, i])` | `GetFormTraitType` | string | `string`, `int`, `float`, `bool`, `block`, `json`, or `none` when missing or out of range |
-| `B.Get(f [, i])` | `GetFormTrait` | the field's type | index defaults to 0; fails the run when missing (use `Has` / `Size` first) |
+| `B.Get(f)`, `B.Get(f, i)` | `GetFormTrait` | whole field `T`/`T?`, or element type | no index: same as dot read, absent optional returns null; explicit index: fails when missing/out of range |
 | `B.GetString / GetInt / GetFloat / GetBool(f [, i])` | Nif Kit's typed getters | that type | for fields whose type the compiler cannot know (open fields, dynamic names) |
-| `B.Set(f, v [, i])` | `SetFormTrait` | — | checked against the field's declared type; `i == Size` appends to a list |
+| `B.Set(f, v)`, `B.Set(f, v, i)` | `SetFormTrait` | — | no index: same as dot assignment, replaces whole field; explicit index: element write, `i == Size` appends to a list |
 | `B.Append(f, v)`, `B.RemoveAt(f, i)`, `B.Clear(f)` | — | — | lists; `Clear` removes the field (an optional field becomes absent) |
 | `B.LinkCount(l)`, `B.Link(l, i)` | the same pattern for links | int, block | targets in this document |
 | `B.GetLinks(l)`, `B.SetLinks(l, bs)`, `B.AddLink(l, b)`, `B.Incoming(l)` | — | ✅ today | unchanged |
@@ -235,41 +267,42 @@ that needs data is a block, as a Stitch is.
 
 ## 4. The compiler: checked and optimized through the registry
 
-NVSE resolves a trait name at run time; PatchScript knows the schema at compile time.
+NVSE resolves a trait name at run time; PatchScript uses the registry to bind named fields.
+The hash-bound offset design below is accepted and built (owner, 2026-11-05).
 
 - **Static block types.** A block expression has a static type when the compiler can know it:
-  - `this` in `Scope Block`: the action's `blockTypes` (their closest common ancestor; `All` gives
-    `core.abstract`), or an explicit `Scope Block architecture.system`;
-  - `B.Link(l, i)`, `B.GetLinks(l)`: the link's declared `targets` (closest common ancestor);
-  - `B.Incoming(l)`: the **sources**, not the targets (`column.Incoming("columns")` returns
-    tables): the closest common ancestor of every type that declares a link `l` whose targets
-    admit `B`'s type; with no declaring type known, `core.abstract`;
+  - `this` under `Scope Block where this.Type == "t"`;
   - `file.NewBlock(t, id)` with a literal `t`: `t`;
-  - inside `if B.Is("t")` (literal), `B` is narrowed to `t` in that branch.
-  Otherwise its type is `core.abstract`, and every access is checked at run time.
-- **Field resolution.** With a literal field name and a known static type, the compiler resolves
-  the name to its permanent member (`MemberRef`: declaring plugin, declaring type number, member
-  number; a member number alone is not unique: `code.symbol.qualifiedName` and its subtype
-  `code.function`'s `signature` are both member 1), then to that member's **dense slot** in the
-  type's effective descriptor, and emits a direct access op on the slot. A slot is valid only for
-  the **concrete** descriptor it was computed from: descriptors order members by declaring plugin,
-  type and number (`pw_core::encoding`), so a runtime subtype can put a declaration before the
-  inherited one and the same integer would read a different member, possibly of the same value
-  type. The op therefore carries a **descriptor guard** keyed on the block's **type-table entry's
-  descriptor hash**, not the registry type id (a frozen block, or a composed file written with
-  another version of the pack, has a different layout under the same type id): on a match it
-  reads the slot, otherwise it resolves the `MemberRef` for that concrete descriptor. Cache shape:
-  each access op has an inline cache of up to four `(descriptor, slot)` pairs (monomorphic in the
-  common case), backed by one per-run table keyed by `(descriptor, MemberRef)`; in `Scope Block`
-  over `All` the inline cache absorbs the mix of types without a table lookup per access. An unknown name is a compile error (`script.unknown-field`); a value
-  of the wrong type passed to `Set` is a compile error (`script.field-type`); `Get` returns the
-  declared type instead of `json`. Inherited fields resolve through ancestry.
+  - inside `if B.Type == "t"` (literal), `B` is narrowed to `t` in that branch, which covers `t`'s
+    templates. `B.Is("t")` classifies and narrows nothing: a flat type can carry that tag with other
+    fields. `blockTypes` and link targets give no static type either, since both match by tag.
+  Otherwise it is a plain `block`, and every access is checked at run time.
+- **Field resolution.** The compiler has its own pool of installed layouts for the plugin session, and
+  finds names with `find`. For
+  `B.label`, or a literal-name accessor with a known static type, it resolves
+  `(type id, block type hash, name)` to a permanent `MemberRef` (declaring plugin, declaring type
+  number, member number) and a typed row binding: byte offset, kind and presence information.
+  A member number or field name alone is not globally unique. Required direct fields return
+  `T`, optional direct fields `T?`; unknown names are `script.unknown-field` and incompatible
+  assignments are `script.field-type`. Names remain
+  readable in source; scripts never supply raw offsets. A compiled script holds no handles.
+- **Hash bindings.** Types have no version number. A compiled script's header lists `(type id, hash)` for each
+  dependency, called functions with their signature hashes, its source hash, covering every helper it compiles in, and the format version. When a plugin session starts (boot, including the restart that applies a
+  plugin change) the IDE validates every script and recompiles those that differ, so two branches that
+  changed a type differently can't share offsets. One that doesn't compile can't run, and is listed
+  with why or hidden. Plugin release versions and plugin-wide flags do not substitute for this. A
+  read-only file is the per-file exception (`script.locked-type`). A validated script stays good for
+  the session, so
+  statically bound reads do not repeat the check.
 - **Dynamic access.** A computed field name, an open field (`openFields`) or a block whose type
-  is only `core.abstract` compiles to a lookup op: the name is interned once per run, resolved
-  through the block's **concrete descriptor** at run time, and cached per (descriptor, name), plus
-  the semantic generation for role lookups. A (type name, field name) key would return the wrong
-  slot across composed files whose effective descriptors differ. Frozen or incompatible records
-  stay inspectable (reads) without typed writes.
+  is a plain `block` needs resolution against its **concrete descriptor** at run time,
+  cached per (type id, block type hash, name/member), plus the semantic generation for role lookups.
+  Only a write that stores a new name interns, within the run's limits. A type name alone is insufficient
+  across composed/frozen files. Only the common members share an offset across types (ADR 0031);
+  everything else, presence locations, row stride and arenas included, comes from the concrete
+  layout. Frozen or incompatible
+  records stay inspectable (reads) without typed writes; they cannot use the installed type's
+  offsets without binding to their own recorded layout.
 - **Ops.** The VM gains `GetMember { member, index }`, `SetMember { member, index }`,
   `SizeMember { member }` (direct), and the `…Dyn` forms (lookup). Neither builds JSON: values move
   between the block store and VM registers as the 16-byte values of §5.
@@ -292,6 +325,11 @@ Every key is a heap `String` repeated in every block, values are JSON values, lo
 strings, and a script run clones the whole document.
 
 ### Proposed (safe Rust; no `union`)
+
+*(Amended by ADR 0030, built in `pw_core::{strings, layout, document}`: tagless struct rows replace
+the 16-byte `Values` slots below, and the pool is per session rather than inside `Base`. The accepted 2026-11-05 amendment replaces §4's per-access script guard
+with a hash header validated when a plugin session starts and layouts pinned during execution. The following
+dense-slot sketch is historical design, not the current row representation.)*
 
 ```rust
 /// 16 bytes, Plugins Plus's AuxValue: a tag and an 8-byte payload. Covers every wire value tag
@@ -327,7 +365,8 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   descriptor already gives every member a dense slot, so a block holds a boxed array of exactly
   its type's slot count (`Box<[Values]>`, 16 bytes per slot), indexed directly by slot, with
   `Values::Absent` for unset members. No keys are stored per block and no map is ever built; a
-  compiled access is one bounds-checked index (behind the descriptor guard of §4). The cost is
+  the original compiled access was one bounds-checked index behind a descriptor guard
+  (superseded by ADR 0030 and §4's hash-bound row access). The cost is
   one 16-byte entry per declared member whether set or not: `architecture.system` declares 10
   members, so 160 bytes per System block; a block of a type with no members holds an empty array.
   Per-block maps (inline or Plugins Plus's vector-then-map) are not worth it for ACF, whose types
@@ -355,12 +394,11 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
   2.14 MB). Read views use the block directory and key index to decode only what `get` and forward
   traversal touch, and build incoming adjacency on first use. A verified selective read needs an
   integrity unit smaller than the one checksum on the Blocks section: **checksummed pages** of
-  block records. There is **one** format version for the cutover: it carries the pages, the
-  fences and the fixed-width indexes below together (version 1 is on no disk yet, so nothing is
-  lost by changing it now).
+  block records. There is **one** format version: it carries the pages, the fences and the
+  fixed-width indexes below together, and a change to it updates every file at once (rule 10).
 - **The whole seek path is bounded.** Paged records alone do not bound a cold `get`: the string
   table, the sorted key entries and the block directory are variable length, so finding one record
-  could still scan them. The cutover's format specifies a bounded top-level directory, key pages with
+  could still scan them. The format specifies a bounded top-level directory, key pages with
   fence keys, addressable string pages, and block-directory restart offsets (or fixed-width
   entries); metadata and records are verified from one immutable generation; a one-key lookup has
   a maximum byte and page budget.
@@ -388,8 +426,7 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
 - **JSON stays at the edges**: projection, `acf:pull` / `push`, `Field` / `SetField`, and open
   JSON values (atomic, in the `json` arena).
 - **The model is the cost today, not JSON** (Fable, from the code; consistent with Astra's
-  timings, where binary is smaller but not faster). Fixed first, on today's model, before any
-  cutover decision (phase S4a):
+  timings, where binary is smaller but not faster). Fixed first, on today's model (phase S4a):
   - validation is O(N·(N+E)) (a DFS per owned block in `check_ownership`, `ownerships` computed
     twice) and runs on every edit: make it O(N+E) and cache effective descriptors per type;
   - a script run holds five to seven full copies of the document, and every check re-reads and
@@ -397,22 +434,18 @@ struct Base { strings: Interner, types: TypeTable, blocks: Box<[Block]>, roots: 
     session;
   - frozen keys are a `Vec` probed per block, so a missing plugin makes decode quadratic: a set;
   - delete is O(E) per block.
-- **The format's indexes before cutover** (format version 1 is on no disk yet): a fixed-width
+- **The format's indexes:** a fixed-width
   block directory, a string offset array, fixed-width sorted keys, lazily checked per-section
-  checksums (with the paging and fences above), so the cutover writes a format that can do
-  partial reads.
-- **Small files.** Descriptors flatten inheritance into every subtype (each member with an
-  eight-byte declaring identity and a string; each type a 32-byte hash): own members plus a
-  parent-entry reference, `(ancestorIndex, memberNumber)` references and a shorter hash per
-  distinct descriptor bring the aws-shop class to about 1.1× JSON (Fable's estimate).
-- **Bytes values** (wire tag 7) decode to a JSON array and nothing encodes them: fixed before
-  cutover.
+  checksums (with the paging and fences above), so the format can do partial reads.
+- **Small files.** A descriptor lists each member with its number and a string, and each type a
+  32-byte hash; a shorter hash per distinct descriptor would bring the aws-shop class closer to JSON.
+- **Bytes values** (wire tag 7) decode to a JSON array and nothing encodes them: a known gap
+  ([roadmap](../roadmap.md#known-gaps)).
 - **Cost of the change.** Everything that reads `Block.fields` or `links` today switches to
-  accessor methods over the registry. The **S4 prototype comes before the cutover decision** so
-  its measurements can gate it (acf-binary-encoding §8, gate 4); the switch itself lands with the
-  cutover. Byte-pinned fixtures and a release benchmark are checked in (the baseline file has
+  accessor methods over the registry. S4's measurements are checked against the budgets below;
+  they never hold binary back. Byte-pinned fixtures and a release benchmark are checked in (the baseline file has
   changed size three times across the docs: 189, 193 and now 217 blocks).
-- **Budgets before cutover.** Numerical budgets on named Windows and Linux machines, for cold and
+- **Budgets.** Numerical budgets on named Windows and Linux machines, for cold and
   warm p50 and p95, bytes and pages read, peak and retained memory, and bytes written, covering:
   `get`, one level of children, first and repeated `Incoming`, a bounded multi-hop walk, a full
   verified mount, a one-field edit / Apply / Undo, island creation, merge preview and compaction.
@@ -514,11 +547,11 @@ requires one), islanding is one more step before the run:
 | Where | Change |
 |---|---|
 | `pw-script/src/document.rs` | Add the §3 members to `MEMBERS`; `Kind` gains `Int`, `Float`, typed `Block(type)`; `Field`/`SetField` stay |
-| `pw-script/src/compiler.rs` | Gets the registry (today it has none; only the VM uses `Env.registry`); static block types (§4), field resolution by registry, `script.unknown-field`, `script.field-type`, narrowing by `Is` |
-| `pw-script/src/vm.rs` | `GetMember` / `SetMember` / `SizeMember` and their `…Dyn` forms; per-run name interning and (type, name) cache |
+| `pw-script/src/compiler.rs` | Registry checks already exist for narrowed types; remaining: direct field syntax, `T?`, `null`, lazy `??`, braced `if`, presence narrowing, compiler name interning, typed row bindings and type/layout-version dependencies (§4) |
+| `pw-script/src/vm.rs` | Shared `Get`/`Set` and dot operations, dynamic concrete-layout caches, nullable values, explicit presence predicates and bool-only conditions; session validation of hash headers with pinned layouts; cross-session names rebound by text |
 | `pw-script` walk | Calls `pw_core::traversal`; so does `acf:walk`, which the IDE registers (§1) |
 | `pw-host/src/scripts.rs` | Runs open the document's session (`pw_store::mount`) and take a candidate from it; scope check at acceptance; read functions get the candidate for the run's document |
-| `pw_core` | New `traversal` module; field roles in the effective descriptor or an analysis-schema identity (`encoding.rs`, S3); later (with the cutover) the §5 model behind accessor methods |
+| `pw_core` | New `traversal` module; field roles in the effective descriptor or an analysis-schema identity (`encoding.rs`, S3); the §5 model behind accessor methods |
 | `pw-isolate` + VCS adapter | Island plan → clone → island ACF with its record (§6) |
 | Contracts | `patchscript.md` (handles table, runs, diagnostics), `block-model.md` (the island type), `acf-encoding.md` (in-memory model note); Lean: the scope check as an invariant on accepted candidates |
 
@@ -536,21 +569,22 @@ requires one), islanding is one more step before the run:
 | **M1 Lifecycle operations** ✅ (2026-11-02: `acf:move` and `acf:copy` in `pw_host::acf`; the sibling path rules in one place, `pw_store::siblings`; a move plan beside both ends, rolled forward by the next edit or by moving again; the change log records `moved` as intent and done, and `copied`) (Fable, Astra) | `acf:move` and `acf:copy` carrying a file's four siblings (the ACF, its change log, its Endpoint baseline, its binding history): a change-log entry as intent before the renames and as done after, an interrupted move finished or rolled back when the table next opens the file | P1 |
 | **A1 The agent surface** (Fable, Astra) | edit functions answer `Ok` with `refused: true` and typed diagnostics (rule, subject, `related` keys, the member, the allowed targets, a `fix` hint) instead of a joined string; `patchwork acfs` (the catalogue of a Work Space's ACFs from their view root blocks and history headers) and a doctor; bounded read functions over the code facts (`patchwork:entities`, `references`, `units`) | H3 |
 | **I1 Inputs record** (S0 decision 3, §6 input manifest; Astra: the smallest form) | each result carries a plain record of the inputs it read, with identities and generations, and one `is_current` check; consumers add the inputs they actually read | — |
-| **D1 Typed diff, then merge** | `acf:diff` by key and member (the review of an AI-written ACF and the git text converter the binary cutover needs), then `acf:merge` when agents combine branches; `acf:rekey` with it | M1 |
+| **D1 Typed diff, then merge** | `acf:diff` by key and member (the review of an AI-written ACF and the git text converter binary ACFs need), then `acf:merge` when agents combine branches; `acf:rekey` with it | M1 |
 | **F1 Fast open** ✅ (2026-11-02: `Session::map_in_background`, a `MapRequest` the watcher maps off the lock and `adopt_mapping` adopts for the same document only; pending statuses in rows and Calls tabs; `pw_index::cached_workspace_facts`) (owner: opening the Work Space ACF is slow; measured: reading and validating it takes ~10 ms, re-mapping both repositories' code on every open takes seconds) | the graph is drawn from the ACF alone, at once; code is mapped in the background and adopted when ready; every status that depends on it shows **pending** meanwhile, never a default such as uncalled or unverified (rule 5 in the UI); the pack's facts are cached on disk by file fingerprints, re-cut incrementally, under the same fail-closed per-path lock as other writers | — |
 | **N1 Note blocks** (✅ the types, stamps and data conversion; the rest in the roadmap's known gaps; owner, 2026-11-02: Summary, Intent, Reason, the NifSkope way; §14b) | `core.note` (a `text` field) with `core.summary`, `core.intent`, `core.reason`, linked by an inline, **owned** `notes` link on `core.abstract` (never shared: a note travels with its block through clones and extraction; a reason for several Systems belongs on their Group); each note carries `author`, `created` and `updated` (RFC 3339, UTC), a `status` and a `basis` fingerprint from the inputs record, not a second mechanism; every pack's own `summary` fields (including the core view types') retired in the ledger and their data converted to notes in the same change; note ids derived from their owner and rekeyed by `acf:move`/`acf:rekey` | F1 |
 | **T1 Tags** (✅ the type, `acf:tag` and queries; the rest in the roadmap's known gaps; owner, 2026-11-02; §14b) | `core.tag` blocks declared per repository, applied by a `tags` reference link on `core.abstract`; roles give a tag meaning to the IDE (`lifecycle: planned / deprecated / legacy`, replacing the `status: planned` field); `acf:find` and `acf:walk` by tag, `this.Tagged()` in scripts, overlays by tag; tagging logged in the change log | N1 |
-| **B1 Binary on disk** (after D1) | the cutover: every ACF binary, JSON for import/export only, a git `textconv` (`acf:diff`) and a **key-level merge driver**, so concurrent edits on sibling branches still merge (one block per line does that today); AGENTS rule 4's one-block-per-line clause retired in the cutover change | D1, N1 |
+| **B1 Binary on disk** ✅ (2026-11-05) | every ACF binary, JSON for import/export only; AGENTS rule 4's one-block-per-line clause is retired. The git `textconv` (`acf:diff`) and a **key-level merge driver** arrive with D1, so concurrent edits on sibling branches merge; until then an ACF conflict is a whole-file conflict | — |
 | **Later, from Fable's list** | a background drift checker over every ACF (link states as an overlay and a `patchwork status` envelope); `patchwork test <acf>`; the Rust semantic tier (ADR 0006 L2: method calls); a codec fuzz target and a `convert --check` corpus in the gate; descriptor migrations (`patchwork acf migrate`); snapshots by fingerprint for recovery; `patchwork map` (a draft ACF from build units). Not added: a second store for derived facts, or ACF locking across machines (version control's job) | — |
 | **H2 The Work Space view as data** (Fable's Track A′) | a read-only `workspace` value in PatchScript (roots, groups, references; filled by the host from the config); `NewFile(path)` in `Scope Run`, confined to a declared output folder; the Work Space view types (`core.workspace/root/repo/group/folder/file`) move from `core-blocks.json` to the IDE's `patchwork` data pack, numbers kept (`core.abstract` and `core.acf` stay in the format); the view becomes the built-in action `patchwork:workspace-view`, with each repository opening the Work Space ACF focused on its Systems and Stitches between repositories derived from it; `Workspace::view` retires | H1 |
 | **H3 Many contextual ACFs** (Fable's Track C) | bindings keyed per ACF; a declared scope per ACF, so ownership rules apply within it and the rest is "not described here"; a `patchwork.view` root type for generated views (intent, generator, revision, scope, source); bounded read functions over the code facts (`patchwork:entities`, `references`, `units`) for agents writing claims at depth | H2 for the view type |
 | **H4 Packs behind one interface** (Astra 4, 5) | membership and indexing call packs through a language-pack registry, never the Rust pack directly; isolation reads testing sessions through a declared semantic interface or a plugin adapter, not the testing plugin's member names (AGENTS rule 2) | — |
 | **H5 Capabilities per input** (Astra 7) | each System says what its pack can do for it (bind, build in isolation, extract, clone), so a precisely mapped System never looks extractable or isolatable when it is not; E1 for crates of other roots | S7 |
-| **S1 Accessors** ✅ (2026-11-04: §3's members over today's model, resolved against the registry where the type is known: `where this.Is("t")` and `if b.Is("t")`; elsewhere the same checks run at run time. Static types through links and `Incoming`, and `MemberRef` and guarded slots (§4), wait for S4: over JSON-backed blocks a slot would be a map lookup under another name) | §3 members over today's model; static types (`Incoming` by sources) and field resolution to `MemberRef` and a guarded slot (§4); tests ported from Nif Kit's typed-field tests | S0 |
+| **S1 Accessors** ✅ (2026-11-04: §3's named accessor methods over today's model, resolved against the registry where the type is known: `where this.Is("t")` and `if b.Is("t")`; elsewhere the same checks run at run time) | Named accessor methods and tests ported from Nif Kit's typed-field tests; direct fields, nullable types and version-bound row accesses are S1b, not built | S0 |
+| **S1b Direct fields and nullable values** (accepted, owner, 2026-11-05; not built) | Explicit `Has`/`Get`/`Set`, dot shorthand, `T?`, `null`, lazy `??`, braced `if`, explicit presence checks, bool-only conditions and sound narrowing; compiler FixedString interning, full member identities and typed row bindings; the block type hash header, plugin session validation, pinned layouts and dynamic/frozen concrete-layout caches (§3/§4 and the PatchScript contract); schema, descriptor, Rust and Lean support pending | S1; ADR 0030 rows for offset bindings |
 | **S2 One traversal** ✅ (2026-11-04: `pw_core::traversal`, under `walk` and `acf:walk`; ownership keeps its own walk, since it computes owners rather than visiting) | `pw_core::traversal`; `walk`, the IDE's `acf:walk` and ownership on it | — |
 | **S3 Semantic descriptors** | field roles (and other analysis semantics) in a versioned effective descriptor or a separately checked analysis-schema identity; a change invalidates bindings, island plans and affected evidence (§11) | — |
 | **S4a Model costs on today's format** ✅ (2026-11-02: linear validation with per-type lookups cached and ownerships computed once, iterative cycle check, memoized owner chains, placement searched only for indirectly placed blocks; frozen keys a set; `MountCache` for mounted ACFs in script Apply and the desktop; `Mount::open` keeps one copy and indexes without cloning, edits find blocks by index; `pw_core::synthetic` fixtures, a byte-pinned `tests/fixtures/acf/synthetic-300.acf`, and `scripts/bench.ps1` / `.sh`; results in §5 "Measured") | O(N+E) validation with cached descriptors; overlay candidates and mounts cached per session; frozen keys as a set; delete without a scan of every link; byte-pinned fixtures and a release benchmark with the budgets (§5) | — |
-| **S4 Compact blocks** (needs S4a's baseline) | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets; its results gate the cutover; the switch itself lands with it | — (gates the cutover) |
+| **S4 Compact blocks** (needs S4a's baseline) | prototype `Slots` layouts, the base-plus-overlay model with arenas and retention limits, the bounded seek path, the reverse index and save-without-compaction (§5), measured against the budgets | — |
 | **S5 Islands** (needs S7's per-input capabilities; a qualification runner exercises clone before qualified Clone ships) | plan → clone (host-owned manifest; by default with the whole closure copied in) → island ACF with its record → run (receipts) → merge preview with its input manifest and origin-consumer coverage | ADR 0018 clone and merge phases; S0; `analyze-boundary` / `verify-boundary` (language-packs §8); a qualified Clone needs packs qualified by the three gates (Law, Fidelity, Clone/build/test: language-packs §9, ADR 0020); otherwise an advisory clone (owner confirmed) |
 | **S6 Files in islands** | a folder/file handle confined to the island | S5 |
 | **S7 Resources, regions and capabilities** | packs consume versioned resources and regions (files by default); capabilities negotiated per operation and input; claim binding policies; the IDE routes through the registry (§11) | — |
@@ -559,8 +593,8 @@ requires one), islanding is one more step before the run:
 
 - **Per-type script methods for reading a plugin's own values.** The accessors cover every type.
   A plugin still registers functions for real logic (add a Stitch while checking its rules).
-- **Extending another plugin's type.** Plugins register their own types; subtyping (`extends`)
-  stays the way to specialize.
+- **Extending a type.** There is no `extends` (ADR 0031). Plugins register their own flat types,
+  reuse a layout through a template, and group types with block type tags.
 - **Plugin-registered scopes for ACFs.** Scopes stay `Block`, `File`, `Run`, `Configure`,
   `Function`. Handles for other file types (a language pack's source files) are a later, separate
   design.
@@ -570,8 +604,7 @@ requires one), islanding is one more step before the run:
 
 1. `TypeOf` returns names (`"int"`) or numbers (NVSE returns codes)?
 2. `Set(f, v, i)` with `i > Size`: an error (proposed), or pad?
-3. Static typing of `this`: closest common ancestor of `blockTypes` (proposed), or require
-   `Scope Block <type>` for checked access?
+3. ~~Static typing of `this`~~: only a literal `Type` test or `NewBlock` gives one, else a plain `block` (ADR 0031).
 4. Syntax for role-based access (`B.Get(role:"code")` or a separate `B.GetRole("code")`).
 5. ~~The island record's type~~: the testing plugin's, read by role (resolved on Fable's review).
 
@@ -618,7 +651,7 @@ acf-binary-encoding §7).
 type has the `code`, `symbol` or `packages` role (`Registry::field_for`); it never names a type
 or a field. A type that declares a `code` field becomes **discoverable for membership**;
 crossings, islands and impact depend on what the packs can do for it (capabilities, below).
-Subtypes inherit the role. The registered resolver interprets the claim; the role only finds it.
+The registered resolver interprets the claim; the role only finds it.
 
 **Resources and regions choose the pack.** A System has no language; the things it claims do.
 A claim expands into **versioned resources**: a provider, an identity, a snapshot, an optional
@@ -782,7 +815,7 @@ Adopted:
 | An editable island record can overstate enforcement or redirect Discard | §6 the block references a host-owned manifest and Run receipts |
 | File-only discovery, routing and identity | §11 resources and regions, child regions, relation kinds |
 | Capability claims are blanket | §11 negotiated per operation and input; `code` role only discovers |
-| A slot computed for a parent type can read the wrong member of a subtype | §4 descriptor guard |
+| A slot computed for a parent type can read the wrong member of a subtype | Originally a descriptor guard; now ADR 0030's prefix offsets and §4's hash-bound concrete-layout bindings, including presence locations |
 | Variable-length tables leave a cold `get` unbounded | §5 bounded seek path |
 | First reverse query is a full scan; a partial index looks like "unused" | §5 generation-bound reverse index |
 | Overlays need arenas and can pin old generations | §5 overlay arenas, retention limits, reclamation |
@@ -1058,7 +1091,7 @@ type exists. Nothing asks the plugin whose type is targeted, and nothing reports
 types meeting without either one saying how.
 
 **The whitelist.** A block type pack may declare `accepts`: the other plugins' block types (exact
-qualified ids, or a namespace such as `db.*`; subtypes included) that may interact with its own
+qualified ids, block type tags, or a namespace such as `db.*`) that may interact with its own
 types.
 
 ```json
@@ -1068,10 +1101,9 @@ types.
 ```
 
 - **What counts as an interaction:** a **typed link or owner slot** declared by plugin A whose
-  targets include a type of plugin B. `extends` is **free** (block-model principle 3, "extend,
-  don't fork"): a subtype from another plugin satisfies its parent's links without acceptance,
-  so `aws.*` extending `distributed.*` needs nothing. `core.*` types are universal; links whose
-  targets are `core.abstract` reach anything by design, so the whitelist governs typed links only.
+  targets match a type of plugin B. Carrying another plugin's block type tag is free, and `core.*`
+  types are universal; links whose targets are `core.abstract` reach anything by design, so the
+  whitelist governs typed links only.
 - **One rule:** an interaction is declared when A declares the link (its `targets`: A's half,
   as today) **and the plugin whose type is reached (B) accepts A's linking type** (B's half). B is
   never bypassed: A listing B's types in A's own `accepts` does not accept anything on B's behalf.
@@ -1105,11 +1137,10 @@ types.
 - **Registry and descriptor:** `accepts` is part of the pack, so it enters the pack's identity;
   the acceptance a document relied on is part of its analysis input (§2, read dependencies), so
   removing an acceptance marks the evidence that relied on it stale.
-- **Subtypes and wildcards.** Acceptance matches the **concrete type of the linking block**: if
-  `architecture` accepts `db.*` and a third plugin's `vendor.special` extends `db.table`, its
-  blocks inherit `db`'s owner slot but are *not* accepted until `architecture` accepts `vendor.*`
-  or the exact type (explicit opt-in for foreign-provider subtypes). Declaring a subtype stays
-  free; the subtype inheriting an interaction is what needs the opt-in. For a link whose declared
+- **Tags and wildcards.** Acceptance matches the **concrete type of the linking block**: if
+  `architecture` accepts `db.*` and a third plugin's `vendor.special` carries the tag `db.table`, it
+  is *not* accepted until `architecture` accepts `vendor.*` or the exact type (explicit opt-in).
+  Carrying a tag stays free; an interaction needs the opt-in. For a link whose declared
   targets include `core.abstract`, acceptance is checked against the **actual target block's**
   type at document validation, so the universal-core exemption cannot bypass the whitelist.
 - **Link acceptance, role consumption and ownership are separate.** Accepting a reference permits
@@ -1228,7 +1259,7 @@ switch with Open with.
 **Scale this implies.** One Work Space ACF can reach hundreds of thousands of blocks, so the §5
 requirements stop being optional: the bounded seek path, selective reads, a generation-bound
 reverse index, dense slot arrays, the shared base plus overlay, and budgets on Fable's fixture C
-(a 200k-block graph) before cutover. Renderers draw what is in view (groups collapsed, externals
+(a 200k-block graph). Renderers draw what is in view (groups collapsed, externals
 collapsed), never the whole graph at once.
 
 ### ACFs composed of ACFs (owner, 2026-11-02)

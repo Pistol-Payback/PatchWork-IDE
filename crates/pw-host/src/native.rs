@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::Library;
+use pw_core::document::{Document, PwDocument};
+use pw_core::registry::Registry;
 use pw_plugin_abi as abi;
 use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
 use pw_render::canvas::Update;
@@ -44,13 +46,13 @@ struct Lib {
     _lib: Library,
     info: unsafe extern "C" fn() -> PwStr,
     load: unsafe extern "C" fn(*const PwHost) -> i32,
-    call: unsafe extern "C" fn(u64, PwStr, PwStr, *mut PwBuf) -> i32,
+    call: unsafe extern "C" fn(u64, PwStr, PwStr, *const PwCore, *mut PwBuf) -> i32,
     render_new: unsafe extern "C" fn(u64) -> *mut c_void,
     render_drop: unsafe extern "C" fn(*mut c_void),
     push: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     rail: unsafe extern "C" fn(*mut c_void, *const PwCore, *mut PwBuf) -> i32,
     canvas: unsafe extern "C" fn(*mut c_void, f32, *mut PwBuf) -> i32,
-    panel: unsafe extern "C" fn(*mut c_void, PwStr, *mut PwBuf) -> i32,
+    panel: unsafe extern "C" fn(*mut c_void, PwStr, *const PwCore, *mut PwBuf) -> i32,
     free: unsafe extern "C" fn(PwBuf),
 }
 
@@ -217,10 +219,15 @@ unsafe extern "C" fn register_function(ctx: *mut c_void, decl: PwStr, fid: u64) 
             };
             let c = serde_json::to_vec(&call_ctx).map_err(|e| e.to_string())?;
             let a = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-            let mut out = PwBuf::EMPTY;
-            // SAFETY: the entry point of a loaded library, with valid buffers for the call.
-            let code =
-                unsafe { (lib.call)(fid, PwStr::from_bytes(&c), PwStr::from_bytes(&a), &mut out) };
+            let session = publish(ctx.plugins);
+            let (code, out) = with_session(session, std::ptr::null_mut(), |core| {
+                let mut out = PwBuf::EMPTY;
+                let (c, a) = (PwStr::from_bytes(&c), PwStr::from_bytes(&a));
+                // SAFETY: the entry point of a loaded library, with buffers and a core valid for
+                // the call.
+                let code = unsafe { (lib.call)(fid, c, a, core, &mut out) };
+                (code, out)
+            });
             let bytes = lib.take(code, out)?;
             serde_json::from_slice(&bytes).map_err(|e| format!("result: {e}"))
         };
@@ -292,8 +299,9 @@ impl Plugin for NativePlugin {
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: self.info.id.clone(),
-            version: self.info.version.clone(),
+            version: pw_plugins::info::PluginVersion::parse(&self.info.version).unwrap_or_default(),
             api: self.info.api,
+            links: links_of(&self.info),
         }
     }
 
@@ -305,6 +313,8 @@ impl Plugin for NativePlugin {
         };
         let host = PwHost {
             abi: abi::ABI_VERSION,
+            layout: pw_core::shared::LAYOUT,
+            next_generation: pw_core::shared::host_generation,
             ctx: &mut lc as *mut LoadCtx as *mut c_void,
             register_function,
             register_render_plugin,
@@ -336,8 +346,250 @@ enum CoreRef<'a> {
     Read(&'a dyn RenderCore),
 }
 
+/// One call's documents, released when it ends.
+#[derive(Default)]
+struct Scope {
+    session: u64,
+    /// A push or a panel: what it reads is what's on show (ADR 0035).
+    renderer: bool,
+    pins: std::cell::RefCell<Vec<Arc<Document>>>,
+}
+
+thread_local! {
+    /// The call running on this thread: all `doc_open` honours.
+    static ACTIVE: std::cell::Cell<*const Scope> = const { std::cell::Cell::new(std::ptr::null()) };
+    /// In a library: the core of the function call running on this thread.
+    static CALL: std::cell::Cell<*const PwCore> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Puts the call before this one back, however this one ends.
+struct Restore(*const Scope);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        ACTIVE.with(|a| a.set(self.0));
+    }
+}
+
+unsafe extern "C" fn doc_open(
+    scope: *mut c_void,
+    path: PwStr,
+    out: *mut *const c_void,
+    error: *mut PwBuf,
+) -> i32 {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let active = ACTIVE.with(|a| a.get());
+        if active.is_null() || scope as *const Scope != active {
+            return Err("a document opens only during PatchWork's call, on its thread".to_owned());
+        }
+        // SAFETY: the library passes `len` bytes at `ptr` for the call.
+        let path = std::str::from_utf8(unsafe { str_bytes(path) }).map_err(|e| e.to_string())?;
+        // SAFETY: `active` is the scope `with_table` is holding on this thread's stack.
+        let scope = unsafe { &*active };
+        let held = published(scope.session)?;
+        let shown = scope.renderer.then(|| crate::preview::of(Path::new(path)));
+        let doc = match shown.flatten() {
+            Some(doc) => doc,
+            None => crate::acf::shared(Path::new(path), &held.1, scope.session)?,
+        };
+        let header: *const PwDocument = &**doc;
+        scope.pins.borrow_mut().push(doc);
+        Ok(header)
+    }));
+    let reason = match run {
+        Ok(Ok(header)) => {
+            // SAFETY: `out` is the library's slot, and the scope pins what it points at.
+            unsafe { *out = header as *const c_void };
+            return abi::OK;
+        }
+        Ok(Err(e)) => e,
+        Err(_) => "panic in the core".to_owned(),
+    };
+    // SAFETY: `error` is the library's slot for the reason, freed with `host_free`.
+    unsafe { *error = PwBuf::from_vec(reason.into_bytes()) };
+    abi::ERR
+}
+
+/// The latest session this process published, and each of them.
+type Published = (u64, HashMap<u64, Held>);
+
+/// A session as libraries ask for it, and its registry.
+type Held = Arc<(pw_plugins::Session, Registry)>;
+
+fn sessions() -> &'static Mutex<Published> {
+    static SESSIONS: OnceLock<Mutex<Published>> = OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
+/// Make `loaded` the session libraries read.
+pub fn publish(loaded: &pw_plugins::Loaded) -> u64 {
+    let id = loaded.session_id();
+    if let Ok(mut s) = sessions().lock() {
+        s.0 = id;
+        (s.1.entry(id)).or_insert_with(|| {
+            Arc::new((pw_plugins::Session::of(loaded), loaded.registry.clone()))
+        });
+    }
+    id
+}
+
+/// The published session `id`.
+fn published(id: u64) -> Result<Held, String> {
+    let s = sessions().lock().map_err(|_| "poisoned".to_owned())?;
+    (s.1.get(&id).cloned()).ok_or_else(|| "no such plugin session".to_owned())
+}
+
+unsafe extern "C" fn session_of(id: u64, out: *mut PwBuf) -> i32 {
+    let run = std::panic::catch_unwind(|| {
+        serde_json::to_vec(&published(id)?.0).map_err(|e| e.to_string())
+    });
+    let (code, body) = match run {
+        Ok(Ok(bytes)) => (abi::OK, bytes),
+        Ok(Err(e)) => (abi::ERR, e.into_bytes()),
+        Err(_) => (abi::ERR, b"panic in the core".to_vec()),
+    };
+    // SAFETY: `out` is the library's slot, freed with `host_free`.
+    unsafe { *out = PwBuf::from_vec(body) };
+    code
+}
+
+/// The host's plugin session, as this library holds it: asked for once per session, and refused
+/// unless its indices are the host's.
+pub fn session(core: &PwCore) -> Result<Arc<pw_plugins::Loaded>, String> {
+    type Held = HashMap<u64, Arc<pw_plugins::Loaded>>;
+    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
+    let held = HELD.get_or_init(Default::default);
+    let mut held = held.lock().map_err(|_| "the session table is poisoned")?;
+    if let Some(s) = held.get(&core.session_id) {
+        return Ok(Arc::clone(s));
+    }
+    let mut out = PwBuf::EMPTY;
+    // SAFETY: the host's table, valid for the call this runs inside.
+    let code = unsafe { (core.session)(core.session_id, &mut out) };
+    let bytes = if out.ptr.is_null() || out.len > abi::MAX_MESSAGE_BYTES {
+        Vec::new()
+    } else {
+        // SAFETY: the host returned `len` bytes at `ptr`.
+        unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec()
+    };
+    if !out.ptr.is_null() {
+        // SAFETY: freed once, by the host that allocated it.
+        unsafe { (core.free)(out) };
+    }
+    if code != abi::OK {
+        return Err(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    let session: pw_plugins::Session =
+        serde_json::from_slice(&bytes).map_err(|e| format!("session: {e}"))?;
+    let loaded = Arc::new(session.load()?);
+    held.insert(core.session_id, Arc::clone(&loaded));
+    Ok(loaded)
+}
+
+/// The core table with `ctx`, in the latest session, and what the call opened released when it ends.
+pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    let id = sessions().lock().map_or(0, |s| s.0);
+    with_session(id, ctx, f)
+}
+
+/// [`with_table`] in session `session_id`.
+pub fn with_session<T>(session_id: u64, ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    with_scope(session_id, false, ctx, f)
+}
+
+fn with_scope<T>(
+    session_id: u64,
+    renderer: bool,
+    ctx: *mut c_void,
+    f: impl FnOnce(&PwCore) -> T,
+) -> T {
+    let scope = Scope {
+        session: session_id,
+        renderer,
+        ..Scope::default()
+    };
+    let table = PwCore {
+        ctx,
+        request: core_request,
+        free: host_free,
+        scope: &scope as *const Scope as *mut c_void,
+        doc_open,
+        session_id,
+        session: session_of,
+    };
+    let _restore = Restore(ACTIVE.with(|a| a.replace(&scope)));
+    f(&table)
+}
+
+/// The document at `path` from the host, for as long as `core` is good: a call's core is only
+/// borrowed for that call, and what it opens stays pinned until the call ends.
+pub fn open_document<'a>(core: &'a PwCore, path: &Path) -> Result<&'a PwDocument, String> {
+    let path = path.to_string_lossy();
+    let (mut doc, mut error) = (std::ptr::null(), PwBuf::EMPTY);
+    // SAFETY: the host's table, valid for the call this runs inside.
+    let code = unsafe {
+        (core.doc_open)(
+            core.scope,
+            PwStr::from_bytes(path.as_bytes()),
+            &mut doc,
+            &mut error,
+        )
+    };
+    if code == abi::OK {
+        // SAFETY: the one place a header is taken from a pointer. The ABI version and the layout
+        // fingerprint matched at load, `doc_open` answered with a live header, and its scope pins
+        // it for the lifetime of `core`.
+        return Ok(unsafe { &*(doc as *const PwDocument) });
+    }
+    let reason = if error.ptr.is_null() || error.len > abi::MAX_MESSAGE_BYTES {
+        format!("{path}: the host gave no reason")
+    } else {
+        // SAFETY: the host returned `len` bytes at `ptr`.
+        let bytes = unsafe { std::slice::from_raw_parts(error.ptr, error.len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    if !error.ptr.is_null() {
+        // SAFETY: freed once, by the host that allocated it.
+        unsafe { (core.free)(error) };
+    }
+    Err(reason)
+}
+
+/// `f` with `core` serving this thread's document reads: a function in a library reads what its
+/// host holds, a run's candidate included, and not the file.
+pub fn with_call<T>(core: &PwCore, f: impl FnOnce() -> T) -> T {
+    IN_LIBRARY.store(true, std::sync::atomic::Ordering::Relaxed);
+    struct Back(*const PwCore);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            CALL.with(|c| c.set(self.0));
+        }
+    }
+    let _back = Back(CALL.with(|c| c.replace(core)));
+    f()
+}
+
+/// Whether this copy of the host runs inside a library: only a library's calls come through
+/// [`with_call`], and this static is one per binary.
+static IN_LIBRARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The document at `path`, when this thread is in a library's function call. Off that thread a
+/// library is refused: reading the file itself would miss a candidate and unsaved state.
+pub(crate) fn shared<'a>(path: &Path) -> Option<Result<&'a PwDocument, String>> {
+    let core = CALL.with(|c| c.get());
+    if core.is_null() {
+        let library = IN_LIBRARY.load(std::sync::atomic::Ordering::Relaxed);
+        return library.then(|| Err("a library reads a document only on its call's thread".into()));
+    }
+    // SAFETY: `with_call` holds this for the call, and a `Context` doesn't outlive the call.
+    Some(open_document(unsafe { &*core }, path))
+}
+
 unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return Err("a function call has no core to ask".to_owned());
+        }
         // SAFETY: `ctx` is the `CoreRef` the push or rail call passed, alive for the call.
         let core = unsafe { &mut *(ctx as *mut CoreRef) };
         // SAFETY: the library passes `len` bytes at `ptr` for the call.
@@ -411,12 +663,8 @@ unsafe extern "C" fn host_free(buf: PwBuf) {
 impl NativeRender {
     fn with_core<T>(&self, core: CoreRef, f: impl FnOnce(&PwCore) -> T) -> T {
         let mut core = core;
-        let table = PwCore {
-            ctx: &mut core as *mut CoreRef as *mut c_void,
-            request: core_request,
-            free: host_free,
-        };
-        f(&table)
+        let id = sessions().lock().map_or(0, |s| s.0);
+        with_scope(id, true, &mut core as *mut CoreRef as *mut c_void, f)
     }
 }
 
@@ -474,12 +722,20 @@ impl RenderPlugin for NativeRender {
         self.canvas_bytes(tick)
     }
 
-    fn panel(&self, req: &pw_render::panel::PanelRequest) -> Option<pw_render::panel::Panel> {
+    fn panel(
+        &self,
+        req: &pw_render::panel::PanelRequest,
+        core: &dyn RenderCore,
+    ) -> Option<pw_render::panel::Panel> {
         let r = serde_json::to_vec(req).ok()?;
-        let mut out = PwBuf::EMPTY;
-        // SAFETY: a loaded library's entry point, with valid buffers for the call.
-        let code = unsafe { (self.lib.panel)(self.inst, PwStr::from_bytes(&r), &mut out) };
-        let bytes = self.lib.take(code, out).ok()?;
+        let (lib, inst) = (self.lib, self.inst);
+        let (code, out) = self.with_core(CoreRef::Read(core), |table| {
+            let mut out = PwBuf::EMPTY;
+            // SAFETY: a loaded library's entry point, with valid buffers; `table` is valid for the call.
+            let code = unsafe { (lib.panel)(inst, PwStr::from_bytes(&r), table, &mut out) };
+            (code, out)
+        });
+        let bytes = lib.take(code, out).ok()?;
         if bytes.is_empty() {
             return None;
         }
@@ -582,6 +838,62 @@ pub(crate) fn admit_pack(
     status
 }
 
+/// A library's info as the pass reads it. A master whose version doesn't parse demands the newest,
+/// so it can't pass by accident.
+fn links_of(i: &abi::PluginInfo) -> pw_plugins::info::PluginLinks {
+    use pw_plugins::info::{PluginLinks, PluginMaster, PluginVersion};
+    PluginLinks {
+        masters: (i.masters.iter())
+            .map(|m| PluginMaster {
+                id: m.id.clone(),
+                min_version: PluginVersion::parse(&m.min_version).unwrap_or(PluginVersion::new(
+                    u16::MAX,
+                    u8::MAX,
+                    u8::MAX,
+                )),
+            })
+            .collect(),
+        conflicts: i.conflicts.clone(),
+        load_after: i.load_after.clone(),
+        load_before: i.load_before.clone(),
+    }
+}
+
+/// What a plugin's query says, before anything loads: only an allowed library can answer.
+pub(crate) fn query(p: &pw_plugins::LoadedPlugin, store: &Store) -> pw_plugins::Query {
+    use pw_plugins::Query;
+    let Some(c) = p.natives.first() else {
+        return Query::Manifest;
+    };
+    let Ok((sha, _)) = admission::fingerprint(&c.library) else {
+        return Query::Manifest;
+    };
+    match store.decision(&p.manifest.id, &sha) {
+        None => Query::Waiting,
+        Some(Decision::Deny) => Query::Manifest,
+        Some(Decision::Allow) => match open(c, &sha).and_then(|l| l.info()) {
+            Ok(i) => Query::Queried {
+                links: links_of(&i),
+                id: i.id,
+                version: i.version,
+            },
+            Err(_) => Query::Manifest,
+        },
+    }
+}
+
+/// An allowed library, opened once per process.
+fn open(c: &pw_plugins::NativeComponent, sha: &str) -> Result<&'static Lib, String> {
+    let mut libs = loaded().lock().unwrap();
+    if let Some(l) = libs.get(sha) {
+        return Ok(l);
+    }
+    let copy = cached(&c.library, sha, std::env::consts::DLL_SUFFIX)?;
+    let l = Lib::open(&copy)?;
+    libs.insert(sha.to_owned(), l);
+    Ok(l)
+}
+
 /// Admit and load one native component of `plugin` into `host`.
 pub(crate) fn admit_and_load(
     host: &mut Host,
@@ -621,24 +933,11 @@ pub(crate) fn admit_and_load(
         }
         Some(Decision::Allow) => {}
     }
-    let lib = {
-        let mut libs = loaded().lock().unwrap();
-        match libs.get(&sha) {
-            Some(l) => *l,
-            None => {
-                let opened = cached(&component.library, &sha, std::env::consts::DLL_SUFFIX)
-                    .and_then(|copy| Lib::open(&copy));
-                match opened {
-                    Ok(l) => {
-                        libs.insert(sha.clone(), l);
-                        l
-                    }
-                    Err(e) => {
-                        status.message = Some(e);
-                        return status;
-                    }
-                }
-            }
+    let lib = match open(component, &sha) {
+        Ok(l) => l,
+        Err(e) => {
+            status.message = Some(e);
+            return status;
         }
     };
     let info = match lib.info() {

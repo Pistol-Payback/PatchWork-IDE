@@ -76,9 +76,8 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   definition is opened and again when the definition changes, and opens that ACF.
 - **Retired form.** A folder with no `patchwork.workspace.json` still loads its
   `patchwork.workspace.acf` (ADR 0018 W1a: an ACF of the `core.*` types, groups placing roots,
-  Stitches owned by `core.workspace`), reported as `workspace.definition` until it is converted
-  by `patchwork workspace --migrate` (writes the config and the Stitches ACF, overwriting
-  neither). A preference or argument naming a missing `patchwork.workspace.acf` opens the
+  Stitches owned by `core.workspace`), reported as `workspace.definition` until
+  `patchwork.workspace.json` replaces it. A preference or argument naming a missing `patchwork.workspace.acf` opens the
   definition in that folder.
 - **Rebuild and Launch** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
   recipe, and nothing else knows what a repository builds. `steps` (`run` argv, per-platform
@@ -115,15 +114,16 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   discovery; `PW_PLUGIN_DIRS` overrides it), `pluginOrder` (the load order, at most 512
   distinct ids without spaces, [plugins](plugins.md#load-order)), `defaultViews` (at most 128:
   a lowercase pattern `*.ext` → the render plugin it opens in), and the General settings:
-  `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary) and
-  `autosaveMinutes` (0 off, else 1 to 1440). Every field is checked on load and on save: a file
+  `density` (`compact` | `comfortable`), `showDiagnostics` (the header's Warnings summary),
+  `autosaveMinutes` (0 off, else 1 to 1440) and `hideInvalidScripts` (scripts that don't compile are
+  hidden, not listed with why). Every field is checked on load and on save: a file
   that breaks a rule is not used (defaults stand in, Settings reports why) and a change that
   breaks one is not written. Version 1 is migrated on load (the General settings take their
   defaults: compact, shown, 20 minutes); any other version is not used. Beside it:
   `script-categories.json` (`pw_store::script_categories`, Nif Kit's script organization: the
   user's flat, ordered categories of script ids, version 1, at most 256 categories, 20,000
   memberships and 1 MiB; writes compare the committed revision, a malformed record is reported
-  and never replaced; presentation only) and `backups/` (`pw_store::backups`: autosave copies
+  and never replaced; presentation only), `script-cache/` (compiled scripts, [patchscript](patchscript.md); safe to delete) and `backups/` (`pw_store::backups`: autosave copies
   of unsaved code tabs, the newest 10 per file, at most 16 MiB each, never over the file). The
   desktop remembers each Work Space it opens; the Settings tab
   ([ui-workspace](ui-workspace.md#settings-plugins-and-scripts-nif-kits-settings)) edits every
@@ -210,17 +210,19 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
 The session machinery every reader and editor of ACF files shares (the desktop, the CLI, the
 `acf-graph` plugin's registered functions); Nif Kit's `DocumentSession` for ACF files.
 
-- **View:** a bounded read-only look at an ACF (either encoding), indexed by key with incoming
-  links; never the basis of a save.
-- **Mount:** an editable session. A binary file is promoted only if it re-encodes to its exact
-  bytes (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
+- **View:** a bounded read-only look at an ACF in rows (ADR 0030), with incoming links; never the
+  basis of a save.
+- **Mount:** an editable **file session** holding rows (ADR 0030). An edit works on a draft, laid out in rows
+  before it is validated. A file is promoted only if it round-trips to the same document under its
+  recorded pack identities (`encoding.fidelity`). Every edit (upsert blocks and roots, or remove blocks) names the
   revision it is based on, is validated as a whole candidate (the block model with the
-  repositories its links reach, `mounts_for`), and is admitted atomically or not at all. Blocks the
-  installed plugins cannot interpret are frozen: never upserted, and nothing is removed while any
-  exist (they pin the block order). Session handles (slot, generation) survive saves and other
+  repositories its links reach, `mounts_for`), and is admitted atomically or not at all. A mount runs its part of
+  [environment validation](plugins.md#environment-validation). A file
+  with a type the installed plugins can't read is read-only: it opens, and every edit and save is refused,
+  naming the type and why ([ADR 0034](../decisions/0034-read-only-files.md)). Session handles (slot, generation) survive saves and other
   blocks' removal and go stale when their own block is removed.
-- **Save:** two-phase. `prepare_save` encodes the current revision in the file's encoding (JSON
-  line-preserving against the text last read, binary with its recorded tables) into a token bound
+- **Save:** two-phase. `prepare_save` encodes the current revision, with the installed types and
+  packs, into a token bound
   to that revision and the disk baseline; `complete_save` writes only if the file on disk is still
   that baseline, through a temporary file and a rename, never in a reference root, then makes the
   bytes the new baseline. Edits made after the prepare stay unsaved.
@@ -228,7 +230,7 @@ The session machinery every reader and editor of ACF files shares (the desktop, 
 | Rule | Statement |
 |---|---|
 | `session.stale-revision` | An edit based on an older revision is refused. |
-| `session.frozen` | A frozen block is never edited, and nothing is removed while frozen blocks exist. |
+| `session.read-only` | A file with a locked type is never edited or saved. |
 | `session.unknown-key` | A removal names existing blocks. |
 | `workspace.optimistic-concurrency` (applies) | A save is refused when the file changed on disk since it was mounted. |
 
@@ -328,7 +330,7 @@ The Work Space's one catalogue of derived code facts, under its home root's `.pa
 ## Influence proposals (ADR 0022, built: `pw_store::influence`)
 
 A person's edit held in the Work Space's edits ACF (`edits` in the definition,
-`architecture/workspace.edits.acf`) as a proposal the AI reads and decides on before it is
+`architecture/workspace.edits.acf`, tracked by version control and never listed by the IDE) as a proposal the AI reads and decides on before it is
 applied. A proposal (`core.influence`) is written once; its revisions
 (`core.influence-revision`, named by the digest of kind, anchor, change and parent, recomputed on
 every read) and its causal events (`core.influence-event`, each about one revision, with how its

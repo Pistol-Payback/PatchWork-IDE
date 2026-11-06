@@ -46,6 +46,7 @@ impl Session {
         ui::General {
             density: p.density.as_str().to_owned(),
             show_diagnostics: p.show_diagnostics,
+            hide_invalid_scripts: p.hide_invalid_scripts,
             autosave_minutes: p.autosave_minutes,
             data_dir: dir.display().to_string(),
             prefs_file: dir.join(prefs::FILE).display().to_string(),
@@ -211,7 +212,7 @@ impl Session {
                 let (functions, views) = of(&i.id);
                 ui::BuiltinRow {
                     id: i.id.clone(),
-                    version: i.version.clone(),
+                    version: i.version.to_string(),
                     functions: functions.len(),
                     views,
                 }
@@ -351,6 +352,11 @@ impl Session {
                 "showDiagnostics" => {
                     p.show_diagnostics =
                         value.as_bool().ok_or("showDiagnostics is true or false")?;
+                }
+                "hideInvalidScripts" => {
+                    p.hide_invalid_scripts = value
+                        .as_bool()
+                        .ok_or("hideInvalidScripts is true or false")?;
                 }
                 "autosaveMinutes" => {
                     let m = value

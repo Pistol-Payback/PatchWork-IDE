@@ -7,6 +7,14 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A JSON projection as the binary ACF the fixture holds.
+fn write_acf(path: &Path, text: &str) {
+    let reg = pw_plugins::load(&[]).registry;
+    let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -60,7 +68,7 @@ fn fixture(name: &str) -> PathBuf {
                 "fields": { "kind": "crate", "paths": [paths] },
                 "links": { "owner": ["sys.root"], "endpoints": endpoints, "stitches": ["stitch.plug.app"] } })
     };
-    write(
+    write_acf(
         &dir.join("architecture/w.acf"),
         &json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
             { "id": "sys.root", "type": "architecture.system", "name": "Root",

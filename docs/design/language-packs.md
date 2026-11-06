@@ -37,8 +37,7 @@ defines the protocol and the shared block types.
 
 ### What an entity is
 
-An entity names a **template** (`rust.struct`) and its **base**, the block type it's stored as: `code.entity`
-or a subtype. The plugin declares both ([block-model](../contracts/block-model.md#templates)), so the pack
+An entity names a **template** (`rust.struct`) and its **base**, the block type it's stored as. The plugin declares both ([block-model](../contracts/block-model.md#templates)), so the pack
 emits what the registry resolves. Its tags are how the host reads it without knowing the language; these are
 the protocol's classes (`pw_index::class`):
 
@@ -59,7 +58,7 @@ re-cut one unit at a time. Any other input changing re-cuts everything.
 
 | Capability | Request → result | Maps to blocks | Analysis tier |
 |---|---|---|---|
-| `syntax` | files → symbols, spans | `code.source-file`, `code.symbol` subtypes | `syntax` |
+| `syntax` | files → symbols, spans | `code.unit`, `code.entity` and their templates | `syntax` |
 | `symbols` | workspace revision → definitions, references, calls (SCIP) | `code.call-site.target`; **derived Stitches** (`stitch.undeclared`/`stitch.unused`) | `semantic` |
 | `flow` | function id @ revision → CFG, values, data flow (on demand) | `flow.cfg`, `flow.basic-block`, `flow.value` | `deep` |
 | `build-island` | island + policies → build directory, build/test commands, stub set | E1 enforcement (ADR 0005 §5) | — |

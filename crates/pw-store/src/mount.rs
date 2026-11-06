@@ -2,39 +2,33 @@
 //! shares — the desktop, the CLI and the `acf` plugin's registered functions. A Nif Kit
 //! `DocumentSession` for ACF files.
 //!
-//! - A [`View`] is a bounded read-only look at a file: decoded (either encoding) and indexed by
-//!   key, with incoming links, and no further verification.
-//! - A [`Mount`] is an editable session: a binary file must re-encode to its exact bytes before it
-//!   is promoted (`encoding.fidelity`); every [`Edit`] names the revision it was based on, is
-//!   validated as a whole candidate, and is admitted atomically or not at all; blocks the
-//!   installed plugins cannot interpret are frozen and never edited.
+//! - A [`View`] is a bounded read-only look at a file: decoded and indexed by key, with incoming links, and no further verification.
+//! - A [`Mount`] is an editable session: a file must round-trip to the same document under the pack
+//!   identities it recorded before it is promoted (`encoding.fidelity`); every [`Edit`] names the revision it was based on, is
+//!   validated as a whole candidate, and is admitted atomically or not at all; a file with a type
+//!   the installed plugins can't read is read-only (ADR 0034).
 //! - Saving is two-phase: [`Mount::prepare_save`] encodes the bytes into a [`SaveToken`] bound to
 //!   the revision and the disk baseline; [`Mount::complete_save`] writes them only if the file
 //!   on disk is still the baseline, atomically, and then makes them the new baseline. Edits made
 //!   after a prepare stay unsaved when it completes.
 //!
-//! A file keeps its encoding when saved: JSON files stay JSON (line-preserving, one block per
-//! line) until the cutover; binary files are re-encoded with their recorded tables.
+//! An ACF is binary (ADR 0019): a save re-encodes it with its recorded tables, and the installed
+//! packs' identities.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use pw_core::acf::{Block, ConceptFile};
+use pw_core::acf::{Block, ConceptFile, Qualified};
+use pw_core::document::Document;
 use pw_core::encoding::{self, Decoded, PackIdentity};
 use pw_core::registry::{Diagnostic, Registry};
+use pw_core::view::BlockRef;
 
 use crate::files::fingerprint;
 use crate::workspace::{Role, Workspace};
 
 /// ACF files larger than this are not mounted.
 pub const MAX_ACF_BYTES: u64 = encoding::limits::FILE_BYTES as u64;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Encoding {
-    Json,
-    Binary,
-}
 
 pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     let len = std::fs::metadata(path)
@@ -59,15 +53,19 @@ fn joined(d: &[Diagnostic]) -> String {
 /// The repository ACFs `acf`'s links reach by qualifier (ADR 0018): each named root's own ACFs as
 /// one file. Only those named are read (mounts are lazy); unreadable ones are left out, so links
 /// into them are reported (`acf.mount-known`).
-pub fn mounts_for(ws: &Workspace, acf: &ConceptFile) -> BTreeMap<String, ConceptFile> {
+pub fn mounts_for(
+    ws: &Workspace,
+    acf: &impl Qualified,
+    reg: &Registry,
+) -> BTreeMap<String, ConceptFile> {
     let mut out = BTreeMap::new();
-    for q in acf.qualifiers() {
+    for q in acf.mounts_named() {
         let Some(root) = ws.root(q) else { continue };
         let mut file: Option<ConceptFile> = None;
         for path in &root.architecture {
             let Some(part) = read_bounded(path)
                 .ok()
-                .and_then(|b| encoding::read_acf(&b).ok())
+                .and_then(|b| encoding::read_composed(&b, reg).ok())
             else {
                 continue;
             };
@@ -88,9 +86,9 @@ pub fn mounts_for(ws: &Workspace, acf: &ConceptFile) -> BTreeMap<String, Concept
 
 /// The files `acf`'s mounts read (each linked repository's architecture ACFs): with the ACF
 /// itself, the claims a fact generation binds (ADR 0021 decision 5).
-pub fn mounted_files(ws: &Workspace, acf: &ConceptFile) -> Vec<std::path::PathBuf> {
+pub fn mounted_files(ws: &Workspace, acf: &impl Qualified) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
-    for q in acf.qualifiers() {
+    for q in acf.mounts_named() {
         if let Some(root) = ws.root(q) {
             out.extend(root.architecture.iter().cloned());
         }
@@ -117,14 +115,15 @@ impl MountCache {
     pub fn mounts_for(
         &mut self,
         ws: &Workspace,
-        acf: &ConceptFile,
+        acf: &impl Qualified,
+        reg: &Registry,
     ) -> BTreeMap<String, ConceptFile> {
         let mut out = BTreeMap::new();
-        for q in acf.qualifiers() {
+        for q in acf.mounts_named() {
             let Some(root) = ws.root(q) else { continue };
             let mut file: Option<ConceptFile> = None;
             for path in &root.architecture {
-                let Some(part) = self.read(path) else {
+                let Some(part) = self.read(path, reg) else {
                     continue;
                 };
                 match &mut file {
@@ -142,7 +141,7 @@ impl MountCache {
         out
     }
 
-    fn read(&mut self, path: &Path) -> Option<ConceptFile> {
+    fn read(&mut self, path: &Path, reg: &Registry) -> Option<ConceptFile> {
         let meta = std::fs::metadata(path).ok()?;
         let (len, modified) = (meta.len(), meta.modified().ok());
         if let Some((l, m, acf)) = self.files.get(path) {
@@ -152,7 +151,7 @@ impl MountCache {
         }
         let acf = read_bounded(path)
             .ok()
-            .and_then(|b| encoding::read_acf(&b).ok())?;
+            .and_then(|b| encoding::read_composed(&b, reg).ok())?;
         self.files
             .insert(path.to_path_buf(), (len, modified, acf.clone()));
         Some(acf)
@@ -176,53 +175,43 @@ impl MountCache {
 #[derive(Debug, Clone)]
 pub struct View {
     pub path: PathBuf,
-    pub encoding: Encoding,
-    pub acf: ConceptFile,
+    pub acf: std::sync::Arc<Document>,
     pub bytes: usize,
-    index: HashMap<String, usize>,
     /// Per key: `(source key, link label)` of every link that targets it.
     incoming: HashMap<String, Vec<(String, String)>>,
 }
 
 impl View {
-    pub fn open(path: &Path) -> Result<View, String> {
+    pub fn open(path: &Path, reg: &Registry) -> Result<View, String> {
         let bytes = read_bounded(path)?;
-        let encoding = if encoding::is_binary(&bytes) {
-            Encoding::Binary
-        } else {
-            Encoding::Json
-        };
-        let acf = encoding::read_acf(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(View::of(path, encoding, acf, bytes.len()))
+        let acf =
+            encoding::read_document(&bytes, reg).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(View::of(path, std::sync::Arc::new(acf), bytes.len()))
     }
 
     /// A view of a document already in memory (a session's revision, a run's candidate).
-    pub fn of(path: &Path, encoding: Encoding, acf: ConceptFile, bytes: usize) -> View {
-        let mut index = HashMap::new();
+    pub fn of(path: &Path, acf: std::sync::Arc<Document>, bytes: usize) -> View {
         let mut incoming: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        for (i, b) in acf.blocks.iter().enumerate() {
-            index.entry(b.id.clone()).or_insert(i);
-            for (label, targets) in &b.links {
+        for b in acf.blocks() {
+            for (label, targets) in b.links {
                 for t in targets {
                     incoming
-                        .entry(t.clone())
+                        .entry(t.to_owned())
                         .or_default()
-                        .push((b.id.clone(), label.clone()));
+                        .push((b.id.to_owned(), label.to_owned()));
                 }
             }
         }
         View {
             path: path.to_path_buf(),
-            encoding,
             acf,
             bytes,
-            index,
             incoming,
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&Block> {
-        self.index.get(key).map(|i| &self.acf.blocks[*i])
+    pub fn get(&self, key: &str) -> Option<BlockRef<'_>> {
+        self.acf.get(key)
     }
 
     /// Every `(source key, link label)` pointing at `key`.
@@ -262,14 +251,69 @@ pub struct SaveToken {
     baseline: u64,
 }
 
+/// How many documents [`Documents`] keeps. A reader holds its own `Arc`, so one that goes is read
+/// again next time and nothing else changes.
+const MAX_DOCUMENTS: usize = 64;
+
+/// Documents as rows (ADR 0030), one per file and plugin session, read again only when its size or
+/// time changed. A file reads here as it does in a [`Mount`], in the session's installed layouts.
+/// Bounded: the current session's latest [`MAX_DOCUMENTS`].
+#[derive(Debug, Default)]
+pub struct Documents {
+    files: std::sync::Mutex<DocumentMap>,
+}
+
+type DocumentMap = HashMap<
+    (PathBuf, u64),
+    (
+        u64,
+        Option<std::time::SystemTime>,
+        std::sync::Arc<pw_core::document::Document>,
+    ),
+>;
+
+impl Documents {
+    /// The document at `path` in the plugin session `session`, whose registry is `reg`.
+    pub fn open(
+        &self,
+        path: &Path,
+        reg: &Registry,
+        session: u64,
+    ) -> Result<std::sync::Arc<pw_core::document::Document>, String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (len, modified) = (meta.len(), meta.modified().ok());
+        let mut files = self
+            .files
+            .lock()
+            .map_err(|_| "the document table is poisoned")?;
+        let key = (path.to_path_buf(), session);
+        if let Some((l, m, doc)) = files.get(&key) {
+            if *l == len && *m == modified {
+                return Ok(std::sync::Arc::clone(doc));
+            }
+        }
+        let bytes = read_bounded(path)?;
+        let doc =
+            encoding::read_document(&bytes, reg).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc = std::sync::Arc::new(doc);
+        files.retain(|k, _| k.1 == session);
+        if files.len() >= MAX_DOCUMENTS && !files.contains_key(&key) {
+            let oldest = (files.iter())
+                .min_by_key(|(_, (_, _, d))| d.generation)
+                .map(|(k, _)| k.clone());
+            oldest.map(|k| files.remove(&k));
+        }
+        files.insert(key, (len, modified, std::sync::Arc::clone(&doc)));
+        Ok(doc)
+    }
+}
+
 /// An editable ACF session.
 #[derive(Debug, Clone)]
 pub struct Mount {
     pub path: PathBuf,
-    pub encoding: Encoding,
-    pub acf: ConceptFile,
-    /// Keys of blocks the installed plugins cannot interpret: never edited, written back as read.
-    pub frozen: std::collections::BTreeSet<String>,
+    /// The current snapshot. An edit publishes a new one, and leaves this alive for whoever holds it.
+    pub acf: std::sync::Arc<Document>,
     /// Decoding notes (`encoding.type-missing`, …).
     pub notes: Vec<Diagnostic>,
     /// Bumped by every admitted edit.
@@ -278,8 +322,6 @@ pub struct Mount {
     pub saved_revision: u64,
     /// Fingerprint of the file's bytes as last read or written.
     baseline: u64,
-    /// The JSON text as last read or written (JSON files save line-preserving against it).
-    baseline_text: Option<String>,
     decoded: Option<Decoded>,
     /// Session handles: slot → (key, generation).
     slots: Vec<(Option<String>, u32)>,
@@ -287,69 +329,65 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// Mount a file: decode it (either encoding); a binary file must re-encode to its exact
-    /// bytes (`encoding.fidelity`), so nothing is lost when it is saved.
-    pub fn open(
-        path: &Path,
-        reg: &Registry,
-        packs: &BTreeMap<String, PackIdentity>,
-    ) -> Result<Mount, String> {
+    /// Mount a file: decode it; it must round-trip to the same document under the pack identities
+    /// it recorded (`encoding.fidelity`), so nothing is lost when it is saved and neither a
+    /// compatible pack update nor a new encoder revision locks a file. A save then records the
+    /// installed packs. A file with a locked type is never saved, so that check doesn't apply.
+    pub fn open(path: &Path, reg: &Registry) -> Result<Mount, String> {
         let bytes = read_bounded(path)?;
         let baseline = fingerprint(&bytes);
-        let (encoding, acf, decoded, baseline_text) = if encoding::is_binary(&bytes) {
-            let d = encoding::decode(&bytes, Some(reg))
+        let mut d = encoding::decode(&bytes, Some(reg))
+            .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
+        let recorded: BTreeMap<String, PackIdentity> = d
+            .plugins
+            .iter()
+            .map(|p| (p.id.clone(), p.pack.clone()))
+            .collect();
+        if d.locked.is_empty() {
+            encoding::check_fidelity(&bytes, &d, reg, &recorded)
                 .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
-            let again = encoding::encode(&d.acf, reg, packs, Some(&d))
-                .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
-            if again != bytes {
-                return Err(format!(
-                    "{}: encoding.fidelity: it does not re-encode to the same bytes (written with other packs?); open it read-only, or convert it",
-                    path.display()
-                ));
-            }
-            // The encoder reads only the previous decode's plugin and type tables: the
-            // document itself moves into the mount instead of being kept twice.
-            let mut d = d;
-            let schema_version = d.acf.schema_version;
-            let acf = std::mem::replace(
-                &mut d.acf,
-                ConceptFile {
-                    schema_version,
-                    roots: vec![],
-                    blocks: vec![],
-                },
-            );
-            (Encoding::Binary, acf, Some(d), None)
-        } else {
-            let text = String::from_utf8(bytes)
-                .map_err(|_| format!("{}: neither a binary ACF nor UTF-8 JSON", path.display()))?;
-            let acf: ConceptFile =
-                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            (Encoding::Json, acf, None, Some(text))
-        };
-        let (frozen, notes) = decoded
-            .as_ref()
-            .map(|d| (d.frozen.iter().cloned().collect(), d.notes.clone()))
-            .unwrap_or_default();
+        }
+        let mut acf = Document::of(&d).map_err(|e| format!("{}: {e}", path.display()))?;
+        acf.bind(reg)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // The encoder reads only the previous decode's plugin and template tables: the document
+        // itself is rows now, and isn't kept twice.
+        d.acf.blocks = vec![];
+        d.acf.roots = vec![];
+        let notes = d.notes.clone();
+        let decoded = Some(d);
         let mut m = Mount {
             path: path.to_path_buf(),
-            encoding,
-            acf,
-            frozen,
+            acf: std::sync::Arc::new(acf),
             notes,
             revision: 0,
             saved_revision: 0,
             baseline,
-            baseline_text,
             decoded,
             slots: Vec::new(),
             by_key: HashMap::new(),
         };
-        let ids: Vec<String> = m.acf.blocks.iter().map(|b| b.id.clone()).collect();
+        let ids: Vec<String> = m.acf.blocks().map(|b| b.id.to_owned()).collect();
         for id in &ids {
             m.slot_for(id);
         }
         Ok(m)
+    }
+
+    /// Refused while a locked type makes this file read-only, naming it and why (ADR 0034).
+    fn writable(&self) -> Result<(), Vec<Diagnostic>> {
+        let Some(t) = self.acf.locked_types().next() else {
+            return Ok(());
+        };
+        let why = self.notes.iter().find(|n| n.subject == t);
+        Err(vec![Diagnostic {
+            rule: "session.read-only",
+            subject: t.to_owned(),
+            message: match why {
+                Some(n) => format!("this file is read-only: {}", n.message),
+                None => format!("this file is read-only: `{t}` can't be read"),
+            },
+        }])
     }
 
     pub fn dirty(&self) -> bool {
@@ -357,15 +395,17 @@ impl Mount {
     }
 
     /// Admit a whole candidate in one step (S0): one revision for the whole change. The
-    /// revision it was based on must be current; frozen blocks must come back unchanged, and none
-    /// may be removed while any are frozen (they pin the block order); `check` must accept it.
+    /// file must not be read-only, the revision it was based on must be current, and `check` must
+    /// accept it.
     /// Handles of removed blocks are retired; new blocks get handles.
     pub fn admit(
         &mut self,
         expected: u64,
         candidate: ConceptFile,
-        check: impl Fn(&ConceptFile) -> Vec<Diagnostic>,
+        reg: &Registry,
+        check: impl Fn(&Document) -> Vec<Diagnostic>,
     ) -> Result<u64, Vec<Diagnostic>> {
+        self.writable()?;
         let refuse = |rule: &'static str, subject: &str, m: String| {
             Err(vec![Diagnostic {
                 rule,
@@ -388,55 +428,23 @@ impl Mount {
             .iter()
             .map(|b| (b.id.as_str(), b))
             .collect();
-        for b in self
-            .acf
-            .blocks
-            .iter()
-            .filter(|b| self.frozen.contains(&b.id))
-        {
-            if after.get(b.id.as_str()) != Some(&b) {
-                return refuse(
-                    "session.frozen",
-                    &b.id,
-                    format!(
-                        "`{}` is frozen: its type's plugin is missing or changed",
-                        b.id
-                    ),
-                );
-            }
-        }
         let removed: Vec<String> = self
             .acf
-            .blocks
-            .iter()
-            .filter(|b| !after.contains_key(b.id.as_str()))
-            .map(|b| b.id.clone())
+            .blocks()
+            .filter(|b| !after.contains_key(b.id))
+            .map(|b| b.id.to_owned())
             .collect();
-        if !self.frozen.is_empty() && !removed.is_empty() {
-            return refuse(
-                "session.frozen",
-                "acf",
-                format!(
-                    "{} frozen block(s) pin this file's block order; nothing can be removed until their plugins are installed",
-                    self.frozen.len()
-                ),
-            );
-        }
-        let problems = check(&candidate);
+        let rows = self.rows_of(&candidate, reg)?;
+        let problems = check(&rows);
         if !problems.is_empty() {
             return Err(problems);
         }
-        let added: Vec<String> = {
-            let before: std::collections::HashSet<&str> =
-                self.acf.blocks.iter().map(|b| b.id.as_str()).collect();
-            candidate
-                .blocks
-                .iter()
-                .filter(|b| !before.contains(b.id.as_str()))
-                .map(|b| b.id.clone())
-                .collect()
-        };
-        self.acf = candidate;
+        let added: Vec<String> = rows
+            .blocks()
+            .filter(|b| self.acf.find(b.id).is_none())
+            .map(|b| b.id.to_owned())
+            .collect();
+        self.acf = std::sync::Arc::new(rows);
         for k in removed {
             if let Some(s) = self.by_key.remove(&k) {
                 let slot = &mut self.slots[s as usize];
@@ -449,6 +457,17 @@ impl Mount {
         }
         self.revision += 1;
         Ok(self.revision)
+    }
+
+    /// A candidate in rows, over this session's pool.
+    fn rows_of(&self, draft: &ConceptFile, reg: &Registry) -> Result<Document, Vec<Diagnostic>> {
+        Document::of_edit(draft, reg, &self.acf).map_err(|e| {
+            vec![Diagnostic {
+                rule: "encoding.bounds",
+                subject: "acf".to_owned(),
+                message: e,
+            }]
+        })
     }
 
     fn slot_for(&mut self, key: &str) -> u32 {
@@ -471,13 +490,12 @@ impl Mount {
     }
 
     /// The block a handle names, while it still exists.
-    pub fn resolve(&self, h: Handle) -> Option<&Block> {
+    pub fn resolve(&self, h: Handle) -> Option<BlockRef<'_>> {
         let (key, generation) = self.slots.get(h.slot as usize)?;
         if *generation != h.generation {
             return None;
         }
-        let key = key.as_ref()?;
-        self.acf.blocks.iter().find(|b| &b.id == key)
+        self.acf.get(key.as_ref()?)
     }
 
     /// Apply `edit` if `expected` is the current revision and the resulting document passes
@@ -486,8 +504,10 @@ impl Mount {
         &mut self,
         expected: u64,
         edit: Edit,
-        check: impl Fn(&ConceptFile) -> Vec<Diagnostic>,
+        reg: &Registry,
+        check: impl Fn(&Document) -> Vec<Diagnostic>,
     ) -> Result<u64, Vec<Diagnostic>> {
+        self.writable()?;
         let refuse = |rule: &'static str, subject: &str, m: String| {
             Err(vec![Diagnostic {
                 rule,
@@ -505,7 +525,7 @@ impl Mount {
                 ),
             );
         }
-        let mut candidate = self.acf.clone();
+        let mut candidate = self.acf.to_concept_file();
         match &edit {
             Edit::Upsert { blocks, roots } => {
                 let mut at: HashMap<String, usize> = candidate
@@ -515,16 +535,6 @@ impl Mount {
                     .map(|(i, b)| (b.id.clone(), i))
                     .collect();
                 for b in blocks {
-                    if self.frozen.contains(&b.id) {
-                        return refuse(
-                            "session.frozen",
-                            &b.id,
-                            format!(
-                                "`{}` is frozen: its type's plugin is missing or changed",
-                                b.id
-                            ),
-                        );
-                    }
                     match at.get(&b.id) {
                         Some(&i) => candidate.blocks[i] = b.clone(),
                         None => {
@@ -540,17 +550,6 @@ impl Mount {
                 }
             }
             Edit::Remove { keys } => {
-                // Removing renumbers blocks; frozen records pin their indices (ADR 0019).
-                if !self.frozen.is_empty() {
-                    return refuse(
-                        "session.frozen",
-                        "acf",
-                        format!(
-                            "{} frozen block(s) pin this file's block order; nothing can be removed until their plugins are installed",
-                            self.frozen.len()
-                        ),
-                    );
-                }
                 for k in keys {
                     if !candidate.blocks.iter().any(|b| &b.id == k) {
                         return refuse("session.unknown-key", k, format!("no block `{k}`"));
@@ -560,11 +559,12 @@ impl Mount {
                 candidate.roots.retain(|r| !keys.contains(r));
             }
         }
-        let problems = check(&candidate);
+        let rows = self.rows_of(&candidate, reg)?;
+        let problems = check(&rows);
         if !problems.is_empty() {
             return Err(problems);
         }
-        self.acf = candidate;
+        self.acf = std::sync::Arc::new(rows);
         match edit {
             Edit::Upsert { blocks, .. } => {
                 for b in blocks {
@@ -585,61 +585,25 @@ impl Mount {
         Ok(self.revision)
     }
 
-    /// Encode the current revision in the file's encoding, bound to that revision and the disk
-    /// baseline it replaces.
+    /// Encode the current revision, bound to that revision and the disk baseline it replaces.
     pub fn prepare_save(
         &self,
         reg: &Registry,
         packs: &BTreeMap<String, PackIdentity>,
     ) -> Result<SaveToken, String> {
-        let bytes = match self.encoding {
-            Encoding::Binary => encoding::encode(&self.acf, reg, packs, self.decoded.as_ref())
-                .map_err(|d| joined(&d))?,
-            Encoding::Json => self.json_text()?.into_bytes(),
-        };
+        self.writable().map_err(|d| joined(&d))?;
+        let bytes = encoding::encode(
+            &self.acf.to_concept_file(),
+            reg,
+            packs,
+            self.decoded.as_ref(),
+        )
+        .map_err(|d| joined(&d))?;
         Ok(SaveToken {
             bytes,
             revision: self.revision,
             baseline: self.baseline,
         })
-    }
-
-    /// The JSON form, line-preserving against the text last read or written (`edit::upsert` /
-    /// `edit::remove`): a change to one block is a change to one line.
-    fn json_text(&self) -> Result<String, String> {
-        let Some(base) = &self.baseline_text else {
-            return Ok(pw_core::edit::canonical(&self.acf));
-        };
-        let before: ConceptFile = serde_json::from_str(base).map_err(|e| e.to_string())?;
-        let removed: Vec<String> = before
-            .blocks
-            .iter()
-            .filter(|b| !self.acf.blocks.iter().any(|x| x.id == b.id))
-            .map(|b| b.id.clone())
-            .collect();
-        let mut text = if removed.is_empty() {
-            base.clone()
-        } else {
-            pw_core::edit::remove(base, &removed)?
-        };
-        let changed: Vec<Block> = self
-            .acf
-            .blocks
-            .iter()
-            .filter(|b| before.blocks.iter().find(|x| x.id == b.id) != Some(*b))
-            .cloned()
-            .collect();
-        let new_roots: Vec<String> = self
-            .acf
-            .roots
-            .iter()
-            .filter(|r| !before.roots.contains(r))
-            .cloned()
-            .collect();
-        if !changed.is_empty() || !new_roots.is_empty() {
-            text = pw_core::edit::upsert(&text, &changed, &new_roots)?;
-        }
-        Ok(text)
     }
 
     /// Write prepared bytes: refused in a read-only root, or when the file on disk is no longer
@@ -704,12 +668,7 @@ impl Mount {
             format!("{}: {e}", path.display())
         })?;
         self.baseline = fingerprint(&token.bytes);
-        match self.encoding {
-            Encoding::Json => self.baseline_text = String::from_utf8(token.bytes.clone()).ok(),
-            Encoding::Binary => {
-                self.decoded = encoding::decode(&token.bytes, Some(reg)).ok();
-            }
-        }
+        self.decoded = encoding::decode(&token.bytes, Some(reg)).ok();
         self.saved_revision = token.revision;
         Ok(SaveReceipt {
             prior: current,
@@ -741,7 +700,7 @@ impl Mount {
 
     /// A read-only view of the current revision.
     pub fn view(&self) -> View {
-        View::of(&self.path, self.encoding, self.acf.clone(), 0)
+        View::of(&self.path, self.acf.clone(), 0)
     }
 
     /// The fingerprint of the file's bytes as last read or written.
@@ -834,7 +793,7 @@ pub struct Sessions {
 /// is not the file now open as `m`, something that does not log changed it. With the state this
 /// process held before (`previous`), the entry lists the difference; without, it says the change
 /// is unknown. A file with no log has no history to keep and is left alone.
-fn note_outside(path: &Path, previous: Option<&ConceptFile>, m: &Mount) {
+fn note_outside(path: &Path, previous: Option<&Document>, m: &Mount) {
     let now = crate::changes::fingerprint_text(m.fingerprint());
     let Some(last) = crate::changes::last_fingerprint(path) else {
         return;
@@ -886,7 +845,6 @@ impl Sessions {
         &self,
         path: &Path,
         reg: &Registry,
-        packs: &BTreeMap<String, PackIdentity>,
         f: impl FnOnce(&mut Mount) -> Result<R, String>,
     ) -> Result<R, String> {
         let key = Self::key(path);
@@ -899,14 +857,14 @@ impl Sessions {
             None => true,
         };
         if fresh {
-            let mut m = Mount::open(path, reg, packs)?;
+            let mut m = Mount::open(path, reg)?;
             // Reopened over a change made elsewhere: the revision keeps counting, so anything
             // read at an older revision is stale, never mistaken for current.
             if let Some(old) = open.get(&key) {
                 m.revision = old.revision + 1;
                 m.saved_revision = m.revision;
             }
-            note_outside(path, open.get(&key).map(|o| &o.acf), &m);
+            note_outside(path, open.get(&key).map(|o| &*o.acf), &m);
             if open.len() >= MAX_SESSIONS && !open.contains_key(&key) {
                 if let Some(k) = open
                     .iter()
@@ -935,12 +893,11 @@ impl Sessions {
         &self,
         path: &Path,
         reg: &Registry,
-        packs: &BTreeMap<String, PackIdentity>,
         actor: crate::changes::Actor,
         note: Option<&str>,
         f: impl FnOnce(&mut Mount) -> Result<R, String>,
     ) -> Result<(R, Option<String>), String> {
-        self.with(path, reg, packs, |m| {
+        self.with(path, reg, |m| {
             let before = m.acf.clone();
             let (revision, saved) = (m.revision, m.saved_revision);
             let out = f(m)?;
@@ -970,14 +927,17 @@ impl Sessions {
 
     /// The document at `path` as this process sees it: its session's revision when one is open
     /// and current, else the file.
-    pub fn read(&self, path: &Path) -> Result<View, String> {
-        let key = Self::key(path);
-        if let Ok(open) = self.open.lock() {
-            if let Some(m) = open.get(&key).filter(|m| m.dirty() || !m.stale()) {
-                return Ok(m.view());
-            }
-        }
-        View::open(path)
+    pub fn read(&self, path: &Path, reg: &Registry) -> Result<View, String> {
+        self.open_view(path)
+            .map_or_else(|| View::open(path, reg), Ok)
+    }
+
+    /// `path`'s open session's revision, if one is open and current.
+    pub fn open_view(&self, path: &Path) -> Option<View> {
+        let open = self.open.lock().ok()?;
+        (open.get(&Self::key(path)))
+            .filter(|m| m.dirty() || !m.stale())
+            .map(Mount::view)
     }
 
     /// The revision of `path`'s open session, if any.
@@ -1011,27 +971,79 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grown_type_mounts_and_its_next_save_records_the_installed_descriptor() {
+        let pack = |fields: &str| {
+            let text = format!(
+                r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[{fields}]}}]}}"#
+            );
+            let (reg, d) =
+                Registry::build([("p".to_owned(), serde_json::from_str(&text).unwrap())]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let a = r#"{"name":"a","number":1,"type":"int"}"#;
+        let (old, new) = (
+            pack(a),
+            pack(&format!(r#"{a},{{"name":"b","number":2,"type":"string"}}"#)),
+        );
+        let cf: ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"blocks":[{"id":"x","type":"p.t","fields":{"a":1}}]}"#,
+        )
+        .unwrap();
+        let bytes = encoding::encode(&cf, &old, &BTreeMap::new(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-mount-grown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("g.acf");
+        std::fs::write(&path, &bytes).unwrap();
+        // The file's bytes no longer re-encode exactly, and it mounts anyway.
+        let m = Mount::open(&path, &new).unwrap();
+        assert!(!m.acf.read_only());
+        assert_eq!(m.notes[0].rule, "encoding.type-grown");
+        let token = m.prepare_save(&new, &BTreeMap::new()).unwrap();
+        let saved = encoding::decode(&token.bytes, Some(&new)).unwrap();
+        assert!(
+            saved.notes.is_empty(),
+            "the installed type is recorded: {:?}",
+            saved.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
+
+    /// A JSON projection as the binary ACF a test starts from.
+    fn encoded(text: &str) -> Vec<u8> {
+        encoding::import_json(text.as_bytes(), &Registry::with_core(), &BTreeMap::new()).unwrap()
+    }
+
+    /// What the file holds, with `from` replaced in its JSON projection, written back.
+    fn rewrite(path: &Path, from: &str, to: &str) {
+        let acf = encoding::read_acf(&std::fs::read(path).unwrap()).unwrap();
+        let text = pw_core::edit::canonical(&acf).replace(from, to);
+        std::fs::write(path, encoded(&text)).unwrap();
+    }
 
     #[test]
     fn the_mount_cache_rereads_a_file_only_when_it_changed() {
         let dir = std::env::temp_dir().join(format!("pw-mount-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.acf");
-        std::fs::write(&path, DOC).unwrap();
+        std::fs::write(&path, encoded(DOC)).unwrap();
         let mut cache = MountCache::new();
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        let reg = Registry::with_core();
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 2);
         assert_eq!(cache.len(), 1);
         // Unchanged: served from the cache (the same document again).
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 2);
         // Changed (another size): read again.
         let three = DOC.replace(
             r#"{"id": "b", "type": "core.abstract", "name": "B"}"#,
             r#"{"id": "b", "type": "core.abstract", "name": "B"},
     {"id": "c", "type": "core.abstract", "name": "C"}"#,
         );
-        std::fs::write(&path, three).unwrap();
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 3);
+        std::fs::write(&path, encoded(&three)).unwrap();
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 3);
         assert_eq!(cache.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1061,7 +1073,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pw-mount-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("doc.acf"), DOC).unwrap();
+        std::fs::write(dir.join("doc.acf"), encoded(DOC)).unwrap();
         let ws = Workspace::implicit(&dir);
         Fx { dir, ws }
     }
@@ -1070,26 +1082,25 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
-    fn check(reg: &Registry) -> impl Fn(&ConceptFile) -> Vec<Diagnostic> + '_ {
+    fn check(reg: &Registry) -> impl Fn(&Document) -> Vec<Diagnostic> + '_ {
         move |acf| acf.validate(reg)
     }
 
     #[test]
     fn a_view_indexes_keys_and_incoming_links() {
         let f = fx("view");
-        let v = View::open(&f.dir.join("doc.acf")).unwrap();
-        assert_eq!(v.encoding, Encoding::Json);
-        assert_eq!(v.get("b").unwrap().name.as_deref(), Some("B"));
+        let v = View::open(&f.dir.join("doc.acf"), &Registry::with_core()).unwrap();
+        assert_eq!(v.get("b").unwrap().name, Some("B"));
         assert_eq!(v.incoming("b"), [("a".to_owned(), "children".to_owned())]);
     }
 
     #[test]
-    fn edits_are_admitted_whole_against_a_revision_and_saved_line_preserving() {
+    fn edits_are_admitted_whole_against_a_revision_and_saved() {
         let f = fx("edit");
         let reg = Registry::with_core();
         let packs = BTreeMap::new();
         let path = f.dir.join("doc.acf");
-        let mut m = Mount::open(&path, &reg, &packs).unwrap();
+        let mut m = Mount::open(&path, &reg).unwrap();
         let hb = m.handle("b").unwrap();
         // An edit leaving a dangling link is refused as a whole.
         let bad = Edit::Upsert {
@@ -1098,27 +1109,24 @@ mod tests {
             )],
             roots: vec![],
         };
-        assert!(m.apply(0, bad, check(&reg)).is_err());
-        assert_eq!((m.revision, m.acf.blocks.len()), (0, 2));
+        assert!(m.apply(0, bad, &reg, check(&reg)).is_err());
+        assert_eq!((m.revision, m.acf.len()), (0, 2));
         let add = Edit::Upsert {
             blocks: vec![block(r#"{"id":"c","type":"core.abstract","name":"C"}"#)],
             roots: vec!["c".into()],
         };
-        assert_eq!(m.apply(0, add.clone(), check(&reg)).unwrap(), 1);
+        assert_eq!(m.apply(0, add.clone(), &reg, check(&reg)).unwrap(), 1);
         // A stale revision is refused.
         assert_eq!(
-            m.apply(0, add, check(&reg)).unwrap_err()[0].rule,
+            m.apply(0, add, &reg, check(&reg)).unwrap_err()[0].rule,
             "session.stale-revision"
         );
         assert!(m.dirty());
         m.save(&f.ws, &reg, &packs).unwrap();
         assert!(!m.dirty());
-        let text = std::fs::read_to_string(&path).unwrap();
-        // The untouched blocks keep their lines; the new one is a line of its own.
-        assert!(text.contains(
-            r#"{"id": "a", "type": "core.abstract", "name": "A", "links": {"children": ["b"]}}"#
-        ));
-        assert!(text.contains(r#""id": "c""#));
+        let saved = encoding::read_acf(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.blocks.len(), 3);
+        assert_eq!(saved.roots, ["a", "c"]);
         // Handles survive other blocks' removal; a removed block's handle goes stale.
         let hc = m.handle("c").unwrap();
         m.apply(
@@ -1126,6 +1134,7 @@ mod tests {
             Edit::Remove {
                 keys: vec!["c".into()],
             },
+            &reg,
             check(&reg),
         )
         .unwrap();
@@ -1146,41 +1155,34 @@ mod tests {
         };
         // Two edits through the table share one session: the revision counts both.
         for id in ["c", "d"] {
-            s.with(&path, &reg, &packs, |m| {
-                m.apply(m.revision, add(id), check(&reg))
+            s.with(&path, &reg, |m| {
+                m.apply(m.revision, add(id), &reg, check(&reg))
                     .map_err(|d| d[0].message.clone())?;
                 m.save(&f.ws, &reg, &packs)
             })
             .unwrap();
         }
         assert_eq!((s.len(), s.revision(&path)), (1, Some(2)));
-        // Line-preserving: the untouched blocks keep their lines.
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.contains(r#"{"id": "b", "type": "core.abstract", "name": "B"}"#),
-            "{text}"
-        );
         // Another process writes the file: the next read and edit see its bytes.
-        let other = text.replace(r#""name": "B""#, r#""name": "B2""#);
-        std::fs::write(&path, &other).unwrap();
+        rewrite(&path, r#""name": "B""#, r#""name": "B2""#);
         assert_eq!(
-            s.read(&path).unwrap().get("b").unwrap().name.as_deref(),
+            s.read(&path, &reg).unwrap().get("b").unwrap().name,
             Some("B2")
         );
-        s.with(&path, &reg, &packs, |m| {
+        s.with(&path, &reg, |m| {
             assert_eq!(m.revision, 3, "opened again from the file, counting on");
             Ok(())
         })
         .unwrap();
         // An edit that fails after applying (here: the save) leaves nothing half-applied behind.
-        let r = s.with(&path, &reg, &packs, |m| {
-            m.apply(m.revision, add("e"), check(&reg))
+        let r = s.with(&path, &reg, |m| {
+            m.apply(m.revision, add("e"), &reg, check(&reg))
                 .map_err(|d| d[0].message.clone())?;
             Err::<(), _>("the save failed".to_owned())
         });
         assert!(r.is_err());
         assert_eq!(s.len(), 0);
-        assert!(s.read(&path).unwrap().get("e").is_none());
+        assert!(s.read(&path, &reg).unwrap().get("e").is_none());
     }
 
     #[test]
@@ -1192,7 +1194,7 @@ mod tests {
         let path = f.dir.join("doc.acf");
         let s = Sessions::new();
         let rename = |m: &mut Mount, name: &str| {
-            let mut b = m.acf.blocks[1].clone();
+            let mut b = m.acf.at(1).to_block();
             b.name = Some(name.into());
             m.apply(
                 m.revision,
@@ -1200,23 +1202,18 @@ mod tests {
                     blocks: vec![b],
                     roots: vec![],
                 },
+                &reg,
                 check(&reg),
             )
             .map_err(|d| d[0].message.clone())?;
             m.save(&f.ws, &reg, &packs)
         };
-        s.edit(
-            &path,
-            &reg,
-            &packs,
-            Actor::User,
-            Some("clearer name"),
-            |m| rename(m, "B2"),
-        )
+        s.edit(&path, &reg, Actor::User, Some("clearer name"), |m| {
+            rename(m, "B2")
+        })
         .unwrap();
         // An edit that does not save is not logged.
-        s.edit(&path, &reg, &packs, Actor::User, None, |_| Ok(()))
-            .unwrap();
+        s.edit(&path, &reg, Actor::User, None, |_| Ok(())).unwrap();
         let (log, _, _) = read(&path, 100);
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].actor, Actor::User);
@@ -1233,10 +1230,9 @@ mod tests {
             log[0].fingerprint,
             crate::changes::fingerprint_text(fingerprint(&std::fs::read(&path).unwrap()))
         );
-        // A text editor changes the file: the session sees it and logs the difference.
-        let text = std::fs::read_to_string(&path).unwrap().replace("B2", "B3");
-        std::fs::write(&path, text).unwrap();
-        s.with(&path, &reg, &packs, |_| Ok(())).unwrap();
+        // Another writer changes the file: the session sees it and logs the difference.
+        rewrite(&path, "B2", "B3");
+        s.with(&path, &reg, |_| Ok(())).unwrap();
         let (log, _, _) = read(&path, 100);
         assert_eq!(log.len(), 2);
         assert_eq!((&log[1].actor, log[1].unknown), (&Actor::Outside, false));
@@ -1244,17 +1240,12 @@ mod tests {
             matches!(&log[1].changes[..], [Change::Renamed { to, .. }] if to.as_deref() == Some("B3"))
         );
         // Another process with no previous state: the change is recorded as unknown.
-        let text = std::fs::read_to_string(&path).unwrap().replace("B3", "B4");
-        std::fs::write(&path, text).unwrap();
-        Sessions::new()
-            .with(&path, &reg, &packs, |_| Ok(()))
-            .unwrap();
+        rewrite(&path, "B3", "B4");
+        Sessions::new().with(&path, &reg, |_| Ok(())).unwrap();
         let (log, _, _) = read(&path, 100);
         assert_eq!((log.len(), log[2].unknown), (3, true));
         // Seen once, recorded once.
-        Sessions::new()
-            .with(&path, &reg, &packs, |_| Ok(()))
-            .unwrap();
+        Sessions::new().with(&path, &reg, |_| Ok(())).unwrap();
         assert_eq!(read(&path, 100).0.len(), 3);
     }
 
@@ -1268,8 +1259,8 @@ mod tests {
         let packs = BTreeMap::new();
         let path = f.dir.join("doc.acf");
         let renamed = |name: &str| {
-            let mut m = Mount::open(&path, &reg, &packs).unwrap();
-            let mut b = m.acf.blocks[1].clone();
+            let mut m = Mount::open(&path, &reg).unwrap();
+            let mut b = m.acf.at(1).to_block();
             b.name = Some(name.into());
             m.apply(
                 0,
@@ -1277,6 +1268,7 @@ mod tests {
                     blocks: vec![b],
                     roots: vec![],
                 },
+                &reg,
                 check(&reg),
             )
             .unwrap();
@@ -1289,7 +1281,7 @@ mod tests {
                 .map(|m| {
                     let (ws, reg, packs) = (&f.ws, &reg, &packs);
                     s.spawn(move || {
-                        let name = m.acf.blocks[1].name.clone().unwrap();
+                        let name = m.acf.at(1).name.unwrap().to_owned();
                         (name, m.save(ws, reg, packs))
                     })
                 })
@@ -1309,10 +1301,10 @@ mod tests {
                 .all(|e| e.starts_with("conflict:")),
             "{results:?}"
         );
-        let on_disk = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            on_disk.contains(&format!(r#""name": "{}""#, won[0])),
-            "{on_disk}"
+        let on_disk = std::fs::read(&path).unwrap();
+        assert_eq!(
+            encoding::read_acf(&on_disk).unwrap().blocks[1].name,
+            Some(won[0].clone())
         );
         // Nothing left behind: no temporary files, no lock.
         let left: Vec<String> = std::fs::read_dir(&f.dir)
@@ -1325,8 +1317,8 @@ mod tests {
         // A lock another save holds is never stolen: the save fails, the file is untouched.
         let lock = f.dir.join(".doc.acf.patchwork-lock");
         std::fs::write(&lock, "999999").unwrap();
-        let mut late = Mount::open(&path, &reg, &packs).unwrap();
-        let mut b = late.acf.blocks[1].clone();
+        let mut late = Mount::open(&path, &reg).unwrap();
+        let mut b = late.acf.at(1).to_block();
         b.name = Some("Late".into());
         late.apply(
             0,
@@ -1334,6 +1326,7 @@ mod tests {
                 blocks: vec![b],
                 roots: vec![],
             },
+            &reg,
             check(&reg),
         )
         .unwrap();
@@ -1342,7 +1335,7 @@ mod tests {
             e.contains("is held") && e.contains("nothing was written"),
             "{e}"
         );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), on_disk);
+        assert_eq!(std::fs::read(&path).unwrap(), on_disk);
         let _ = std::fs::remove_file(&lock);
     }
 
@@ -1350,11 +1343,10 @@ mod tests {
     fn a_candidate_is_admitted_in_one_step_or_not_at_all() {
         let f = fx("admit");
         let reg = Registry::with_core();
-        let packs = BTreeMap::new();
-        let mut m = Mount::open(&f.dir.join("doc.acf"), &reg, &packs).unwrap();
+        let mut m = Mount::open(&f.dir.join("doc.acf"), &reg).unwrap();
         let hb = m.handle("b").unwrap();
         // Rename `a`, drop `b`, add `c`: one revision for the whole change.
-        let mut cand = m.acf.clone();
+        let mut cand = m.acf.to_concept_file();
         cand.blocks[0].name = Some("A2".into());
         cand.blocks[0].links.clear();
         cand.blocks.retain(|b| b.id != "b");
@@ -1366,9 +1358,9 @@ mod tests {
         bad.blocks[0]
             .links
             .insert("children".into(), vec!["nope".into()]);
-        assert!(m.admit(0, bad, check(&reg)).is_err());
-        assert_eq!((m.revision, m.acf.blocks.len()), (0, 2));
-        assert_eq!(m.admit(0, cand.clone(), check(&reg)).unwrap(), 1);
+        assert!(m.admit(0, bad, &reg, check(&reg)).is_err());
+        assert_eq!((m.revision, m.acf.len()), (0, 2));
+        assert_eq!(m.admit(0, cand.clone(), &reg, check(&reg)).unwrap(), 1);
         assert!(
             m.resolve(hb).is_none(),
             "the removed block's handle is retired"
@@ -1377,23 +1369,147 @@ mod tests {
         assert_eq!(m.resolve(hc).unwrap().id, "c");
         // A candidate read at an older revision is stale.
         assert_eq!(
-            m.admit(0, cand.clone(), check(&reg)).unwrap_err()[0].rule,
+            m.admit(0, cand.clone(), &reg, check(&reg)).unwrap_err()[0].rule,
             "session.stale-revision"
         );
-        // A frozen block must come back unchanged, and pins the order against removals.
-        m.frozen.insert("c".into());
-        let mut touched = m.acf.clone();
-        touched.blocks[1].name = Some("C2".into());
-        let e = m.admit(1, touched, check(&reg)).unwrap_err();
-        assert_eq!((e[0].rule, e[0].subject.as_str()), ("session.frozen", "c"));
-        let mut shrunk = m.acf.clone();
-        shrunk.blocks.retain(|b| b.id == "c");
-        shrunk.roots = vec!["c".into()];
-        assert_eq!(
-            m.admit(1, shrunk, check(&reg)).unwrap_err()[0].rule,
-            "session.frozen"
-        );
         assert_eq!(m.revision, 1);
+    }
+
+    #[test]
+    fn documents_keeps_the_latest_of_one_session() {
+        let f = fx("documents-bound");
+        let reg = Registry::with_core();
+        let bytes = std::fs::read(f.dir.join("doc.acf")).unwrap();
+        let documents = Documents::default();
+        let first = f.dir.join("0.acf");
+        for at in 0..=MAX_DOCUMENTS {
+            let path = f.dir.join(format!("{at}.acf"));
+            std::fs::write(&path, &bytes).unwrap();
+            documents.open(&path, &reg, 1).unwrap();
+        }
+        let kept = || documents.files.lock().unwrap().len();
+        assert_eq!(kept(), MAX_DOCUMENTS);
+        assert!(!documents.files.lock().unwrap().contains_key(&(first, 1)));
+        // A new session keeps nothing of the last.
+        documents.open(&f.dir.join("doc.acf"), &reg, 2).unwrap();
+        assert_eq!(kept(), 1);
+    }
+
+    #[test]
+    fn a_link_into_a_locked_type_is_not_judged_through_its_installed_definition() {
+        let pack = |ty: &str, tags: serde_json::Value| {
+            let pack = serde_json::json!({ "namespace": "p", "types": [
+                { "id": "t", "number": 1, "title": "T", "tags": tags,
+                  "fields": [{ "name": "a", "number": 1, "type": ty }] },
+                { "id": "o", "number": 2, "title": "O", "tags": ["p.mark"] },
+                { "id": "s", "number": 3, "title": "S", "links": [
+                    { "label": "to", "number": 1, "kind": "use", "targets": ["p.mark"],
+                      "role": "back", "delete": "back" }] }] });
+            let (reg, d) =
+                Registry::build([("p".to_owned(), serde_json::from_value(pack).unwrap())]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let then = pack("int", serde_json::json!(["p.mark"]));
+        let now = pack("string", serde_json::json!([]));
+        let mounted: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "blocks": [{ "id": "x", "type": "p.t", "fields": { "a": 1 } }] }))
+        .unwrap();
+        let bytes = encoding::encode(&mounted, &then, &BTreeMap::new(), None).unwrap();
+        let local: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "blocks": [{ "id": "l", "type": "p.s", "links": { "to": ["q/x"] } }] }))
+        .unwrap();
+        let local = local.document(&now).unwrap();
+        let with = |file: ConceptFile| BTreeMap::from([("q".to_owned(), file)]);
+        // Its true name would answer from the installed type, which no longer carries the tag.
+        let wrong = local.validate_mounted(&now, &with(encoding::read_acf(&bytes).unwrap()));
+        assert_eq!(wrong[0].rule, "block.link-target-type");
+        let composed = encoding::read_composed(&bytes, &now).unwrap();
+        assert_eq!(local.validate_mounted(&now, &with(composed)), []);
+    }
+
+    #[test]
+    fn a_file_with_a_locked_type_is_read_only_until_its_plugin_is_back() {
+        let pack = |ty: &str| {
+            let text = format!(
+                r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
+                    {{"name":"a","number":1,"type":"{ty}"}}]}}],
+                    "templates":[{{"id":"tag","number":1,"base":"p.t","label":"Tag",
+                    "tags":["p.mark"]}}]}}"#
+            );
+            let (reg, d) =
+                Registry::build([("p".to_owned(), serde_json::from_str(&text).unwrap())]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let cf: ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"blocks":[
+                {"id":"x","type":"p.t","template":"p.tag","fields":{"a":1}},
+                {"id":"y","type":"core.abstract","name":"Y"}]}"#,
+        )
+        .unwrap();
+        let own = pack("int");
+        let bytes = encoding::encode(&cf, &own, &BTreeMap::new(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-mount-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("l.acf");
+        std::fs::write(&path, &bytes).unwrap();
+        let none = |_: &Document| Vec::new();
+
+        // Its type changed, or its plugin is gone: it reads, and nothing writes.
+        for (reg, why) in [
+            (pack("string"), "encoding.type-changed"),
+            (Registry::with_core(), "encoding.type-missing"),
+        ] {
+            let mut m = Mount::open(&path, &reg).unwrap();
+            assert_eq!(m.notes[0].rule, why);
+            let x = m.acf.get("x").unwrap();
+            assert_eq!(x.fields.get("a").and_then(|v| v.as_i64()), Some(1));
+            // Nothing installed applies, and the true name stays for an export.
+            assert_eq!(x.ty, "p.t (locked)");
+            assert!(reg.get(x.ty).is_none() && reg.fields(x.ty).is_empty());
+            assert_eq!(reg.label(x), "p.t (locked)");
+            assert!(!reg.matches(x.ty, pw_core::registry::ANY));
+            assert_eq!(x.template, None);
+            assert!(!reg.matches_block(x.ty, x.template, "p.mark"));
+            let kept = &m.acf.to_concept_file().blocks[0];
+            assert_eq!(
+                (kept.ty.as_str(), kept.template.as_deref()),
+                ("p.t", Some("p.tag"))
+            );
+            // The cause, once, and none of what a wrong definition would say.
+            let found = m.acf.validate(&reg);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(
+                (found[0].rule, found[0].subject.as_str()),
+                ("acf.read-only", "p.t")
+            );
+
+            let mut other = m.acf.to_concept_file();
+            other.blocks[1].name = Some("Z".into());
+            let e = m.admit(0, other, &reg, none).unwrap_err();
+            assert_eq!(
+                (e[0].rule, e[0].subject.as_str()),
+                ("session.read-only", "p.t")
+            );
+            assert!(e[0].message.contains("read-only: "), "{}", e[0].message);
+            let edit = Edit::Remove {
+                keys: vec!["y".into()],
+            };
+            let e = m.apply(0, edit, &reg, none).unwrap_err();
+            assert_eq!(e[0].rule, "session.read-only");
+            assert!(m.prepare_save(&reg, &BTreeMap::new()).is_err());
+            assert_eq!(m.revision, 0);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        // With its plugin back, the same file edits as any other.
+        let mut m = Mount::open(&path, &own).unwrap();
+        assert!(!m.acf.read_only());
+        let mut other = m.acf.to_concept_file();
+        other.blocks[1].name = Some("Z".into());
+        assert_eq!(m.admit(0, other, &own, none), Ok(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1402,24 +1518,45 @@ mod tests {
         let reg = Registry::with_core();
         let packs = BTreeMap::new();
         let path = f.dir.join("doc.acf");
-        let mut m = Mount::open(&path, &reg, &packs).unwrap();
+        let mut m = Mount::open(&path, &reg).unwrap();
         let rename = |n: &str| Edit::Upsert {
             blocks: vec![block(&format!(
                 r#"{{"id":"b","type":"core.abstract","name":"{n}"}}"#
             ))],
             roots: vec![],
         };
-        m.apply(0, rename("B1"), check(&reg)).unwrap();
+        m.apply(0, rename("B1"), &reg, check(&reg)).unwrap();
         let token = m.prepare_save(&reg, &packs).unwrap();
         // Edited after the prepare: still dirty once the earlier save completes.
-        m.apply(1, rename("B2"), check(&reg)).unwrap();
+        m.apply(1, rename("B2"), &reg, check(&reg)).unwrap();
         m.complete_save(&f.ws, token, &reg).unwrap();
         assert!(m.dirty());
         // Someone else writes the file: the next save is refused, nothing is overwritten.
-        std::fs::write(&path, DOC).unwrap();
+        std::fs::write(&path, encoded(DOC)).unwrap();
         let err = m.save(&f.ws, &reg, &packs).unwrap_err();
         assert!(err.starts_with("conflict:"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), DOC);
+        assert_eq!(std::fs::read(&path).unwrap(), encoded(DOC));
+    }
+
+    #[test]
+    fn a_file_written_with_other_packs_still_mounts_and_its_save_records_the_installed_ones() {
+        let f = fx("packs");
+        let reg = Registry::with_core();
+        let path = f.dir.join("doc.acf");
+        let old = BTreeMap::from([(
+            "core".to_owned(),
+            encoding::pack_identity("0.0.1", b"an older core pack"),
+        )]);
+        let acf: ConceptFile = serde_json::from_str(DOC).unwrap();
+        std::fs::write(&path, encoding::encode(&acf, &reg, &old, None).unwrap()).unwrap();
+        let installed = BTreeMap::from([(
+            "core".to_owned(),
+            encoding::pack_identity("0.0.2", b"the installed core pack"),
+        )]);
+        let mut m = Mount::open(&path, &reg).unwrap();
+        m.save(&f.ws, &reg, &installed).unwrap();
+        let d = encoding::decode(&std::fs::read(&path).unwrap(), Some(&reg)).unwrap();
+        assert_eq!(d.plugins[0].pack, installed["core"]);
     }
 
     #[test]
@@ -1428,16 +1565,14 @@ mod tests {
         let reg = Registry::with_core();
         let packs = BTreeMap::new();
         let path = f.dir.join("doc.acf");
-        let acf: ConceptFile = serde_json::from_str(DOC).unwrap();
-        std::fs::write(&path, encoding::encode(&acf, &reg, &packs, None).unwrap()).unwrap();
-        let mut m = Mount::open(&path, &reg, &packs).unwrap();
-        assert_eq!(m.encoding, Encoding::Binary);
+        let mut m = Mount::open(&path, &reg).unwrap();
         m.apply(
             0,
             Edit::Upsert {
                 blocks: vec![block(r#"{"id":"b","type":"core.abstract","name":"Bee"}"#)],
                 roots: vec![],
             },
+            &reg,
             check(&reg),
         )
         .unwrap();
@@ -1450,11 +1585,50 @@ mod tests {
                 .as_deref(),
             Some("Bee")
         );
+        // JSON is not an ACF.
+        std::fs::write(&path, DOC).unwrap();
+        assert!(Mount::open(&path, &reg).is_err());
         // Corrupted bytes do not mount.
         let mut bad = bytes.clone();
         let n = bad.len() - 1;
         bad[n] ^= 1;
         std::fs::write(&path, bad).unwrap();
-        assert!(Mount::open(&path, &reg, &packs).is_err());
+        assert!(Mount::open(&path, &reg).is_err());
+    }
+
+    /// A file read with no session open reads as a mount does: a compatibly grown type is laid out
+    /// as installed, and its table knows its type.
+    #[test]
+    fn a_plain_read_lays_a_grown_type_out_as_installed() {
+        let pack = |fields: serde_json::Value| {
+            let pack = serde_json::json!({ "namespace": "p", "types": [
+                { "id": "t", "number": 1, "title": "T", "fields": fields }] });
+            let pack = serde_json::from_value(pack).unwrap();
+            let (reg, d) = Registry::build([("p".to_owned(), pack)]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let then = pack(serde_json::json!([{ "name": "a", "number": 1, "type": "int" }]));
+        let now = pack(serde_json::json!([
+            { "name": "a", "number": 1, "type": "int" },
+            { "name": "b", "number": 2, "type": "int" }
+        ]));
+        let text = r#"{ "schemaVersion": 1, "blocks": [
+            { "id": "x", "type": "p.t", "fields": { "a": 1 } }] }"#;
+        let bytes = encoding::import_json(text.as_bytes(), &then, &Default::default()).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-plain-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grown.acf");
+        std::fs::write(&path, bytes).unwrap();
+        let documents = Documents::default();
+        let doc = documents.open(&path, &now, 1).unwrap();
+        let x = doc.find("x").unwrap();
+        assert_eq!(now.at(doc.type_ix(x).unwrap()).id, "p.t");
+        assert!(doc.slot_of(x, "p", 1, 2).is_some(), "the installed layout");
+        assert_eq!(
+            doc.get("x").unwrap().fields.get("a").unwrap().as_i64(),
+            Some(1)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

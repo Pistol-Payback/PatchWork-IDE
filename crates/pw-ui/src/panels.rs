@@ -1,7 +1,7 @@
 //! Smaller panes: left-rail tools (block types, render profiles), Plugins tab, the render
 //! window's Information bar and the status bar.
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_plugins::render::Admission;
 use pw_plugins::Loaded;
 use pw_render::canvas::ViewInfo;
@@ -13,14 +13,14 @@ use crate::{cmd, esc, label};
 pub fn block_types(loaded: &Loaded) -> String {
     let mut html = String::from(r#"<div class="list">"#);
     for t in loaded.registry.types() {
-        let parent = loaded
-            .registry
-            .ancestry(&t.id)
-            .get(1)
-            .copied()
-            .unwrap_or("—");
+        let tags = t.decl.tags.join(", ");
+        let parent = if tags.is_empty() {
+            "—"
+        } else {
+            tags.as_str()
+        };
         html.push_str(&format!(
-            r#"<div class="list-row" title="{}"><span class="list-main">{}</span><span class="list-sub">{} · extends {}</span></div>"#,
+            r#"<div class="list-row" title="{}"><span class="list-main">{}</span><span class="list-sub">{} · tags {}</span></div>"#,
             esc(&t.decl.description),
             esc(&t.id),
             esc(&t.plugin),
@@ -102,7 +102,7 @@ pub fn plugins(loaded: &Loaded) -> String {
 /// Render window → Information bar: breadcrumb (clickable), counts, the profile and selection.
 /// `view`: what the active renderer says it shows.
 pub fn info(
-    acf: Option<&ConceptFile>,
+    acf: Option<&PwDocument>,
     reg: &pw_core::registry::Registry,
     view: Option<&ViewInfo>,
     profile: &str,
@@ -114,7 +114,7 @@ pub fn info(
     let name = |id: &str| {
         let said = scene.labels.iter().find(|(i, _)| i == id);
         said.map(|(_, l)| l.as_str())
-            .or_else(|| acf.blocks.iter().find(|b| b.id == id).map(label))
+            .or_else(|| acf.blocks().find(|b| b.id == id).map(label))
             .unwrap_or(id)
             .to_owned()
     };
@@ -130,7 +130,7 @@ pub fn info(
         ));
     }
     let sel = selected
-        .and_then(|id| acf.blocks.iter().find(|b| b.id == id))
+        .and_then(|id| acf.blocks().find(|b| b.id == id))
         .map(|b| {
             format!(
                 " · selected <b>{}</b> <span class=\"dim\">{}</span>",

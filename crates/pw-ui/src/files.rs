@@ -28,7 +28,7 @@ pub struct FileEntry {
 }
 
 /// Every `.acf` under `roots`, sorted by root then path. Returns `(files, truncated)`.
-/// `hidden`: absolute folders not to descend into (Work Space excludes, e.g. `references/`).
+/// `hidden`: absolute paths not to list (Work Space excludes, e.g. `references/`, and the edits ACF).
 pub fn discover(roots: &[PathBuf], hidden: &[PathBuf]) -> (Vec<FileEntry>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
@@ -46,7 +46,9 @@ pub fn discover(roots: &[PathBuf], hidden: &[PathBuf]) -> (Vec<FileEntry>, bool)
                     if depth < MAX_DEPTH && !SKIP.contains(&name) && !hidden.contains(&p) {
                         stack.push((p, depth + 1));
                     }
-                } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf")) {
+                } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("acf"))
+                    && !hidden.contains(&p)
+                {
                     if out.len() >= MAX_FILES {
                         truncated = true;
                         break;

@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pw_core::acf::ConceptFile;
+use pw_core::document::PwDocument;
 use pw_core::registry::{Diagnostic, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -124,15 +124,9 @@ fn crate_path(package: &str) -> Option<String> {
 
 /// For a Stitch owned by an external System: the claimed package its symbol's first segment
 /// names.
-fn external_symbol(
-    acf: &ConceptFile,
-    reg: &Registry,
-    provider: &str,
-    symbol: &str,
-) -> SymbolStatus {
+fn external_symbol(acf: &PwDocument, reg: &Registry, provider: &str, symbol: &str) -> SymbolStatus {
     let head = symbol.split("::").next().unwrap_or(symbol);
-    acf.blocks
-        .iter()
+    acf.blocks()
         .find(|b| b.id == provider)
         .into_iter()
         .flat_map(|b| reg.role_strings(b, pw_core::registry::FieldRole::Packages))
@@ -543,8 +537,8 @@ fn specificity(pattern: &str) -> usize {
 
 /// Whether `id` is an External System: one that claims `packages` from outside the Work
 /// Space. Isolated builds never substitute those packages (E1): Stitches to it stay real.
-pub fn is_external_system(acf: &ConceptFile, reg: &Registry, id: &str) -> bool {
-    acf.blocks.iter().any(|b| {
+pub fn is_external_system(acf: &PwDocument, reg: &Registry, id: &str) -> bool {
+    acf.blocks().any(|b| {
         b.id == id
             && !reg
                 .role_strings(b, pw_core::registry::FieldRole::Packages)
@@ -676,7 +670,7 @@ impl ItemSelector {
 }
 
 pub fn membership(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     files: &[SourceFile],
     truncated: bool,
@@ -684,11 +678,10 @@ pub fn membership(
     previous: &BTreeMap<String, Binding>,
 ) -> Membership {
     let all_paths: Vec<(&str, Vec<String>)> = acf
-        .blocks
-        .iter()
+        .blocks()
         .map(|b| {
             (
-                b.id.as_str(),
+                b.id,
                 reg.role_strings(b, pw_core::registry::FieldRole::Code),
             )
         })
@@ -717,10 +710,9 @@ pub fn membership(
         analysis: "syntax",
         truncated,
         mappable: acf
-            .blocks
-            .iter()
-            .filter(|b| reg.is_crossing_side(&b.ty))
-            .map(|b| b.id.clone())
+            .blocks()
+            .filter(|b| reg.is_crossing_side(b.ty))
+            .map(|b| b.id.to_owned())
             .collect(),
         pack: facts.map(|f| f.pack.clone()),
         templates: facts.map(|f| f.templates()).unwrap_or_default(),
@@ -731,11 +723,11 @@ pub fn membership(
         m.analysis = "syntax (language pack)";
     }
     let mut claims: BTreeMap<String, String> = BTreeMap::new();
-    for b in &acf.blocks {
+    for b in acf.blocks() {
         // The same rule as `is_external_system`.
         for p in reg.role_strings(b, pw_core::registry::FieldRole::Packages) {
-            claims.entry(p).or_insert_with(|| b.id.clone());
-            m.external_systems.insert(b.id.clone());
+            claims.entry(p).or_insert_with(|| b.id.to_owned());
+            m.external_systems.insert(b.id.to_owned());
         }
     }
 
@@ -787,20 +779,18 @@ pub fn membership(
     }
     // Orphans: crossing ends placed under another crossing end that nobody owns.
     let owners = pw_core::acf::owners(reg, acf);
-    for b in acf.blocks.iter().filter(|b| reg.is_crossing_side(&b.ty)) {
+    for b in acf.blocks().filter(|b| reg.is_crossing_side(b.ty)) {
         for (label, targets) in &b.links {
             if !reg
-                .link(&b.ty, label)
+                .link(b.ty, label)
                 .is_some_and(|l| l.role == pw_core::registry::Role::Forward)
             {
                 continue;
             }
             for t in targets {
-                let placed = acf.blocks.iter().find(|x| &x.id == t);
-                if placed.is_some_and(|x| reg.is_crossing_side(&x.ty))
-                    && !owners.contains_key(t.as_str())
-                {
-                    m.orphans.push((t.clone(), b.id.clone()));
+                let placed = acf.blocks().find(|x| x.id == t);
+                if placed.is_some_and(|x| reg.is_crossing_side(x.ty)) && !owners.contains_key(t) {
+                    m.orphans.push((t.to_owned(), b.id.to_owned()));
                 }
             }
         }
@@ -808,15 +798,14 @@ pub fn membership(
     // Unclaimed: crossing ends with no code claim of their own.
     let planned_blocks = reg.planned(acf);
     m.unclaimed = acf
-        .blocks
-        .iter()
-        .filter(|b| reg.is_crossing_side(&b.ty) && !planned_blocks.contains(&b.id))
-        .filter(|b| !m.external_systems.contains(&b.id))
+        .blocks()
+        .filter(|b| reg.is_crossing_side(b.ty) && !planned_blocks.contains(b.id))
+        .filter(|b| !m.external_systems.contains(b.id))
         .filter(|b| {
             !globs.iter().any(|(x, gs)| *x == b.id && !gs.is_empty())
                 && !selectors.iter().any(|(x, _, _)| *x == b.id)
         })
-        .map(|b| b.id.clone())
+        .map(|b| b.id.to_owned())
         .collect();
 
     // A planned System's globs name code that does not exist yet: not reported as empty.
@@ -1005,13 +994,13 @@ pub fn membership(
         .filter_map(|f| Some((f.rel.as_str(), read(f)?)))
         .collect();
     for (block, provider) in endpoints_of(&channels) {
-        let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
+        let Some(b) = acf.blocks().find(|b| b.id == block) else {
             continue;
         };
         let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
-        let status = if planned_blocks.contains(&b.id) {
+        let status = if planned_blocks.contains(b.id) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
             external_symbol(acf, reg, provider, symbol)
@@ -1076,7 +1065,7 @@ fn endpoints_of(channels: &[Channel]) -> Vec<(&str, &str)> {
 #[allow(clippy::too_many_arguments)]
 fn items(
     m: &mut Membership,
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     f: &pw_index::Facts,
     selectors: &[(&str, String, ItemSelector)],
@@ -1218,14 +1207,14 @@ fn items(
     // Endpoint symbols: the exact item, re-exports followed, owned within the provider's
     // subtree.
     for (block, provider) in endpoints_of(channels) {
-        let Some(b) = acf.blocks.iter().find(|b| b.id == block) else {
+        let Some(b) = acf.blocks().find(|b| b.id == block) else {
             continue;
         };
         let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
         let key = format!("symbol:{block}");
-        let status = if reg.planned(acf).contains(&b.id) {
+        let status = if reg.planned(acf).contains(b.id) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
             external_symbol(acf, reg, provider, symbol)
@@ -1547,9 +1536,8 @@ fn items(
             continue;
         };
         let crates: BTreeSet<String> = acf
-            .blocks
-            .iter()
-            .filter(|b| &b.id == provider)
+            .blocks()
+            .filter(|b| b.id == provider)
             .flat_map(|b| reg.role_strings(b, pw_core::registry::FieldRole::Packages))
             .filter_map(|p| crate_path(&p))
             .collect();
@@ -1737,7 +1725,7 @@ pub fn take_workspace_crates(
 /// two sides are the caller and the provider, or Systems that own them.
 pub fn repo_crossings(
     repos: &[(String, &Membership, Vec<ExternalCrossing>)],
-    workspace: &ConceptFile,
+    workspace: &PwDocument,
     reg: &Registry,
 ) -> Vec<RepoCrossing> {
     let provider_of: BTreeMap<&str, (&str, &str)> = repos
@@ -1753,19 +1741,18 @@ pub fn repo_crossings(
     let lineage = |id: &str| -> Vec<String> {
         let mut out = vec![id.to_owned()];
         while let Some(o) = owners.get(out.last().unwrap().as_str()) {
-            if out.len() > workspace.blocks.len() || out.iter().any(|x| x == o) {
+            if out.len() > workspace.len() || out.iter().any(|x| x == o) {
                 break;
             }
             out.push((*o).to_owned());
         }
         out
     };
-    let stitches: Vec<(&str, &Vec<String>)> = workspace
-        .blocks
-        .iter()
+    let stitches: Vec<(&str, pw_core::view::TargetsRef<'_>)> = workspace
+        .blocks()
         .filter_map(|b| {
-            let (sides, _) = reg.crossing(&b.ty)?;
-            Some((b.id.as_str(), b.links.get(&sides.label)?))
+            let (sides, _) = reg.crossing(b.ty)?;
+            Some((b.id, b.links.get(&sides.label)?))
         })
         .collect();
     let mut out: Vec<RepoCrossing> = Vec::new();
@@ -1794,7 +1781,8 @@ pub fn repo_crossings(
             let declared_by = stitches
                 .iter()
                 .filter(|(_, sides)| {
-                    sides.iter().any(|s| from.contains(s)) && sides.iter().any(|s| to.contains(s))
+                    sides.iter().any(|s| from.iter().any(|x| x == s))
+                        && sides.iter().any(|s| to.iter().any(|x| x == s))
                 })
                 .map(|(id, _)| (*id).to_owned())
                 .collect();
@@ -1964,7 +1952,7 @@ pub struct DerivedEndpoints {
 pub fn derived_report(
     m: &Membership,
     f: &pw_index::Facts,
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     references: &[DerivedReference],
     max: usize,
@@ -2004,35 +1992,32 @@ pub fn derived_report(
     // Each pair's Stitches, and which block names each symbol.
     let mut joined: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     let mut stitches: Vec<(String, Vec<String>)> = Vec::new();
-    for b in &acf.blocks {
-        if let (Some(_), Some([x, y])) = (reg.crossing(&b.ty), crate::sides(reg, b)) {
+    for b in acf.blocks() {
+        if let (Some(_), Some([x, y])) = (reg.crossing(b.ty), crate::sides(reg, b)) {
             joined
                 .entry((x.clone(), y.clone()))
                 .or_default()
-                .push(b.id.clone());
+                .push(b.id.to_owned());
             joined
                 .entry((y.clone(), x.clone()))
                 .or_default()
-                .push(b.id.clone());
-            stitches.push((b.id.clone(), vec![x, y]));
+                .push(b.id.to_owned());
+            stitches.push((b.id.to_owned(), vec![x, y]));
         }
     }
     let via: BTreeSet<&str> = acf
-        .blocks
-        .iter()
-        .filter_map(|b| Some((b, reg.crossing(&b.ty)?.1)))
+        .blocks()
+        .filter_map(|b| Some((b, reg.crossing(b.ty)?.1)))
         .flat_map(|(b, l)| b.links.get(&l.label).into_iter().flatten())
-        .map(String::as_str)
         .collect();
     // By the item a symbol is, so one naming a re-export matches a call of the item behind it.
     let endpoints: BTreeMap<String, (&str, &str)> = acf
-        .blocks
-        .iter()
-        .filter(|b| via.contains(b.id.as_str()))
+        .blocks()
+        .filter(|b| via.contains(b.id))
         .filter_map(|b| {
             let s = reg.role_value(b, FieldRole::Symbol)?.as_str()?;
             let item = f.entity(s).map_or(s, |e| e.path.as_str());
-            Some((item.to_owned(), (b.id.as_str(), s)))
+            Some((item.to_owned(), (b.id, s)))
         })
         .collect();
 
@@ -2677,7 +2662,7 @@ pub struct Touch {
 /// What `changes` (in the changed `files`) touched under membership `m`: owning Systems, the
 /// Stitches whose symbol or calls changed, and code no System owns.
 pub fn attribute(
-    acf: &ConceptFile,
+    acf: &PwDocument,
     reg: &Registry,
     m: &Membership,
     changes: &pw_index::Changes,
@@ -2715,12 +2700,11 @@ pub fn attribute(
         out
     };
     let external_crates: BTreeMap<&str, BTreeSet<String>> = acf
-        .blocks
-        .iter()
-        .filter(|b| m.external_systems.contains(&b.id))
+        .blocks()
+        .filter(|b| m.external_systems.contains(b.id))
         .map(|b| {
             (
-                b.id.as_str(),
+                b.id,
                 reg.role_strings(b, pw_core::registry::FieldRole::Packages)
                     .iter()
                     .filter_map(|p| crate_path(p))
@@ -3004,13 +2988,12 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins")
     }
 
-    fn patchwork() -> (ConceptFile, Registry, Vec<SourceFile>) {
+    fn patchwork() -> (pw_core::document::Document, Registry, Vec<SourceFile>) {
         use pw_store::workspace::Workspace;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let loaded = pw_plugins::load(&pw_store::workspace::plugin_dirs_near(&root));
-        let text =
-            std::fs::read_to_string(pw_store::workspace::Workspace::discover(&root).acf.unwrap())
-                .unwrap();
+        let bytes =
+            std::fs::read(pw_store::workspace::Workspace::discover(&root).acf.unwrap()).unwrap();
         let ws = Workspace::discover(&root);
         // The Work Space ACF describes both repositories (ADR 0018 amendment 2).
         let (files, truncated, _) = pw_store::search::code_files_for(
@@ -3027,7 +3010,11 @@ mod tests {
                 abs: f.abs,
             })
             .collect();
-        (serde_json::from_str(&text).unwrap(), loaded.registry, files)
+        (
+            pw_core::encoding::read_document(&bytes, &loaded.registry).unwrap(),
+            loaded.registry,
+            files,
+        )
     }
 
     /// `a`'s default source: calls into `b`, and a method call the pack left unresolved.
@@ -3063,7 +3050,7 @@ mod tests {
             }
         }
 
-        fn acf(helper_selector: Option<&str>) -> ConceptFile {
+        fn acf(helper_selector: Option<&str>) -> pw_core::acf::ConceptFile {
             let mut b_paths = vec![serde_json::json!("crates/b/**")];
             if let Some(s) = helper_selector {
                 b_paths.push(serde_json::json!(s));
@@ -3078,7 +3065,7 @@ mod tests {
         }
 
         /// Add Endpoint `id` (`symbol`) to B and to the Stitch between A and B.
-        fn add_endpoint(acf: &mut ConceptFile, id: &str, symbol: &str) {
+        fn add_endpoint(acf: &mut pw_core::acf::ConceptFile, id: &str, symbol: &str) {
             acf.blocks.push(
                 serde_json::from_value(serde_json::json!({ "id": id, "type": "fx.endpoint", "name": id, "fields": { "symbol": symbol } })).unwrap(),
             );
@@ -3112,10 +3099,11 @@ mod tests {
 
         fn membership(
             &self,
-            acf: &ConceptFile,
+            acf: &pw_core::acf::ConceptFile,
             previous: &BTreeMap<String, Binding>,
         ) -> Membership {
             let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+            let acf = &acf.document(&reg).unwrap();
             let rels: Vec<String> = self.files().into_iter().map(|f| f.rel).collect();
             let facts = pack_facts(&self.dir, &rels).unwrap();
             membership(acf, &reg, &self.files(), false, Some(&facts), previous)
@@ -3161,7 +3149,7 @@ mod tests {
             defined_at: None,
         };
         let refs = [call("b::S::go"), call("b::write"), call("std::mem::swap")];
-        let r = derived_report(&m, &facts, &acf, &reg, &refs, 10);
+        let r = derived_report(&m, &facts, &acf.document(&reg).unwrap(), &reg, &refs, 10);
         assert_eq!((r.counts.crossing, r.counts.unmatched), (2, 1), "{r:#?}");
         assert_eq!(r.endpoints.missing_total, 1, "{r:#?}");
         let e = &r.endpoints.missing[0];
@@ -3272,7 +3260,7 @@ mod tests {
         assert_eq!(plug.externals.len(), 1);
         assert_eq!(plug.externals[0].package, "cargo:serde_json");
 
-        let workspace = |stitches: &str| -> ConceptFile {
+        let workspace = |stitches: &str| -> pw_core::acf::ConceptFile {
             serde_json::from_str(&format!(
                 r#"{{"schemaVersion":1,"blocks":[
                 {{"id":"plug/sys.top","type":"fx.system","links":{{"subsystems":["plug/sys.plug"]}}}},
@@ -3285,7 +3273,7 @@ mod tests {
             ("host".to_owned(), &host, vec![]),
             ("plug".to_owned(), &plug, taken),
         ];
-        let undeclared = repo_crossings(&repos, &workspace(""), &reg);
+        let undeclared = repo_crossings(&repos, &workspace("").document(&reg).unwrap(), &reg);
         assert_eq!(undeclared.len(), 1);
         assert_eq!(
             (
@@ -3298,13 +3286,7 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].rule, "workspace.crossing-declared");
         // A Stitch joining a System that owns the caller declares it.
-        let declared = repo_crossings(
-            &repos,
-            &workspace(
-                r#",{"id":"st","type":"fx.stitch","links":{"systems":["plug/sys.top","host/sys.host"]}}"#,
-            ),
-            &reg,
-        );
+        let declared = repo_crossings(&repos, &workspace(r#",{"id":"st","type":"fx.stitch","links":{"systems":["plug/sys.top","host/sys.host"]}}"#).document(&reg).unwrap(), &reg);
         assert_eq!(declared[0].declared_by, ["st"]);
         assert!(repo_crossing_diagnostics(&declared).is_empty());
     }
@@ -3339,10 +3321,17 @@ mod tests {
             rel: "crates/a/web/app.js".into(),
             abs: fx.dir.join("crates/a/web/app.js"),
         });
-        let m = membership(&acf, &reg, &files, false, Some(&after), &BTreeMap::new());
+        let m = membership(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &files,
+            false,
+            Some(&after),
+            &BTreeMap::new(),
+        );
         changes.text_only.push("tools/new.py".into());
         changes.text_only.push("crates/a/web/app.js".into());
-        let t = attribute(&acf, &reg, &m, &changes);
+        let t = attribute(&acf.document(&reg).unwrap(), &reg, &m, &changes);
         let has = |block: &str, kind: &str, change: &str| {
             t.iter()
                 .any(|x| x.block == block && x.kind == kind && x.change == change)
@@ -3717,15 +3706,22 @@ mod tests {
     #[test]
     fn an_orphan_placed_under_a_system_is_flagged_and_never_enters_its_island() {
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
-        let acf: ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
+        let acf: pw_core::acf::ConceptFile = serde_json::from_value(serde_json::json!({ "schemaVersion": 1, "roots": ["sys.root"], "blocks": [
             { "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.orphan"] } },
             { "id": "sys.a", "type": "fx.system", "name": "A", "fields": { "kind": "crate", "paths": ["a/**"] }, "links": { "owner": ["sys.root"] } },
             { "id": "sys.orphan", "type": "fx.system", "name": "Orphan", "fields": { "kind": "crate" } }
         ] })).unwrap();
-        let island = crate::island(&acf, &reg, &["sys.root"]);
+        let island = crate::island(&acf.document(&reg).unwrap(), &reg, &["sys.root"]);
         assert!(island.contains("sys.a"), "owned: in");
         assert!(!island.contains("sys.orphan"), "placed but unowned: out");
-        let m = membership(&acf, &reg, &[], false, None, &BTreeMap::new());
+        let m = membership(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &[],
+            false,
+            None,
+            &BTreeMap::new(),
+        );
         assert_eq!(
             m.orphans,
             [("sys.orphan".to_owned(), "sys.root".to_owned())]
@@ -4038,7 +4034,7 @@ mod tests {
             },
         ])
         .unwrap();
-        let acf = |stitched: bool| -> ConceptFile {
+        let acf = |stitched: bool| -> pw_core::acf::ConceptFile {
             let stitches: Vec<&str> = if stitched { vec!["stitch.a.b"] } else { vec![] };
             let mut blocks = vec![
                 serde_json::json!({ "id": "sys.root", "type": "fx.system", "name": "Root", "fields": { "kind": "abstract", "paths": ["stub.unit", "other:stub.unit"] }, "links": { "subsystems": ["sys.a", "sys.b"], "stitches": stitches } }),
@@ -4056,7 +4052,7 @@ mod tests {
         };
         let reg = pw_plugins::load(&[fixture_plugins()]).registry;
         let m = membership(
-            &acf(true),
+            &acf(true).document(&reg).unwrap(),
             &reg,
             &files,
             false,
@@ -4089,7 +4085,7 @@ mod tests {
         assert_eq!(to("b::secret"), Some(None));
         // Without a Stitch, the crossing between the repositories is undeclared.
         let m = membership(
-            &acf(false),
+            &acf(false).document(&reg).unwrap(),
             &reg,
             &files,
             false,
@@ -4154,10 +4150,18 @@ mod tests {
 
     #[test]
     fn a_missing_stitch_is_an_undeclared_crossing_on_the_island_boundary() {
-        let (mut acf, reg, files) = patchwork();
+        let (rows, reg, files) = patchwork();
+        let mut acf = rows.to_concept_file();
         // The Stitch between sys.core and sys.isolate goes, so the crossing is undeclared.
         acf.blocks.retain(|b| b.id != "stitch.core.isolate");
-        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
+        let m = membership(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &files,
+            false,
+            None,
+            &BTreeMap::new(),
+        );
         let d = diagnostics(&m);
         assert!(
             d.iter()
@@ -4166,7 +4170,7 @@ mod tests {
         );
         let code = island_code(
             &m,
-            &crate::island(&acf, &reg, &["sys.isolate"])
+            &crate::island(&acf.document(&reg).unwrap(), &reg, &["sys.isolate"])
                 .into_iter()
                 .collect::<Vec<_>>(),
         );
@@ -4177,8 +4181,16 @@ mod tests {
 
     #[test]
     fn external_packages_are_crossings_mapped_by_external_systems() {
-        let (mut acf, reg, files) = patchwork();
-        let m = membership(&acf, &reg, &files, false, None, &BTreeMap::new());
+        let (rows, reg, files) = patchwork();
+        let mut acf = rows.to_concept_file();
+        let m = membership(
+            &acf.document(&reg).unwrap(),
+            &reg,
+            &files,
+            false,
+            None,
+            &BTreeMap::new(),
+        );
         let serde = m
             .externals
             .iter()
@@ -4207,7 +4219,7 @@ mod tests {
             b.fields.remove("packages");
         }
         let d = diagnostics(&membership(
-            &acf,
+            &acf.document(&reg).unwrap(),
             &reg,
             &files,
             false,

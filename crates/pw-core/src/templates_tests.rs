@@ -9,7 +9,7 @@ use crate::registry::{BlockPack, Classification, Registry};
 
 const BASE: &str = r#"{"namespace":"code","types":[
     {"id":"symbol","number":1,"title":"Symbol","fields":[{"name":"path","number":1,"type":"string"}]},
-    {"id":"impl","number":2,"title":"Implementation","extends":"code.symbol"}]}"#;
+    {"id":"impl","number":2,"title":"Implementation","tags": ["code.symbol"]}]}"#;
 const LANG: &str = r#"{"namespace":"lang","templates":[
     {"id":"struct","number":1,"base":"code.symbol","label":"Struct","tags":["lang.value"],
      "labels":{"path":"Name"}},
@@ -60,7 +60,16 @@ fn rejected(json: &str) -> Vec<&'static str> {
 fn a_template_labels_and_classifies_from_the_registry() {
     let reg = registry(true);
     let b = block("s", "code.symbol", Some("lang.struct"));
-    assert_eq!(reg.label(&b), "Struct");
+    assert_eq!(
+        reg.label(
+            acf(vec![b.clone()])
+                .document(&reg)
+                .unwrap()
+                .get("s")
+                .unwrap()
+        ),
+        "Struct"
+    );
     assert_eq!(
         reg.classification(b.template.as_deref()),
         Classification::Resolved(&["lang.value".to_owned()])
@@ -76,7 +85,17 @@ fn a_template_labels_and_classifies_from_the_registry() {
 fn a_missing_template_falls_back_in_presentation_and_stays_unresolved() {
     let reg = registry(false);
     let b = block("s", "code.symbol", Some("lang.struct"));
-    assert_eq!(reg.label(&b), "Symbol", "the base type's title");
+    assert_eq!(
+        reg.label(
+            acf(vec![b.clone()])
+                .document(&reg)
+                .unwrap()
+                .get("s")
+                .unwrap()
+        ),
+        "Symbol",
+        "the base type's title"
+    );
     assert_eq!(
         reg.classification(b.template.as_deref()),
         Classification::Unresolved,
@@ -94,7 +113,7 @@ fn a_missing_template_falls_back_in_presentation_and_stays_unresolved() {
     ]);
     assert!(file.validate(&reg).is_empty(), "reported, not a violation");
     assert_eq!(
-        file.unresolved_templates(&reg),
+        file.document(&reg).unwrap().unresolved_templates(&reg),
         BTreeMap::from([("lang.struct".to_owned(), 2)])
     );
 }
@@ -117,9 +136,9 @@ fn a_block_of_another_type_cannot_take_the_template() {
     let reg = registry(true);
     let d = acf(vec![block("a", "core.abstract", Some("lang.struct"))]).validate(&reg);
     assert!(d.iter().any(|x| x.rule == "block.template-base"), "{d:?}");
-    // A subtype of the base is one.
+    // A tag isn't the base: only the base has its layout.
     let d = acf(vec![block("a", "code.impl", Some("lang.struct"))]).validate(&reg);
-    assert!(d.is_empty(), "{d:?}");
+    assert!(d.iter().any(|x| x.rule == "block.template-base"), "{d:?}");
 }
 
 #[test]
@@ -186,7 +205,7 @@ fn the_binary_encoding_keeps_a_template_as_a_number_and_a_save_keeps_a_missing_o
 
     // Read without its plugin, saved, and read with it again: nothing is lost.
     let d = decode(&bytes, Some(&without)).unwrap();
-    assert!(d.frozen.is_empty(), "the base type still reads the block");
+    assert!(d.locked.is_empty(), "the base type still reads the block");
     assert_eq!(d.acf.blocks[0].template.as_deref(), Some("lang.struct"));
     let saved = encode(&d.acf, &without, &BTreeMap::new(), Some(&d)).unwrap();
     let back = decode(&saved, Some(&with)).unwrap();

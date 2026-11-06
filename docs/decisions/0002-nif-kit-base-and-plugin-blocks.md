@@ -30,8 +30,8 @@ core change.
    and linked to anything, so a user or agent can map a concept immediately; typed blocks come
    later by promotion. How a repository is mapped is left to its people and agents.
 4. **Default plugins ship the common concepts:** architecture (Systems/Stitches), code, flow,
-   evidence/statistics, distributed systems. Users extend them through `extends` rather than
-   parallel types.
+   evidence/statistics, distributed systems. Users reuse them through templates rather than
+   parallel types. *(ADR 0031: there is no `extends`.)*
 5. **Main text editor = Nif Kit's shared text editor** (CodeMirror 6), consumed as a
    hash-checked vendor snapshot like Nif Kit does. Its models read/write through the
    workspace store.

@@ -19,8 +19,9 @@ pub fn plugins() -> Vec<Box<dyn Plugin>> {
 fn info(id: &str) -> PluginInfo {
     PluginInfo {
         id: id.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: crate::host_version(),
         api: HOST_API,
+        links: Default::default(),
     }
 }
 
@@ -56,27 +57,26 @@ pub fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
         .workspace
         .acf
         .as_ref()
-        .and_then(|a| pw_store::mount::View::open(a).ok())
+        .and_then(|a| pw_store::mount::View::open(a, reg).ok())
     else {
         return Vec::new();
     };
     acf.acf
-        .blocks
-        .iter()
+        .blocks()
         .filter_map(|b| {
             let globs: Vec<String> = reg
                 .role_strings(b, pw_core::registry::FieldRole::Code)
                 .iter()
                 .map(|g| g.split('#').next().unwrap_or(g).to_owned())
                 .collect();
-            (!globs.is_empty()).then(|| (b.id.clone(), globs))
+            (!globs.is_empty()).then(|| (b.id.to_owned(), globs))
         })
         .collect()
 }
 
 /// A text search, by `role`, `root`, `path`, `system`, `reach` and `max`, each hit with its owner.
 fn find_text(ctx: &Context, a: &Args, mut q: pw_store::search::Query) -> Result<Value, String> {
-    if let Some(m) = a.get("max").and_then(Value::as_i64) {
+    if let Some(m) = a.get("max").and_then(|v| v.as_i64()) {
         q.max_hits = m.clamp(1, 5000) as usize;
     }
     q.roots = crate::list(a, "root");
@@ -89,7 +89,7 @@ fn find_text(ctx: &Context, a: &Args, mut q: pw_store::search::Query) -> Result<
     };
     let scope = Scope::of(ctx, a)?;
     let label = scope.as_ref().map(|s| s.label.clone());
-    let home = ctx.workspace.primary().next().map(|r| r.id.clone());
+    let home = ctx.workspace.primary().next().map(|r| r.id.to_owned());
     if let Some(s) = scope {
         let home = home.clone();
         q.keep = Some(pw_store::search::Keep(std::sync::Arc::new(
@@ -151,16 +151,20 @@ fn find_text(ctx: &Context, a: &Args, mut q: pw_store::search::Query) -> Result<
 
 /// Blocks a block's crossing-side links join it to: the Systems its Stitches reach, by the
 /// registry's roles, never by type.
-fn stitched(ctx: &Context, acf: &pw_core::acf::ConceptFile, id: &str) -> Vec<String> {
+fn stitched(ctx: &Context, acf: &pw_core::document::PwDocument, id: &str) -> Vec<String> {
     use pw_core::registry::CrossingRole;
     let reg = &ctx.plugins.registry;
     let mut out = Vec::new();
-    for b in &acf.blocks {
-        for l in reg.links(&b.ty) {
+    for b in acf.blocks() {
+        for l in reg.links(b.ty) {
             if l.crossing != Some(CrossingRole::Sides) {
                 continue;
             }
-            let sides = b.links.get(&l.label).map(Vec::as_slice).unwrap_or_default();
+            let sides = b
+                .links
+                .get(&l.label)
+                .map(|t| t.to_vec())
+                .unwrap_or_default();
             if sides.iter().any(|s| s == id) {
                 out.extend(sides.iter().filter(|s| *s != id).cloned());
             }
@@ -196,10 +200,10 @@ impl Scope {
             .workspace
             .acf
             .as_ref()
-            .and_then(|a| pw_store::mount::View::open(a).ok())
+            .and_then(|a| pw_store::mount::View::open(a, &ctx.plugins.registry).ok())
             .ok_or_else(unknown)?
             .acf;
-        if !acf.blocks.iter().any(|b| b.id == id) {
+        if !acf.blocks().any(|b| b.id == id) {
             return Err(unknown());
         }
         let mut roots = vec![id.to_owned()];
@@ -209,7 +213,7 @@ impl Scope {
         let owners = pw_core::acf::owners(&ctx.plugins.registry, &acf);
         let within = |b: &str| {
             let mut at = Some(b);
-            for _ in 0..acf.blocks.len().min(64) {
+            for _ in 0..acf.len().min(64) {
                 let Some(x) = at else { break };
                 if roots.iter().any(|r| r == x) {
                     return true;
@@ -219,9 +223,8 @@ impl Scope {
             false
         };
         let systems = acf
-            .blocks
-            .iter()
-            .map(|b| b.id.as_str())
+            .blocks()
+            .map(|b| b.id)
             .filter(|b| within(b))
             .map(str::to_owned)
             .collect();
@@ -301,6 +304,29 @@ impl Plugin for Patchwork {
         // Influence proposals: a person's edits held for the AI (ADR 0022).
         crate::influence::register(r)?;
         crate::context::register(r)?;
+        r.function(
+            decl(
+                "patchwork:environment",
+                "Whether this environment holds together (ADR 0032): plugins, the Work Space's ACF types and scripts. With `file`, only that file's types.",
+                vec![Param::optional("file", ParamType::Path, "One ACF, relative to the caller's folder.")],
+                "{ findings: List<{ rule, subject, message }>, locked: { file: List<type> } }",
+            ),
+            Box::new(|ctx: &Context, a: &Args| {
+                let report = match text(a, "file") {
+                    Some(f) => {
+                        let path = ctx.path(f);
+                        let mut r = crate::environment::Report::default();
+                        r.check_file(&path, &ctx.plugins.registry);
+                        r
+                    }
+                    None => {
+                        let host = crate::Host::with_plugins(ctx.plugin_dirs);
+                        crate::environment::validate(&host, ctx.plugins, ctx.workspace)
+                    }
+                };
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }),
+        )?;
         // The text viewer: every file has it, at the lowest priority (ADR 0016/0017).
         r.render_plugin(RenderPluginDecl::new(
             "text@1",
@@ -359,13 +385,11 @@ impl Plugin for Patchwork {
                 let acf = ctx.acf(text(a, "file").unwrap_or_default())?;
                 let id = text(a, "id").unwrap_or_default();
                 let b = acf
-                    .blocks
-                    .iter()
+                    .blocks()
                     .find(|b| b.id == id)
                     .ok_or_else(|| format!("no block `{id}`"))?;
                 let incoming: Vec<Value> = acf
-                    .blocks
-                    .iter()
+                    .blocks()
                     .flat_map(|x| {
                         x.links
                             .iter()
@@ -410,7 +434,7 @@ impl Plugin for Patchwork {
                 "patchwork:block_types",
                 "Every registered block type: id, title, the plugin that declared it, its parent.",
                 vec![],
-                "List<{ id, title, plugin, extends }>",
+                "List<{ id, title, plugin, tags }>",
             ),
             Box::new(|ctx: &Context, _: &Args| {
                 Ok(ctx
@@ -419,7 +443,7 @@ impl Plugin for Patchwork {
                     .types()
                     .map(|t| {
                         json!({ "id": t.id, "title": t.decl.title, "plugin": t.plugin,
-                                "extends": ctx.plugins.registry.ancestry(&t.id).get(1) })
+                                "tags": t.decl.tags })
                     })
                     .collect())
             }),
@@ -499,7 +523,7 @@ impl Plugin for Patchwork {
             })),
             Box::new(|ctx: &Context, a: &Args| {
                 let pattern = text(a, "pattern").unwrap_or_default();
-                let on = |k: &str| a.get(k).and_then(Value::as_bool) == Some(true);
+                let on = |k: &str| a.get(k).and_then(|v| v.as_bool()) == Some(true);
                 let grep = if on("regex") {
                     pw_store::search::Grep::pattern(pattern, on("ignore_case")).map_err(|e| {
                         crate::Failure::new("argument.invalid", format!("`pattern`: {e}"))
@@ -561,7 +585,7 @@ impl Plugin for Patchwork {
                 on_repos("Rebuild and Launch", json!({ "launch": true }), Some("repos")),
             ]),
             Box::new(|ctx: &Context, a: &Args| {
-                let launch = a.get("launch").and_then(Value::as_bool).unwrap_or(false);
+                let launch = a.get("launch").and_then(|v| v.as_bool()).unwrap_or(false);
                 crate::make::rebuild(ctx.workspace, &crate::list(a, "repos"), launch)
             }),
         )?;
@@ -593,6 +617,7 @@ impl Plugin for Patchwork {
                     Param::optional("defaultViews", ParamType::List, "`*.ext=view` entries to set; `*.ext=` clears one."),
                     Param::optional("density", ParamType::Text, "`compact` or `comfortable`."),
                     Param::optional("showDiagnostics", ParamType::Bool, "Show the header's Warnings summary."),
+                    Param::optional("hideInvalidScripts", ParamType::Bool, "Hide scripts that don't compile, rather than list them with why."),
                     Param::optional("autosaveMinutes", ParamType::Int, "Back up unsaved code tabs every 1 to 1440 minutes; 0 turns it off."),
                     Param::optional("influenceEdits", ParamType::Bool, "Influence editing (ADR 0022): Save records a pending proposal; false writes directly."),
                     Param::optional("userName", ParamType::Text, "Your name as edits and decisions record it (`user:<name>`); empty clears it."),
@@ -765,7 +790,7 @@ impl Plugin for Patchwork {
 const MAX_RUN_FILES: usize = 10_000;
 
 /// The data folder's saved scripts (Edit copy).
-fn saved_dir() -> std::path::PathBuf {
+pub(crate) fn saved_dir() -> std::path::PathBuf {
     pw_store::prefs::data_dir().join("scripts")
 }
 
@@ -831,7 +856,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
         Some(x) => x.structural,
         None => a
             .get("structural")
-            .and_then(Value::as_bool)
+            .and_then(|v| v.as_bool())
             .unwrap_or(false),
     };
     let functions = scripts::HostFunctions {
@@ -890,7 +915,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     if !select.is_empty() && files.len() != 1 {
         return Err("`select` needs exactly one file".into());
     }
-    let apply = a.get("apply").and_then(Value::as_bool).unwrap_or(false) && !preview;
+    let apply = a.get("apply").and_then(|v| v.as_bool()).unwrap_or(false) && !preview;
     let mut limits = action
         .as_ref()
         .map_or_else(pw_script::Limits::default, scripts::action_limits);
@@ -938,7 +963,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
     };
     let mut options = pw_script::Options::new(&limits, &cancel);
     options.preview = preview;
-    options.jobs = a.get("jobs").and_then(Value::as_u64).unwrap_or(0) as usize;
+    options.jobs = a.get("jobs").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     options.requires = &required;
     options.block_types = action
         .as_ref()
@@ -979,7 +1004,7 @@ fn script_batch(ctx: &Context, a: &Args, preview: bool) -> Result<Value, String>
             doc["reaches"] = json!(reaches);
             doc["jobs"] = json!(r.jobs.len());
             if let Some(m) = &run.mount {
-                doc["changes"] = scripts::changes(&m.acf, &r.candidate, 50);
+                doc["changes"] = scripts::changes(&m.acf.to_concept_file(), &r.candidate, 50);
             }
         }
         if !r.outcome.stops_publication() {
@@ -1042,6 +1067,7 @@ fn preferences(a: &Args) -> Result<Value, String> {
         "defaultViews",
         "density",
         "showDiagnostics",
+        "hideInvalidScripts",
         "autosaveMinutes",
         "influenceEdits",
         "userName",
@@ -1073,14 +1099,17 @@ fn preferences(a: &Args) -> Result<Value, String> {
                 p.density =
                     prefs::Density::parse(d).ok_or("density is `compact` or `comfortable`")?;
             }
-            if let Some(b) = a.get("showDiagnostics").and_then(Value::as_bool) {
+            if let Some(b) = a.get("showDiagnostics").and_then(|v| v.as_bool()) {
                 p.show_diagnostics = b;
             }
-            if let Some(m) = a.get("autosaveMinutes").and_then(Value::as_i64) {
+            if let Some(b) = a.get("hideInvalidScripts").and_then(|v| v.as_bool()) {
+                p.hide_invalid_scripts = b;
+            }
+            if let Some(m) = a.get("autosaveMinutes").and_then(|v| v.as_i64()) {
                 p.autosave_minutes =
                     u32::try_from(m).map_err(|_| "autosaveMinutes is 0 to 1440")?;
             }
-            if let Some(b) = a.get("influenceEdits").and_then(Value::as_bool) {
+            if let Some(b) = a.get("influenceEdits").and_then(|v| v.as_bool()) {
                 p.influence_edits = b;
             }
             if let Some(n) = text(a, "userName") {
@@ -1191,7 +1220,7 @@ fn show(ctx: &Context, a: &Args) -> Result<Value, String> {
         Some(m) => serde_json::from_str(m).map_err(|e| invalid(format!("`marks`: {e}")))?,
         None => vec![],
     };
-    let known = |id: &str| acf.blocks.iter().any(|b| b.id == id);
+    let known = |id: &str| acf.find(id).is_some();
     let named = text(a, "focus")
         .into_iter()
         .chain(select.iter().map(String::as_str))
@@ -1269,9 +1298,12 @@ fn show(ctx: &Context, a: &Args) -> Result<Value, String> {
 
 /// What a block's template says, as CLI, MCP and scripts read it: `null` with no template, its
 /// tags, or `unresolved`, which never means "none" (ADR 0024).
-pub(crate) fn classification(reg: &pw_core::registry::Registry, b: &pw_core::acf::Block) -> Value {
+pub(crate) fn classification(
+    reg: &pw_core::registry::Registry,
+    b: pw_core::view::BlockRef<'_>,
+) -> Value {
     use pw_core::registry::Classification::*;
-    match reg.classification(b.template.as_deref()) {
+    match reg.classification(b.template) {
         Untemplated => Value::Null,
         Resolved(tags) => json!({ "template": b.template, "tags": tags }),
         Unresolved => json!({ "template": b.template, "unresolved": true }),

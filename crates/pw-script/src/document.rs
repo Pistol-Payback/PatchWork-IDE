@@ -103,6 +103,11 @@ pub enum Op {
     GetScopeKind,
     GetBlock,
     GetIndex,
+    Unresolved,
+    /// `B.field` on a known type: the field as its declared type, null when absent.
+    Read,
+    /// `B.field` otherwise: the field as `json`, null when absent.
+    ReadJson,
     IsEquivalent,
     ReplaceEquivalent,
 }
@@ -147,7 +152,10 @@ impl Op {
             | Op::Link
             | Op::GetScopeKind
             | Op::GetBlock
-            | Op::GetIndex => Reach::Read,
+            | Op::GetIndex
+            | Op::Unresolved
+            | Op::Read
+            | Op::ReadJson => Reach::Read,
             Op::Incoming
             | Op::Notes
             | Op::Note
@@ -290,6 +298,7 @@ pub const MEMBERS: &[Member] = &[
     member(B, "Tagged", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "HasTag", Op::Tagged, &[K::String], Some(K::Bool)),
     member(B, "GetIndex", Op::GetIndex, &[], Some(K::Int)),
+    property(B, "Unresolved", Op::Unresolved, K::Bool),
     member(
         B,
         "IsEquivalent",
@@ -351,6 +360,86 @@ fn failure(message: impl Into<String>) -> Diagnostic {
     error("script.document", message)
 }
 
+/// A captured document: a draft, or rows that become one only if something asks. Blocks a job reads
+/// by name are built one at a time, and a compiled field reads the row itself.
+pub(crate) struct Source {
+    rows: Option<Arc<pw_core::document::Document>>,
+    draft: std::sync::OnceLock<ConceptFile>,
+    blocks: Vec<std::sync::OnceLock<Block>>,
+}
+
+impl Source {
+    pub fn of_draft(acf: ConceptFile) -> Source {
+        Source {
+            rows: None,
+            draft: std::sync::OnceLock::from(acf),
+            blocks: Vec::new(),
+        }
+    }
+
+    pub fn of_rows(rows: Arc<pw_core::document::Document>) -> Source {
+        let blocks = (0..rows.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
+        Source {
+            rows: Some(rows),
+            draft: std::sync::OnceLock::new(),
+            blocks,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match (&self.rows, self.draft.get()) {
+            (Some(r), _) => r.len(),
+            (None, Some(d)) => d.blocks.len(),
+            (None, None) => 0,
+        }
+    }
+
+    /// The block at `i`, built the first time something reads it by name.
+    pub fn block(&self, i: usize) -> &Block {
+        match (&self.rows, self.draft.get()) {
+            (_, Some(d)) => &d.blocks[i],
+            (Some(r), None) => self.blocks[i].get_or_init(|| r.block(i as u32)),
+            (None, None) => unreachable!("a source is rows or a draft"),
+        }
+    }
+
+    /// The whole document as a draft: what a registered function or a validation reads.
+    pub fn document(&self) -> &ConceptFile {
+        self.draft.get_or_init(|| match &self.rows {
+            Some(r) => r.to_concept_file(),
+            None => unreachable!("a source is rows or a draft"),
+        })
+    }
+
+    pub fn rows(&self) -> Option<&pw_core::document::Document> {
+        self.rows.as_deref()
+    }
+
+    /// Every block id, in document order.
+    pub fn ids(&self) -> Vec<String> {
+        match (&self.rows, self.draft.get()) {
+            (Some(r), _) => r.blocks().map(|b| b.id.to_owned()).collect(),
+            (None, Some(d)) => d.blocks.iter().map(|b| b.id.clone()).collect(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The document as a draft, built if it must be.
+    pub fn into_document(self: Arc<Self>) -> ConceptFile {
+        match Arc::try_unwrap(self) {
+            Ok(mut s) => s.draft.take().unwrap_or_else(|| s.document().clone()),
+            Err(shared) => shared.document().clone(),
+        }
+    }
+
+    /// Whether a result can leave its candidate unbuilt: the caller already holds these rows.
+    pub fn is_rows(&self) -> bool {
+        self.rows.is_some()
+    }
+}
+
 /// A candidate's blocks. A sequence of jobs owns one whole copy; a job shown isolated shares the
 /// captured document and copies only the blocks it changes, so a block job never costs a
 /// document. Structure belongs to the owner: a shared candidate refuses it.
@@ -360,7 +449,7 @@ enum Store {
         journal: Option<Journal>,
     },
     Shared {
-        base: Arc<ConceptFile>,
+        base: Arc<Source>,
         changed: BTreeMap<usize, Block>,
     },
 }
@@ -411,6 +500,9 @@ pub(crate) struct Document {
     pub recreated: Vec<String>,
     /// Whether the captured scope is the whole document, not a selection of it.
     pub whole: bool,
+    /// A sequence of jobs that hasn't written yet: it reads the capture, and its first write takes
+    /// the copy it owns, with the job in progress journalled from there.
+    pending: Option<Option<Journal>>,
 }
 
 /// Breadth-first walk bounds: blocks visited, edges followed and depth.
@@ -419,6 +511,15 @@ pub(crate) struct WalkLimits {
     pub visits: usize,
     pub edges: usize,
     pub depth: usize,
+}
+
+/// Block id to its position in `acf`.
+pub(crate) fn index_of_ids(ids: &[String]) -> HashMap<String, usize> {
+    ids.iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect()
 }
 
 /// Block id to its position in `acf`.
@@ -462,11 +563,24 @@ impl Document {
             removed: HashSet::new(),
             recreated: Vec::new(),
             whole: false,
+            pending: None,
         }
+    }
+    /// A sequence of jobs over a capture, owning a copy only once one of them writes.
+    pub fn sequence(
+        base: Arc<Source>,
+        index: Arc<HashMap<String, usize>>,
+        path: String,
+        selected: Arc<Vec<String>>,
+        max_written: usize,
+    ) -> Self {
+        let mut doc = Document::shared(base, index, path, selected, max_written);
+        doc.pending = Some(None);
+        doc
     }
     /// A job's candidate over a captured document it shares with other jobs.
     pub fn shared(
-        base: Arc<ConceptFile>,
+        base: Arc<Source>,
         index: Arc<HashMap<String, usize>>,
         path: String,
         selected: Arc<Vec<String>>,
@@ -487,6 +601,17 @@ impl Document {
             removed: HashSet::new(),
             recreated: Vec::new(),
             whole: false,
+            pending: None,
+        }
+    }
+    /// Take the copy a sequence owns, at its first write.
+    fn thaw(&mut self) {
+        let Some(journal) = self.pending.take() else {
+            return;
+        };
+        if let Store::Shared { base, .. } = &self.store {
+            let acf = base.document().clone();
+            self.store = Store::Owned { acf, journal };
         }
     }
     /// The candidate as a registered function reads it. A shared job that changed a block calls
@@ -494,7 +619,7 @@ impl Document {
     pub fn view(&self) -> Result<&ConceptFile, Diagnostic> {
         match &self.store {
             Store::Owned { acf, .. } => Ok(acf),
-            Store::Shared { base, changed } if changed.is_empty() => Ok(base),
+            Store::Shared { base, changed } if changed.is_empty() => Ok(base.document()),
             Store::Shared { .. } => Err(Self::not_shared()),
         }
     }
@@ -516,13 +641,16 @@ impl Document {
     pub fn begin_job(&mut self) {
         let (written, renames, recreated) =
             (self.written, self.renames.len(), self.recreated.len());
-        if let Store::Owned { journal, .. } = &mut self.store {
-            *journal = Some(Journal {
-                written,
-                renames,
-                recreated,
-                ..Journal::default()
-            });
+        let started = Journal {
+            written,
+            renames,
+            recreated,
+            ..Journal::default()
+        };
+        if let Some(pending) = &mut self.pending {
+            *pending = Some(started);
+        } else if let Store::Owned { journal, .. } = &mut self.store {
+            *journal = Some(started);
         }
     }
     /// Takes the current job's edits out of the candidate: later jobs see it as if the job had
@@ -575,16 +703,45 @@ impl Document {
             "A job shown isolated reached beyond its own block; this is a bug in the scheduler's proof",
         )
     }
+    /// A compiled field, by offset: from the block's row, when it has one nothing has changed and
+    /// the slot holds a value this path can read as it is. Anything else, a spilled value or an
+    /// absent one included, takes the path that reads by name and diagnoses. The name check keeps
+    /// a binding from reading another layout, a locked type's or a reassigned variable's.
+    fn bound(&self, this: &str, field: &str, slot: usize) -> Option<RuntimeValue> {
+        let Store::Shared { base, changed } = &self.store else {
+            return None;
+        };
+        let rows = base.rows()?;
+        let i = *self.index.get(this)?;
+        if changed.contains_key(&i) {
+            return None;
+        }
+        let b = i as pw_core::document::BlockIx;
+        let layout = rows.layout(b);
+        let s = layout.slots().get(slot)?;
+        if rows.strings.get(layout.names()[slot]) != field {
+            return None;
+        }
+        use pw_core::layout::SlotKind as K;
+        let value = rows.slot_ref(b, s)?;
+        match s.kind() {
+            K::Str => value.as_str().map(|v| RuntimeValue::Str(v.to_owned())),
+            K::Int => value.as_i64().map(RuntimeValue::Int),
+            K::Float => value.as_f64().map(RuntimeValue::Float),
+            K::Bool => value.as_bool().map(RuntimeValue::Bool),
+            _ => None,
+        }
+    }
     fn len(&self) -> usize {
         match &self.store {
             Store::Owned { acf, .. } => acf.blocks.len(),
-            Store::Shared { base, .. } => base.blocks.len(),
+            Store::Shared { base, .. } => base.len(),
         }
     }
     fn at(&self, i: usize) -> &Block {
         match &self.store {
             Store::Owned { acf, .. } => &acf.blocks[i],
-            Store::Shared { base, changed } => changed.get(&i).unwrap_or(&base.blocks[i]),
+            Store::Shared { base, changed } => changed.get(&i).unwrap_or_else(|| base.block(i)),
         }
     }
     fn position(&self, id: &str) -> Result<usize, Diagnostic> {
@@ -601,6 +758,7 @@ impl Document {
         Ok(self.at_mut(i))
     }
     fn at_mut(&mut self, i: usize) -> &mut Block {
+        self.thaw();
         match &mut self.store {
             Store::Owned { acf, journal } => {
                 if let Some(j) = journal {
@@ -611,13 +769,14 @@ impl Document {
                 &mut acf.blocks[i]
             }
             Store::Shared { base, changed } => {
-                changed.entry(i).or_insert_with(|| base.blocks[i].clone())
+                changed.entry(i).or_insert_with(|| base.block(i).clone())
             }
         }
     }
     /// The whole candidate, for an edit of its structure. Positions may shift: the journal's
     /// record of what it saved no longer applies to later edits.
     fn structure(&mut self) -> Result<(&mut ConceptFile, Option<&mut Journal>), Diagnostic> {
+        self.thaw();
         match &mut self.store {
             Store::Owned { acf, journal } => {
                 let mut journal = journal.as_mut();
@@ -684,7 +843,10 @@ impl Document {
                 RuntimeValue::Null
             }
             Op::Type => RuntimeValue::Str(self.block(this)?.ty.clone()),
-            Op::Is => RuntimeValue::Bool(registry.is_a(&self.block(this)?.ty, &text(0)?)),
+            Op::Is => {
+                let b = self.block(this)?;
+                RuntimeValue::Bool(registry.matches_block(&b.ty, b.template.as_deref(), &text(0)?))
+            }
             Op::Field => {
                 let field = self.block(this)?.fields.get(&text(0)?).cloned();
                 crate::functions::json_value(field.unwrap_or(serde_json::Value::Null))?
@@ -798,16 +960,63 @@ impl Document {
                 };
                 typed(op, found, &field)?
             }
+            Op::Read => {
+                let field = text(0)?;
+                let slot = match args.get(1) {
+                    Some(RuntimeValue::Int(s)) => Some(*s as usize),
+                    _ => None,
+                };
+                match slot.and_then(|s| self.bound(this, &field, s)) {
+                    Some(value) => value,
+                    None => read_field(registry, self.block(this)?, &field)?,
+                }
+            }
+            Op::ReadJson => {
+                let field = text(0)?;
+                match self.block(this)?.fields.get(&field) {
+                    Some(v) => crate::functions::json_value(v.clone())?,
+                    None => RuntimeValue::Null,
+                }
+            }
+            Op::Set if args[1] == RuntimeValue::Null => {
+                let field = text(0)?;
+                let ty = self.block(this)?.ty.clone();
+                if (registry.fields(&ty).iter()).any(|f| f.name == field && f.required) {
+                    return Err(error(
+                        "script.field-type",
+                        format!("{field} is required, so it can't be null"),
+                    ));
+                }
+                self.charge(field.len())?;
+                self.block_mut(this)?.fields.remove(&field);
+                RuntimeValue::Null
+            }
             Op::Set => {
                 let field = text(0)?;
                 let i = index_of_arg(&args, 2)?;
                 let value = args[1].to_json()?;
                 let ty = self.block(this)?.ty.clone();
                 let declared = declared_field(registry, &ty, &field)?;
-                check_value(declared, &value, &field)?;
+                // No index replaces the whole field, a list included.
+                let whole = args.len() < 3 && declared == Some(FieldType::StringList);
+                if whole {
+                    let strings = value
+                        .as_array()
+                        .is_some_and(|a| a.iter().all(|v| v.is_string()));
+                    if !strings {
+                        return Err(error(
+                            "script.field-type",
+                            format!("{field} takes a whole list without an index"),
+                        ));
+                    }
+                } else {
+                    check_value(declared, &value, &field)?;
+                }
                 self.charge(field.len() + value.to_string().len())?;
                 let block = self.block_mut(this)?;
-                if declared == Some(FieldType::StringList) {
+                if whole {
+                    block.fields.insert(field, value);
+                } else if declared == Some(FieldType::StringList) {
                     let list = list_of(block, &field);
                     match i.cmp(&list.len()) {
                         std::cmp::Ordering::Less => list[i] = value,
@@ -885,7 +1094,7 @@ impl Document {
                 let mut texts = Vec::new();
                 for key in block.links.get(NOTES).into_iter().flatten() {
                     if let Some(n) = self.index.get(key).map(|i| self.at(*i)) {
-                        if registry.is_a(&n.ty, &kind) {
+                        if registry.matches_block(&n.ty, n.template.as_deref(), &kind) {
                             let text = n.fields.get("text").and_then(serde_json::Value::as_str);
                             texts.push(RuntimeValue::Str(text.unwrap_or_default().to_owned()));
                         }
@@ -903,7 +1112,10 @@ impl Document {
             Op::SetNote => {
                 let kind = note_kind(registry, &text(0)?)?;
                 let body = text(1)?;
-                self.set_note(this, &kind, &body)?;
+                let (ty, template) = registry
+                    .note_kind(&kind)
+                    .ok_or_else(|| failure(format!("{kind} is not a kind of note")))?;
+                self.set_note(this, ty, template, &body)?;
                 RuntimeValue::Null
             }
             Op::Tagged => {
@@ -938,6 +1150,14 @@ impl Document {
                 RuntimeValue::Block(self.at(i).id.clone())
             }
             Op::GetIndex => RuntimeValue::Int(self.position(this)? as i64),
+            // A false `Is` on such a block may mean unknown: its template could have added the tag.
+            Op::Unresolved => {
+                let template = self.block(this)?.template.as_deref();
+                RuntimeValue::Bool(matches!(
+                    registry.classification(template),
+                    pw_core::registry::Classification::Unresolved
+                ))
+            }
             Op::IsEquivalent => {
                 let other = args[0].block()?.to_owned();
                 RuntimeValue::Bool(equivalent(self.block(this)?, self.block(&other)?))
@@ -1085,7 +1305,13 @@ impl Document {
     }
     /// Writes a block's note of `kind`: its id comes from the owner, and the host stamps it at
     /// Apply, as `acf:note` does; a script never supplies a time.
-    fn set_note(&mut self, owner: &str, kind: &str, body: &str) -> Result<(), Diagnostic> {
+    fn set_note(
+        &mut self,
+        owner: &str,
+        ty: &str,
+        template: Option<&str>,
+        body: &str,
+    ) -> Result<(), Diagnostic> {
         self.charge(body.len())?;
         let existing = self
             .block(owner)?
@@ -1093,11 +1319,17 @@ impl Document {
             .get(NOTES)
             .into_iter()
             .flatten()
-            .find(|k| self.index.get(*k).is_some_and(|i| self.at(*i).ty == kind))
+            .find(|k| {
+                self.index.get(*k).is_some_and(|i| {
+                    let n = self.at(*i);
+                    n.ty == ty && n.template.as_deref() == template
+                })
+            })
             .cloned();
         let key = match existing {
             Some(key) => key,
             None => {
+                let kind = template.unwrap_or(ty);
                 let word = kind.rsplit('.').next().unwrap_or(kind);
                 let key = format!("{owner}.{word}");
                 self.new_id(&key)?;
@@ -1105,8 +1337,8 @@ impl Document {
                 let at = acf.blocks.len();
                 acf.blocks.push(Block {
                     id: key.clone(),
-                    ty: kind.to_owned(),
-                    template: None,
+                    ty: ty.to_owned(),
+                    template: template.map(str::to_owned),
                     name: None,
                     fields: Default::default(),
                     links: Default::default(),
@@ -1187,17 +1419,27 @@ impl Document {
         limits: WalkLimits,
     ) -> Result<Vec<String>, Diagnostic> {
         self.position(root)?;
-        let follow = |block: &Block, label: &str| match kind {
-            "tree" => registry
-                .links(&block.ty)
-                .iter()
-                .any(|l| l.role == Role::Forward && l.label == label),
+        let follow = |key: &str, label: &str| match kind {
+            "tree" => self.index.get(key).is_some_and(|i| {
+                registry
+                    .links(&self.at(*i).ty)
+                    .iter()
+                    .any(|l| l.role == Role::Forward && l.label == label)
+            }),
             "allReferences" => true,
             wanted => wanted == label,
         };
         let walked = traversal::walk(
             [root],
-            |key| self.index.get(key).map(|i| self.at(*i)),
+            |key| {
+                let links = &self.at(*self.index.get(key)?).links;
+                Some(
+                    links
+                        .iter()
+                        .map(|(l, ts)| (l.as_str(), ts.iter().map(String::as_str).collect()))
+                        .collect(),
+                )
+            },
             follow,
             traversal::Bounds {
                 visits: limits.visits,
@@ -1218,11 +1460,12 @@ impl Document {
     }
 }
 
-/// The note link and tag link every block type has (`core.abstract`).
+/// The note link and tag link every block has (common members).
 const NOTES: &str = "notes";
 const TAGS: &str = "tags";
 
-/// A note kind as a block type: qualified, or a core kind's word (`summary`); `""` is any note.
+/// A note kind, a type or a template: qualified, or a core kind's word (`summary`); `""` is any
+/// note.
 fn note_kind(registry: &Registry, kind: &str) -> Result<String, Diagnostic> {
     let full = if kind.is_empty() {
         NOTE.to_owned()
@@ -1231,7 +1474,7 @@ fn note_kind(registry: &Registry, kind: &str) -> Result<String, Diagnostic> {
     } else {
         format!("core.{kind}")
     };
-    if registry.get(&full).is_none() || !registry.is_a(&full, NOTE) {
+    if registry.note_kind(&full).is_none() {
         return Err(failure(format!("{kind} is not a kind of note")));
     }
     Ok(full)
@@ -1306,6 +1549,69 @@ pub(crate) fn declared_field(
     ))
 }
 
+/// The slot a member of `ty` compiles to: its place in every layout of the type, common members
+/// first. `None` when the type has no descriptor.
+pub(crate) fn slot_of(registry: &Registry, ty: &str, field: &str) -> Option<usize> {
+    let d = pw_core::encoding::descriptor(registry, ty).ok()?;
+    let at = d.members.iter().position(|m| m.name == field)?;
+    Some(pw_core::layout::COMMON.len() + at)
+}
+
+/// A field as its declared type: null when an optional one is absent, and a diagnostic when a
+/// required one is, or the stored value isn't its kind. A value outside its slot still reads.
+fn read_field(registry: &Registry, block: &Block, field: &str) -> Result<RuntimeValue, Diagnostic> {
+    use serde_json::Value as V;
+    let fields = registry.fields(&block.ty);
+    let decl = fields.iter().find(|f| f.name == field);
+    let invalid = |why: &str| {
+        error(
+            "script.invalid-value",
+            format!("{} {field}: {why}", block.id),
+        )
+    };
+    let Some(found) = block.fields.get(field) else {
+        return match decl {
+            Some(d) if d.required => Err(invalid("a required field is missing")),
+            _ => Ok(RuntimeValue::Null),
+        };
+    };
+    let Some(d) = decl else {
+        return crate::functions::json_value(found.clone());
+    };
+    Ok(match (d.ty, found) {
+        (FieldType::String, V::String(s)) => RuntimeValue::Str(s.clone()),
+        (FieldType::Bool, V::Bool(b)) => RuntimeValue::Bool(*b),
+        (FieldType::Int, V::Number(n)) if n.is_i64() => {
+            RuntimeValue::Int(n.as_i64().unwrap_or_default())
+        }
+        (FieldType::Int, V::Number(n)) if n.is_u64() => {
+            return Err(error(
+                "script.int-range",
+                format!("{} {field}: {n} doesn't fit an int", block.id),
+            ))
+        }
+        // An integer in a `float` field reads as that float.
+        (FieldType::Float, V::Number(n)) => RuntimeValue::Float(n.as_f64().unwrap_or_default()),
+        (FieldType::StringList, V::Array(items)) if items.iter().all(V::is_string) => {
+            RuntimeValue::Array(
+                (items.iter().filter_map(V::as_str))
+                    .map(|s| RuntimeValue::Str(s.to_owned()))
+                    .collect(),
+            )
+        }
+        (FieldType::Json, v) => crate::functions::json_value(v.clone())?,
+        _ => return Err(invalid("the stored value isn't of its kind")),
+    })
+}
+
+/// Whether `name` is a member of `block`: a built-in keeps its meaning, and any other name after a
+/// dot is a field.
+pub(crate) fn is_member(name: &str) -> bool {
+    MEMBERS
+        .iter()
+        .any(|m| m.receiver == Receiver::Block && m.name == name)
+}
+
 /// Whether `value` is what a field of type `declared` holds, one item of it for a list.
 fn check_value(
     declared: Option<FieldType>,
@@ -1344,4 +1650,45 @@ fn list_of<'b>(block: &'b mut Block, field: &str) -> &'b mut Vec<serde_json::Val
 /// Exact equality of what two blocks say, their identity aside.
 fn equivalent(a: &Block, b: &Block) -> bool {
     a.ty == b.ty && a.name == b.name && a.fields == b.fields && a.links == b.links
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reg() -> Registry {
+        let pack = r#"{"namespace":"p","types":[{"id":"t","number":1,"title":"T","fields":[
+            {"name":"a","number":1,"type":"int"},
+            {"name":"s","number":2,"type":"string"}]}]}"#;
+        let (reg, d) = Registry::build([("p".to_owned(), serde_json::from_str(pack).unwrap())]);
+        assert!(d.is_empty(), "{d:?}");
+        reg
+    }
+
+    #[test]
+    fn a_compiled_field_reads_its_row_and_leaves_the_rest_to_the_named_path() {
+        let reg = reg();
+        let cf: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "blocks": [{ "id": "x", "type": "p.t", "fields": { "a": 7, "s": 1 } }]
+        }))
+        .unwrap();
+        let rows = Arc::new(cf.document(&reg).unwrap());
+        let source = Arc::new(Source::of_rows(rows));
+        let doc = Document::shared(
+            source.clone(),
+            Arc::new(index_of_ids(&source.ids())),
+            String::new(),
+            Arc::new(vec![]),
+            1024,
+        );
+        let a = slot_of(&reg, "p.t", "a").unwrap();
+        assert_eq!(doc.bound("x", "a", a), Some(RuntimeValue::Int(7)));
+        // Nothing asked for a block, so nothing built one.
+        assert!(source.blocks.iter().all(|c| c.get().is_none()));
+        // A spilled value and a binding for another layout go by name.
+        let s = slot_of(&reg, "p.t", "s").unwrap();
+        assert_eq!(doc.bound("x", "s", s), None);
+        assert_eq!(doc.bound("x", "a", s), None);
+    }
 }

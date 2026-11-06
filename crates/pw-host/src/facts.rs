@@ -54,7 +54,7 @@ fn acf_path(ctx: &Context, a: &Args) -> Result<PathBuf, String> {
 }
 
 /// The roots `acf` describes, with their files as discovery finds them now.
-fn discover(ctx: &Context, acf: &Path, file: &pw_core::acf::ConceptFile) -> Discovery {
+fn discover(ctx: &Context, acf: &Path, file: &pw_core::document::PwDocument) -> Discovery {
     let claimed = pw_store::search::claimed_roots(file, &ctx.plugins.registry);
     let (_, truncated, parts) = pw_store::search::code_files_for(
         ctx.workspace,
@@ -77,14 +77,14 @@ fn discover(ctx: &Context, acf: &Path, file: &pw_core::acf::ConceptFile) -> Disc
 
 /// What a read starts from: the catalogue (or why none can be kept), the ACF, what discovery
 /// found, and the claims files the ACF binds (it and every file its mounts read, decision 5).
-struct Scope {
+struct Scope<'a> {
     store: Result<Store, String>,
-    file: pw_core::acf::ConceptFile,
+    file: crate::Snapshot<'a>,
     found: Discovery,
     claims: Vec<ClaimFile>,
 }
 
-fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
+fn scope<'a>(ctx: &'a Context, acf: &Path) -> Result<Scope<'a>, String> {
     let file = ctx.acf(&acf.to_string_lossy())?;
     let found = discover(ctx, acf, &file);
     let home = found
@@ -94,7 +94,7 @@ fn scope(ctx: &Context, acf: &Path) -> Result<Scope, String> {
         .root
         .clone();
     let claims = std::iter::once(acf.to_path_buf())
-        .chain(pw_store::mount::mounted_files(ctx.workspace, &file))
+        .chain(pw_store::mount::mounted_files(ctx.workspace, &*file))
         .map(|p| ClaimFile {
             path: ctx.workspace.acf_identity(&p),
             file: p,
@@ -234,7 +234,7 @@ fn source(ctx: &Context, a: &Args, cursor: Option<&Cursor>) -> Result<Source, St
 }
 
 fn int(a: &Args, name: &str) -> Option<usize> {
-    a.get(name).and_then(Value::as_u64).map(|n| n as usize)
+    a.get(name).and_then(|v| v.as_u64()).map(|n| n as usize)
 }
 
 fn filter(a: &Args) -> Result<Filter, String> {
@@ -269,7 +269,7 @@ fn filter(a: &Args) -> Result<Filter, String> {
         krate: text(a, "crate").map(str::to_owned),
         to: text(a, "to").map(str::to_owned),
         within: None,
-        parts: a.get("parts").and_then(Value::as_bool).unwrap_or(false),
+        parts: a.get("parts").and_then(|v| v.as_bool()).unwrap_or(false),
     })
 }
 
@@ -358,7 +358,10 @@ pub fn question(text: String, function: &str, args: Value) -> Value {
 /// What can be asked next about a name's matches: only what the database can answer for that
 /// row, so a method's references are offered as name matches, reached through its owner.
 fn next_questions(page: &Value) -> Vec<Value> {
-    let Some(row) = page["rows"].as_array().and_then(|r| r.first()) else {
+    // The first by path, so the answer doesn't follow the order facts were last cut in.
+    let row = (page["rows"].as_array().into_iter().flatten())
+        .min_by_key(|r| r["path"].as_str().unwrap_or_default());
+    let Some(row) = row else {
         return vec![];
     };
     let Some(path) = row["path"].as_str() else {

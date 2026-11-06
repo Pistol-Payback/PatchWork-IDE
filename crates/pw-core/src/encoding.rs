@@ -9,8 +9,8 @@
 //! a key (ADR 0018).
 //!
 //! Decoding reads member names from the embedded descriptors, so a file decodes without its
-//! plugins; the registry only decides compatibility: a block whose type is not installed, or whose
-//! installed descriptor differs, is **frozen** (shown, written back as it was, never edited).
+//! plugins; the registry only decides compatibility: a type that is not installed, or whose
+//! installed descriptor differs incompatibly, is **locked**, and the file is read-only (ADR 0034).
 //! Encoding is deterministic, so decoding and re-encoding a file reproduces its bytes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,14 +19,18 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 use crate::acf::{qualifier, Block, ConceptFile, ACF_SCHEMA_VERSION, QUALIFIER};
+use crate::layout::COMMON;
 use crate::registry::{
-    diag, Cardinality, CrossingRole, DeletePolicy, Diagnostic, FieldType, Registry, Role,
-    CORE_NAMESPACE,
+    diag, Cardinality, CrossingRole, DeletePolicy, Diagnostic, FieldType, LinkOrdering, Registry,
+    Role, CORE_NAMESPACE,
 };
 
 pub const MAGIC: [u8; 4] = *b"ACF\0";
 pub const FORMAT_VERSION: u16 = 1;
-pub const DESCRIPTOR_ENCODING_VERSION: u16 = 2;
+/// Which encoder writes a file, in its header: reported, never refused. Bump it when the same
+/// document would encode to other bytes, and regenerate the golden fixture.
+pub const ENCODER_REVISION: u16 = 1;
+pub const DESCRIPTOR_ENCODING_VERSION: u16 = 4;
 const HEADER_BYTES: usize = 24;
 const DIRECTORY_ENTRY_BYTES: usize = 28;
 
@@ -61,7 +65,7 @@ mod section {
 
 /// Which exact pack a plugin's types came from: its version and the `(sha256, byteLength)` of
 /// its block type pack file (ADR 0018's exact-byte identity).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackIdentity {
     pub version: String,
     pub sha256: [u8; 32],
@@ -111,9 +115,14 @@ pub struct Decoded {
     pub plugins: Vec<PluginEntry>,
     pub types: Vec<TypeEntry>,
     pub templates: Vec<TemplateEntry>,
-    /// Keys of frozen blocks: their type is not installed, or its installed descriptor differs.
-    /// In block order, each once (the decoder checks membership with a set, S4a).
-    pub frozen: Vec<String>,
+    /// By type entry: the installed entry of a type that differs compatibly. Its blocks mount in
+    /// that layout, and the recorded entry only decoded them.
+    pub installed: Vec<Option<TypeEntry>>,
+    /// The encoder revision in the file's header.
+    pub encoder_revision: u16,
+    /// Locked types: a block uses each, and it's not installed or differs incompatibly. Any one
+    /// makes the file read-only (ADR 0034).
+    pub locked: Vec<String>,
     /// Provenance and compatibility notes (`encoding.pack-differs`, `encoding.type-missing`, …).
     pub notes: Vec<Diagnostic>,
 }
@@ -123,25 +132,105 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
 }
 
-/// The dual reader (until the cutover, ADR 0019): a binary ACF or the JSON form, as an ACF.
+/// An ACF file's bytes as an ACF. An ACF is binary (ADR 0019): JSON comes in only through
+/// [`import_json`].
 pub fn read_acf(bytes: &[u8]) -> Result<ConceptFile, String> {
-    if is_binary(bytes) {
-        decode(bytes, None).map(|d| d.acf).map_err(|d| {
-            d.iter()
-                .map(|x| format!("{}: {}", x.rule, x.message))
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
-    } else {
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())
+    decode(bytes, None).map(|d| d.acf).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// What a reader sees a locked type as: a name no registry holds, so nothing installed applies.
+pub fn locked_name(ty: &str) -> String {
+    format!("{ty} (locked)")
+}
+
+/// An ACF file's bytes for composing into another file: its locked types under [`locked_name`],
+/// so links into their blocks aren't judged through a definition that doesn't apply (ADR 0034).
+pub fn read_composed(bytes: &[u8], reg: &Registry) -> Result<ConceptFile, String> {
+    let mut d = decode(bytes, Some(reg)).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    for b in &mut d.acf.blocks {
+        if d.locked.contains(&b.ty) {
+            b.ty = locked_name(&b.ty);
+            b.template = None;
+        }
     }
+    Ok(d.acf)
+}
+
+/// An ACF file's bytes in rows, read as a mount reads them: in the installed layouts, bound to
+/// `reg`, and read-only if a type is locked.
+pub fn read_document(bytes: &[u8], reg: &Registry) -> Result<crate::document::Document, String> {
+    let d = decode(bytes, Some(reg)).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let mut doc = crate::document::Document::of(&d)?;
+    doc.bind(reg)?;
+    Ok(doc)
+}
+
+/// A JSON projection (`acf:pull`, `acf:convert`) as an ACF: import, never a stored form.
+pub fn parse_json(text: &[u8]) -> Result<ConceptFile, String> {
+    serde_json::from_slice(text).map_err(|e| e.to_string())
+}
+
+/// A JSON projection encoded as a new binary ACF.
+pub fn import_json(
+    text: &[u8],
+    reg: &Registry,
+    packs: &BTreeMap<String, PackIdentity>,
+) -> Result<Vec<u8>, String> {
+    let acf = parse_json(text)?;
+    encode(&acf, reg, packs, None).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// An ACF of `core.*` blocks only, as the IDE writes before any plugin loads: the Work Space's
+/// empty ACFs and its view. The recorded pack is unstamped until a session saves the file.
+pub fn encode_core(acf: &ConceptFile) -> Result<Vec<u8>, String> {
+    encode(acf, &Registry::with_core(), &BTreeMap::new(), None).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{} {}: {}", x.rule, x.subject, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// A JSON projection of `core.*` blocks as a binary ACF.
+pub fn import_core(text: &[u8]) -> Result<Vec<u8>, String> {
+    encode_core(&parse_json(text)?)
+}
+
+/// An empty ACF: no roots, no blocks, valid under any plugins.
+pub fn empty_acf() -> Vec<u8> {
+    encode_core(&ConceptFile {
+        schema_version: ACF_SCHEMA_VERSION,
+        roots: vec![],
+        blocks: vec![],
+    })
+    .expect("an ACF with no blocks encodes")
 }
 
 // ---------------------------------------------------------------------------------------------
 // Bytes
 
 /// CRC-32C (Castagnoli), as the section checksums use it.
-fn crc32c(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
     const fn table() -> [u32; 256] {
         let mut t = [0u32; 256];
         let mut i = 0;
@@ -342,20 +431,21 @@ pub enum MemberShape {
     },
 }
 
-/// One member of an effective descriptor, with its declaring identity.
+/// One member of an effective descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
-    pub declaring_plugin: String,
-    pub declaring_type: u32,
     pub number: u32,
     pub name: String,
     pub shape: MemberShape,
 }
 
-/// A type with its inheritance flattened: what a reader needs to interpret its blocks.
+/// What a reader needs to interpret a type's blocks. Common members are the format's and aren't
+/// listed, and a type's own id isn't here, so two types may share a hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Descriptor {
-    pub ancestors: Vec<String>,
+    /// Block type tags, sorted.
+    pub tags: Vec<String>,
+    /// By member number.
     pub members: Vec<Member>,
     pub open_fields: bool,
     pub distinct: Vec<Vec<String>>,
@@ -367,11 +457,19 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
-    pub fn is_link(&self, i: usize) -> bool {
-        matches!(self.members[i].shape, MemberShape::Link { .. })
+    /// A type no registry describes: all of its blocks' members are spill.
+    pub fn empty() -> Descriptor {
+        Descriptor {
+            tags: vec![],
+            members: vec![],
+            open_fields: true,
+            distinct: vec![],
+            predicate: false,
+            key: vec![],
+        }
     }
 
-    /// Canonical bytes (`descriptorEncodingVersion` 2): strings inline, independent of any
+    /// Canonical bytes (`descriptorEncodingVersion` 4): strings inline, independent of any
     /// file. What the type entry's hash covers.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::default();
@@ -389,14 +487,12 @@ impl Descriptor {
     /// The layout both forms share; `put` / `get` write and read a string (inline in the
     /// canonical form, a string-table index in a file).
     fn write_with(&self, w: &mut Writer, put: &mut dyn FnMut(&mut Writer, &str)) {
-        w.varuint(self.ancestors.len() as u64);
-        for a in &self.ancestors {
-            put(w, a);
+        w.varuint(self.tags.len() as u64);
+        for t in &self.tags {
+            put(w, t);
         }
         w.varuint(self.members.len() as u64);
         for m in &self.members {
-            put(w, &m.declaring_plugin);
-            w.u32(m.declaring_type);
             w.u32(m.number);
             put(w, &m.name);
             match &m.shape {
@@ -455,13 +551,11 @@ impl Descriptor {
     }
 
     fn read_with(r: &mut Reader, get: &mut dyn FnMut(&mut Reader) -> R<String>) -> R<Descriptor> {
-        let n = r.count(limits::TYPES, "ancestors")?;
-        let ancestors = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
+        let n = r.count(limits::TYPES, "tags")?;
+        let tags = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         let n = r.count(limits::MEMBERS, "members")?;
         let mut members = Vec::with_capacity(n);
         for _ in 0..n {
-            let declaring_plugin = get(r)?;
-            let declaring_type = r.u32()?;
             let number = r.u32()?;
             let name = get(r)?;
             let shape = match r.u8()? {
@@ -491,8 +585,6 @@ impl Descriptor {
                 k => return Err(bad("encoding.descriptor", format!("member kind {k}"))),
             };
             members.push(Member {
-                declaring_plugin,
-                declaring_type,
                 number,
                 name,
                 shape,
@@ -509,7 +601,7 @@ impl Descriptor {
         let n = r.count(limits::MEMBERS, "key fields")?;
         let key = (0..n).map(|_| get(r)).collect::<R<Vec<_>>>()?;
         Ok(Descriptor {
-            ancestors,
+            tags,
             members,
             open_fields,
             distinct,
@@ -530,86 +622,80 @@ fn value_kind(t: FieldType) -> u8 {
     }
 }
 
-/// The effective descriptor of an installed type: its ancestors and every member it declares or
-/// inherits, each with its declaring plugin and type number, ordered by declaring identity.
-/// Every type and member involved needs its permanent number (ADR 0019).
+/// The effective descriptor of an installed type: its tags and every member it declares. Every
+/// member needs its permanent number (ADR 0019). Lists a declaration's order means nothing in are
+/// sorted, so reordering one moves no hash.
 pub fn descriptor(reg: &Registry, ty: &str) -> Result<Descriptor, String> {
     let rt = reg
         .get(ty)
         .ok_or_else(|| format!("type `{ty}` is not registered"))?;
-    let mut chain = reg.ancestry(ty);
+    rt.decl
+        .number
+        .ok_or_else(|| format!("type `{ty}` has no permanent number (ADR 0019)"))?;
+    let member_number = |n: Option<u32>, name: &str| {
+        n.ok_or_else(|| format!("member `{name}` of `{ty}` has no permanent number (ADR 0019)"))
+    };
     let mut members = Vec::new();
-    for t in &chain {
-        let declaring = reg
-            .get(t)
-            .ok_or_else(|| format!("type `{t}` is not registered"))?;
-        let number = declaring
-            .decl
-            .number
-            .ok_or_else(|| format!("type `{t}` has no permanent number (ADR 0019)"))?;
-        let member_number = |n: Option<u32>, name: &str| {
-            n.ok_or_else(|| format!("member `{name}` of `{t}` has no permanent number (ADR 0019)"))
-        };
-        for f in &declaring.decl.fields {
-            members.push(Member {
-                declaring_plugin: declaring.plugin.clone(),
-                declaring_type: number,
-                number: member_number(f.number, &f.name)?,
-                name: f.name.clone(),
-                shape: MemberShape::Field {
-                    value_kind: value_kind(f.ty),
-                    required: f.required,
-                },
-            });
-        }
-        for l in &declaring.decl.links {
-            members.push(Member {
-                declaring_plugin: declaring.plugin.clone(),
-                declaring_type: number,
-                number: member_number(l.number, &l.label)?,
-                name: l.label.clone(),
-                shape: MemberShape::Link {
-                    kind: l.kind.clone(),
-                    role: match l.role {
-                        Role::Forward => 0,
-                        Role::Back => 1,
-                    },
-                    delete: match l.delete {
-                        DeletePolicy::Owned => 0,
-                        DeletePolicy::Back => 1,
-                    },
-                    cardinality: match l.cardinality {
-                        Cardinality::One => 0,
-                        Cardinality::Many => 1,
-                    },
-                    ordering: 0,
-                    owner: l.owner,
-                    crossing: match l.crossing {
-                        None => 0,
-                        Some(CrossingRole::Sides) => 1,
-                        Some(CrossingRole::Via) => 2,
-                    },
-                    required: l.required,
-                    targets: l.targets.clone(),
-                },
-            });
-        }
+    for f in &rt.decl.fields {
+        members.push(Member {
+            number: member_number(f.number, &f.name)?,
+            name: f.name.clone(),
+            shape: MemberShape::Field {
+                value_kind: value_kind(f.ty),
+                required: f.required,
+            },
+        });
     }
-    members.sort_by(|a, b| {
-        (&a.declaring_plugin, a.declaring_type, a.number).cmp(&(
-            &b.declaring_plugin,
-            b.declaring_type,
-            b.number,
-        ))
-    });
-    chain.remove(0);
+    for l in &rt.decl.links {
+        let mut targets = l.targets.clone();
+        targets.sort();
+        members.push(Member {
+            number: member_number(l.number, &l.label)?,
+            name: l.label.clone(),
+            shape: MemberShape::Link {
+                kind: l.kind.clone(),
+                role: match l.role {
+                    Role::Forward => 0,
+                    Role::Back => 1,
+                },
+                delete: match l.delete {
+                    DeletePolicy::Owned => 0,
+                    DeletePolicy::Back => 1,
+                },
+                cardinality: match l.cardinality {
+                    Cardinality::One => 0,
+                    Cardinality::Many => 1,
+                },
+                ordering: match l.ordering {
+                    LinkOrdering::Sequence => 0,
+                    LinkOrdering::Set => 1,
+                },
+                owner: l.owner,
+                crossing: match l.crossing {
+                    None => 0,
+                    Some(CrossingRole::Sides) => 1,
+                    Some(CrossingRole::Via) => 2,
+                },
+                required: l.required,
+                targets,
+            },
+        });
+    }
+    members.sort_by_key(|m| m.number);
+    let mut tags = rt.decl.tags.clone();
+    tags.sort();
+    let mut distinct: Vec<Vec<String>> = rt.decl.distinct_links.clone();
+    for group in &mut distinct {
+        group.sort();
+    }
+    distinct.sort();
     Ok(Descriptor {
-        ancestors: chain.into_iter().map(str::to_owned).collect(),
+        tags,
         members,
         open_fields: rt.decl.open_fields,
-        distinct: reg.distinct_links(ty).into_iter().cloned().collect(),
-        predicate: reg.is_predicate(ty),
-        key: reg.predicate_key(ty).to_vec(),
+        distinct,
+        predicate: rt.decl.predicate,
+        key: rt.decl.key.clone(),
     })
 }
 
@@ -690,8 +776,8 @@ fn tagged(w: &mut Writer, s: &mut Strings, v: &Value, depth: usize) -> Result<()
 
 /// Encode an ACF. `packs` gives each plugin's exact pack identity (plugins without one are
 /// recorded with an empty version and a zero hash); `previous`, the file this one was decoded
-/// from, supplies the recorded types and plugins of its frozen blocks so they are written back as
-/// they were. Refused: duplicate ids, types neither installed nor recorded, unnumbered types.
+/// from, supplies the recorded plugins and templates. Refused: duplicate ids, types not installed,
+/// unnumbered types.
 pub fn encode(
     acf: &ConceptFile,
     reg: &Registry,
@@ -712,9 +798,6 @@ pub fn encode(
             ));
         }
     }
-    let frozen_keys: HashSet<&str> = previous
-        .map(|p| p.frozen.iter().map(String::as_str).collect())
-        .unwrap_or_default();
     let mut strings = Strings::new();
     // Plugins: `core` first, then by first use.
     let mut plugins: Vec<PluginEntry> = Vec::new();
@@ -737,37 +820,19 @@ pub fn encode(
     let mut types: Vec<TypeEntry> = Vec::new();
     let mut resolved: HashMap<String, Resolved> = HashMap::new();
     for b in &acf.blocks {
-        let freeze = frozen_keys.contains(b.id.as_str());
-        let cache_key = format!("{}{}", if freeze { "!" } else { "" }, b.ty);
-        if resolved.contains_key(&cache_key) {
+        if resolved.contains_key(&b.ty) {
             continue;
         }
-        let recorded = previous.and_then(|p| p.types.iter().find(|t| t.qualified_name == b.ty));
-        let installed = if freeze { None } else { reg.get(&b.ty) };
-        let (plugin, number, descriptor) = match (installed, recorded) {
-            (Some(rt), _) => {
-                let d = descriptor(reg, &b.ty)
-                    .map_err(|m| fail("encoding.type-unnumbered", &b.id, m))?;
-                let n = rt.decl.number.unwrap_or_default();
-                (rt.plugin.clone(), n, d)
-            }
-            (None, Some(t)) => {
-                let plugin_index = (t.local_type >> 32) as usize;
-                let p = previous
-                    .and_then(|p| p.plugins.get(plugin_index))
-                    .map(|e| e.id.clone())
-                    .unwrap_or_default();
-                let d = Descriptor::from_bytes(&t.descriptor).map_err(|e| vec![e])?;
-                (p, t.local_type as u32, d)
-            }
-            (None, None) => {
-                return Err(fail(
-                    "encoding.type-unknown",
-                    &b.id,
-                    format!("type `{}` is neither installed nor recorded", b.ty),
-                ))
-            }
+        let Some(rt) = reg.get(&b.ty) else {
+            return Err(fail(
+                "encoding.type-unknown",
+                &b.id,
+                format!("type `{}` is not installed", b.ty),
+            ));
         };
+        let descriptor =
+            descriptor(reg, &b.ty).map_err(|m| fail("encoding.type-unnumbered", &b.id, m))?;
+        let (plugin, number) = (rt.plugin.clone(), rt.decl.number.unwrap_or_default());
         let plugin_index = match plugins.iter().position(|p| p.id == plugin) {
             Some(i) => i,
             None => {
@@ -783,7 +848,7 @@ pub fn encode(
             descriptor: bytes,
         });
         resolved.insert(
-            cache_key,
+            b.ty.clone(),
             Resolved {
                 entry_index: types.len() - 1,
                 descriptor,
@@ -875,12 +940,10 @@ pub fn encode(
     let mut directory = Writer::default();
     let mut records = Writer::default();
     for b in &acf.blocks {
-        let freeze = frozen_keys.contains(b.id.as_str());
-        let cache_key = format!("{}{}", if freeze { "!" } else { "" }, b.ty);
-        let r = &resolved[&cache_key];
+        let r = &resolved[&b.ty];
         let d = &r.descriptor;
         let mut w = Writer::default();
-        // The block's template: 0 for none, else 1 + its entry. Frozen is the reader's judgment,
+        // The block's template: 0 for none, else 1 + its entry. Locked is the reader's judgment,
         // never stored.
         w.varuint(
             b.template
@@ -888,26 +951,33 @@ pub fn encode(
                 .map_or(0, |t| template_at[t] as u64 + 1),
         );
         w.varuint(b.name.as_deref().map_or(0, |n| strings.intern(n) + 1));
-        let mut members: Vec<(usize, bool)> = Vec::new();
+        // Wire indices: 0 to 3 are the common members, and a type's own start at 4.
+        let mut members: Vec<(usize, &str, bool)> = Vec::new();
         let mut declared_fields = HashSet::new();
         let mut declared_links = HashSet::new();
+        for (i, name) in COMMON.iter().enumerate() {
+            if b.links.contains_key(*name) {
+                declared_links.insert(*name);
+                members.push((i, name, true));
+            }
+        }
         for (i, m) in d.members.iter().enumerate() {
+            let at = COMMON.len() + i;
             match m.shape {
                 MemberShape::Field { .. } if b.fields.contains_key(&m.name) => {
                     declared_fields.insert(m.name.as_str());
-                    members.push((i, false));
+                    members.push((at, &m.name, false));
                 }
                 MemberShape::Link { .. } if b.links.contains_key(&m.name) => {
                     declared_links.insert(m.name.as_str());
-                    members.push((i, true));
+                    members.push((at, &m.name, true));
                 }
                 _ => {}
             }
         }
         w.varuint(members.len() as u64);
-        for (i, link) in members {
+        for (i, name, link) in members {
             w.varuint(i as u64);
-            let name = &d.members[i].name;
             if link {
                 refs(&mut w, &mut strings, &b.links[name]);
             } else {
@@ -1003,7 +1073,7 @@ pub fn encode(
     let mut out = Writer::default();
     out.0.extend_from_slice(&MAGIC);
     out.u16(FORMAT_VERSION);
-    out.u16(0);
+    out.u16(ENCODER_REVISION);
     out.u64(0);
     out.u32(sections.len() as u32);
     let crc = crc32c(&out.0);
@@ -1077,14 +1147,476 @@ fn untagged(r: &mut Reader, strings: &[String], depth: usize) -> R<Value> {
     })
 }
 
+/// `bytes`'s SHA-256 as lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The block type hash of an installed type (`descriptorSha256`) as hex: the one check for a block
+/// type. `None` for a type with no descriptor.
+pub fn block_type_hash(reg: &Registry, ty: &str) -> Option<String> {
+    Some(sha256_hex(&descriptor(reg, ty).ok()?.to_bytes()))
+}
+
+/// Whether a type's change leaves its blocks reading the same way, and the members it added. Only
+/// what changes how a block reads is incompatible: a recorded member removed, renumbered, renamed
+/// or of another kind, a new required member, or a change to `predicate` or `key`. Tags, targets
+/// and other link properties, an existing member's `required` and `openFields` aren't.
+fn compatible<'d>(recorded: &Descriptor, installed: &'d Descriptor) -> Option<Vec<&'d Member>> {
+    if recorded.predicate != installed.predicate || recorded.key != installed.key {
+        return None;
+    }
+    let same_kind = |a: &MemberShape, b: &MemberShape| match (a, b) {
+        (MemberShape::Link { .. }, MemberShape::Link { .. }) => true,
+        (MemberShape::Field { value_kind: x, .. }, MemberShape::Field { value_kind: y, .. }) => {
+            x == y
+        }
+        _ => false,
+    };
+    for m in &recorded.members {
+        let now = installed.members.iter().find(|x| x.number == m.number)?;
+        if now.name != m.name || !same_kind(&now.shape, &m.shape) {
+            return None;
+        }
+    }
+    let added: Vec<&Member> = (installed.members.iter())
+        .filter(|m| !recorded.members.iter().any(|r| r.number == m.number))
+        .collect();
+    let required = |m: &&Member| match m.shape {
+        MemberShape::Field { required, .. } | MemberShape::Link { required, .. } => required,
+    };
+    (!added.iter().any(required)).then_some(added)
+}
+
+/// Whether a value is valid for a field of `kind`, in its slot or not: an integer in a `float` and
+/// an `int` above `i64::MAX` are valid, a null only in `json`.
+fn valid_for(kind: u8, v: &Value) -> bool {
+    match (kind, v) {
+        (5, _) => true,
+        (0, Value::String(_)) | (3, Value::Bool(_)) => true,
+        (1, Value::Number(n)) => n.is_i64() || n.is_u64(),
+        (2, Value::Number(_)) => true,
+        (4, Value::Array(a)) => a.iter().all(Value::is_string),
+        _ => false,
+    }
+}
+
+/// Report the open data a type's new members take over: never dropped, and a claim that doesn't
+/// fit stays in the spill as a conflict. One note per member, with its count.
+fn claims(
+    ty: &str,
+    entry: usize,
+    added: &[&Member],
+    directory: &[(usize, u64, u64)],
+    blocks: &[Block],
+    notes: &mut Vec<Diagnostic>,
+) {
+    for m in added {
+        let (mut claimed, mut conflict) = (0, 0);
+        for (b, _) in blocks.iter().zip(directory).filter(|(_, d)| d.0 == entry) {
+            let (field, link) = (b.fields.get(&m.name), b.links.contains_key(&m.name));
+            match (&m.shape, field) {
+                (MemberShape::Field { value_kind, .. }, Some(v)) if valid_for(*value_kind, v) => {
+                    claimed += 1
+                }
+                (MemberShape::Link { .. }, None) if link => claimed += 1,
+                _ if field.is_some() || link => conflict += 1,
+                _ => {}
+            }
+        }
+        let subject = format!("{ty}.{}", m.name);
+        if claimed > 0 {
+            let message = format!(
+                "{claimed} block(s) already held this as open data, and it's now the member"
+            );
+            notes.push(diag("encoding.open-field-claimed", &subject, message));
+        }
+        if conflict > 0 {
+            let message = format!("{conflict} block(s) hold open data that doesn't fit this member: it stays in the spill");
+            notes.push(diag("encoding.open-field-conflict", &subject, message));
+        }
+    }
+}
+
+/// Whether two documents are the same (`encoding.fidelity`): down to unsigned integers, float
+/// bits, absent versus empty, ordered links and invalid data.
+pub fn same_document(a: &ConceptFile, b: &ConceptFile) -> bool {
+    a.roots == b.roots
+        && a.blocks.len() == b.blocks.len()
+        && a.blocks.iter().zip(&b.blocks).all(|(x, y)| {
+            (&x.id, &x.ty, &x.template, &x.name, &x.links)
+                == (&y.id, &y.ty, &y.template, &y.name, &y.links)
+                && x.fields.len() == y.fields.len()
+                && (x.fields.iter()).all(|(k, v)| y.fields.get(k).is_some_and(|w| same_value(v, w)))
+        })
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            (x.as_i64(), x.as_u64()) == (y.as_i64(), y.as_u64())
+                && x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same_value(v, w))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Check a file before it can be edited (`encoding.fidelity`): re-encoded under the pack identities
+/// it recorded and decoded again, it's the same document. Equal bytes settle it without a second
+/// decode; other bytes aren't a failure, so no pack update or encoder revision locks a file.
+pub fn check_fidelity(
+    bytes: &[u8],
+    d: &Decoded,
+    reg: &Registry,
+    recorded: &BTreeMap<String, PackIdentity>,
+) -> Result<(), Vec<Diagnostic>> {
+    let again = encode(&d.acf, reg, recorded, Some(d))?;
+    if again == bytes {
+        return Ok(());
+    }
+    let back = decode(&again, Some(reg))?;
+    if same_document(&d.acf, &back.acf) {
+        return Ok(());
+    }
+    Err(vec![diag(
+        "encoding.fidelity",
+        "acf",
+        "it doesn't round-trip to the same document; open it read-only",
+    )])
+}
+
 /// Decode a binary ACF. Member names come from the embedded descriptors, so no plugin is needed
-/// to read it; with `reg`, each type is checked against the installed one and blocks of missing
-/// or changed types are reported frozen.
+/// to read it; with `reg`, each type is checked against the installed one, and missing or
+/// changed types are reported locked.
 pub fn decode(bytes: &[u8], reg: Option<&Registry>) -> Result<Decoded, Vec<Diagnostic>> {
     decode_inner(bytes, reg).map_err(|d| vec![d])
 }
 
+/// What a file's tables hold, before any block: all a check of its types needs.
+struct Tables<'b> {
+    encoder_revision: u16,
+    found: BTreeMap<u16, (&'b [u8], usize)>,
+    strings: Vec<String>,
+    plugins: Vec<PluginEntry>,
+    types: Vec<TypeEntry>,
+    descriptors: Vec<Descriptor>,
+}
+
+/// How a file's recorded types compare with the installed ones.
+struct Compared {
+    notes: Vec<Diagnostic>,
+    /// By type entry.
+    incompatible: HashSet<usize>,
+    installed: Vec<Option<TypeEntry>>,
+    /// Compatible types' added members, by type entry, from the installed descriptors.
+    added: Vec<(usize, Vec<Member>)>,
+}
+
+fn compare_types(reg: &Registry, types: &[TypeEntry], descriptors: &[Descriptor]) -> Compared {
+    let mut c = Compared {
+        notes: Vec::new(),
+        incompatible: HashSet::new(),
+        installed: vec![None; types.len()],
+        added: Vec::new(),
+    };
+    for (ti, t) in types.iter().enumerate() {
+        let now = match descriptor(reg, &t.qualified_name) {
+            Ok(d) => d,
+            Err(m) => {
+                c.notes
+                    .push(diag("encoding.type-missing", &t.qualified_name, m));
+                c.incompatible.insert(ti);
+                continue;
+            }
+        };
+        let bytes = now.to_bytes();
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        if hash == t.descriptor_sha256 {
+            continue;
+        }
+        let number = reg.get(&t.qualified_name).and_then(|x| x.decl.number);
+        let same_type = number == Some(t.local_type as u32);
+        let change = compatible(&descriptors[ti], &now).filter(|_| same_type);
+        let Some(added) = change else {
+            c.notes.push(diag(
+                "encoding.type-changed",
+                &t.qualified_name,
+                format!(
+                    "the installed `{}` interprets blocks differently from the file's",
+                    t.qualified_name
+                ),
+            ));
+            c.incompatible.insert(ti);
+            continue;
+        };
+        c.notes.push(diag(
+            if added.is_empty() {
+                "encoding.type-revised"
+            } else {
+                "encoding.type-grown"
+            },
+            &t.qualified_name,
+            format!(
+                "the installed `{}` differs compatibly; nothing is locked, and the next save records it",
+                t.qualified_name
+            ),
+        ));
+        c.added.push((ti, added.into_iter().cloned().collect()));
+        c.installed[ti] = Some(TypeEntry {
+            local_type: t.local_type,
+            qualified_name: t.qualified_name.clone(),
+            descriptor: bytes,
+            descriptor_sha256: hash,
+        });
+    }
+    c
+}
+
+/// How a file's types compare with the installed ones, reading its tables and no block: what
+/// environment validation needs of every ACF in a Work Space. The names are the locked types.
+pub fn check_types(
+    bytes: &[u8],
+    reg: &Registry,
+) -> Result<(Vec<Diagnostic>, Vec<String>), Vec<Diagnostic>> {
+    let t = read_tables(bytes).map_err(|d| vec![d])?;
+    let c = compare_types(reg, &t.types, &t.descriptors);
+    let locked = (t.types.iter().enumerate())
+        .filter(|(i, _)| c.incompatible.contains(i))
+        .map(|(_, e)| e.qualified_name.clone())
+        .collect();
+    Ok((c.notes, locked))
+}
+
 fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
+    let Tables {
+        encoder_revision,
+        found,
+        strings,
+        plugins,
+        types,
+        descriptors,
+    } = read_tables(bytes)?;
+    let get = |kind: u16| {
+        found
+            .get(&kind)
+            .copied()
+            .ok_or_else(|| bad("encoding.bounds", format!("section {kind} missing")))
+    };
+    let str_at =
+        |r: &mut Reader| -> R<String> { Ok(strings[r.index(strings.len(), "string")?].clone()) };
+    // Templates.
+    let (data, n) = get(section::TEMPLATES)?;
+    if n > limits::TYPES {
+        return Err(bad("encoding.bounds", format!("{n} templates")));
+    }
+    let mut ttr = Reader::new(data);
+    let mut templates = Vec::with_capacity(n.min(data.len()));
+    for _ in 0..n {
+        let local_template = ttr.u64()?;
+        if (local_template >> 32) as usize >= plugins.len() {
+            return Err(bad(
+                "encoding.bounds",
+                "a template names a plugin the file lacks",
+            ));
+        }
+        templates.push(TemplateEntry {
+            local_template,
+            qualified_name: str_at(&mut ttr)?,
+        });
+    }
+    ttr.done("templates")?;
+    // Mounts.
+    let (data, n) = get(section::MOUNTS)?;
+    let mut mr = Reader::new(data);
+    let mut mounts = Vec::new();
+    for _ in 0..n.min(limits::MOUNTS) {
+        mounts.push(str_at(&mut mr)?);
+    }
+    mr.done("mounts")?;
+    // Block directory and keys.
+    let (data, n_blocks) = get(section::DIRECTORY)?;
+    if n_blocks > limits::BLOCKS {
+        return Err(bad("encoding.bounds", format!("{n_blocks} blocks")));
+    }
+    let mut dr = Reader::new(data);
+    let mut directory = Vec::with_capacity(n_blocks.min(data.len()));
+    for _ in 0..n_blocks {
+        let t = dr.index(types.len(), "type")?;
+        let offset = dr.u64()?;
+        let len = dr.varuint()?;
+        directory.push((t, offset, len));
+    }
+    dr.done("block directory")?;
+    let (data, n) = get(section::KEYS)?;
+    let mut kr = Reader::new(data);
+    let mut keys: Vec<Option<String>> = vec![None; n_blocks];
+    let mut last: Option<String> = None;
+    for _ in 0..n.min(n_blocks) {
+        let k = str_at(&mut kr)?;
+        let i = kr.index(n_blocks, "block")?;
+        if last.as_ref().is_some_and(|l| l.as_bytes() >= k.as_bytes()) || keys[i].is_some() {
+            return Err(bad(
+                "encoding.key-unique",
+                format!("key `{k}` out of order or repeated"),
+            ));
+        }
+        keys[i] = Some(k.clone());
+        last = Some(k);
+    }
+    kr.done("keys")?;
+    let key_of = |i: usize| keys[i].clone().unwrap_or_else(|| format!("b{i}"));
+    let target = |r: &mut Reader| -> R<String> {
+        let v = r.varuint()?;
+        if v % 2 == 0 {
+            let i = (v / 2) as usize;
+            if i >= n_blocks {
+                return Err(bad(
+                    "encoding.bounds",
+                    format!("link to block {i} of {n_blocks}"),
+                ));
+            }
+            Ok(key_of(i))
+        } else {
+            let x = v / 2;
+            let (m, k) = ((x >> 32) as usize, (x & 0xFFFF_FFFF) as usize);
+            if m >= mounts.len() || k >= strings.len() {
+                return Err(bad("encoding.bounds", "link to an unknown mount or string"));
+            }
+            Ok(match m {
+                0 => strings[k].clone(),
+                _ => format!("{}{QUALIFIER}{}", mounts[m], strings[k]),
+            })
+        }
+    };
+    let targets = |r: &mut Reader| -> R<Vec<String>> {
+        let n = r.count(limits::TARGETS, "link targets")?;
+        (0..n).map(|_| target(r)).collect()
+    };
+    // Blocks.
+    let (data, _) = get(section::BLOCKS)?;
+    let mut blocks = Vec::with_capacity(n_blocks.min(data.len()));
+    let mut locked = Vec::new();
+    for (i, (t, offset, len)) in directory.iter().enumerate() {
+        let start = usize::try_from(*offset).ok().filter(|s| *s <= data.len());
+        let end = start
+            .and_then(|s| s.checked_add(*len as usize))
+            .filter(|e| *e <= data.len());
+        let (Some(start), Some(end)) = (start, end) else {
+            return Err(bad(
+                "encoding.bounds",
+                format!("block {i}'s record lies outside its section"),
+            ));
+        };
+        let mut br = Reader::new(&data[start..end]);
+        let d = &descriptors[*t];
+        let template = match br.varuint()? {
+            0 => None,
+            k => Some(
+                templates
+                    .get(k as usize - 1)
+                    .ok_or_else(|| bad("encoding.bounds", format!("block {i}'s template")))?
+                    .qualified_name
+                    .clone(),
+            ),
+        };
+        let name = match br.varuint()? {
+            0 => None,
+            k if (k as usize) <= strings.len() => Some(strings[k as usize - 1].clone()),
+            _ => return Err(bad("encoding.bounds", "display name string")),
+        };
+        let mut fields = Map::new();
+        let mut links = BTreeMap::new();
+        let n = br.count(limits::MEMBERS, "members")?;
+        for _ in 0..n {
+            let m = br.index(COMMON.len() + d.members.len(), "member")?;
+            match m.checked_sub(COMMON.len()).map(|i| &d.members[i]) {
+                None => {
+                    links.insert(COMMON[m].to_owned(), targets(&mut br)?);
+                }
+                Some(member) if matches!(member.shape, MemberShape::Link { .. }) => {
+                    links.insert(member.name.clone(), targets(&mut br)?);
+                }
+                Some(member) => {
+                    fields.insert(member.name.clone(), untagged(&mut br, &strings, 0)?);
+                }
+            }
+        }
+        let n = br.count(limits::MEMBERS, "open fields")?;
+        for _ in 0..n {
+            let k = str_at(&mut br)?;
+            fields.insert(k, untagged(&mut br, &strings, 0)?);
+        }
+        let n = br.count(limits::MEMBERS, "open links")?;
+        for _ in 0..n {
+            let k = str_at(&mut br)?;
+            links.insert(k, targets(&mut br)?);
+        }
+        br.done("block record")?;
+        blocks.push(Block {
+            id: key_of(i),
+            ty: types[*t].qualified_name.clone(),
+            template,
+            name,
+            fields,
+            links,
+        });
+    }
+    let (data, _) = get(section::ROOTS)?;
+    let mut rr = Reader::new(data);
+    let roots = targets(&mut rr)?;
+    rr.done("roots")?;
+    // Compatibility with the installed plugins.
+    let mut notes = Vec::new();
+    let mut installed: Vec<Option<TypeEntry>> = vec![None; types.len()];
+    if let Some(reg) = reg {
+        let c = compare_types(reg, &types, &descriptors);
+        notes = c.notes;
+        installed = c.installed;
+        for (ti, added) in &c.added {
+            let added: Vec<&Member> = added.iter().collect();
+            claims(
+                &types[*ti].qualified_name,
+                *ti,
+                &added,
+                &directory,
+                &blocks,
+                &mut notes,
+            );
+        }
+        let used: HashSet<usize> = directory.iter().map(|(t, _, _)| *t).collect();
+        locked = (0..types.len())
+            .filter(|t| c.incompatible.contains(t) && used.contains(t))
+            .map(|t| types[t].qualified_name.clone())
+            .collect();
+    }
+    Ok(Decoded {
+        acf: ConceptFile {
+            schema_version: ACF_SCHEMA_VERSION,
+            roots,
+            blocks,
+        },
+        plugins,
+        types,
+        templates,
+        installed,
+        encoder_revision,
+        locked,
+        notes,
+    })
+}
+
+fn read_tables(bytes: &[u8]) -> R<Tables<'_>> {
     if bytes.len() > limits::FILE_BYTES {
         return Err(bad("encoding.bounds", "file larger than the limit"));
     }
@@ -1102,7 +1634,7 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
             format!("format version {version} is not {FORMAT_VERSION}"),
         ));
     }
-    let _reserved = r.u16()?;
+    let encoder_revision = r.u16()?;
     if r.u64()? != 0 {
         return Err(bad(
             "encoding.feature-unknown",
@@ -1236,206 +1768,13 @@ fn decode_inner(bytes: &[u8], reg: Option<&Registry>) -> R<Decoded> {
         });
     }
     tr.done("types")?;
-    // Templates.
-    let (data, n) = get(section::TEMPLATES)?;
-    if n > limits::TYPES {
-        return Err(bad("encoding.bounds", format!("{n} templates")));
-    }
-    let mut ttr = Reader::new(data);
-    let mut templates = Vec::with_capacity(n.min(data.len()));
-    for _ in 0..n {
-        let local_template = ttr.u64()?;
-        if (local_template >> 32) as usize >= plugins.len() {
-            return Err(bad(
-                "encoding.bounds",
-                "a template names a plugin the file lacks",
-            ));
-        }
-        templates.push(TemplateEntry {
-            local_template,
-            qualified_name: str_at(&mut ttr)?,
-        });
-    }
-    ttr.done("templates")?;
-    // Mounts.
-    let (data, n) = get(section::MOUNTS)?;
-    let mut mr = Reader::new(data);
-    let mut mounts = Vec::new();
-    for _ in 0..n.min(limits::MOUNTS) {
-        mounts.push(str_at(&mut mr)?);
-    }
-    mr.done("mounts")?;
-    // Block directory and keys.
-    let (data, n_blocks) = get(section::DIRECTORY)?;
-    if n_blocks > limits::BLOCKS {
-        return Err(bad("encoding.bounds", format!("{n_blocks} blocks")));
-    }
-    let mut dr = Reader::new(data);
-    let mut directory = Vec::with_capacity(n_blocks.min(data.len()));
-    for _ in 0..n_blocks {
-        let t = dr.index(types.len(), "type")?;
-        let offset = dr.u64()?;
-        let len = dr.varuint()?;
-        directory.push((t, offset, len));
-    }
-    dr.done("block directory")?;
-    let (data, n) = get(section::KEYS)?;
-    let mut kr = Reader::new(data);
-    let mut keys: Vec<Option<String>> = vec![None; n_blocks];
-    let mut last: Option<String> = None;
-    for _ in 0..n.min(n_blocks) {
-        let k = str_at(&mut kr)?;
-        let i = kr.index(n_blocks, "block")?;
-        if last.as_ref().is_some_and(|l| l.as_bytes() >= k.as_bytes()) || keys[i].is_some() {
-            return Err(bad(
-                "encoding.key-unique",
-                format!("key `{k}` out of order or repeated"),
-            ));
-        }
-        keys[i] = Some(k.clone());
-        last = Some(k);
-    }
-    kr.done("keys")?;
-    let key_of = |i: usize| keys[i].clone().unwrap_or_else(|| format!("b{i}"));
-    let target = |r: &mut Reader| -> R<String> {
-        let v = r.varuint()?;
-        if v % 2 == 0 {
-            let i = (v / 2) as usize;
-            if i >= n_blocks {
-                return Err(bad(
-                    "encoding.bounds",
-                    format!("link to block {i} of {n_blocks}"),
-                ));
-            }
-            Ok(key_of(i))
-        } else {
-            let x = v / 2;
-            let (m, k) = ((x >> 32) as usize, (x & 0xFFFF_FFFF) as usize);
-            if m >= mounts.len() || k >= strings.len() {
-                return Err(bad("encoding.bounds", "link to an unknown mount or string"));
-            }
-            Ok(match m {
-                0 => strings[k].clone(),
-                _ => format!("{}{QUALIFIER}{}", mounts[m], strings[k]),
-            })
-        }
-    };
-    let targets = |r: &mut Reader| -> R<Vec<String>> {
-        let n = r.count(limits::TARGETS, "link targets")?;
-        (0..n).map(|_| target(r)).collect()
-    };
-    // Blocks.
-    let (data, _) = get(section::BLOCKS)?;
-    let mut blocks = Vec::with_capacity(n_blocks.min(data.len()));
-    let mut frozen = Vec::new();
-    let mut frozen_set: HashSet<String> = HashSet::new();
-    for (i, (t, offset, len)) in directory.iter().enumerate() {
-        let start = usize::try_from(*offset).ok().filter(|s| *s <= data.len());
-        let end = start
-            .and_then(|s| s.checked_add(*len as usize))
-            .filter(|e| *e <= data.len());
-        let (Some(start), Some(end)) = (start, end) else {
-            return Err(bad(
-                "encoding.bounds",
-                format!("block {i}'s record lies outside its section"),
-            ));
-        };
-        let mut br = Reader::new(&data[start..end]);
-        let d = &descriptors[*t];
-        let template = match br.varuint()? {
-            0 => None,
-            k => Some(
-                templates
-                    .get(k as usize - 1)
-                    .ok_or_else(|| bad("encoding.bounds", format!("block {i}'s template")))?
-                    .qualified_name
-                    .clone(),
-            ),
-        };
-        let name = match br.varuint()? {
-            0 => None,
-            k if (k as usize) <= strings.len() => Some(strings[k as usize - 1].clone()),
-            _ => return Err(bad("encoding.bounds", "display name string")),
-        };
-        let mut fields = Map::new();
-        let mut links = BTreeMap::new();
-        let n = br.count(limits::MEMBERS, "members")?;
-        for _ in 0..n {
-            let m = br.index(d.members.len(), "member")?;
-            let member = &d.members[m];
-            if d.is_link(m) {
-                links.insert(member.name.clone(), targets(&mut br)?);
-            } else {
-                fields.insert(member.name.clone(), untagged(&mut br, &strings, 0)?);
-            }
-        }
-        let n = br.count(limits::MEMBERS, "open fields")?;
-        for _ in 0..n {
-            let k = str_at(&mut br)?;
-            fields.insert(k, untagged(&mut br, &strings, 0)?);
-        }
-        let n = br.count(limits::MEMBERS, "open links")?;
-        for _ in 0..n {
-            let k = str_at(&mut br)?;
-            links.insert(k, targets(&mut br)?);
-        }
-        br.done("block record")?;
-        blocks.push(Block {
-            id: key_of(i),
-            ty: types[*t].qualified_name.clone(),
-            template,
-            name,
-            fields,
-            links,
-        });
-    }
-    let (data, _) = get(section::ROOTS)?;
-    let mut rr = Reader::new(data);
-    let roots = targets(&mut rr)?;
-    rr.done("roots")?;
-    // Compatibility with the installed plugins.
-    let mut notes = Vec::new();
-    if let Some(reg) = reg {
-        let mut incompatible: HashSet<usize> = HashSet::new();
-        for (ti, t) in types.iter().enumerate() {
-            let installed = match descriptor(reg, &t.qualified_name) {
-                Ok(d) => d,
-                Err(m) => {
-                    notes.push(diag("encoding.type-missing", &t.qualified_name, m));
-                    incompatible.insert(ti);
-                    continue;
-                }
-            };
-            if <[u8; 32]>::from(Sha256::digest(installed.to_bytes())) != t.descriptor_sha256 {
-                notes.push(diag(
-                    "encoding.type-changed",
-                    &t.qualified_name,
-                    format!(
-                        "the installed `{}` interprets blocks differently from the file's; its blocks are frozen",
-                        t.qualified_name
-                    ),
-                ));
-                incompatible.insert(ti);
-            }
-        }
-        for (i, (t, _, _)) in directory.iter().enumerate() {
-            let k = key_of(i);
-            if incompatible.contains(t) && frozen_set.insert(k.clone()) {
-                frozen.push(k);
-            }
-        }
-    }
-    Ok(Decoded {
-        acf: ConceptFile {
-            schema_version: ACF_SCHEMA_VERSION,
-            roots,
-            blocks,
-        },
+    Ok(Tables {
+        encoder_revision,
+        found,
+        strings,
         plugins,
         types,
-        templates,
-        frozen,
-        notes,
+        descriptors,
     })
 }
 
@@ -1506,15 +1845,17 @@ mod tests {
         assert!(is_binary(&bytes));
         let d = decode(&bytes, Some(&reg)).unwrap();
         assert_eq!(d.acf, doc());
-        assert!(d.frozen.is_empty() && d.notes.is_empty(), "{:?}", d.notes);
+        assert!(d.locked.is_empty() && d.notes.is_empty(), "{:?}", d.notes);
         // Fidelity: what was decoded encodes to the same bytes.
         assert_eq!(
             encode(&d.acf, &reg, &BTreeMap::new(), Some(&d)).unwrap(),
             bytes
         );
         assert_eq!(read_acf(&bytes).unwrap(), doc());
+        // JSON is not an ACF: it comes in through `parse_json`.
         let json = serde_json::to_vec(&doc()).unwrap();
-        assert_eq!(read_acf(&json).unwrap(), doc());
+        assert!(read_acf(&json).is_err());
+        assert_eq!(parse_json(&json).unwrap(), doc());
         // The type is the owner's u64: plugin index (core is 0, `arch` 1) << 32 | number.
         let sys = d
             .types
@@ -1525,28 +1866,25 @@ mod tests {
     }
 
     #[test]
-    fn a_file_decodes_without_its_plugin_and_its_blocks_come_back_frozen_and_unchanged() {
+    fn a_file_decodes_without_its_plugin_and_its_types_are_locked() {
         let bytes = encode(&doc(), &registry(None), &BTreeMap::new(), None).unwrap();
-        // Only the built-in types are installed: the plugin's blocks still read, frozen.
+        // Only the built-in types are installed: the plugin's blocks still read.
         let core = Registry::with_core();
         let d = decode(&bytes, Some(&core)).unwrap();
         assert_eq!(d.acf, doc());
-        assert_eq!(d.frozen.len(), 5);
-        assert!(!d.frozen.iter().any(|k| k == "w"));
+        assert!(!d.locked.is_empty());
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-missing"));
-        // Written back as they were, even with nothing installed to interpret them.
-        assert_eq!(
-            encode(&d.acf, &core, &BTreeMap::new(), Some(&d)).unwrap(),
-            bytes
-        );
-        // A changed installed type (a member retyped) freezes its blocks too.
+        // Nothing is written through a type that isn't installed.
+        let refused = encode(&d.acf, &core, &BTreeMap::new(), Some(&d)).unwrap_err();
+        assert_eq!(refused[0].rule, "encoding.type-unknown");
+        // A changed installed type (a member retyped) locks it too.
         let changed = registry(Some(&PACK.replace(
             r#""name":"kind","number":1,"type":"string""#,
             r#""name":"kind","number":1,"type":"int""#,
         )));
         let d = decode(&bytes, Some(&changed)).unwrap();
         assert!(d.notes.iter().any(|n| n.rule == "encoding.type-changed"));
-        assert!(d.frozen.iter().any(|k| k == "top") && !d.frozen.iter().any(|k| k == "e1"));
+        assert!(!d.locked.is_empty());
     }
 
     #[test]
