@@ -9,8 +9,10 @@
 //! Rust specifics (Cargo manifests, `fn`/`struct` definitions) are a syntax-tier stand-in until
 //! the Rust language pack (ADR 0006) supplies `cut` facts; results say `analysis: "syntax"`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use pw_core::document::PwDocument;
 use pw_core::registry::{Diagnostic, Registry};
@@ -514,20 +516,36 @@ fn segments(path: &str) -> Vec<&str> {
 
 /// `*` and `?` within a segment, `**` across segments.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    let seg = |p: &str, s: &str| {
-        wildcard(
-            p.as_bytes(),
-            s.as_bytes(),
-            |c| *c == b'*',
-            |a, b| *a == b'?' || a == b,
-        )
-    };
-    wildcard(
-        &segments(pattern),
-        &segments(path),
-        |x| *x == "**",
-        |a, b| seg(a, b),
-    )
+    Glob::new(pattern).matches(&segments(path))
+}
+
+/// A glob split once, for when many files meet it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Glob {
+    raw: String,
+    segments: Vec<String>,
+}
+
+impl Glob {
+    fn new(pattern: &str) -> Glob {
+        Glob {
+            raw: pattern.to_owned(),
+            segments: segments(pattern).into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    /// Whether a path, as [`segments`] splits it, matches.
+    fn matches(&self, path: &[&str]) -> bool {
+        let seg = |p: &str, s: &str| {
+            wildcard(
+                p.as_bytes(),
+                s.as_bytes(),
+                |c| *c == b'*',
+                |a, b| *a == b'?' || a == b,
+            )
+        };
+        wildcard(&self.segments, path, |x| x == "**", |a, b| seg(a, b))
+    }
 }
 
 /// Literal characters in a glob: the more, the more specific.
@@ -619,7 +637,7 @@ fn rust_definition(text: &str, name: &str) -> Option<usize> {
 }
 
 /// Map every block with `paths` to its files, crates and symbols; find code crossings.
-/// An item selector in `paths`: `rust:a::b::c` (a qualified item) or `glob#name` (items named
+/// An item selector in `paths`: `item:a::b::c` or `rust:a::b::c` (a qualified item) or `glob#name` (items named
 /// `name`, or a `Type::method` suffix, in files matching `glob`). Children (methods of a type,
 /// items of a module) follow their parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -631,7 +649,7 @@ enum ItemSelector {
 impl ItemSelector {
     fn parse(s: &str) -> Option<ItemSelector> {
         // A selector prefix is never a root id (`pw_store::workspace::SELECTOR_PREFIXES`).
-        if let Some(q) = s.strip_prefix("rust:") {
+        if let Some(q) = s.strip_prefix("item:").or_else(|| s.strip_prefix("rust:")) {
             return Some(ItemSelector::Qualified(q.to_owned()));
         }
         let (glob, item) = s.split_once('#')?;
@@ -669,6 +687,183 @@ impl ItemSelector {
     }
 }
 
+/// One item selector and the System it claims for.
+#[derive(Debug, Clone)]
+struct ItemClaim {
+    system: String,
+    raw: String,
+    selector: ItemSelector,
+}
+
+/// Who owns what, compiled from an ACF's `paths`: the one answer `membership` and fact reads both
+/// use (ADR 0037). Its cost doesn't depend on how many claims there are.
+#[derive(Debug, Clone, Default)]
+pub struct Claims {
+    /// Each block's globs, which alone say who owns a file.
+    files: Vec<(String, Vec<Glob>)>,
+    items: Vec<ItemClaim>,
+    /// Indexes into `items`: qualified selectors by their path, the others by their item.
+    qualified: HashMap<String, Vec<usize>>,
+    named: HashMap<String, Vec<usize>>,
+}
+
+impl Claims {
+    pub fn of(acf: &PwDocument, reg: &Registry) -> Claims {
+        let mut claims = Claims::default();
+        for b in acf.blocks() {
+            let paths = reg.role_strings(b, pw_core::registry::FieldRole::Code);
+            if paths.is_empty() {
+                continue;
+            }
+            let (selectors, globs): (Vec<_>, Vec<_>) = paths
+                .into_iter()
+                .partition(|p| ItemSelector::parse(p).is_some());
+            claims.files.push((
+                b.id.to_owned(),
+                globs.iter().map(|g| Glob::new(g)).collect(),
+            ));
+            for raw in selectors {
+                if let Some(selector) = ItemSelector::parse(&raw) {
+                    claims.add(b.id, raw, selector);
+                }
+            }
+        }
+        claims
+    }
+
+    /// Blocks and their file globs, with no item selectors.
+    pub fn from_globs(globs: &[(&str, &[&str])]) -> Claims {
+        Claims {
+            files: globs
+                .iter()
+                .map(|(b, gs)| ((*b).to_owned(), gs.iter().map(|g| Glob::new(g)).collect()))
+                .collect(),
+            ..Claims::default()
+        }
+    }
+
+    fn add(&mut self, system: &str, raw: String, selector: ItemSelector) {
+        let i = self.items.len();
+        match &selector {
+            ItemSelector::Qualified(q) => self.qualified.entry(q.clone()),
+            ItemSelector::InFiles { item, .. } => self.named.entry(item.clone()),
+        }
+        .or_default()
+        .push(i);
+        self.items.push(ItemClaim {
+            system: system.to_owned(),
+            raw,
+            selector,
+        });
+    }
+
+    /// Each block's file globs that match `at`, with their specificity.
+    fn matching<'a>(&'a self, at: &str) -> Vec<(usize, &'a str, &'a str)> {
+        let path = segments(at);
+        let mut out = Vec::new();
+        for (block, globs) in &self.files {
+            for g in globs.iter().filter(|g| g.matches(&path)) {
+                out.push((specificity(&g.raw), block.as_str(), g.raw.as_str()));
+            }
+        }
+        out
+    }
+
+    /// The blocks owning the file `at`: the most specific glob's, several on a tie.
+    pub fn file_owners(&self, at: &str) -> Vec<String> {
+        let best = self.matching(at);
+        let top = best.iter().map(|(s, _, _)| *s).max();
+        let mut out: Vec<String> = Vec::new();
+        for (_, block, _) in best.iter().filter(|(s, _, _)| Some(*s) == top) {
+            if !out.iter().any(|b| b == block) {
+                out.push((*block).to_owned());
+            }
+        }
+        out
+    }
+
+    /// The selectors covering `e`, with their specificity, in the order the ACF gives them. Found
+    /// from the segments of its path, so an item costs its depth and not the number of claims.
+    fn covering(&self, e: &pw_index::Entity) -> Vec<(usize, &ItemClaim)> {
+        let subject = ItemSelector::subject(e);
+        let parts: Vec<&str> = subject.split("::").collect();
+        let mut found: Vec<usize> = Vec::new();
+        for start in 0..parts.len() {
+            for end in start + 1..=parts.len() {
+                let key = parts[start..end].join("::");
+                // A qualified path starts the subject; a named item follows a `::`.
+                let index = if start == 0 {
+                    &self.qualified
+                } else {
+                    &self.named
+                };
+                found.extend(index.get(&key).into_iter().flatten());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+            .into_iter()
+            .filter_map(|i| {
+                let claim = &self.items[i];
+                Some((claim.selector.covers(e)?, claim))
+            })
+            .collect()
+    }
+
+    /// Each item an item selector decides, and who owns it. Anything else has its file's owner.
+    pub fn item_owners(&self, facts: &pw_index::Facts) -> ItemOwners {
+        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        if self.items.is_empty() {
+            return ItemOwners(owners);
+        }
+        for e in facts.entities.iter().filter(|e| !e.is(class::PART)) {
+            let won = winners(&self.covering(e));
+            if !won.is_empty() {
+                owners.insert(e.path.clone(), won);
+            }
+        }
+        // A part has what holds it for an owner.
+        for e in facts.entities.iter().filter(|e| e.is(class::PART)) {
+            let mut at = e.parent.as_deref().unwrap_or(&e.path);
+            let held = loop {
+                if let Some(o) = owners.get(at) {
+                    break Some(o.clone());
+                }
+                let Some((outer, _)) = at.rsplit_once('.').or_else(|| at.rsplit_once("::")) else {
+                    break None;
+                };
+                at = outer;
+            };
+            if let Some(o) = held {
+                owners.insert(e.path.clone(), o);
+            }
+        }
+        ItemOwners(owners)
+    }
+}
+
+/// The Systems of the most specific selectors: more than one is a tie.
+fn winners(covering: &[(usize, &ItemClaim)]) -> Vec<String> {
+    let top = covering.iter().map(|(s, _)| *s).max();
+    let won: BTreeSet<&str> = covering
+        .iter()
+        .filter(|(s, _)| Some(*s) == top)
+        .map(|(_, c)| c.system.as_str())
+        .collect();
+    won.into_iter().map(str::to_owned).collect()
+}
+
+/// Items' owners where a selector decides them ([`Claims::item_owners`]).
+#[derive(Debug, Clone, Default)]
+pub struct ItemOwners(HashMap<String, Vec<String>>);
+
+impl ItemOwners {
+    pub fn get(&self, path: &str) -> Option<&[String]> {
+        self.0.get(path).map(Vec::as_slice)
+    }
+}
+
 pub fn membership(
     acf: &PwDocument,
     reg: &Registry,
@@ -677,35 +872,7 @@ pub fn membership(
     facts: Option<&pw_index::Facts>,
     previous: &BTreeMap<String, Binding>,
 ) -> Membership {
-    let all_paths: Vec<(&str, Vec<String>)> = acf
-        .blocks()
-        .map(|b| {
-            (
-                b.id,
-                reg.role_strings(b, pw_core::registry::FieldRole::Code),
-            )
-        })
-        .filter(|(_, g)| !g.is_empty())
-        .collect();
-    let globs: Vec<(&str, Vec<String>)> = all_paths
-        .iter()
-        .map(|(b, ps)| {
-            (
-                *b,
-                ps.iter()
-                    .filter(|p| ItemSelector::parse(p).is_none())
-                    .cloned()
-                    .collect(),
-            )
-        })
-        .collect();
-    let selectors: Vec<(&str, String, ItemSelector)> = all_paths
-        .iter()
-        .flat_map(|(b, ps)| {
-            ps.iter()
-                .filter_map(move |p| Some((*b, p.clone(), ItemSelector::parse(p)?)))
-        })
-        .collect();
+    let claims = Claims::of(acf, reg);
     let mut m = Membership {
         analysis: "syntax",
         truncated,
@@ -722,11 +889,11 @@ pub fn membership(
     if facts.is_some() {
         m.analysis = "syntax (language pack)";
     }
-    let mut claims: BTreeMap<String, String> = BTreeMap::new();
+    let mut packages: BTreeMap<String, String> = BTreeMap::new();
     for b in acf.blocks() {
         // The same rule as `is_external_system`.
         for p in reg.role_strings(b, pw_core::registry::FieldRole::Packages) {
-            claims.entry(p).or_insert_with(|| b.id.to_owned());
+            packages.entry(p).or_insert_with(|| b.id.to_owned());
             m.external_systems.insert(b.id.to_owned());
         }
     }
@@ -741,16 +908,9 @@ pub fn membership(
         .collect();
     let source = |rel: &str| is_source(rel) || cut.contains(rel);
     for f in files {
-        let mut best: Vec<(usize, &str)> = Vec::new();
-        for (block, gs) in &globs {
-            for g in gs {
-                if glob_match(g, &f.rel) {
-                    hit.insert((block, g));
-                    best.push((specificity(g), block));
-                }
-            }
-        }
-        let Some(top) = best.iter().map(|(s, _)| *s).max() else {
+        let best = claims.matching(&f.rel);
+        hit.extend(best.iter().map(|(_, block, g)| (*block, *g)));
+        let Some(top) = best.iter().map(|(s, _, _)| *s).max() else {
             if source(&f.rel) {
                 m.unowned.push(f.rel.clone());
             }
@@ -758,8 +918,8 @@ pub fn membership(
         };
         let winners: BTreeSet<&str> = best
             .iter()
-            .filter(|(s, _)| *s == top)
-            .map(|(_, b)| *b)
+            .filter(|(s, _, _)| *s == top)
+            .map(|(_, b, _)| *b)
             .collect();
         if winners.len() > 1 {
             m.overlaps.push((
@@ -802,28 +962,31 @@ pub fn membership(
         .filter(|b| reg.is_crossing_side(b.ty) && !planned_blocks.contains(b.id))
         .filter(|b| !m.external_systems.contains(b.id))
         .filter(|b| {
-            !globs.iter().any(|(x, gs)| *x == b.id && !gs.is_empty())
-                && !selectors.iter().any(|(x, _, _)| *x == b.id)
+            !claims
+                .files
+                .iter()
+                .any(|(x, gs)| x == b.id && !gs.is_empty())
+                && !claims.items.iter().any(|c| c.system == b.id)
         })
         .map(|b| b.id.to_owned())
         .collect();
 
     // A planned System's globs name code that does not exist yet: not reported as empty.
     let planned = |id: &str| planned_blocks.contains(id);
-    for (block, gs) in &globs {
+    for (block, gs) in &claims.files {
         if planned(block) {
-            m.planned_systems.push((*block).to_owned());
+            m.planned_systems.push(block.clone());
             continue;
         }
         for g in gs {
-            if !hit.contains(&(*block, g.as_str())) {
-                m.empty_globs.push(((*block).to_owned(), g.clone()));
+            if !hit.contains(&(block.as_str(), g.raw.as_str())) {
+                m.empty_globs.push((block.clone(), g.raw.clone()));
             }
         }
     }
 
     // Each block's code is its own files plus those of blocks it contains.
-    let subtree = |id: &str| island(acf, reg, &[id]);
+    let subtree = subtrees(acf, reg);
 
     // Crates and their runtime dependencies: build units from the pack (cargo metadata), else
     // manifest lines.
@@ -888,7 +1051,7 @@ pub fn membership(
         let from_owner = crate_owner.get(from.as_str()).copied().unwrap_or_default();
         for to in ds.iter().filter(|d| !crate_owner.contains_key(d.as_str())) {
             let package = format!("cargo:{to}");
-            let mapped_by = claims.get(&package).cloned();
+            let mapped_by = packages.get(&package).cloned();
             let declared_by = match &mapped_by {
                 Some(x) => {
                     let (consumers, providers) = (subtree(from_owner), subtree(x));
@@ -982,7 +1145,7 @@ pub fn membership(
                 .collect()
         };
         items(
-            &mut m, acf, reg, f, &selectors, &owner_of, &declared, &channels, previous,
+            &mut m, acf, reg, f, &claims, &owner_of, &declared, &channels, previous,
         );
         return m;
     }
@@ -1052,12 +1215,28 @@ fn channels(dirs: &[crate::Direction]) -> Vec<Channel> {
 /// Each Endpoint some Stitch references, once, with its owning System.
 fn endpoints_of(channels: &[Channel]) -> Vec<(&str, &str)> {
     let mut out: Vec<(&str, &str)> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for (e, _, p, _) in channels {
-        if !out.iter().any(|(x, _)| x == e) {
+        if seen.insert(e) {
             out.push((e, p));
         }
     }
     out
+}
+
+/// A lookup of each block's subtree, worked out once: `membership` asks for every call and
+/// Endpoint, and a subtree costs a walk of the whole ACF (ADR 0037 decision 6).
+fn subtrees<'a>(
+    acf: &'a PwDocument,
+    reg: &'a Registry,
+) -> impl Fn(&str) -> Rc<BTreeSet<String>> + 'a {
+    let seen = RefCell::new(HashMap::<String, Rc<BTreeSet<String>>>::new());
+    move |id| {
+        seen.borrow_mut()
+            .entry(id.to_owned())
+            .or_insert_with(|| Rc::new(island(acf, reg, &[id])))
+            .clone()
+    }
 }
 
 /// Function-level membership from pack facts: entity ownership (item selectors over file
@@ -1068,13 +1247,13 @@ fn items(
     acf: &PwDocument,
     reg: &Registry,
     f: &pw_index::Facts,
-    selectors: &[(&str, String, ItemSelector)],
+    claims: &Claims,
     owner_of: &BTreeMap<&str, &str>,
     declared: &[(String, String, String)],
     channels: &[Channel],
     previous: &BTreeMap<String, Binding>,
 ) {
-    let subtree = |id: &str| island(acf, reg, &[id]);
+    let subtree = subtrees(acf, reg);
     let bind = |e: &pw_index::Entity, claim: &str| Binding {
         path: e.path.clone(),
         file: e.file.clone(),
@@ -1135,58 +1314,46 @@ fn items(
     let mut bound_items: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for e in f.entities.iter().filter(|e| !e.is(class::PART)) {
         let file_owner = owner_of.get(e.file.as_str()).map(|o| (*o).to_owned());
-        let mut best: Vec<(usize, &str, &str)> = Vec::new();
-        for (system, raw, sel) in selectors {
-            if let Some(s) = sel.covers(e) {
-                best.push((s, system, raw));
-                *bound
-                    .entry(((*system).to_owned(), raw.clone()))
-                    .or_default() += 1;
-                let items = bound_items
-                    .entry(((*system).to_owned(), raw.clone()))
-                    .or_default();
-                if items.len() < UNRESOLVED_SITES {
-                    items.push(e.path.clone());
-                }
-                m.bindings
-                    .entry(format!("selector:{system}:{raw}"))
-                    .or_insert_with(|| bind(e, raw));
+        let covering = claims.covering(e);
+        for (_, claim) in &covering {
+            let (system, raw) = (&claim.system, &claim.raw);
+            *bound.entry((system.clone(), raw.clone())).or_default() += 1;
+            let items = bound_items
+                .entry((system.clone(), raw.clone()))
+                .or_default();
+            if items.len() < UNRESOLVED_SITES {
+                items.push(e.path.clone());
             }
+            m.bindings
+                .entry(format!("selector:{system}:{raw}"))
+                .or_insert_with(|| bind(e, raw));
         }
-        let owner = match best.iter().map(|(s, _, _)| *s).max() {
-            Some(top) => {
-                let winners: BTreeSet<&str> = best
-                    .iter()
-                    .filter(|(s, _, _)| *s == top)
-                    .map(|(_, b, _)| *b)
-                    .collect();
-                if winners.len() > 1 {
-                    m.overlaps.push((
-                        e.path.clone(),
-                        winners.iter().map(|w| (*w).to_owned()).collect(),
-                    ));
-                    continue;
-                }
-                let o = (*winners.iter().next().unwrap()).to_owned();
-                if file_owner.as_deref() != Some(o.as_str()) {
+        let won = winners(&covering);
+        let owner = match won.as_slice() {
+            [] => file_owner,
+            [one] => {
+                if file_owner.as_deref() != Some(one.as_str()) {
                     m.carved.push(Carved {
                         entity: e.path.clone(),
                         file: e.file.clone(),
-                        owner: o.clone(),
+                        owner: one.clone(),
                         file_owner: file_owner.clone(),
                     });
                 }
-                Some(o)
+                Some(one.clone())
             }
-            None => file_owner,
+            _ => {
+                m.overlaps.push((e.path.clone(), won));
+                continue;
+            }
         };
         if let Some(o) = owner {
             m.entity_owner.insert(e.path.clone(), o);
         }
     }
-    for (system, raw, _) in selectors {
-        if !bound.contains_key(&((*system).to_owned(), raw.clone())) {
-            m.unbound.push(((*system).to_owned(), raw.clone()));
+    for ItemClaim { system, raw, .. } in &claims.items {
+        if !bound.contains_key(&(system.clone(), raw.clone())) {
+            m.unbound.push((system.clone(), raw.clone()));
             lose(m, format!("selector:{system}:{raw}"), raw);
         }
     }
@@ -1206,15 +1373,17 @@ fn items(
 
     // Endpoint symbols: the exact item, re-exports followed, owned within the provider's
     // subtree.
+    let planned_blocks = reg.planned(acf);
+    let by_id: HashMap<&str, _> = acf.blocks().map(|b| (b.id, b)).collect();
     for (block, provider) in endpoints_of(channels) {
-        let Some(b) = acf.blocks().find(|b| b.id == block) else {
+        let Some(&b) = by_id.get(block) else {
             continue;
         };
         let Some(symbol) = reg.role_str(b, pw_core::registry::FieldRole::Symbol) else {
             continue;
         };
         let key = format!("symbol:{block}");
-        let status = if reg.planned(acf).contains(b.id) {
+        let status = if planned_blocks.contains(b.id) {
             SymbolStatus::Planned
         } else if m.external_systems.contains(provider) {
             external_symbol(acf, reg, provider, symbol)
@@ -1465,12 +1634,30 @@ fn items(
     let planned_blocks = reg.planned(acf);
     let planned = |id: &str| planned_blocks.contains(id);
     let mut uses = Vec::new();
+    let mut resolved: HashMap<&str, &SymbolCheck> = HashMap::new();
+    for s in m
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.status, SymbolStatus::Resolved { .. }))
+    {
+        resolved.entry(s.block.as_str()).or_insert(s);
+    }
+    let mut refs_to: HashMap<&str, Vec<&pw_index::Reference>> = HashMap::new();
+    let mut methods_named: HashMap<&str, Vec<&pw_index::Reference>> = HashMap::new();
+    for r in &f.references {
+        if r.kind != "use" {
+            if let Some(e) = r.resolved.as_deref().and_then(|x| f.entity(x)) {
+                refs_to.entry(e.path.as_str()).or_default().push(r);
+            }
+        }
+        if r.kind == "method" {
+            if let Some(name) = r.text.rsplit('.').next() {
+                methods_named.entry(name).or_default().push(r);
+            }
+        }
+    }
     for (e, stitch, _, consumer) in channels {
-        let Some(s) = m
-            .symbols
-            .iter()
-            .find(|s| &s.block == e && matches!(s.status, SymbolStatus::Resolved { .. }))
-        else {
+        let Some(&s) = resolved.get(e.as_str()) else {
             continue;
         };
         if planned(stitch) {
@@ -1479,31 +1666,28 @@ fn items(
         let Some(target) = f.entity(&s.symbol) else {
             continue;
         };
-        let callers: BTreeSet<String> = subtree(consumer);
+        let callers = subtree(consumer);
         let by_caller = |r: &&pw_index::Reference| {
             r.from
                 .as_ref()
                 .and_then(|from| m.entity_owner.get(from))
                 .is_some_and(|o| callers.contains(o))
         };
-        let exact: Vec<(String, u32)> = f
-            .references
-            .iter()
-            .filter(|r| r.kind != "use")
-            .filter(|r| {
-                r.resolved
-                    .as_deref()
-                    .and_then(|x| f.entity(x))
-                    .is_some_and(|e| e.path == target.path)
-            })
+        let exact: Vec<(String, u32)> = refs_to
+            .get(target.path.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
             .filter(by_caller)
             .map(|r| (r.file.clone(), r.line))
             .collect();
         let name = target.path.rsplit("::").next().unwrap_or(&target.path);
         let named: Vec<(String, u32)> = if exact.is_empty() && target.is(class::METHOD) {
-            f.references
-                .iter()
-                .filter(|r| r.kind == "method" && r.text.rsplit('.').next() == Some(name))
+            methods_named
+                .get(name)
+                .into_iter()
+                .flatten()
+                .copied()
                 .filter(by_caller)
                 .map(|r| (r.file.clone(), r.line))
                 .collect()
@@ -1541,7 +1725,7 @@ fn items(
             .flat_map(|b| reg.role_strings(b, pw_core::registry::FieldRole::Packages))
             .filter_map(|p| crate_path(&p))
             .collect();
-        let callers: BTreeSet<String> = subtree(consumer);
+        let callers = subtree(consumer);
         let sites: Vec<(String, u32)> = f
             .references
             .iter()
@@ -3918,6 +4102,48 @@ mod tests {
         assert!(m
             .bindings
             .contains_key("selector:sys.b:crates/a/src/lib.stub#helper"));
+    }
+
+    #[test]
+    fn claims_answer_reads_as_membership_does() {
+        let fx = Fixture::new("claims", "fn write body=x+1\nfn secret\n");
+        let reg = pw_plugins::load(&[fixture_plugins()]).registry;
+        let acf = Fixture::acf(Some("item:a::helper"));
+        let m = fx.membership(&acf, &BTreeMap::new());
+        assert_eq!(
+            m.entity_owner["a::helper"], "sys.b",
+            "a qualified item claim"
+        );
+        let claims = Claims::of(&acf.document(&reg).unwrap(), &reg);
+        let mut facts = pw_index::Facts::default();
+        let entity = |path: &str, tags: Vec<String>, parent: Option<&str>| pw_index::Entity {
+            file: "crates/a/src/lib.stub".into(),
+            krate: "a".into(),
+            path: path.into(),
+            name: path.into(),
+            template: "code.entity".into(),
+            base: "code.entity".into(),
+            tags,
+            parent: parent.map(str::to_owned),
+            ..Default::default()
+        };
+        facts.entities = vec![
+            entity("a::helper", vec![], None),
+            entity(
+                "a::helper.field",
+                vec![class::PART.into()],
+                Some("a::helper"),
+            ),
+            entity("a::run", vec![], None),
+        ];
+        let owners = claims.item_owners(&facts);
+        assert_eq!(owners.get("a::helper"), Some(&["sys.b".to_owned()][..]));
+        assert_eq!(
+            owners.get("a::helper.field"),
+            Some(&["sys.b".to_owned()][..]),
+            "a part has its parent's owner"
+        );
+        assert_eq!(owners.get("a::run"), None, "the rest is its file's");
     }
 
     #[test]
