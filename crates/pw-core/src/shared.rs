@@ -415,9 +415,10 @@ impl std::fmt::Debug for PwDocument {
     }
 }
 
-/// A number for everything a binary has to agree on about this memory: sizes, offsets, tags and
-/// sentinels. A plugin compares it at load, so a change nobody bumped `ABI_VERSION` for is a refused
-/// load, and not memory read wrongly.
+/// A number for everything a binary has to agree on about this memory: sizes, offsets, tags,
+/// sentinels and the text of the definitions, so a swap that keeps every size still moves it. A
+/// plugin compares it at load, so a change nobody bumped `ABI_VERSION` for is a refused load, and
+/// not memory read wrongly.
 pub const LAYOUT: u64 = {
     use std::mem::{offset_of as at, size_of as size};
 
@@ -489,8 +490,48 @@ pub const LAYOUT: u64 = {
         hash = (hash ^ parts[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
         i += 1;
     }
+    // Line endings differ between checkouts of the same text.
+    let sources = [
+        include_str!("shared.rs"),
+        include_str!("layout.rs"),
+        include_str!("../../pw-plugin-abi/src/lib.rs"),
+    ];
+    let mut s = 0;
+    while s < sources.len() {
+        let text = sources[s].as_bytes();
+        let mut i = 0;
+        while i < text.len() {
+            if text[i] != b'\r' {
+                hash = (hash ^ text[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            i += 1;
+        }
+        s += 1;
+    }
     hash
 };
+
+/// Where a binary's snapshots get their numbers: this process's host, once a library is loaded.
+static GENERATIONS: std::sync::OnceLock<extern "C" fn() -> u64> = std::sync::OnceLock::new();
+
+/// The host's counter: one for the process, handed to each library, since a static here is one per
+/// binary.
+pub extern "C" fn host_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Take numbers from the host's counter.
+pub fn use_generations(next: extern "C" fn() -> u64) {
+    let _ = GENERATIONS.set(next);
+}
+
+/// The next snapshot's number: one counter for the process, never reused.
+pub(crate) fn next_generation() -> u64 {
+    GENERATIONS
+        .get()
+        .map_or_else(|| host_generation(), |next| next())
+}
 
 /// How many value tags there are.
 const VALUE_TAGS: usize = 8;

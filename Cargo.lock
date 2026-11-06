@@ -3319,6 +3319,7 @@ dependencies = [
 name = "pw-native-probe"
 version = "0.1.0"
 dependencies = [
+ "pw-core",
  "pw-host",
  "pw-plugin-sdk",
  "pw-render",

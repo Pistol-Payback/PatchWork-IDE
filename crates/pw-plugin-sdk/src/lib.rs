@@ -210,6 +210,7 @@ pub unsafe fn load(local: &Local, host: *const PwHost) -> i32 {
     if !same || !local.host.diagnostics.is_empty() {
         return abi::ERR;
     }
+    pw_core::shared::use_generations(host.next_generation);
     for (fid, f) in local.host.functions().into_iter().enumerate() {
         let d = abi::FunctionDecl {
             name: f.decl.name,

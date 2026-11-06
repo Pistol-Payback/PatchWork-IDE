@@ -462,7 +462,8 @@ impl PwDocument {
             ix: b,
             id: self.key(b),
             ty: self.strings.get(self.table(b).0.shown),
-            template: self.template_of(b),
+            // Its installed definition doesn't apply to a locked block either.
+            template: self.template_of(b).filter(|_| !self.is_locked(b)),
             name: self.name(b),
             fields: FieldsRef { doc: self, ix: b },
             links: LinksRef { doc: self, ix: b },

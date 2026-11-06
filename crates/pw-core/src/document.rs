@@ -126,12 +126,6 @@ fn write(row: &mut [u8], at: u32, bytes: &[u8]) {
     row[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-/// The next snapshot's number: one counter for the process.
-fn next_generation() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 pub use crate::view::{KEY_AT, NAME_AT, SPILL_AT, TEMPLATE_AT};
 
 impl Document {
@@ -142,7 +136,7 @@ impl Document {
             strings: Arc::clone(&strings),
         });
         let mut doc = Document {
-            view: PwDocument::empty(next_generation(), schema_version),
+            view: PwDocument::empty(crate::shared::next_generation(), schema_version),
             strings,
             plugins: Vec::new(),
             types: Vec::new(),
@@ -365,7 +359,7 @@ impl Document {
             if d.locked.contains(&t.qualified_name) {
                 table.shown = doc
                     .strings
-                    .intern(&format!("{} (locked)", t.qualified_name))?;
+                    .intern(&crate::encoding::locked_name(&t.qualified_name))?;
             }
             doc.tables.push(table);
         }

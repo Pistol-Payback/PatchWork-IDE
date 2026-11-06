@@ -222,7 +222,9 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     let walked = tmp.join("walk.acf");
     let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
     std::fs::write(&walked, bytes).unwrap();
-    let hosted = pw_host::acf::documents().open(&walked).unwrap();
+    let hosted = pw_host::acf::documents()
+        .open(&walked, &loaded.registry, loaded.session_id())
+        .unwrap();
     let expected = serde_json::to_string(&*hosted).unwrap();
     let walk = |ctx: &pw_host::Context| {
         host.call(
@@ -264,6 +266,26 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         }
         other => panic!("{other:?}"),
     }
+    // A library's documents take their numbers from the host's counter.
+    let number = || {
+        let draft = pw_core::acf::ConceptFile {
+            schema_version: 1,
+            roots: vec![],
+            blocks: vec![],
+        };
+        draft.document(&loaded.registry).unwrap().generation
+    };
+    let before = number();
+    let made = host
+        .call("probe:generation", &Default::default(), &ctx)
+        .unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        before < made && made < number(),
+        "one counter for the process"
+    );
+
     // A run's candidate stands in for the file, in the library too.
     let candidate = pw_core::acf::ConceptFile {
         schema_version: 1,
@@ -313,12 +335,16 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         ] }"#;
     let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
     std::fs::write(&path, bytes).unwrap();
-    pw_host::acf::documents().set_registry(&reg);
-    pw_host::native::with_table(std::ptr::null_mut(), |core| {
+    let mut loaded = pw_plugins::load(&[]);
+    loaded.registry = reg;
+    let session = pw_host::native::publish(&loaded);
+    pw_host::native::with_session(session, std::ptr::null_mut(), |core| {
         let doc = pw_host::native::open_document(core, &path).unwrap();
         let again = pw_host::native::open_document(core, &path).unwrap();
         assert_eq!(doc.generation, again.generation);
-        let hosted = pw_host::acf::documents().open(&path).unwrap();
+        let hosted = pw_host::acf::documents()
+            .open(&path, &loaded.registry, session)
+            .unwrap();
         let header: *const pw_core::document::PwDocument = &**hosted;
         assert!(std::ptr::eq(doc, header), "one copy of the data");
         let a = doc.get("a").unwrap();

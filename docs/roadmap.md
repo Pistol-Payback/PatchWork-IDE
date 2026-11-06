@@ -259,8 +259,6 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
-- **Composing a read-only file (ADR 0034).** A file that mounts one reads its true type names, so the installed type's tags still decide link checks into it. Findings stay on the mounting file's own blocks.
-- **Reads before a session.** `Documents` has no registry until a session starts, so a file read that early isn't marked read-only.
 - **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Bytes values.** Wire tag 7 can't be told from numeric arrays.
 - **Compiled offsets (ADR 0030 amendment).** A run captures rows, and a field on a known type reads its row by slot, checking the slot's name so a stale binding falls back to the named path. A write, a registered function or a validation still builds a whole draft, so overlays cover reads only. `script-cache/` isn't built: scripts compile from source at load and at run, and a compiled script holds no bytecode to store. PatchScript has no Lean model of nullability or narrowing.
@@ -273,8 +271,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
   `acf:*` writes, PatchScript candidates (`pw_script::document`, values still `serde_json`), influence proposals, mount composition (`validate_mounted`), the fact
   store's codec and `encode` itself. So each edit lays the whole document out again, and a save goes through a draft: overlay candidates and direct row encoding
   are not built. `decode` also builds a draft first. Field and link lookup by name compares handles along a layout's name list; an ID map comes only if a large layout measures slow. Reading is slower than the JSON model it replaced until that and the allocation in `links_of` / `fields_of` go: at 5k blocks validate is 11.8 ms against 4.6, a mount 16.7 against 12, a one-field edit 15.8 against 10 (`scripts/bench`, one machine). `encoding::encode` rebuilds the
-  string table on every save, so a save still compacts. Bytes values (wire tag 7) decode to an array and nothing encodes them. A plugin reads rows through `RowSlot`
-  only, and `acf-graph` decodes the file itself, so it doesn't see a run's candidate. Lean: `Layout.lean` covers offsets and interning, not spill or fidelity.
+  string table on every save, so a save still compacts. Bytes values (wire tag 7) decode to an array and nothing encodes them. Lean: `Layout.lean` covers offsets and interning, not spill or fidelity.
 - The code levels ([renderer](contracts/renderer.md#the-code-levels)): `Lift.lean` models a Stitch lifted through the owning tree, and a
   code level's edges lift through items the same way, with no model of their own. Reading a System's code blocks the view; a shape draws
   the same, so a struct and a function differ by their chip alone; a reference out of the System isn't drawn; a leaf System reads as a

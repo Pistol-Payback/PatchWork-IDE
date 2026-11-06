@@ -30,7 +30,8 @@ the encoder, per-block rules in mounts and scripts, and a state every new reader
 4. **Validation doesn't judge what it can't read.** A read-only file reports `acf.read-only` once per locked type and
    nothing else, so false findings can't bury the cause, and a gate over such a file fails.
 5. **Every read takes the registry.** `read_document` and `View::open` need it, so the same file reads the same way
-   everywhere and no path can miss that it's locked.
+   everywhere and no path can miss that it's locked. A file composed into another reads its locked types under the
+   same name, so links into them aren't judged, and the mounting file stays editable.
 6. **The encoder writes only types it can resolve.** Recorded types, byte-exact write-back and index pinning are gone.
 7. **Scripts don't run on a read-only file** (`script.locked-type`). A run reads its draft, whose blocks carry their true
    type names, so an installed definition would apply.

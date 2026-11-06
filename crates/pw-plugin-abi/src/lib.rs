@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 /// the view context; the rail panels, `pw_render_panel`); layout and simulation are the
 /// renderer's own (no `pw_render_layout`). 3: a document's blocks read by offset ([`PwCore`]'s
 /// `doc_*`, ADR 0030). 6: one `doc_open` answering a shared header, a core for functions and
-/// panels, and [`PwHost::layout`]. 7: the host's plugin session ([`PwCore::session`]).
+/// panels, and [`PwHost::layout`]. 7: the host's plugin session ([`PwCore::session`]). 8: a table
+/// says when its type is locked (ADR 0034). 9: a table's `shown` name, a view context with no
+/// plugin folders, and [`PwHost::next_generation`].
 pub const ABI_VERSION: u32 = 9;
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
@@ -117,6 +119,8 @@ pub struct PwHost {
     /// The shared memory's fingerprint (`pw_core::shared::LAYOUT`): a library built on other
     /// definitions refuses to load, whatever `abi` says.
     pub layout: u64,
+    /// The process's snapshot numbers, so a library's documents share one counter with the host's.
+    pub next_generation: extern "C" fn() -> u64,
     pub ctx: *mut c_void,
     /// Register a function: its [`FunctionDecl`] JSON and the plugin's id for it (`fid`).
     pub register_function: unsafe extern "C" fn(ctx: *mut c_void, decl: PwStr, fid: u64) -> i32,

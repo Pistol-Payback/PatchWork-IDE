@@ -15,7 +15,9 @@ a run's candidate.
 ## Decisions
 
 1. **One call, one header.** `doc_open` answers a pointer to a `#[repr(C)]` `PwDocument`, and everything hangs
-   off it as pointer and length pairs. There's one copy of the data, and the host owns it.
+   off it as pointer and length pairs. There's one snapshot per file and session, the host owns it, and the
+   desktop and every library read the same one. A CLI command or host function reading a file no session holds decodes
+   its own for that call.
 2. **`&PwDocument` is the view.** `Document` owns the arrays and derefs to the header, so the same read code
    runs in the host and in a plugin. Validation, `Presenter`, ownership and crossings all take it.
 3. **It stays in `pw_core`.** A separate crate was proposed, but a plugin compiles `pw_core` anyway for the
@@ -29,12 +31,13 @@ a run's candidate.
    row at publication would only move that failure earlier. Handles are checked against the snapshot's limit
    on every read, and nesting is bounded by the encoding's `NESTING`.
 6. **A core for every call.** `pw_plugin_call` and `pw_render_panel` get `PwCore`, so a function in a library
-   reads what its host holds, a run's candidate included.
+   reads what its host holds, a run's candidate included. A renderer runs outside a run's calls, so the graph doesn't
+   show a candidate.
 7. **`doc_open` is bound to its call.** It takes the call's scope, refuses another thread or a finished call,
    and says why it refused. What a call opens is pinned until it ends, and a view can't outlive the `&PwCore`
    it came from.
 8. **A wrong binary is refused at load.** Beside `ABI_VERSION`, a plugin compares `pw_core::shared::LAYOUT`,
-   a fingerprint of sizes, offsets, tags and sentinels, so a forgotten bump isn't memory read wrongly.
+   a fingerprint of sizes, offsets, tags, sentinels and the text of the definitions and the ABI crate, so a forgotten bump isn't memory read wrongly.
 9. **A target is its key and its block.** Reading a key needs no row, and an unresolved target still has one.
 10. **A library rebuilds the host's registry.** It asks for the session once, builds the `Registry` from the host's packs
     with the same code, and refuses it unless `Registry::index_check`, which covers type ids and tags in index order,

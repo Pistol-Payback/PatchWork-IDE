@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::Library;
 use pw_core::document::{Document, PwDocument};
+use pw_core::registry::Registry;
 use pw_plugin_abi as abi;
 use pw_plugin_abi::{PwBuf, PwCore, PwHost, PwStr};
 use pw_render::canvas::Update;
@@ -313,6 +314,7 @@ impl Plugin for NativePlugin {
         let host = PwHost {
             abi: abi::ABI_VERSION,
             layout: pw_core::shared::LAYOUT,
+            next_generation: pw_core::shared::host_generation,
             ctx: &mut lc as *mut LoadCtx as *mut c_void,
             register_function,
             register_render_plugin,
@@ -347,6 +349,7 @@ enum CoreRef<'a> {
 /// One call's documents, released when it ends.
 #[derive(Default)]
 struct Scope {
+    session: u64,
     pins: std::cell::RefCell<Vec<Arc<Document>>>,
 }
 
@@ -379,10 +382,12 @@ unsafe extern "C" fn doc_open(
         }
         // SAFETY: the library passes `len` bytes at `ptr` for the call.
         let path = std::str::from_utf8(unsafe { str_bytes(path) }).map_err(|e| e.to_string())?;
-        let doc = crate::acf::shared(Path::new(path))?;
-        let header: *const PwDocument = &**doc;
         // SAFETY: `active` is the scope `with_table` is holding on this thread's stack.
-        unsafe { &*active }.pins.borrow_mut().push(doc);
+        let scope = unsafe { &*active };
+        let held = published(scope.session)?;
+        let doc = crate::acf::shared(Path::new(path), &held.1, scope.session)?;
+        let header: *const PwDocument = &**doc;
+        scope.pins.borrow_mut().push(doc);
         Ok(header)
     }));
     let reason = match run {
@@ -400,7 +405,10 @@ unsafe extern "C" fn doc_open(
 }
 
 /// The latest session this process published, and each of them.
-type Published = (u64, HashMap<u64, Arc<pw_plugins::Session>>);
+type Published = (u64, HashMap<u64, Held>);
+
+/// A session as libraries ask for it, and its registry.
+type Held = Arc<(pw_plugins::Session, Registry)>;
 
 fn sessions() -> &'static Mutex<Published> {
     static SESSIONS: OnceLock<Mutex<Published>> = OnceLock::new();
@@ -412,16 +420,22 @@ pub fn publish(loaded: &pw_plugins::Loaded) -> u64 {
     let id = loaded.session_id();
     if let Ok(mut s) = sessions().lock() {
         s.0 = id;
-        (s.1.entry(id)).or_insert_with(|| Arc::new(pw_plugins::Session::of(loaded)));
+        (s.1.entry(id)).or_insert_with(|| {
+            Arc::new((pw_plugins::Session::of(loaded), loaded.registry.clone()))
+        });
     }
     id
 }
 
+/// The published session `id`.
+fn published(id: u64) -> Result<Held, String> {
+    let s = sessions().lock().map_err(|_| "poisoned".to_owned())?;
+    (s.1.get(&id).cloned()).ok_or_else(|| "no such plugin session".to_owned())
+}
+
 unsafe extern "C" fn session_of(id: u64, out: *mut PwBuf) -> i32 {
     let run = std::panic::catch_unwind(|| {
-        let s = sessions().lock().map_err(|_| "poisoned".to_owned())?;
-        let session = s.1.get(&id).ok_or("no such plugin session")?;
-        serde_json::to_vec(&**session).map_err(|e| e.to_string())
+        serde_json::to_vec(&published(id)?.0).map_err(|e| e.to_string())
     });
     let (code, body) = match run {
         Ok(Ok(bytes)) => (abi::OK, bytes),
@@ -473,8 +487,11 @@ pub fn with_table<T>(ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
 }
 
 /// [`with_table`] in session `session_id`.
-fn with_session<T>(session_id: u64, ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
-    let scope = Scope::default();
+pub fn with_session<T>(session_id: u64, ctx: *mut c_void, f: impl FnOnce(&PwCore) -> T) -> T {
+    let scope = Scope {
+        session: session_id,
+        ..Scope::default()
+    };
     let table = PwCore {
         ctx,
         request: core_request,
@@ -525,6 +542,7 @@ pub fn open_document<'a>(core: &'a PwCore, path: &Path) -> Result<&'a PwDocument
 /// `f` with `core` serving this thread's document reads: a function in a library reads what its
 /// host holds, a run's candidate included, and not the file.
 pub fn with_call<T>(core: &PwCore, f: impl FnOnce() -> T) -> T {
+    IN_LIBRARY.store(true, std::sync::atomic::Ordering::Relaxed);
     struct Back(*const PwCore);
     impl Drop for Back {
         fn drop(&mut self) {
@@ -535,11 +553,20 @@ pub fn with_call<T>(core: &PwCore, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The document at `path`, when this thread is in a library's function call.
+/// Whether this copy of the host runs inside a library: only a library's calls come through
+/// [`with_call`], and this static is one per binary.
+static IN_LIBRARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The document at `path`, when this thread is in a library's function call. Off that thread a
+/// library is refused: reading the file itself would miss a candidate and unsaved state.
 pub(crate) fn shared<'a>(path: &Path) -> Option<Result<&'a PwDocument, String>> {
     let core = CALL.with(|c| c.get());
+    if core.is_null() {
+        let library = IN_LIBRARY.load(std::sync::atomic::Ordering::Relaxed);
+        return library.then(|| Err("a library reads a document only on its call's thread".into()));
+    }
     // SAFETY: `with_call` holds this for the call, and a `Context` doesn't outlive the call.
-    (!core.is_null()).then(|| open_document(unsafe { &*core }, path))
+    Some(open_document(unsafe { &*core }, path))
 }
 
 unsafe extern "C" fn core_request(ctx: *mut c_void, req: PwStr, out: *mut PwBuf) -> i32 {

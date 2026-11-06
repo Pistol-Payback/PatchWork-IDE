@@ -66,6 +66,30 @@ impl Plugin for Probe {
                 }))
             }),
         )?;
+        r.function(
+            FunctionDecl {
+                name: "probe:generation".into(),
+                version: 1,
+                description: "The number of a document built in this library.".into(),
+                params: vec![],
+                returns: "{ generation }".into(),
+                effects: Effects::Read,
+                shares: None,
+                handle: None,
+                actions: vec![],
+                highlights: vec![],
+                output: None,
+            },
+            Box::new(|ctx, _| {
+                let draft = pw_core::acf::ConceptFile {
+                    schema_version: 1,
+                    roots: vec![],
+                    blocks: vec![],
+                };
+                let doc = draft.document(&ctx.plugins.registry)?;
+                Ok(json!({ "generation": doc.generation }))
+            }),
+        )?;
         r.render_plugin(RenderPluginDecl::new(
             "probe-graph@1",
             "Probe graph",
@@ -122,6 +146,16 @@ impl RenderPlugin for ProbeGraph {
                     ..Update::default()
                 });
                 false
+            }
+            Push::Command {
+                name: "session", ..
+            } => {
+                let said = match core.session() {
+                    Ok(s) => format!("{} plugins", s.plugins.len()),
+                    Err(e) => e,
+                };
+                core.set_status(&said);
+                true
             }
             Push::Command {
                 name: "ask",

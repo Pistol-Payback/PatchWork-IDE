@@ -199,7 +199,7 @@ key, value`, keys unique, in their order). Nesting is bounded (64).
 - **Spill:** a value a slot can't hold (undeclared, null, another kind, an `int` above `i64::MAX`, an
   integer in a `float` field) stays with its block and round-trips. Its present bit is clear, so **a
   clear bit with a non-zero spill index in the header means look in the spill**: only a clear bit
-  with no entry there is absent. Every reader follows this rule, a plugin's `RowSlot` included.
+  with no entry there is absent. Every reader follows this rule, a plugin's view included.
 - **Block type hash:** `descriptorSha256`, the one check for a block type (ADR 0030). A layout is
   computed from the descriptor, so the same hash means the same layout, and a binding is good exactly
   while its hash matches. Types have no version number. A change a binding doesn't read, such as a

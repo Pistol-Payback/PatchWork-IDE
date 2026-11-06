@@ -143,6 +143,29 @@ pub fn read_acf(bytes: &[u8]) -> Result<ConceptFile, String> {
     })
 }
 
+/// What a reader sees a locked type as: a name no registry holds, so nothing installed applies.
+pub fn locked_name(ty: &str) -> String {
+    format!("{ty} (locked)")
+}
+
+/// An ACF file's bytes for composing into another file: its locked types under [`locked_name`],
+/// so links into their blocks aren't judged through a definition that doesn't apply (ADR 0034).
+pub fn read_composed(bytes: &[u8], reg: &Registry) -> Result<ConceptFile, String> {
+    let mut d = decode(bytes, Some(reg)).map_err(|d| {
+        d.iter()
+            .map(|x| format!("{}: {}", x.rule, x.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    for b in &mut d.acf.blocks {
+        if d.locked.contains(&b.ty) {
+            b.ty = locked_name(&b.ty);
+            b.template = None;
+        }
+    }
+    Ok(d.acf)
+}
+
 /// An ACF file's bytes in rows, read as a mount reads them: in the installed layouts, bound to
 /// `reg`, and read-only if a type is locked.
 pub fn read_document(bytes: &[u8], reg: &Registry) -> Result<crate::document::Document, String> {

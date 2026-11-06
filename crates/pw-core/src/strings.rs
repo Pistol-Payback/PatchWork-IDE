@@ -149,10 +149,12 @@ impl FixedStringPool {
 impl FixedStringPool {
     /// Point `out` at this pool as it stands: an immutable directory for one snapshot.
     pub(crate) fn directory(&self, out: &mut PwStrings) {
+        // The limit first: every handle within it has a chunk by then, whatever an intern on
+        // another thread adds after.
+        out.limit = self.len() as u32;
         for (at, chunk) in self.chunks.iter().enumerate() {
             out.chunks[at] = chunk.get().map_or(std::ptr::null(), |c| c.as_ptr());
         }
-        out.limit = self.len() as u32;
     }
 }
 

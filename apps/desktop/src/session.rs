@@ -1384,7 +1384,15 @@ impl Session {
     /// The repository ACFs `acf` links into, from the session's cache: a mounted file is read
     /// again only when it changed (S4a), not on every check.
     fn mounts(&self, acf: &Document) -> BTreeMap<String, pw_core::acf::ConceptFile> {
-        self.mount_cache.borrow_mut().mounts_for(&self.ws, acf)
+        self.mount_cache
+            .borrow_mut()
+            .mounts_for(&self.ws, acf, &self.loaded.registry)
+    }
+
+    /// The snapshot of `path` every library reads too: one copy, whoever asks.
+    fn shared_document(&self, path: &Path) -> Result<Arc<Document>, String> {
+        pw_host::acf::shared(path, &self.loaded.registry, self.loaded.session_id())
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The file node `id` opens when entered: its profile rule's `open` field (a `core.acf`
@@ -1440,9 +1448,7 @@ impl Session {
         };
         let path = path.as_path();
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let acf = pw_core::encoding::read_document(&bytes, &self.loaded.registry)
-            .map(Arc::new)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let acf = self.shared_document(path)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut problems = acf.validate_mounted(&self.loaded.registry, &self.mounts(&acf));
         let name = path
@@ -1904,9 +1910,9 @@ impl Session {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let path = d.path.clone();
-        match pw_core::encoding::read_document(&bytes, &self.loaded.registry) {
+        match self.shared_document(&path) {
             Ok(acf) => {
-                self.adopt(Arc::new(acf));
+                self.adopt(acf);
                 self.last_error = None;
                 self.notice = Some(format!("Reloaded {name}"));
             }
@@ -2347,7 +2353,7 @@ impl Session {
             Some(&format!("save isolation session {id}")),
             |m| {
                 let check = |acf: &Document| {
-                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf))
+                    acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf, reg))
                 };
                 let refused = |d: Vec<pw_core::registry::Diagnostic>| {
                     format!(
@@ -5960,6 +5966,40 @@ mod tests {
             console.contains("ran") && console.contains("passed"),
             "{console}"
         );
+    }
+
+    #[test]
+    fn a_file_with_a_locked_type_opens_read_only_and_says_why() {
+        let pack = r#"{"namespace":"gone","types":[{"id":"t","number":1,"title":"T"}]}"#;
+        let (reg, d) = pw_core::registry::Registry::build([(
+            "gone".to_owned(),
+            serde_json::from_str(pack).unwrap(),
+        )]);
+        assert!(d.is_empty(), "{d:?}");
+        let cf: pw_core::acf::ConceptFile = serde_json::from_str(
+            r#"{"schemaVersion":1,"roots":["x"],"blocks":[{"id":"x","type":"gone.t"}]}"#,
+        )
+        .unwrap();
+        let bytes = pw_core::encoding::encode(&cf, &reg, &Default::default(), None).unwrap();
+        let dir = std::env::temp_dir().join(format!("pw-desktop-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("locked.acf");
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut s = session();
+        s.open(&path).unwrap();
+        let doc = s.doc.as_ref().unwrap();
+        assert!(doc.acf.read_only());
+        let rules: Vec<_> = doc.problems.iter().map(|p| p.rule).collect();
+        assert_eq!(rules, ["acf.read-only"]);
+        assert_eq!(doc.problems[0].subject, "gone.t");
+        assert_eq!(doc.acf.get("x").unwrap().ty, "gone.t (locked)");
+        let shared = pw_host::acf::shared(&path, &s.loaded.registry, s.loaded.session_id());
+        assert!(
+            Arc::ptr_eq(&doc.acf, &shared.unwrap()),
+            "one copy of the data"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

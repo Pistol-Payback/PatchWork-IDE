@@ -1,5 +1,4 @@
-//! A plugin reads a read-only file through shared memory as the host does (ADR 0034). On its own,
-//! because the document table's registry is process-wide.
+//! A plugin reads a read-only file through shared memory as the host does (ADR 0034).
 
 /// A file with a type no installed plugin holds reaches a library read-only, its values intact.
 #[test]
@@ -19,8 +18,8 @@ fn a_library_sees_a_locked_type_in_the_hosts_memory() {
     std::fs::write(&path, bytes).unwrap();
 
     let core = pw_core::registry::Registry::with_core();
-    pw_host::acf::documents().set_registry(&core);
-    pw_host::native::with_table(std::ptr::null_mut(), |table| {
+    let session = pw_host::native::publish(&pw_plugins::load(&[]));
+    pw_host::native::with_session(session, std::ptr::null_mut(), |table| {
         let doc = pw_host::native::open_document(table, &path).unwrap();
         assert!(doc.read_only());
         assert_eq!(doc.locked_types().collect::<Vec<_>>(), ["p.t"]);

@@ -261,9 +261,9 @@ spill means the value may be in the spill (`spilled`), and only that can say it'
 thread or a finished call, and says why. A library reads no plugin folders: it rebuilds the host's session from
 `PwCore::session` and refuses it unless `Registry::index_check` matches.
 
-Reading a block never needs a member's name. To show one, `doc_names` gives a layout's name handles in
-slot order and `doc_text` turns a handle into text. A template's `labels` come the same way: `doc_labels`
-gives a list that lines up with the names, 0 meaning the real name. Handles last for the file session.
+Reading a block never needs a member's name. To show one, the view gives a layout's names and a handle's
+text, and `member_label` gives what a block's template calls a member. A function reads on its call's thread:
+off it a library is refused, not sent to the file.
 
 ## Extension points
 

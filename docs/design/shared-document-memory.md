@@ -5,7 +5,7 @@
 [ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7.
 
 A plugin asks the host for a pointer to a document's structures, holds matching struct definitions, and
-walks the host's real memory. There is one copy of the data, and the IDE owns it. This is how NVSE plugins
+walks the host's real memory. The desktop and every library read one snapshot per file and session, and the IDE owns it. This is how NVSE plugins
 read game objects, without the reverse engineering: both sides compile the same definitions.
 
 ## The problem
@@ -96,7 +96,7 @@ Two rules keep this safe:
 
 ### What a plugin keeps
 
-The definitions and code, not the data. `pw_core` no longer needs to be compiled into a plugin to read an ACF.
+The definitions and code, not the data. A plugin compiles `pw_core` for the logic, and reads through the host's memory.
 
 A host index and a plugin index must never mean different types, so a plugin never loads a registry of its own: it
 [rebuilds the host's](#where-a-plugins-registry-comes-from) and checks the indices.
@@ -145,19 +145,20 @@ arenas, the string directory and template metadata. So:
 - **A nested host call may write while a plugin holds a view.** That publishes a new snapshot, and the view stays on the
   old one until the callback ends. Reopening gets the new one.
 - **The pin is a guard,** released on every exit path, and no document lock is held across plugin code.
-- **The Rust view exists only inside a callback:** `with_view(core, path, |view| …)`. Its lifetime is tied to that
-  guard, and a safe constructor can't invent one from a raw pointer. Holding a view past the callback, or passing it to
-  asynchronous work, is not allowed in the first cut.
+- **The Rust view exists only inside a call:** `open_document(core, path)` ties its lifetime to the `&PwCore` it came
+  from, and a safe constructor can't invent one from a raw pointer. Holding a view past the call, or passing it to
+  another thread, isn't allowed: `doc_open` refuses, and so does a read in a library off its call's thread.
 - **`panel` gets the core,** as `pw_render_push` has: the `pw_render_panel` signature changes.
 
 A plugin that caches across calls keeps derived data and the `generation` it came from, and compares it next time.
-**`generation` is a process-wide counter,** allocated at process scope, not in a `Host` or a plugin library, and never
+**`generation` is a process-wide counter,** which the host hands each library at load (`PwHost::next_generation`), and never
 reused. Every distinct readable snapshot gets its own, including candidates and reopened documents. Repeated borrows of
 one snapshot keep its number. So equal numbers mean interchangeable input, and no other identity is needed.
 
 ## Candidates
 
 `doc_open` resolves through what the host already knows: a run's candidate if there is one, else the mount, else a read.
+A candidate stands in during a run's calls, so a function sees it and a renderer, which runs outside them, doesn't.
 A candidate is **laid out when it's published**, so borrowing stays predictable and the cost shows up in producing the
 candidate, not during rendering. An existing view stays a snapshot after a write, and reopening gets the new candidate.
 
@@ -173,7 +174,7 @@ evolution across versions, because PatchWork has no need for it yet.
   incompatible change to a reachable representation **or its interpretation** bumps it: nested structures, tag values and
   sentinels included. Sharing a crate helps, but separately built binaries can hold different revisions of it.
 - Compile-time `size_of` and `offset_of` assertions in the shared crate cover every reachable type, recursively.
-- `pw_core::shared::LAYOUT`, a fingerprint of sizes, offsets, tags and sentinels, is compared at load, so a forgotten
+- `pw_core::shared::LAYOUT`, a fingerprint of sizes, offsets, tags, sentinels and the text of the definitions and the ABI crate, is compared at load, so a forgotten
   bump is a refused load.
 - Every top-level span comes from a live `Vec`, and empty slices are a null pointer of length 0. Past the header, reads
   are safe indexing, so a wrong span panics and misreads nothing.
@@ -186,11 +187,11 @@ a sandbox. That's unchanged by this design.
 
 ## What this replaces
 
-- `doc_row`, `doc_slot`, `doc_spill`, `doc_names` and `doc_labels` go. `doc_text` goes if strings are readable
-  directly. `RowReader`, `RowSlot`, `Member` and `Spilled` become methods on the view, keeping the spill rule: a clear
-  present bit with a non-zero spill index means look in the spill.
-- The Rust `RemoteRows` wrapper goes.
-- `Documents`' separate label table can go if labels live in `PwTemplate`.
+- `doc_row`, `doc_slot`, `doc_spill`, `doc_names`, `doc_labels` and `doc_text` are gone. `RowReader`, `RowSlot`, `Member`
+  and `Spilled` became methods on the view, keeping the spill rule: a clear present bit with a non-zero spill index means
+  look in the spill.
+- The Rust `RemoteRows` wrapper is gone.
+- `Documents`' separate label table is gone: labels live in the document.
 
 ## Why a hash once found tables
 
@@ -223,8 +224,9 @@ number for every type id in `TypeIx` order and every tag in `TagIx` order, so eq
 Function calls and renderers use the same session, and neither reads plugin folders. A session starts only at boot, so
 the copy can't go stale. It holds metadata twice, and never document data.
 
-`Documents` takes the session's registry the same way, so a file with no open session is laid out and bound as a mount
-is: a compatibly grown type in its installed layout, and its table with its `TypeIx`.
+`load_plugins` publishes the session, so a renderer has it before any function runs, and a call's core names it.
+`Documents` reads through that session's registry and caches per session, so a file with no open session is laid out
+and bound as a mount is: a compatibly grown type in its installed layout, and its table with its `TypeIx`.
 
 ## Plugin designer's review
 
@@ -250,6 +252,7 @@ is: a compatibly grown type in its installed layout, and its table with its `Typ
 2. **Tag sets.** A dense bit set scales with types times tags; a small sorted list may be better when membership is sparse.
 3. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model.
 4. **Lean.** What should be proved about the view: bounds on every span?
+5. **Live preview.** Should a renderer show a run's candidate? It can't reach one today.
 
 ## For reviewers: what to research
 

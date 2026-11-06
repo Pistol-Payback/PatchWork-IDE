@@ -53,7 +53,11 @@ fn joined(d: &[Diagnostic]) -> String {
 /// The repository ACFs `acf`'s links reach by qualifier (ADR 0018): each named root's own ACFs as
 /// one file. Only those named are read (mounts are lazy); unreadable ones are left out, so links
 /// into them are reported (`acf.mount-known`).
-pub fn mounts_for(ws: &Workspace, acf: &impl Qualified) -> BTreeMap<String, ConceptFile> {
+pub fn mounts_for(
+    ws: &Workspace,
+    acf: &impl Qualified,
+    reg: &Registry,
+) -> BTreeMap<String, ConceptFile> {
     let mut out = BTreeMap::new();
     for q in acf.mounts_named() {
         let Some(root) = ws.root(q) else { continue };
@@ -61,7 +65,7 @@ pub fn mounts_for(ws: &Workspace, acf: &impl Qualified) -> BTreeMap<String, Conc
         for path in &root.architecture {
             let Some(part) = read_bounded(path)
                 .ok()
-                .and_then(|b| encoding::read_acf(&b).ok())
+                .and_then(|b| encoding::read_composed(&b, reg).ok())
             else {
                 continue;
             };
@@ -112,13 +116,14 @@ impl MountCache {
         &mut self,
         ws: &Workspace,
         acf: &impl Qualified,
+        reg: &Registry,
     ) -> BTreeMap<String, ConceptFile> {
         let mut out = BTreeMap::new();
         for q in acf.mounts_named() {
             let Some(root) = ws.root(q) else { continue };
             let mut file: Option<ConceptFile> = None;
             for path in &root.architecture {
-                let Some(part) = self.read(path) else {
+                let Some(part) = self.read(path, reg) else {
                     continue;
                 };
                 match &mut file {
@@ -136,7 +141,7 @@ impl MountCache {
         out
     }
 
-    fn read(&mut self, path: &Path) -> Option<ConceptFile> {
+    fn read(&mut self, path: &Path, reg: &Registry) -> Option<ConceptFile> {
         let meta = std::fs::metadata(path).ok()?;
         let (len, modified) = (meta.len(), meta.modified().ok());
         if let Some((l, m, acf)) = self.files.get(path) {
@@ -146,7 +151,7 @@ impl MountCache {
         }
         let acf = read_bounded(path)
             .ok()
-            .and_then(|b| encoding::read_acf(&b).ok())?;
+            .and_then(|b| encoding::read_composed(&b, reg).ok())?;
         self.files
             .insert(path.to_path_buf(), (len, modified, acf.clone()));
         Some(acf)
@@ -246,16 +251,20 @@ pub struct SaveToken {
     baseline: u64,
 }
 
-/// Documents as rows (ADR 0030), one per file, read again only when its size or time changed.
+/// How many documents [`Documents`] keeps. A reader holds its own `Arc`, so one that goes is read
+/// again next time and nothing else changes.
+const MAX_DOCUMENTS: usize = 64;
+
+/// Documents as rows (ADR 0030), one per file and plugin session, read again only when its size or
+/// time changed. A file reads here as it does in a [`Mount`], in the session's installed layouts.
+/// Bounded: the current session's latest [`MAX_DOCUMENTS`].
 #[derive(Debug, Default)]
 pub struct Documents {
     files: std::sync::Mutex<DocumentMap>,
-    /// The plugin session's: a file reads here as it does in a [`Mount`], in its installed layouts.
-    registry: std::sync::RwLock<Option<std::sync::Arc<Registry>>>,
 }
 
 type DocumentMap = HashMap<
-    PathBuf,
+    (PathBuf, u64),
     (
         u64,
         Option<std::time::SystemTime>,
@@ -264,47 +273,37 @@ type DocumentMap = HashMap<
 >;
 
 impl Documents {
-    /// Take the plugin session's registry. Documents already read go, so none keeps the old one.
-    pub fn set_registry(&self, reg: &Registry) {
-        if let Ok(mut registry) = self.registry.write() {
-            *registry = Some(std::sync::Arc::new(reg.clone()));
-        }
-        if let Ok(mut files) = self.files.lock() {
-            files.clear();
-        }
-    }
-
-    pub fn open(&self, path: &Path) -> Result<std::sync::Arc<pw_core::document::Document>, String> {
+    /// The document at `path` in the plugin session `session`, whose registry is `reg`.
+    pub fn open(
+        &self,
+        path: &Path,
+        reg: &Registry,
+        session: u64,
+    ) -> Result<std::sync::Arc<pw_core::document::Document>, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (len, modified) = (meta.len(), meta.modified().ok());
         let mut files = self
             .files
             .lock()
             .map_err(|_| "the document table is poisoned")?;
-        if let Some((l, m, doc)) = files.get(path) {
+        let key = (path.to_path_buf(), session);
+        if let Some((l, m, doc)) = files.get(&key) {
             if *l == len && *m == modified {
                 return Ok(std::sync::Arc::clone(doc));
             }
         }
         let bytes = read_bounded(path)?;
-        let registry = self
-            .registry
-            .read()
-            .map_err(|_| "the registry is poisoned")?;
-        let registry = registry.as_deref();
-        let decoded = encoding::decode(&bytes, registry)
-            .map_err(|d| format!("{}: {}", path.display(), joined(&d)))?;
-        let mut doc = pw_core::document::Document::of(&decoded)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Some(reg) = registry {
-            doc.bind(reg)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-        }
+        let doc =
+            encoding::read_document(&bytes, reg).map_err(|e| format!("{}: {e}", path.display()))?;
         let doc = std::sync::Arc::new(doc);
-        files.insert(
-            path.to_path_buf(),
-            (len, modified, std::sync::Arc::clone(&doc)),
-        );
+        files.retain(|k, _| k.1 == session);
+        if files.len() >= MAX_DOCUMENTS && !files.contains_key(&key) {
+            let oldest = (files.iter())
+                .min_by_key(|(_, (_, _, d))| d.generation)
+                .map(|(k, _)| k.clone());
+            oldest.map(|k| files.remove(&k));
+        }
+        files.insert(key, (len, modified, std::sync::Arc::clone(&doc)));
         Ok(doc)
     }
 }
@@ -1032,10 +1031,11 @@ mod tests {
         let path = dir.join("m.acf");
         std::fs::write(&path, encoded(DOC)).unwrap();
         let mut cache = MountCache::new();
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        let reg = Registry::with_core();
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 2);
         assert_eq!(cache.len(), 1);
         // Unchanged: served from the cache (the same document again).
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 2);
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 2);
         // Changed (another size): read again.
         let three = DOC.replace(
             r#"{"id": "b", "type": "core.abstract", "name": "B"}"#,
@@ -1043,7 +1043,7 @@ mod tests {
     {"id": "c", "type": "core.abstract", "name": "C"}"#,
         );
         std::fs::write(&path, encoded(&three)).unwrap();
-        assert_eq!(cache.read(&path).unwrap().blocks.len(), 3);
+        assert_eq!(cache.read(&path, &reg).unwrap().blocks.len(), 3);
         assert_eq!(cache.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1376,11 +1376,66 @@ mod tests {
     }
 
     #[test]
+    fn documents_keeps_the_latest_of_one_session() {
+        let f = fx("documents-bound");
+        let reg = Registry::with_core();
+        let bytes = std::fs::read(f.dir.join("doc.acf")).unwrap();
+        let documents = Documents::default();
+        let first = f.dir.join("0.acf");
+        for at in 0..=MAX_DOCUMENTS {
+            let path = f.dir.join(format!("{at}.acf"));
+            std::fs::write(&path, &bytes).unwrap();
+            documents.open(&path, &reg, 1).unwrap();
+        }
+        let kept = || documents.files.lock().unwrap().len();
+        assert_eq!(kept(), MAX_DOCUMENTS);
+        assert!(!documents.files.lock().unwrap().contains_key(&(first, 1)));
+        // A new session keeps nothing of the last.
+        documents.open(&f.dir.join("doc.acf"), &reg, 2).unwrap();
+        assert_eq!(kept(), 1);
+    }
+
+    #[test]
+    fn a_link_into_a_locked_type_is_not_judged_through_its_installed_definition() {
+        let pack = |ty: &str, tags: serde_json::Value| {
+            let pack = serde_json::json!({ "namespace": "p", "types": [
+                { "id": "t", "number": 1, "title": "T", "tags": tags,
+                  "fields": [{ "name": "a", "number": 1, "type": ty }] },
+                { "id": "o", "number": 2, "title": "O", "tags": ["p.mark"] },
+                { "id": "s", "number": 3, "title": "S", "links": [
+                    { "label": "to", "number": 1, "kind": "use", "targets": ["p.mark"],
+                      "role": "back", "delete": "back" }] }] });
+            let (reg, d) =
+                Registry::build([("p".to_owned(), serde_json::from_value(pack).unwrap())]);
+            assert!(d.is_empty(), "{d:?}");
+            reg
+        };
+        let then = pack("int", serde_json::json!(["p.mark"]));
+        let now = pack("string", serde_json::json!([]));
+        let mounted: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "blocks": [{ "id": "x", "type": "p.t", "fields": { "a": 1 } }] }))
+        .unwrap();
+        let bytes = encoding::encode(&mounted, &then, &BTreeMap::new(), None).unwrap();
+        let local: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "blocks": [{ "id": "l", "type": "p.s", "links": { "to": ["q/x"] } }] }))
+        .unwrap();
+        let local = local.document(&now).unwrap();
+        let with = |file: ConceptFile| BTreeMap::from([("q".to_owned(), file)]);
+        // Its true name would answer from the installed type, which no longer carries the tag.
+        let wrong = local.validate_mounted(&now, &with(encoding::read_acf(&bytes).unwrap()));
+        assert_eq!(wrong[0].rule, "block.link-target-type");
+        let composed = encoding::read_composed(&bytes, &now).unwrap();
+        assert_eq!(local.validate_mounted(&now, &with(composed)), []);
+    }
+
+    #[test]
     fn a_file_with_a_locked_type_is_read_only_until_its_plugin_is_back() {
         let pack = |ty: &str| {
             let text = format!(
                 r#"{{"namespace":"p","types":[{{"id":"t","number":1,"title":"T","fields":[
-                    {{"name":"a","number":1,"type":"{ty}"}}]}}]}}"#
+                    {{"name":"a","number":1,"type":"{ty}"}}]}}],
+                    "templates":[{{"id":"tag","number":1,"base":"p.t","label":"Tag",
+                    "tags":["p.mark"]}}]}}"#
             );
             let (reg, d) =
                 Registry::build([("p".to_owned(), serde_json::from_str(&text).unwrap())]);
@@ -1389,7 +1444,7 @@ mod tests {
         };
         let cf: ConceptFile = serde_json::from_str(
             r#"{"schemaVersion":1,"blocks":[
-                {"id":"x","type":"p.t","fields":{"a":1}},
+                {"id":"x","type":"p.t","template":"p.tag","fields":{"a":1}},
                 {"id":"y","type":"core.abstract","name":"Y"}]}"#,
         )
         .unwrap();
@@ -1415,7 +1470,13 @@ mod tests {
             assert!(reg.get(x.ty).is_none() && reg.fields(x.ty).is_empty());
             assert_eq!(reg.label(x), "p.t (locked)");
             assert!(!reg.matches(x.ty, pw_core::registry::ANY));
-            assert_eq!(m.acf.to_concept_file().blocks[0].ty, "p.t");
+            assert_eq!(x.template, None);
+            assert!(!reg.matches_block(x.ty, x.template, "p.mark"));
+            let kept = &m.acf.to_concept_file().blocks[0];
+            assert_eq!(
+                (kept.ty.as_str(), kept.template.as_deref()),
+                ("p.t", Some("p.tag"))
+            );
             // The cause, once, and none of what a wrong definition would say.
             let found = m.acf.validate(&reg);
             assert_eq!(found.len(), 1, "{found:?}");
@@ -1560,8 +1621,7 @@ mod tests {
         let path = dir.join("grown.acf");
         std::fs::write(&path, bytes).unwrap();
         let documents = Documents::default();
-        documents.set_registry(&now);
-        let doc = documents.open(&path).unwrap();
+        let doc = documents.open(&path, &now, 1).unwrap();
         let x = doc.find("x").unwrap();
         assert_eq!(now.at(doc.type_ix(x).unwrap()).id, "p.t");
         assert!(doc.slot_of(x, "p", 1, 2).is_some(), "the installed layout");

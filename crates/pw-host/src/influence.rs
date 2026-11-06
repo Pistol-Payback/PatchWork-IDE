@@ -269,7 +269,7 @@ pub fn person_edit(
                     reg,
                     |acf: &pw_core::document::Document| {
                         let mut d =
-                            acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf));
+                            acf.validate_mounted(reg, &pw_store::mount::mounts_for(ws, acf, reg));
                         d.extend(crate::acf::notes_bound(acf));
                         d
                     },

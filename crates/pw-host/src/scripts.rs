@@ -1229,9 +1229,11 @@ pub fn apply(
     let reg = &loaded.registry;
     // Mounted ACFs are read once for this Apply.
     let mut cache = pw_store::mount::MountCache::new();
-    let base_problems = m.acf.validate_mounted(reg, &cache.mounts_for(ws, &*m.acf));
+    let base_problems = m
+        .acf
+        .validate_mounted(reg, &cache.mounts_for(ws, &*m.acf, reg));
     let before = pw_script::vm::problem_identities(&base_problems, &run.result.renames);
-    let mounts = cache.mounts_for(ws, &run.result.candidate);
+    let mounts = cache.mounts_for(ws, &run.result.candidate, reg);
     let check = |acf: &pw_core::document::Document| -> Vec<Diagnostic> {
         acf.validate_mounted(reg, &mounts)
             .into_iter()

@@ -100,7 +100,11 @@ pub fn current(path: &Path, reg: &Registry) -> Result<View, String> {
 
 /// The snapshot a plugin reads at `path`, as [`current`] sees it, with no bytes to carry: a plain
 /// file with no open session stays out of the session table.
-pub fn shared(path: &Path) -> Result<std::sync::Arc<Document>, String> {
+pub fn shared(
+    path: &Path,
+    reg: &Registry,
+    session: u64,
+) -> Result<std::sync::Arc<Document>, String> {
     if let Some(doc) = crate::candidate::of(path) {
         return doc;
     }
@@ -113,7 +117,7 @@ pub fn shared(path: &Path) -> Result<std::sync::Arc<Document>, String> {
     if let Some(v) = sessions().open_view(path) {
         return Ok(v.acf);
     }
-    documents().open(path)
+    documents().open(path, reg, session)
 }
 
 fn decl(
@@ -402,7 +406,7 @@ pub(crate) fn transact(
         let keys = pw_store::influence::changed_keys(&before, &candidate);
         admit_here(ws, path, &keys, g.considered, g.except)?;
         m.admit(m.revision, candidate, reg, |acf: &Document| {
-            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
+            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf, reg));
             d.extend(notes_bound(acf));
             d
         })
@@ -462,7 +466,7 @@ pub fn edit(
         };
         admit_here(ws, &path, &keys, considered, None)?;
         m.apply(m.revision, e, reg, |acf: &Document| {
-            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf));
+            let mut d = acf.validate_mounted(reg, &mounts_for(ws, acf, reg));
             d.extend(notes_bound(acf));
             d
         })
