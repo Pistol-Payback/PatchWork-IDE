@@ -100,7 +100,7 @@ don't race it: `influence:take` it first, comment on the proposals, then `influe
 Test what changed and the Stitches it crosses (`patchwork call impact:tests`), with the far side
 stubbed. It fails on anything short of a clean pass, and its `result` says which: a failed test, a
 reached Endpoint not covered here, or a crossing the ACF doesn't declare, which is an error to fix there.
-Before landing, run the repository's own gate once, on the final head: `scripts/check.ps1` (Windows) or
+Once the owner says to commit, run the repository's own gate once, on the final head: `scripts/check.ps1` (Windows) or
 `scripts/check.sh` here runs fmt, clippy, cargo tests, `patchwork check`, `lake build` and the Bend
 kernels. A change that spans repositories also runs the Work Space gate. Report failures verbatim; do
 not weaken a check to make it pass.
