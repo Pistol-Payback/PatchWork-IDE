@@ -403,6 +403,11 @@ fn view_tool(app: Cmd, id: String) -> Out {
 }
 
 #[tauri::command]
+fn jump_to(app: Cmd, id: String) -> Out {
+    Ok(with(&app, |s| s.jump_to(&id)))
+}
+
+#[tauri::command]
 fn drawer_row(app: Cmd, id: String) -> Out {
     Ok(with(&app, |s| s.drawer_row(&id)))
 }
@@ -1095,6 +1100,7 @@ fn main() {
             toggle_row,
             tree_search,
             view_tool,
+            jump_to,
             drawer_row,
             drawer_search,
             drawer_close,
