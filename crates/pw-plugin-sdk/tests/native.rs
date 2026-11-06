@@ -357,6 +357,9 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         let mass = pw_core::strings::FixedStringPtr::from_raw(labels[weight]).unwrap();
         assert_eq!(doc.strings.get(mass), "Mass");
         assert!(doc.labels(&hash, "p.none").is_none());
+        let tagged = doc.blocks().find(|b| b.template == Some("p.tag")).unwrap();
+        assert_eq!(doc.member_label(tagged.ix, "weight"), Some("Mass"));
+        assert_eq!(doc.member_label(tagged.ix, "nope"), None);
         assert!(doc.get("nope").is_none());
     });
     // A call can't open anything once it's over, or from another thread.

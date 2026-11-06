@@ -655,6 +655,19 @@ impl PwDocument {
             .map(|l| &*l.list)
     }
 
+    /// What block `b`'s template calls `member`, if it labels it.
+    pub fn member_label(&self, b: BlockIx, member: &str) -> Option<&str> {
+        let template = u32_at(self.row(b), TEMPLATE_AT).checked_sub(1)?;
+        let table = self.blocks[b as usize].table;
+        let labels = self
+            .labels
+            .iter()
+            .find(|l| l.template == template && l.table == table)?;
+        let names = self.layout(b).names();
+        let at = names.iter().position(|n| self.strings.get(*n) == member)?;
+        FixedStringPtr::from_raw(labels.list[at]).map(|l| self.strings.get(l))
+    }
+
     /// The installed type of block `b`, if it has one.
     pub fn type_ix(&self, b: BlockIx) -> Option<TypeIx> {
         let ix = self.table(b).0.type_ix;

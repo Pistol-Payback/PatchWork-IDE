@@ -1,7 +1,6 @@
 # ADR 0033 — Plugins read documents in the host's memory
 
-- **Status:** accepted (owner, 2026-11-05). Built in the host; `acf-graph` still has to move; see
-  [the design](../design/shared-document-memory.md#plan).
+- **Status:** accepted (owner, 2026-11-05). Built; see [the design](../design/shared-document-memory.md#plan).
 - **Date:** 2026-11-05
 - **Design:** [shared document memory](../design/shared-document-memory.md).
 - **Replaces:** [ADR 0030](0030-blocks-are-structs.md) decision 7.

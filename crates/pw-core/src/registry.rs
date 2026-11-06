@@ -673,16 +673,6 @@ impl Registry {
         self.matches(kind, NOTE).then_some((t.id.as_str(), None))
     }
 
-    /// What `member` of block `b` is called: its template's label, else `None` (the view names it
-    /// from the member itself). A missing template labels nothing.
-    pub fn member_label<'a>(&'a self, b: BlockRef<'_>, member: &str) -> Option<&'a str> {
-        self.template(b.template?)?
-            .decl
-            .labels
-            .get(member)
-            .map(String::as_str)
-    }
-
     /// Whether `id` is a predicate: its blocks are facts.
     pub fn is_predicate(&self, id: &str) -> bool {
         self.get(id).is_some_and(|rt| rt.decl.predicate)

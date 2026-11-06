@@ -1,8 +1,7 @@
 # Shared document memory
 
-**Status: accepted (owner, 2026-11-05, after Astra's reviews) and built, except what
-[step 8](#plan) leaves in `acf-graph`;** see [ADR 0033](../decisions/0033-shared-document-memory.md), which records where
-the build simplified this text. It replaces the row-by-row read path of
+**Status: accepted (owner, 2026-11-05, after Astra's reviews) and built;** see
+[ADR 0033](../decisions/0033-shared-document-memory.md), which records where the build simplified this text. It replaces the row-by-row read path of
 [ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7.
 
 A plugin asks the host for a pointer to a document's structures, holds matching struct definitions, and
@@ -209,9 +208,8 @@ its type is in `PwTable`, so a hash is never used to find anything.
 5. **Built.** Move `Presenter`, ownership, crossings and the other readers to the view.
 6. **Built.** Lay candidates out at publication, and resolve them in `doc_open`.
 7. **Built.** Change the ABI to one `doc_open`, bump it, and give `panel` and functions the core.
-8. **Host side built.** `acf-graph` reads the view and `read_document` is gone. Functions in a library use the host's
-   session, and `RenderCore::session` offers it to renderers. `GraphView::load` still calls `pw_plugins::load`, and
-   `panel.rs` still reads labels from the registry: both are `acf-graph`'s to change.
+8. **Built.** `acf-graph` reads the view and `read_document` is gone. Functions in a library use the host's session,
+   and `GraphView::load` takes it through `RenderCore::session`. The panel reads member labels from the document.
 
 ## Where a plugin's registry comes from
 
@@ -242,7 +240,7 @@ is: a compatibly grown type in its installed layout, and its table with its `Typ
 | 8 | Layout fingerprint at load | Built |
 | 9 | One audited constructor, named exception | Built: `pw_core::shared` and `native::open_document`, in rule 8 |
 | 10 | Publication checks inside rows | Simplified: reads are bounds-checked, so a walk would only move a panic earlier |
-| 11 | Hand renderers their profile | `RenderCore::session` is there; `GraphView::load` has to move onto it |
+| 11 | Hand renderers their profile | Built: `GraphView::load` takes `RenderCore::session` |
 | 12 | Prove it through the probe and Miri | Built, except frozen blocks, which the probe's walk doesn't reach yet |
 
 ## Open questions
