@@ -116,7 +116,7 @@ All four are `many`, `sequence` links, with no `crossing`, not `required`, and n
 
 Type number 0 is reserved for them: real types start at 1, so no plugin's member can collide. A type's
 own members start at wire index 4. In memory they are the first four slots of every layout, so
-`names[i]` and `doc_slot` treat them like any other member.
+`names[i]` and `slot_of` treat them like any other member.
 
 ## Effective descriptor (`descriptorEncodingVersion` 4)
 

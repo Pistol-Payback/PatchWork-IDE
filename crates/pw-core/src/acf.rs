@@ -323,7 +323,12 @@ pub fn owners<'a>(reg: &Registry, doc: &'a PwDocument) -> HashMap<&'a str, &'a s
 /// Crossings (ADR 0013): `block.crossing-two-sides` (a crossing joins exactly two different
 /// blocks), `block.crossing-via-owned` (each item it goes through is owned by one of its two
 /// sides) and `block.crossing-unique` (one crossing of a type per pair).
-fn check_crossings(types: &Types, doc: &PwDocument, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
+fn check_crossings(
+    types: &Types,
+    doc: &PwDocument,
+    owned: &[(&str, &str)],
+    d: &mut Vec<Diagnostic>,
+) {
     let mut owner: HashMap<&str, &str> = HashMap::with_capacity(owned.len());
     for (x, o) in owned {
         owner.entry(*x).or_insert(*o);
@@ -495,7 +500,12 @@ fn check_link_constraints(types: &Types, b: BlockRef<'_>, d: &mut Vec<Diagnostic
 /// its owner slot or an owned forward link), `block.owner-acyclic` (no block owns itself
 /// through its owners) and `block.owner-placed` (a block shows somewhere under its owner, so
 /// a reader of the tree finds it in its owner's scope).
-fn check_ownership(types: &Types, doc: &PwDocument, owned: &[(&str, &str)], d: &mut Vec<Diagnostic>) {
+fn check_ownership(
+    types: &Types,
+    doc: &PwDocument,
+    owned: &[(&str, &str)],
+    d: &mut Vec<Diagnostic>,
+) {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut edges: HashSet<(&str, &str)> = HashSet::new();
     for b in doc.blocks() {

@@ -729,7 +729,8 @@ impl PwDocument {
     }
 
     pub(crate) fn links_at(&self, b: BlockIx, s: &MemberSlot) -> Option<&[Target]> {
-        (self.present(b, s) && s.kind() == SlotKind::Links).then(|| self.targets_in(self.span_at(b, s)))
+        (self.present(b, s) && s.kind() == SlotKind::Links)
+            .then(|| self.targets_in(self.span_at(b, s)))
     }
 
     /// A target as its key.
@@ -790,7 +791,10 @@ impl PwDocument {
             Tagged::Object(s) => {
                 let mut o = Map::new();
                 for e in self.entries_in(s) {
-                    o.insert(self.strings.get(e.key).to_owned(), self.value(e.value.read()));
+                    o.insert(
+                        self.strings.get(e.key).to_owned(),
+                        self.value(e.value.read()),
+                    );
                 }
                 Value::Object(o)
             }
@@ -838,10 +842,14 @@ impl PwDocument {
         }
         if let Some(spill) = self.spill(b) {
             for e in self.spilled_fields(spill) {
-                fields.insert(self.strings.get(e.key).to_owned(), self.value(e.value.read()));
+                fields.insert(
+                    self.strings.get(e.key).to_owned(),
+                    self.value(e.value.read()),
+                );
             }
             for l in self.spilled_links(spill) {
-                let keys = (self.targets_in(l.targets).iter()).map(|t| self.target_key(*t).to_owned());
+                let keys =
+                    (self.targets_in(l.targets).iter()).map(|t| self.target_key(*t).to_owned());
                 links.insert(self.strings.get(l.label).to_owned(), keys.collect());
             }
         }
@@ -849,8 +857,11 @@ impl PwDocument {
         Block {
             id: self.key(b).to_owned(),
             ty: self.type_name(b).to_owned(),
-            template: (template != 0)
-                .then(|| self.strings.get(self.templates[template as usize - 1]).to_owned()),
+            template: (template != 0).then(|| {
+                self.strings
+                    .get(self.templates[template as usize - 1])
+                    .to_owned()
+            }),
             name: self.name(b).map(str::to_owned),
             fields,
             links,

@@ -227,7 +227,10 @@ impl StringEntry {
     }
 
     pub fn hash(&self) -> u64 {
-        assert!(!self.text.load(Ordering::Acquire).is_null(), "a handle of this pool");
+        assert!(
+            !self.text.load(Ordering::Acquire).is_null(),
+            "a handle of this pool"
+        );
         self.hash.load(Ordering::Relaxed)
     }
 }

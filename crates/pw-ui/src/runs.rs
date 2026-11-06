@@ -124,7 +124,12 @@ fn suite_toggles(state: &PanelState) -> String {
 }
 
 /// The Runs panel: suites, scope, the Run button, live progress, and the last run's findings.
-pub fn panel(acf: Option<&PwDocument>, run: Option<&Run>, state: &PanelState, root: &Path) -> String {
+pub fn panel(
+    acf: Option<&PwDocument>,
+    run: Option<&Run>,
+    state: &PanelState,
+    root: &Path,
+) -> String {
     let scope = match (acf, state.scope.is_empty()) {
         (_, true) => "every System with code".to_owned(),
         (Some(a), false) => state

@@ -419,7 +419,12 @@ pub fn open_document<'a>(core: &'a PwCore, path: &Path) -> Result<&'a PwDocument
     let (mut doc, mut error) = (std::ptr::null(), PwBuf::EMPTY);
     // SAFETY: the host's table, valid for the call this runs inside.
     let code = unsafe {
-        (core.doc_open)(core.scope, PwStr::from_bytes(path.as_bytes()), &mut doc, &mut error)
+        (core.doc_open)(
+            core.scope,
+            PwStr::from_bytes(path.as_bytes()),
+            &mut doc,
+            &mut error,
+        )
     };
     if code == abi::OK {
         // SAFETY: the one place a header is taken from a pointer. The ABI version and the layout

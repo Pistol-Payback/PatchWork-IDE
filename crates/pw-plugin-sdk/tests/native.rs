@@ -225,7 +225,11 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
     let hosted = pw_host::acf::documents().open(&walked).unwrap();
     let expected = serde_json::to_string(&*hosted).unwrap();
     let walk = |ctx: &pw_host::Context| {
-        host.call("probe:walk", json!({ "file": walked }).as_object().unwrap(), ctx)
+        host.call(
+            "probe:walk",
+            json!({ "file": walked }).as_object().unwrap(),
+            ctx,
+        )
     };
     let ctx = pw_host::Context {
         workspace: &ws,
@@ -235,7 +239,10 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         invocation: pw_host::Invocation::top(),
     };
     let out = walk(&ctx).unwrap();
-    assert_eq!(out["generation"], hosted.generation, "the same snapshot, not a copy");
+    assert_eq!(
+        out["generation"], hosted.generation,
+        "the same snapshot, not a copy"
+    );
     assert_eq!(out["acf"], serde_json::to_value(&*hosted).unwrap());
     let file = walked.to_string_lossy().into_owned();
     let command = Push::Command {
@@ -315,8 +322,19 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         let big = doc.find("big").unwrap();
         let slot = doc.slot_of(big, "p", 9, 2).unwrap();
         assert!(doc.slot_ref(big, slot).is_none());
-        assert!(doc.spilled(big, slot).is_some(), "a clear bit isn't absence");
-        assert_eq!(doc.get("big").unwrap().fields.get("weight").unwrap().as_u64(), Some(u64::MAX));
+        assert!(
+            doc.spilled(big, slot).is_some(),
+            "a clear bit isn't absence"
+        );
+        assert_eq!(
+            doc.get("big")
+                .unwrap()
+                .fields
+                .get("weight")
+                .unwrap()
+                .as_u64(),
+            Some(u64::MAX)
+        );
         // Two types with one hash answer for themselves.
         let twin = doc.find("twin").unwrap();
         assert_eq!(doc.layout(twin).hash, doc.layout(a.ix).hash);
@@ -327,7 +345,10 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         let labels = doc.labels(&hash, "p.tag").unwrap();
         let names = doc.names(&hash).unwrap();
         assert_eq!(labels.len(), names.len());
-        let weight = names.iter().position(|n| doc.strings.get(*n) == "weight").unwrap();
+        let weight = names
+            .iter()
+            .position(|n| doc.strings.get(*n) == "weight")
+            .unwrap();
         let mass = pw_core::strings::FixedStringPtr::from_raw(labels[weight]).unwrap();
         assert_eq!(doc.strings.get(mass), "Mass");
         assert!(doc.labels(&hash, "p.none").is_none());
@@ -349,7 +370,9 @@ fn a_library_reads_the_hosts_document_through_one_header() {
         assert!(String::from_utf8_lossy(&why).contains("during PatchWork's call"));
     });
     let err = pw_host::native::with_table(std::ptr::null_mut(), |core| {
-        pw_host::native::open_document(core, &dir.join("gone.acf")).map(|_| ()).unwrap_err()
+        pw_host::native::open_document(core, &dir.join("gone.acf"))
+            .map(|_| ())
+            .unwrap_err()
     });
     assert!(err.contains("gone.acf"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);

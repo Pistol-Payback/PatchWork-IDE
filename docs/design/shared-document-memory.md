@@ -1,8 +1,9 @@
 # Shared document memory
 
-**Status: accepted direction (owner, 2026-11-05, after Astra's reviews); being built.** It
-replaces the row-by-row read path of [ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7 for
-traversal, and needs its own ADR once reviewed.
+**Status: accepted (owner, 2026-11-05, after Astra's reviews) and built, except
+[step 8](#plan)'s registry;** see [ADR 0033](../decisions/0033-shared-document-memory.md), which records where
+the build simplified this text. It replaces the row-by-row read path of
+[ADR 0030](../decisions/0030-blocks-are-structs.md) decision 7.
 
 A plugin asks the host for a pointer to a document's structures, holds matching struct definitions, and
 walks the host's real memory. There is one copy of the data, and the IDE owns it. This is how NVSE plugins
@@ -62,11 +63,12 @@ identity, and `names[i]` beside them.
 
 ### One view, both sides
 
-A new small crate, `pw-document-view`, holds these definitions and `DocumentView<'a>`, a read-only view over a
-`PwDocument`. It has no dependencies beyond `core`. `BlockRef`, `FieldsRef`, `LinksRef` and `ValueRef` move onto it.
+`pw_core::shared` holds these definitions, and `&PwDocument` is the view: `BlockRef`, `FieldsRef`, `LinksRef` and
+`ValueRef` read through it. They stayed in `pw_core`, because a plugin compiles it for the logic anyway, and a
+separate crate would have orphaned `impl ConceptFile`.
 
-The host's `Document` builds its arrays in these layouts and hands out a view of them. `Presenter`, ownership,
-crossings and the rest take `DocumentView`, so **the same code runs in the host and in a plugin**, reading the same
+The host's `Document` builds its arrays in these layouts and derefs to the header. `Presenter`, ownership,
+crossings and the rest take `&PwDocument`, so **the same code runs in the host and in a plugin**, reading the same
 bytes, and there's still one answer. No read trait, no duplicated logic and no call boundary per read.
 
 ### Types are found by index
@@ -97,9 +99,8 @@ Two rules keep this safe:
 
 The definitions and code, not the data. `pw_core` no longer needs to be compiled into a plugin to read an ACF.
 
-A plugin never builds its own `Registry`: a host index and a plugin index could mean different types, so indices come
-from the host. Before `acf-graph` moves, the metadata its profile admission, scene construction and `Presenter` read
-is listed and supplied as small immutable records or occasional host queries. A full shared registry isn't needed.
+A host index and a plugin index must never mean different types, so indices come from the host. Where a plugin gets
+its metadata is [not decided](#where-a-plugins-registry-comes-from).
 
 ### Writes
 
@@ -110,13 +111,13 @@ admission like any write. The structures are immutable for a generation, which i
 
 | Today | Needed |
 |---|---|
-| `Target`, a Rust enum | `PwTarget`, a tagged `u32` pair or one `u64` |
+| `Target`, a Rust enum | `Target { key, block }`, with `NO_BLOCK` when unresolved |
 | `Tagged`, a Rust enum | `#[repr(C)] PwValue { tag, payload }`, 16 bytes |
 | `(u32, u32)`, `(FixedStringPtr, Tagged)` tuples | `#[repr(C)]` structs, since tuple layout isn't guaranteed |
 | `Spill` of two `Vec`s, one per block | Spans into two flat arenas |
 | `Vec<Table>` with `Arc<BlockLayout>` | A stable table of `PwTable`, built with the document |
-| `MemberSlot`, `SlotKind` | `#[repr(C)]`; `SlotKind` as `#[repr(u8)]` |
-| `FixedStringIdMap` of `Option<(ptr, V)>` | `#[repr(C)]` open-addressed slots, with 0 as empty |
+| `MemberSlot`, `SlotKind` | `#[repr(C)]`, holding the kind as a raw `u8` read with a check |
+| `FixedStringIdMap` of `Option<(ptr, V)>` | Stays private: key lookups are host calls |
 | `FixedStringPool`: `OnceLock` chunks of entries | A chunk table of `{ ptr, len }` entries (below) |
 | `TypeEntry`, `TemplateEntry` holding `String` | Handles into the pool |
 
@@ -130,9 +131,8 @@ small array of chunk pointers and a handle limit, fully initialized before publi
 and copies none of it. The limit also bounds every range the Rust view borrows, so it never makes a slice over entries
 another thread is still initializing.
 
-`find` by text stays a **host call**. It's for occasional name resolution, and it keeps the pool's hash index private.
-Traversal uses indices and resolved handles, so it never needs it. For the same reason the key table isn't exported:
-`doc_find(key)` returns a `BlockIx`.
+`find` by text stays a **host call**, through a function pointer in the header, so shared read code calls it the
+same way on both sides. It keeps the pool's hash index private. The key table stays private the same way.
 
 Rows are plain bytes with no alignment guarantee, so the view reads them with byte-based reads, as `Document` does.
 
@@ -174,7 +174,10 @@ evolution across versions, because PatchWork has no need for it yet.
   incompatible change to a reachable representation **or its interpretation** bumps it: nested structures, tag values and
   sentinels included. Sharing a crate helps, but separately built binaries can hold different revisions of it.
 - Compile-time `size_of` and `offset_of` assertions in the shared crate cover every reachable type, recursively.
-- Every span is checked once, when the snapshot is built: bounds, overflow, and empty slices as a null pointer of length 0.
+- `pw_core::shared::LAYOUT`, a fingerprint of sizes, offsets, tags and sentinels, is compared at load, so a forgotten
+  bump is a refused load.
+- Every top-level span comes from a live `Vec`, and empty slices are a null pointer of length 0. Past the header, reads
+  are safe indexing, so a wrong span panics and misreads nothing.
 - Supported targets are 64-bit, in one process.
 
 Native plugins are consented code, and already run in-process with full access: read-only is a convention here, not
@@ -199,15 +202,46 @@ its type is in `PwTable`, so a hash is never used to find anything.
 
 ## Plan
 
-1. Move the registry to a `Vec` with `TypeIx`, tags as indices, and tables holding their index. This stands alone,
-   changes no ABI, and can be measured on its own with `scripts/bench`.
-2. `Mount` holds `Arc<Document>`, and snapshots get process-wide generations.
-3. Reshape `Document` into `#[repr(C)]` arrays, measured with `scripts/bench`.
-4. Create the shared crate, move the read types onto `DocumentView`, and keep `Document` as its owner.
-5. Move `Presenter`, ownership, crossings and the other readers to the view. Every suite stays green throughout.
-6. Lay candidates out at publication, and resolve them in `doc_open`.
-7. Change the ABI to one `doc_open`, bump it, and give `panel` the core.
-8. List what `acf-graph` needs of the registry, supply it, move the plugin onto the view, and drop `read_document`.
+1. **Built.** Move the registry to a `Vec` with `TypeIx`, tags as indices, and tables holding their index.
+2. **Built.** `Mount` holds `Arc<Document>`, and snapshots get process-wide generations.
+3. **Built.** Reshape `Document` into `#[repr(C)]` arrays. Publication costs about 13% more at 5k blocks.
+4. **Built.** Move the read types onto `PwDocument`, in `pw_core`, and keep `Document` as its owner.
+5. **Built.** Move `Presenter`, ownership, crossings and the other readers to the view.
+6. **Built.** Lay candidates out at publication, and resolve them in `doc_open`.
+7. **Built.** Change the ABI to one `doc_open`, bump it, and give `panel` and functions the core.
+8. **Half built.** `acf-graph` reads the view and `read_document` is gone. Its registry still comes from
+   `pw_plugins::load`, which is the [decision below](#where-a-plugins-registry-comes-from).
+
+## Where a plugin's registry comes from
+
+Not decided. `acf-graph` calls some twenty `Registry` methods, down to field and link declarations, directly and
+through `Presenter`, `crossings` and `related`, so its metadata is most of the registry and not a small record set.
+
+- **Records** (this page's first answer, and item 4 below): `#[repr(C)]` session metadata with its own string table
+  and per-table member maps. Nothing is held twice, but `Registry`'s read logic has to move onto the records on both
+  sides.
+- **The host's packs** (recommended): the host hands a library the packs of its plugin session once, and the library
+  builds an identical `Registry` with the same code, with the host's id order checked. A session starts only at boot, so
+  the copy can't go stale, and `pw_plugins::load` and `plugin_dirs` leave the plugin. This page first said a plugin never
+  builds a `Registry`, because a host index and a plugin index could mean different types: the check answers that. It
+  holds metadata twice, and never document data.
+
+## Plugin designer's review
+
+| # | Item | Result |
+|---|---|---|
+| 1 | `pw_plugin_call` gets the core | Built, and `Context::acf` reads through it |
+| 2 | Bind `doc_open` to its call | Built: a per-call scope, refused on another thread or after the call |
+| 3 | No Rust enums or `bool` in shared structs | Built. `FixedStringPtr` stays a `NonZeroU32`: only the host writes one |
+| 4 | Metadata header and string table | Open: [above](#where-a-plugins-registry-comes-from) |
+| 5 | Metadata members mapped per table | Open: follows item 4 |
+| 6 | `Target { key, block }` | Built |
+| 7 | `doc_open` says why it failed | Built |
+| 8 | Layout fingerprint at load | Built |
+| 9 | One audited constructor, named exception | Built: `pw_core::shared` and `native::open_document`, in rule 8 |
+| 10 | Publication checks inside rows | Simplified: reads are bounds-checked, so a walk would only move a panic earlier |
+| 11 | Hand renderers their profile | Open: follows item 4 |
+| 12 | Prove it through the probe and Miri | Built, except frozen blocks, which the probe's walk doesn't reach yet |
 
 ## Open questions
 
@@ -215,9 +249,7 @@ its type is in `PwTable`, so a hash is never used to find anything.
    Measure publication, renderer traversal, candidate reads, edits with an old snapshot pinned, allocations and peak memory.
 2. **Tag sets.** A dense bit set scales with types times tags; a small sorted list may be better when membership is sparse.
 3. **How much does string lookup cost today?** Validate is 12.1 ms at 5k blocks against 4.6 for the old JSON model.
-4. **Is `pw-document-view` depending on nothing achievable?** `ValueRef::to_json` needs `serde_json`, so that may be a
-   feature, or stay in `pw_core`.
-5. **Lean.** What should be proved about the view: bounds on every span?
+4. **Lean.** What should be proved about the view: bounds on every span?
 
 ## For reviewers: what to research
 

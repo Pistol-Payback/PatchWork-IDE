@@ -391,8 +391,13 @@ impl Document {
             let plugin = d.plugins.get((t.local_type >> 32) as usize);
             let plugin = plugin.map_or("", |p| p.id.as_str());
             let number = t.local_type as u32;
-            let layout =
-                BlockLayout::of(&descriptor, t.descriptor_sha256, plugin, number, &doc.strings)?;
+            let layout = BlockLayout::of(
+                &descriptor,
+                t.descriptor_sha256,
+                plugin,
+                number,
+                &doc.strings,
+            )?;
             let table = doc.new_table(&t.qualified_name, plugin, number, Arc::new(layout), None)?;
             doc.tables.push(table);
         }
@@ -964,7 +969,10 @@ mod tests {
         let number = one.generation;
         drop(one);
         assert_eq!(two.generation, number);
-        assert_eq!(two.blocks().next().unwrap().fields.get("label").unwrap(), json!("hi"));
+        assert_eq!(
+            two.blocks().next().unwrap().fields.get("label").unwrap(),
+            json!("hi")
+        );
         assert_eq!(two.get("a").unwrap().id, "a");
     }
 

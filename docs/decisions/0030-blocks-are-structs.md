@@ -38,9 +38,9 @@ names. Block types declare a handful of members, and plugins add types at run ti
    string has the handle every other candidate gets. Equality is a handle compare inside one pool
    (`intern_eq_iff`); across sessions compare the text. A handle is an index, not a pointer.
 7. **Externals read by offset.** A plugin resolves a member once, by its permanent identity
-   (declaring plugin, type number, member number), to a `RowSlot`, and keeps it with the layout's
-   hash. `PwCore`'s `doc_open`, `doc_row`, `doc_slot` and `doc_text` hand it a block's bytes borrowed
-   for the call, so it shares no Rust type with the host (`ABI_VERSION` 5). No member name crosses.
+   (declaring plugin, type number, member number), and reads it at its offset, sharing the host's
+   memory ([ADR 0033](0033-shared-document-memory.md), which replaces the row-by-row calls this
+   decision first had).
 8. **A pack update never locks a file.** `encoding.fidelity` is semantic (owner, 2026-11-02), and is
    checked under the pack identities the file recorded; the next save records the installed ones.
 9. **One read model, one edit form.** `Mount`, `View` and every reader hold a `Document` and read

@@ -259,6 +259,7 @@ first. Each is a known hole, not a surprise; pick one up when something needs it
 
 ## Known gaps
 
+- **A plugin's registry (ADR 0033).** `acf-graph` reads documents in the host's memory, but still builds its registry with `pw_plugins::load` from `plugin_dirs`, and functions in a library do too. [Not decided](design/shared-document-memory.md#where-a-plugins-registry-comes-from). A file opened with no session has no `TypeIx`: `Documents` decodes it alone, so types are found by name there.
 - **Scripts and consent (ADR 0030 amendment, ADR 0032): accepted, not built.** Named reads already convert an integer in a `float` field, but compiled access doesn't exist, and `script.int-range` and `script.invalid-value` don't either.
 - **Frozen bytes.** Fidelity compares documents, so a frozen block's meaning is checked and its exact bytes aren't: `encoding::encode` writes it through a rebuilt string table, whose indices can move. Bytes values (wire tag 7) can't be told from numeric arrays.
 - **Compiled offsets (ADR 0030 amendment).** A run captures rows, and a field on a known type reads its row by slot, checking the slot's name so a stale binding falls back to the named path. A write, a registered function or a validation still builds a whole draft, so overlays cover reads only. `script-cache/` isn't built: scripts compile from source at load and at run, and a compiled script holds no bytecode to store. PatchScript has no Lean model of nullability or narrowing.

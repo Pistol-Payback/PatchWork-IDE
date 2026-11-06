@@ -105,7 +105,10 @@ pub fn shared(path: &Path) -> Result<std::sync::Arc<Document>, String> {
         return doc;
     }
     if plan_path(path).exists() {
-        return Err(format!("{}: a move of this file is unfinished", path.display()));
+        return Err(format!(
+            "{}: a move of this file is unfinished",
+            path.display()
+        ));
     }
     if sessions().revision(path).is_some() {
         return sessions().read(path).map(|v| v.acf);

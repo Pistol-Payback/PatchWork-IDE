@@ -83,7 +83,8 @@ pub fn run(session: Arc<Mutex<Session>>, app: AppHandle) {
             )
         };
         // The code the open ACF describes: its roots and those its claims name.
-        let (files, _, parts) = code_files(&ws, path.as_deref(), doc.as_ref().map(|d| (&**d, &reg)));
+        let (files, _, parts) =
+            code_files(&ws, path.as_deref(), doc.as_ref().map(|d| (&**d, &reg)));
         if parts.is_empty() {
             continue;
         }

@@ -228,8 +228,8 @@ once per process, never unloaded. Undecided libraries are listed `pending`
 (`plugin.native-unconfirmed`) with **Allow / Deny** in the Warnings dropdown and
 `patchwork plugins allow|deny <plugin>` for the user — an agent never decides. Not built:
 `plugin.native-missing`; refused to load: `plugin.native-failed`. The library speaks
-`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 5: the canvas
-protocol, below); plugin authors implement
+`pw-plugin-abi` (a C ABI with JSON payloads, ABI version = `HOST_API`, now 6, beside a layout
+fingerprint: the canvas protocol and shared documents, below); plugin authors implement
 `pw_host::Plugin` in safe Rust and export it with `pw_plugin_sdk::export_plugin!`, and every
 registration goes through the same `Registrar` checks as a built-in. `crates/pw-native-probe` is
 the end-to-end test plugin.
@@ -238,7 +238,7 @@ the end-to-end test plugin.
 library's render plugin is `pw_render_new` / `pw_render_drop`, `pw_render_push` (JSON: open,
 changed, selection, resize, lane input, canvas `pointer` input in world coordinates with the
 picked id, `overlays`, `place`, `command`; the answer says whether it took it),
-`pw_render_rail`, `pw_render_panel(inst, req, out)` (a rail panel: `pw_render::panel`
+`pw_render_rail`, `pw_render_panel(inst, req, core, out)` (a rail panel: `pw_render::panel`
 requests and answers as JSON, `out` empty for none), and `pw_render_canvas(inst, tick, out)`: the display-list update since the
 last call (`tick` ≥ 0 first advances a live animation), encoded as `PWC1`, the JSON length and
 position count (`u32` LE), the JSON description, then positions as `f32` LE pairs; empty for
@@ -253,12 +253,12 @@ Profiles are plugin data: the generic `acf-graph:block-graph` admits any ACF and
 sorts after profiles that name their types; with no profile admitting an ACF, it opens as
 its text outline, read-only (ADR 0016, ADR 0019).
 
-A native plugin reads an ACF's blocks by offset (ADR 0030): `RenderCore::rows` gives a `RowReader`,
-`slot` resolves a member once by its permanent identity (plugin, type number, member number), and
-`RowSlot` reads it from the block's bytes. A plugin keeps a slot with the block type hash it was resolved
-against. A read gives `Set`, `Absent` or `Spilled`: a clear present bit with a non-zero spill index
-means the value may be in the spill, so `RowReader::spilled` (`doc_spill`) answers, and only it can say
-absent. Layouts are the host's: a plugin never passes one.
+A native plugin reads a document in the host's memory ([ADR 0033](../decisions/0033-shared-document-memory.md)):
+`RenderCore::document` in a render plugin, and `Context::acf` in a function, answer the same snapshot the host reads,
+a run's candidate included. It can't outlive the call. Nothing is copied, nothing is written through it, and the same
+read code runs on both sides. A member is resolved by its permanent identity (`slot_of`); a clear present bit with a
+spill means the value may be in the spill (`spilled`), and only that can say it's absent. `doc_open` refuses another
+thread or a finished call, and says why.
 
 Reading a block never needs a member's name. To show one, `doc_names` gives a layout's name handles in
 slot order and `doc_text` turns a handle into text. A template's `labels` come the same way: `doc_labels`
