@@ -991,6 +991,7 @@ mod pack_tests {
             title: "Pack".into(),
             program: dir.join("pack.exe"),
             languages: vec!["x".into()],
+            on_request: false,
         };
         let mut store = Store::default();
         assert_eq!(admit_pack("p", &component, &store).state, "missing");
