@@ -634,7 +634,9 @@ fn folders(f: &Folders) -> String {
     let source = match f.source {
         FolderSource::Env => "from <code>PW_PLUGIN_DIRS</code>, which overrides these settings",
         FolderSource::Chosen => "the folders below, instead of discovery",
-        FolderSource::Discovery => "discovered in the Work Space's primary roots",
+        FolderSource::Discovery => {
+            "discovered in the Work Space's primary roots, and beside PatchWork"
+        }
     };
     let loaded: String = f
         .loaded
