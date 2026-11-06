@@ -669,8 +669,9 @@ impl Document {
         number: u32,
     ) -> Option<&MemberSlot> {
         let plugin = self.strings.find(plugin)?;
-        let t = self.tables.iter().find(|t| t.layout.hash == *hash)?;
-        t.layout.slots.iter().find(|s| {
+        // Two types with the same members share a hash, and a slot names its own type.
+        let same = self.tables.iter().filter(|t| t.layout.hash == *hash);
+        same.flat_map(|t| &t.layout.slots).find(|s| {
             s.declaring_plugin == plugin && s.declaring_type == declaring_type && s.number == number
         })
     }
@@ -806,6 +807,14 @@ impl Document {
             Target::Local(b) => self.key(b),
             Target::Key(k) => self.strings.get(k),
         }
+    }
+
+    /// A member of block `b`'s own layout, by its permanent identity.
+    pub fn slot_of(&self, b: BlockIx, plugin: &str, ty: u32, number: u32) -> Option<&MemberSlot> {
+        let plugin = self.strings.find(plugin)?;
+        let layout = self.layout(b);
+        (layout.slots.iter())
+            .find(|s| s.declaring_plugin == plugin && s.declaring_type == ty && s.number == number)
     }
 
     /// A member's value in the block's spill: what its slot couldn't hold.

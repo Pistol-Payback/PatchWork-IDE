@@ -437,9 +437,8 @@ unsafe extern "C" fn doc_spill(
     let Some(b) = d.find(key) else {
         return abi::ERR;
     };
-    let hash = d.layout(b).hash;
     let value = d
-        .slot_by_ref(&hash, plugin, ty, number)
+        .slot_of(b, plugin, ty, number)
         .and_then(|s| d.spilled(b, s));
     let Some(value) = value else {
         return abi::ERR;

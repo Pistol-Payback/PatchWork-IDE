@@ -222,6 +222,10 @@ fn a_library_reads_a_blocks_struct_by_offset() {
     let pack = r#"{ "namespace": "p", "types": [{ "id": "t", "number": 9, "title": "T", "fields": [
         { "name": "label", "number": 1, "type": "string" },
         { "name": "weight", "number": 2, "type": "int" },
+        { "name": "ratio", "number": 3, "type": "float" } ] },
+        { "id": "same", "number": 10, "title": "Same", "fields": [
+        { "name": "label", "number": 1, "type": "string" },
+        { "name": "weight", "number": 2, "type": "int" },
         { "name": "ratio", "number": 3, "type": "float" } ] }],
         "templates": [{ "id": "tag", "number": 1, "base": "p.t", "label": "Tag",
             "labels": { "weight": "Mass" } }] }"#;
@@ -231,7 +235,8 @@ fn a_library_reads_a_blocks_struct_by_offset() {
     let text = r#"{ "schemaVersion": 1, "roots": ["a"], "blocks": [
         { "id": "a", "type": "p.t", "fields": { "label": "hello", "weight": 42 } },
         { "id": "big", "type": "p.t", "fields": { "weight": 18446744073709551615, "ratio": 2 } },
-        { "id": "tagged", "type": "p.t", "template": "p.tag" }
+        { "id": "tagged", "type": "p.t", "template": "p.tag" },
+        { "id": "twin", "type": "p.same", "fields": { "weight": 5, "ratio": 1 } }
         ] }"#;
     let bytes = pw_core::encoding::import_json(text.as_bytes(), &reg, &Default::default()).unwrap();
     std::fs::write(&path, bytes).unwrap();
@@ -256,6 +261,12 @@ fn a_library_reads_a_blocks_struct_by_offset() {
         assert_eq!(rows.text(labels[5]), Some("Mass"));
         assert_eq!(labels[4], 0, "0 is the real name");
         assert!(rows.labels(&layout, "p.none").is_none());
+        // A second type with the same members shares the hash, and answers for itself.
+        let (twin, twin_layout) = rows.row("twin").unwrap();
+        assert_eq!(twin_layout, layout);
+        let same = rows.slot(&twin_layout, "p", 10, 2).unwrap();
+        assert_eq!(same.int(twin), Member::Set(5));
+        assert_eq!(rows.spilled("twin", "p", 10, 3), Some(Spilled::Int(1)));
         let (big, _) = rows.row("big").unwrap();
         assert_eq!(weight.int(big), Member::Spilled);
         let spilled = rows.spilled("big", "p", 9, 2);
