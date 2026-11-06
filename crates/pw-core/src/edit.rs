@@ -20,12 +20,15 @@ pub fn spaced(v: &Value) -> String {
     }
 }
 
-/// One block as its line, keys in `id`, `type`, `name`, `fields`, `links` order.
+/// One block as its line, keys in `id`, `type`, `template`, `name`, `fields`, `links` order.
 pub fn block_line(b: &Block) -> String {
     let mut parts = vec![
         format!("\"id\": {}", Value::String(b.id.clone())),
         format!("\"type\": {}", Value::String(b.ty.clone())),
     ];
+    if let Some(t) = &b.template {
+        parts.push(format!("\"template\": {}", Value::String(t.clone())));
+    }
     if let Some(n) = &b.name {
         parts.push(format!("\"name\": {}", Value::String(n.clone())));
     }
@@ -122,5 +125,23 @@ mod tests {
         assert!(text.contains("    children → b, c\n"), "{text}");
         assert!(!text.contains('{') && !text.contains('['), "{text}");
         assert!(outline(&cf, 1).contains("# cut"));
+    }
+
+    /// Nothing a block holds is lost on the way through JSON: exporting and importing an ACF is
+    /// how a file is rebuilt, and a dropped member still gives a valid file.
+    #[test]
+    fn the_json_projection_keeps_all_of_a_block() {
+        let cf: ConceptFile = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "roots": ["a"],
+            "blocks": [
+                { "id": "a", "type": "core.abstract", "template": "p.fn", "name": "A",
+                  "fields": { "kind": "x", "n": 2 }, "links": { "children": ["b"] } },
+                { "id": "b", "type": "core.note", "template": "core.summary" }
+            ]
+        }))
+        .unwrap();
+        let back: ConceptFile = serde_json::from_str(&canonical(&cf)).unwrap();
+        assert_eq!(back.blocks, cf.blocks);
+        assert_eq!(back.roots, cf.roots);
     }
 }
