@@ -228,6 +228,9 @@ pub struct Radius {
     pub max: f32,
     #[serde(default = "one")]
     pub factor: f32,
+    /// A box's half width and half height, in radii: an arrow stops at its edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<[f32; 2]>,
 }
 
 fn big() -> f32 {
@@ -245,6 +248,7 @@ impl Default for Radius {
             min: 0.0,
             max: big(),
             factor: 1.0,
+            extent: None,
         }
     }
 }
@@ -401,6 +405,15 @@ pub enum Shape {
         #[serde(default)]
         centered: bool,
     },
+    /// A filled rectangle at `(dx, dy)` px from the anchor (its top-left), `w` by `h` px.
+    Panel {
+        at: u32,
+        dx: Len,
+        dy: Len,
+        w: Len,
+        h: Len,
+        color: Rgba,
+    },
     /// A chip: a pill at `(dx, dy)` px from the anchor (its top-left), [`chip_height`] tall and
     /// [`chip_width`] wide, with `text` in it (empty: a dot). `dashed` draws its outline dashed.
     Chip {
@@ -448,7 +461,8 @@ impl Shape {
             | Shape::Glyph { at, .. }
             | Shape::DotRing { at, .. }
             | Shape::Text { at, .. }
-            | Shape::Chip { at, .. } => *at,
+            | Shape::Chip { at, .. }
+            | Shape::Panel { at, .. } => *at,
             Shape::Line { to, .. }
             | Shape::Arrow { to, .. }
             | Shape::Flow { to, .. }
@@ -1160,12 +1174,13 @@ impl Canvas {
         }
     }
 
-    /// The id under surface pixel `px`: discs (nearest, within their radius + 2 px), then
-    /// lines (within 6 px).
+    /// The id under surface pixel `px`: panels (the last drawn), then discs (nearest, within
+    /// their radius + 2 px), then lines (within 6 px).
     pub fn pick(&self, region: Rect, px: [f32; 2], time: f32) -> Option<&str> {
         let cam = self.camera(region);
         let mut disc: Option<(f32, &str)> = None;
         let mut line: Option<(f32, &str)> = None;
+        let mut panel: Option<&str> = None;
         for g in &self.groups {
             for it in &g.items {
                 let Some(id) = it.pick.as_deref() else {
@@ -1175,6 +1190,18 @@ impl Canvas {
                     continue;
                 }
                 match &it.shape {
+                    Shape::Panel {
+                        at, dx, dy, w, h, ..
+                    } => {
+                        let s = cam.to_screen(self.at(*at));
+                        let r = self.radius(*at, cam.scale);
+                        let (x, y) = (s[0] + dx.eval(r), s[1] + dy.eval(r));
+                        if (x..=x + w.eval(r)).contains(&px[0])
+                            && (y..=y + h.eval(r)).contains(&px[1])
+                        {
+                            panel = Some(id);
+                        }
+                    }
                     Shape::Disc { at, r, .. } => {
                         let s = cam.to_screen(self.at(*at));
                         let rr = r.eval(self.radius(*at, cam.scale)) + 2.0;
@@ -1197,7 +1224,7 @@ impl Canvas {
                 }
             }
         }
-        disc.or(line).map(|(_, id)| id)
+        panel.or(disc.or(line).map(|(_, id)| id))
     }
 
     /// The frame: every shown item through the camera at `time` (canvas seconds).
@@ -1231,6 +1258,27 @@ impl Canvas {
         let alpha = |c: Rgba| [c[0], c[1], c[2], c[3] * m];
         let prims = &mut out.prims;
         match shape {
+            Shape::Panel {
+                at,
+                dx,
+                dy,
+                w,
+                h,
+                color,
+            } => {
+                let r = self.radius(*at, cam.scale);
+                let s = cam.to_screen(self.at(*at));
+                let a = [s[0] + dx.eval(r), s[1] + dy.eval(r)];
+                let b = [a[0] + w.eval(r), a[1] + h.eval(r)];
+                prims.push(Prim {
+                    a,
+                    b,
+                    color: alpha(*color),
+                    size: 0.0,
+                    kind: 2,
+                    _pad: [0; 2],
+                });
+            }
             Shape::Disc { at, r, color } => {
                 let rr = r.eval(self.radius(*at, cam.scale));
                 prims.push(Prim::circle(self.at(*at), rr, alpha(*color)));
@@ -1263,7 +1311,14 @@ impl Canvas {
                     let t = (1.0 - px / l).clamp(0.0, 1.0);
                     [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
                 };
-                let b = back.eval(self.radius(*to, cam.scale));
+                let r = self.radius(*to, cam.scale);
+                let mut b = back.eval(r);
+                // A box: from its centre to its edge along the line, beyond `back`'s rim.
+                if let Some([w, h]) = self.anchors.get(*to as usize).and_then(|a| a.extent) {
+                    let (dx, dy) = ((sq[0] - sp[0]).abs() / l, (sq[1] - sp[1]).abs() / l);
+                    let edge = (w * r / dx.max(1e-3)).min(h * r / dy.max(1e-3));
+                    b += edge - r;
+                }
                 prims.push(Prim::arrow(along(b + len), along(b), *half, alpha(*color)));
             }
             Shape::Flow { from, to, color } => {
@@ -1591,6 +1646,7 @@ mod chip_tests {
                     min: 4.0,
                     max: 20.0,
                     factor: 1.0,
+                    extent: None,
                 }],
                 groups: vec![Group {
                     id: "g".into(),
@@ -1630,6 +1686,7 @@ mod tests {
             min: 6.0,
             max: 34.0,
             factor: 1.0,
+            extent: None,
         }
     }
 

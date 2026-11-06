@@ -53,7 +53,7 @@ A plugin component `{ "kind": "renderer", "id": "...", "title": "...", "source":
   it: the default architecture profile gives Systems `box` and groups `layers`. `code: true` says
   entering the node also draws the code it owns: the field with the `code` role says what it
   claims, and a block that claims anything can be entered ([the code levels](#the-code-levels)).
-- `code`: how code items are drawn. `nodes[]` is `{ tag?, shape, icon? }`, the first rule whose
+- `code`: how code items are drawn. `nodes[]` is `{ tag?, shape, icon? }`, where `shape` can also be `table`, the first rule whose
   `tag` the item's template carries (a rule with no `tag` takes the rest; none may be `hidden`,
   since a rule has nowhere to say why); `references[]` lists the reference kinds drawn as edges.
   It reads tags, never a language, so any language pack's code draws.
@@ -268,6 +268,11 @@ scoped by `system`) when the focus comes to rest in a System that claims code, k
 focus stays inside it and lets them go when it leaves, so a level is never older than the visit. One
 System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
 
+- **A table** (`shape: "table"`, a code rule's only) is a box headed by the item, with the `code.part` items it holds
+  as rows inside it, in source order: each shows its name and its signature, and a click selects it. The header
+  selects the item. The rows are its parts' level, so nothing is left to enter unless it holds something else, and
+  revealing a row goes to the level its table is drawn at. A table is sized by its rows, for collisions and for
+  where an arrow stops. Zoomed far out the rows are bars, with no text.
 - **A System's level** is its sub-Systems, as ever, and beside them the code it owns itself: never a
   child's. A lone root (the crate of a one-crate System) gives way to what it holds, and is no
   breadcrumb step.

@@ -116,6 +116,8 @@ pub enum NodeShape {
     Box,
     Pill,
     Hidden,
+    /// A code item with its parts as rows inside it: a code rule's only.
+    Table,
 }
 
 /// An edge drawn for each block of a type (`from`/`to` are its single-target links), for each
@@ -173,6 +175,12 @@ pub fn validate(subject: &str, p: &RenderProfile, reg: &Registry) -> Vec<Diagnos
                 ),
             );
         }
+    }
+    for n in p.nodes.iter().filter(|n| n.shape == NodeShape::Table) {
+        err(
+            "renderer.table-code-only",
+            format!("`{}` is a table, and only a code rule draws one", n.ty),
+        );
     }
     // Whether the render plugin it names is registered is the master registry's check
     // (`pw_host::Host::load_plugins`, `renderer.plugin-known`, ADR 0017).
