@@ -271,8 +271,8 @@ System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
 - **A table** (`shape: "table"`, a code rule's only) is a box headed by the item, with the `code.part` items it holds
   as rows inside it, in source order: each shows its name and its signature, and a click selects it. The header
   selects the item. The rows are its parts' level, so nothing is left to enter unless it holds something else, and
-  revealing a row goes to the level its table is drawn at. A table is sized by its rows, for collisions and for
-  where an arrow stops. Zoomed far out the rows are bars, with no text.
+  revealing a row goes to the level its table is drawn at. A table is sized by its rows, for layout, for what the
+  camera fits and for where an arrow stops. A level with tables opens with them already apart, box by box. Zoomed far out the rows are bars, with no text.
 - **A System's level** is its sub-Systems, as ever, and beside them the code it owns itself: never a
   child's. A lone root (the crate of a one-crate System) gives way to what it holds, and is no
   breadcrumb step. Ownership is the item's, not its file's (ADR 0037), so sub-Systems

@@ -1128,6 +1128,14 @@ impl Canvas {
     /// Fit the camera to the positions as they are now.
     pub fn fit(&mut self) {
         self.frame.clone_from(&self.positions);
+        // A box reaches past its centre, and all of it should show.
+        for (p, a) in self.positions.iter().zip(&self.anchors) {
+            if let Some([w, h]) = a.extent {
+                let (w, h) = (w * a.world, h * a.world);
+                self.frame.push([p[0] - w, p[1] - h]);
+                self.frame.push([p[0] + w, p[1] + h]);
+            }
+        }
         self.view = ViewState::default();
     }
 
