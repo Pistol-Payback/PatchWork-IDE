@@ -83,7 +83,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   definition in that folder.
 - **Rebuild and Launch** (B1/L1, built: `pw_host::make`): a repo's `build` field is its
   recipe, and nothing else knows what a repository builds. `steps` (`run` argv, per-platform
-  `windows` / `unix` overrides, `env`) and `outputs` (`{from, to}` files, or `{plugins: true}`:
+  `windows` / `unix` overrides, `env`) and `outputs` (`{from, to}`, a file or a whole folder, or `{plugins: true}`:
   the repository's plugin folders without sources or build folders) expand `{target}` (its own
   build folder in the output root), `{build}` and `{exe}`; `run` (`program` inside the installed
   build, `args`) is what Launch starts; `keep` names entries of the installed build an install

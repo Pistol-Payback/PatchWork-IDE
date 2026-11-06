@@ -10,9 +10,9 @@ Contracts: `docs/contracts/block-model.md`, `docs/contracts/plugins.md`. Decisio
 ## 1. See what already exists
 
 ```bash
-cargo run -q -p patchwork-cli -- blocks                       # every registered type
-cargo run -q -p patchwork-cli -- blocks distributed.function  # its fields and links
-cargo run -q -p patchwork-cli -- plugins                      # who declares what; read each `context` file
+patchwork blocks                       # every registered type
+patchwork blocks distributed.function  # its fields and links
+patchwork plugins                      # who declares what; read each `context` file
 ```
 
 Add `--plugins <dir>` (repeatable) to include more plugin folders, e.g. `--plugins plugins --plugins examples/plugins`.
@@ -46,9 +46,9 @@ default type: they read its fields only through a template of that type.
 ## 4. Validate
 
 ```bash
-cargo run -q -p patchwork-cli -- plugins --plugins plugins          # pack rules, per plugin
-cargo run -q -p patchwork-cli -- validate my.acf            # document rules
+patchwork plugins --plugins plugins          # pack rules, per plugin
+patchwork validate my.acf            # document rules
 ```
 
-Fix by the `rule` id in `violations`. Example of the whole flow: `examples/plugins/aws-shop` +
+Fix by the `rule` id in `violations`. Example of the whole flow, in PatchWork's repository: `examples/plugins/aws-shop` +
 `examples/aws-shop.acf`.

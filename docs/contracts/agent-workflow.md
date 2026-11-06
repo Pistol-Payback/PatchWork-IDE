@@ -113,8 +113,9 @@ not weaken a check to make it pass.
 ## Agent setup
 
 Skills are for every agent, not one harness, so nothing in a skill may depend on a particular model or tool. They live in
-`.codex/skills/<name>/`: `SKILL.md` is the skill, and `agents/openai.yaml` holds its display metadata. A skill's links are
-relative to the repository.
+`.codex/skills/<name>/`: `SKILL.md` is the skill, and `agents/openai.yaml` holds its display metadata. A skill a project
+outside this repository needs ships in the portable folder (below), so it names docs by path, such as `docs/vision.md`, never
+by a relative link, which would break once it's copied.
 
 Claude reads the same directory through an untracked `.claude/skills` junction, listed in `.git/info/exclude`. A fresh clone
 must recreate it, or read `.codex/skills/` directly:
@@ -123,3 +124,8 @@ must recreate it, or read `.codex/skills/` directly:
 New-Item -ItemType Junction -Path .claude\skills -Target .codex\skills
 Add-Content .git\info\exclude ".claude/skills"
 ```
+
+**The portable folder.** Rebuild carries everything a new project needs into the installed build, by outputs in the
+`patchwork` repository's recipe (`patchwork.workspace.json`): `START-HERE.md` from `docs/agents/`, the whole of `docs/`, and in
+`skills/` the skills that work outside this repository. [`docs/agents/setup.md`](../agents/setup.md) is the setup page for
+people and AIs. To ship another skill, add an output. The others are about changing PatchWork itself, so they stay here.

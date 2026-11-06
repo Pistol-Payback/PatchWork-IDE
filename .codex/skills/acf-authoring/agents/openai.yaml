@@ -1,0 +1,4 @@
+interface:
+  display_name: "ACF Authoring"
+  short_description: "Create a useful ACF for a project"
+  default_prompt: "Use $acf-authoring to create this project's ACF."
