@@ -256,7 +256,7 @@ fn a_native_plugin_loads_only_once_allowed_and_works_both_ways() {
         filters: Default::default(),
     };
     match view.panel(&req, &core) {
-        Some(pw_render::panel::Panel::Keys { keys }) => assert_eq!(keys, [expected.clone()]),
+        Some(pw_render::panel::Panel::Keys { keys }) => assert_eq!(keys, std::slice::from_ref(&expected)),
         other => panic!("{other:?}"),
     }
     // A run's candidate stands in for the file, in the library too.
