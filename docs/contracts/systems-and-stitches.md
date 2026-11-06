@@ -99,7 +99,7 @@ repositories.
 | `system.paths-partition` | A file belongs to exactly one System: the **most specific** matching glob wins (most literal characters); a tie between Systems is a violation. A file owned by a sub-System is part of its parent's code. |
 | `endpoint.symbol-resolves` | An Endpoint's `symbol` is defined in its owning System's code, unless `status: "planned"`. Defined elsewhere or nowhere is a violation; an owner with no readable code is `unknown`, not a violation. |
 | `endpoint.symbol-called` | With a language pack, each resolved Endpoint a Stitch references is used — called, or named in a type or path, not merely imported — by a function the Stitch's other System (or a sub-System) owns. A method seen only by name (receivers are not resolved at the syntax tier) is `unverified`: an unknown, never a use, so it does not satisfy the rule (and is not reported as a violation either); otherwise unused is a violation, reported on the Stitch. A planned Stitch is not checked. `check` reports `endpointUse` (`called`, `unverified`, `uncalled`). |
-| `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
+| `system.selector-bound` | Every item selector in `paths` (`file-glob#Item`, `item:qualified::path`, `rust:qualified::path`) binds to at least one item; a lost one is reported with its last binding and candidates of equal fingerprint (*probable rename or move*, *ambiguous*, *no candidate*), never rebound silently. |
 | `stitch.crossing-declared` | A runtime dependency from code owned by System B on code owned by System A (B and A not nested) needs a Stitch between A (or a sub-System) and B (or a sub-System) referencing Endpoints A owns. |
 | `external.mapped` | A runtime dependency on a package outside the Work Space is claimed by a System's `packages` (an **external System**, `kind: "external"`). One violation per unclaimed package, naming its users. A crate another primary root of the Work Space provides is not outside it: that dependency is a crossing between repositories (`workspace.crossing-declared`). |
 | `workspace.crossing-declared` | Each dependency of a repository's crate on a crate another repository of the Work Space provides is declared by a Stitch in the Work Space's Stitches ACF (the one `patchwork.workspace.json` names) whose two sides are the depending System and the providing System (or Systems that own them), ids qualified by repository (`plugins/sys.block-graph` ↔ `patchwork/sys.plugins`). One violation per pair. `check` reports them as `workspace.repoCrossings`. |
@@ -227,6 +227,12 @@ repositories.
   `helper`, or a `Type::method` suffix, in matching files) or `rust:pw_isolate::code::glob_match`
   (a qualified item). They beat file patterns; methods follow their type and module contents
   their module. A file keeps one owner; a selector *carves* an item out of it.
+  `item:sql::public::users` is a qualified item in any language, the pack's path naming no file (ADR 0037).
+- **One owner for every item** (ADR 0037): an item's owner is
+  the System of the most specific item selector covering it, else its file's owner, and a part has its parent's.
+  `pw_isolate::code::Claims` is the only implementation, and `membership` and fact reads both ask it. A file's owner comes
+  from globs alone. A place rather than an item (a text search hit, an influence's file, an evidence locator) keeps its
+  file's owner. Cost doesn't grow with the number of claims: no code path tries each claim on each item.
 - **Exact symbols and call crossings** (with a pack): an Endpoint `symbol` resolves to the exact
   item, re-exports followed. Every resolved reference from one System's function to another
   System's item is a call crossing; `stitch.crossing-declared` applies to it as to crate

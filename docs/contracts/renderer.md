@@ -275,7 +275,9 @@ System's code is held at a time, at most `MAX_ITEMS` (50,000) items.
   where an arrow stops. Zoomed far out the rows are bars, with no text.
 - **A System's level** is its sub-Systems, as ever, and beside them the code it owns itself: never a
   child's. A lone root (the crate of a one-crate System) gives way to what it holds, and is no
-  breadcrumb step.
+  breadcrumb step. Ownership is the item's, not its file's (ADR 0037), so sub-Systems
+  sharing a file each draw their own items. An item tagged `code.module` holding nothing of this System's isn't drawn, and
+  an item whose parent another System owns sits at this level.
 - **An item's level** is what it holds. An item sits under the item its `parent` names, else the one
   its `forType` names (an implementation under its type), else the nearest item its path is written
   in, so a struct holds its fields, generics and implementations, an implementation its methods, a

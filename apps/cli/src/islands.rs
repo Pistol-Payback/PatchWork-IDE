@@ -158,7 +158,7 @@ fn plan(ctx: &Context, a: &Args) -> Result<Value, String> {
 /// capture would take, so a plan shows exactly what a tree gets.
 struct Held {
     members: BTreeSet<String>,
-    claims: Vec<(String, Vec<String>)>,
+    claims: pw_isolate::code::Claims,
     closure: Value,
 }
 

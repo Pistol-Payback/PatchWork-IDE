@@ -32,9 +32,9 @@ pub const STITCHES_FILE: &str = "architecture/workspace.acf";
 /// Separates a root id from a root-relative path in a Work Space ACF's `paths`
 /// (`acf-graph:native/**`) and in the code files and facts mapped onto it (ADR 0018 amendment 2).
 pub const ROOT_SEP: char = ':';
-/// Prefixes of language packs' item selectors in `paths` (`rust:a::b::c`): never root ids, so
+/// Prefixes of language packs' item selectors in `paths` (`item:a::b::c`): never root ids, so
 /// a claim reads the same whatever the roots are called.
-pub const SELECTOR_PREFIXES: &[&str] = &["rust"];
+pub const SELECTOR_PREFIXES: &[&str] = &["item", "rust"];
 
 /// A root-qualified path split into its root id and the root-relative rest; a path without a
 /// qualifier (`crates/**`) is `(None, path)`. A qualifier is a root id: letters, digits, `-`,

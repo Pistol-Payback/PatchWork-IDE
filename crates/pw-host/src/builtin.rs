@@ -49,29 +49,16 @@ fn execute(name: &str, description: &str, params: Vec<Param>, returns: &str) -> 
     }
 }
 
-/// Each block claiming code in the Work Space's ACF, with its globs (claims' `#item` part dropped:
-/// a search hit is a file).
-pub fn claims(ctx: &Context) -> Vec<(String, Vec<String>)> {
+/// What the Work Space's ACF claims: who owns each file and item (ADR 0037).
+pub fn claims(ctx: &Context) -> pw_isolate::code::Claims {
     let reg = &ctx.plugins.registry;
-    let Some(acf) = ctx
-        .workspace
+    ctx.workspace
         .acf
         .as_ref()
         .and_then(|a| pw_store::mount::View::open(a, reg).ok())
-    else {
-        return Vec::new();
-    };
-    acf.acf
-        .blocks()
-        .filter_map(|b| {
-            let globs: Vec<String> = reg
-                .role_strings(b, pw_core::registry::FieldRole::Code)
-                .iter()
-                .map(|g| g.split('#').next().unwrap_or(g).to_owned())
-                .collect();
-            (!globs.is_empty()).then(|| (b.id.to_owned(), globs))
+        .map_or_else(Default::default, |v| {
+            pw_isolate::code::Claims::of(&v.acf, reg)
         })
-        .collect()
 }
 
 /// A text search, by `role`, `root`, `path`, `system`, `reach` and `max`, each hit with its owner.
@@ -179,7 +166,7 @@ fn stitched(ctx: &Context, acf: &pw_core::document::PwDocument, id: &str) -> Vec
 pub struct Scope {
     pub label: String,
     systems: std::collections::HashSet<String>,
-    claims: Vec<(String, Vec<String>)>,
+    claims: pw_isolate::code::Claims,
 }
 
 impl Scope {
@@ -236,11 +223,19 @@ impl Scope {
         }))
     }
 
-    /// Whether the scope holds `at`: a home-root path, or `root:path`.
+    /// Whether the scope holds the file `at`: a home-root path, or `root:path`.
     pub fn holds(&self, at: &str) -> bool {
-        owners_of(&self.claims, at)
-            .iter()
-            .any(|o| self.systems.contains(o))
+        self.holds_any(&owners_of(&self.claims, at))
+    }
+
+    /// Whether the scope holds any of these owners.
+    pub fn holds_any(&self, owners: &[String]) -> bool {
+        owners.iter().any(|o| self.systems.contains(o))
+    }
+
+    /// The claims it was scoped with.
+    pub fn claims(&self) -> &pw_isolate::code::Claims {
+        &self.claims
     }
 }
 
@@ -252,28 +247,10 @@ pub fn scope_params() -> Vec<Param> {
     ]
 }
 
-/// The blocks claiming `at`, the most specific glob winning; several on a tie. Globs only, never
-/// the pack: per-hit membership would be the slow open again, so this says who claims a file, not
-/// who owns each item in it.
-pub fn owners_of(claims: &[(String, Vec<String>)], at: &str) -> Vec<String> {
-    let mut best = 0;
-    let mut out = Vec::new();
-    for (id, globs) in claims {
-        let score = globs
-            .iter()
-            .filter(|g| pw_isolate::code::glob_match(g, at))
-            .map(String::len)
-            .max()
-            .unwrap_or(0);
-        if score > best {
-            best = score;
-            out.clear();
-        }
-        if score == best && score > 0 {
-            out.push(id.clone());
-        }
-    }
-    out
+/// The blocks owning the file `at`, the most specific glob winning; several on a tie. This says who
+/// owns a file: an item's owner is [`pw_isolate::code::Claims::item_owners`]'s, else this.
+pub fn owners_of(claims: &pw_isolate::code::Claims, at: &str) -> Vec<String> {
+    claims.file_owners(at)
 }
 
 fn file_param() -> Param {
@@ -1172,16 +1149,13 @@ mod search_tests {
 
     #[test]
     fn a_hit_names_who_claims_it_the_most_specific_glob_winning() {
-        let claims = vec![
-            ("sys.ui".to_owned(), vec!["apps/desktop/**".to_owned()]),
-            (
-                "sys.ui.graph".to_owned(),
-                vec!["apps/desktop/src/render.rs".to_owned()],
-            ),
-            ("sys.a".to_owned(), vec!["shared/**".to_owned()]),
-            ("sys.b".to_owned(), vec!["shared/**".to_owned()]),
-            ("sys.acf".to_owned(), vec!["acf:**".to_owned()]),
-        ];
+        let claims = pw_isolate::code::Claims::from_globs(&[
+            ("sys.ui", &["apps/desktop/**"]),
+            ("sys.ui.graph", &["apps/desktop/src/render.rs"]),
+            ("sys.a", &["shared/**"]),
+            ("sys.b", &["shared/**"]),
+            ("sys.acf", &["acf:**"]),
+        ]);
         assert_eq!(owners_of(&claims, "apps/desktop/src/main.rs"), ["sys.ui"]);
         assert_eq!(
             owners_of(&claims, "apps/desktop/src/render.rs"),

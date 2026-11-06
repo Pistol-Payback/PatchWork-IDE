@@ -166,7 +166,7 @@ schema `schemas/workspace.schema.json`, `patchwork schema workspace`), never blo
   repository into another is an ordinary crossing for `patchwork check`, session plans, Runs and
   the desktop. A root the pack cannot index is a problem on the whole inventory; a crate found
   in two roots is a crate-scoped problem and its items are not bound. A root id may not be a
-  selector prefix (`rust`, `SELECTOR_PREFIXES`). The view shows
+  selector prefix (`item`, `rust`; `SELECTOR_PREFIXES`). The view shows
   the Work Space ACF as its home repository's ACF. Reference roots are not in it. Isolated builds
   (E1) build only the home root's crates.
 - **Stitches between repositories** (W1c, the per-repository form): in the ACF the definition

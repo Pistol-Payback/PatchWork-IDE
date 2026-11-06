@@ -237,7 +237,7 @@ fn inputs(ctx: &Context) -> Value {
     })
 }
 
-fn pending_on(ctx: &Context, claims: &[(String, Vec<String>)], id: &str) -> Vec<Value> {
+fn pending_on(ctx: &Context, claims: &pw_isolate::code::Claims, id: &str) -> Vec<Value> {
     let Ok(all) = inf::proposals(ctx.workspace) else {
         return vec![];
     };
@@ -278,7 +278,7 @@ fn resolve_target(
     ctx: &Context,
     acf: &PwDocument,
     reg: &Registry,
-    claims: &[(String, Vec<String>)],
+    claims: &pw_isolate::code::Claims,
     target: &str,
 ) -> Resolved {
     let found = |owners, how| Resolved {
@@ -346,7 +346,7 @@ fn system_context(
     acf: &PwDocument,
     reg: &Registry,
     by: &BTreeMap<&str, BlockRef<'_>>,
-    claims: &[(String, Vec<String>)],
+    claims: &pw_isolate::code::Claims,
     id: &str,
 ) -> Value {
     let Some(b) = by.get(id).copied() else {

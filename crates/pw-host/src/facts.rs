@@ -10,10 +10,12 @@
 //! in memory and the answer says so: generation 0, and a cursor re-cuts.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use pw_index::blocks::Codec;
 use pw_index::generations::{self, ClaimFile, Coverage, Discovery, Manifest, RootCoverage, Store};
 use pw_index::query::{self, Budget, Cursor, Filter, Kind};
+use pw_isolate::code::{Claims, ItemOwners};
 use serde_json::{json, Value};
 
 use crate::builtin::owners_of;
@@ -275,8 +277,11 @@ fn filter(a: &Args) -> Result<Filter, String> {
 
 fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
     let mut f = filter(a)?;
-    if let Some(s) = crate::builtin::Scope::of(ctx, a)? {
-        f.within = Some(within(s));
+    // Items' owners take the facts, which the cursor below picks: filled in once they're read.
+    let items = Arc::new(OnceLock::new());
+    let scope = crate::builtin::Scope::of(ctx, a)?.map(Arc::new);
+    if let Some(s) = &scope {
+        f.within = Some(within(Arc::clone(s), Arc::clone(&items)));
     }
     let cursor = text(a, "cursor").map(Cursor::parse).transpose()?;
     if let Some(c) = &cursor {
@@ -293,6 +298,15 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         }
     }
     let src = source(ctx, a, cursor.as_ref())?;
+    let unscoped;
+    let claims = match &scope {
+        Some(s) => s.claims(),
+        None => {
+            unscoped = crate::builtin::claims(ctx);
+            &unscoped
+        }
+    };
+    let items = items.get_or_init(|| claims.item_owners(&src.facts));
     // The budget is the scan's: a cold open must not starve the read it serves. `notes` reports
     // the opening, which the catalogue's own limits bound.
     let budget = Budget {
@@ -317,13 +331,12 @@ fn read(ctx: &Context, a: &Args, kind: Kind) -> Result<Value, String> {
         v["hints"] = json!(hints);
     }
     if kind != Kind::Units {
-        let claims = crate::builtin::claims(ctx);
         let home = ctx.workspace.primary().next().map(|r| r.id.as_str());
         let mut seen = std::collections::HashMap::new();
         for list in ["rows", "possible"] {
             if let Some(rows) = v[list].as_array_mut() {
                 rows.iter_mut()
-                    .for_each(|r| place(r, &claims, home, &mut seen));
+                    .for_each(|r| place(r, claims, items, home, &mut seen));
             }
         }
     }
@@ -399,12 +412,15 @@ fn next_questions(page: &Value) -> Vec<Value> {
 }
 
 /// A scope as a filter, remembering each file: a fact read asks once per row.
-fn within(s: crate::builtin::Scope) -> query::Within {
+fn within(s: Arc<crate::builtin::Scope>, items: Arc<OnceLock<ItemOwners>>) -> query::Within {
     let label = s.label.clone();
     let seen = std::sync::Mutex::new(std::collections::HashMap::<String, bool>::new());
     query::Within {
         label,
-        holds: std::sync::Arc::new(move |file| {
+        holds: Arc::new(move |file, item| {
+            if let Some(o) = item.and_then(|i| items.get()?.get(i)) {
+                return s.holds_any(o);
+            }
             let Ok(mut seen) = seen.lock() else {
                 return s.holds(file);
             };
@@ -418,11 +434,12 @@ fn within(s: crate::builtin::Scope) -> query::Within {
     }
 }
 
-/// A row's root and owning System, by claim globs: a file with no answer has neither. `seen`
-/// keeps each file's owners, since a page holds many rows of few files.
+/// A row's root and owning System: its item's owner, else its file's (ADR 0037). A row with no
+/// answer has neither. `seen` keeps each file's owners, since a page holds many rows of few files.
 fn place(
     row: &mut Value,
-    claims: &[(String, Vec<String>)],
+    claims: &Claims,
+    items: &ItemOwners,
     home: Option<&str>,
     seen: &mut std::collections::HashMap<String, Vec<String>>,
 ) {
@@ -431,9 +448,15 @@ fn place(
         Some((root, _)) => Some(root),
         None => home,
     });
-    let owners = seen
-        .entry(file)
-        .or_insert_with_key(|f| owners_of(claims, f));
+    let item = row["path"].as_str().or(row["from"].as_str());
+    let carved = item.and_then(|i| items.get(i)).map(<[String]>::to_vec);
+    let owners = match carved {
+        Some(o) => o,
+        None => seen
+            .entry(file)
+            .or_insert_with_key(|f| owners_of(claims, f))
+            .clone(),
+    };
     match owners.as_slice() {
         [] => {}
         [one] => row["owner"] = json!(one),
@@ -527,7 +550,7 @@ fn located(extra: Value) -> Value {
         "properties": {
             "file": { "type": "string" },
             "root": { "type": ["string", "null"] },
-            "owner": { "type": "string", "description": "The System claiming the file." },
+            "owner": { "type": "string", "description": "The System owning the item, else its file." },
             "owners": { "type": "array", "items": { "type": "string" }, "description": "Several claim it equally." },
         },
     });
